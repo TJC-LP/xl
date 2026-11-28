@@ -15,7 +15,8 @@ import com.tjclp.xl.cli.contract.CliException
  * resvg is a high-quality SVG rendering library written in Rust with excellent SVG 2.0 support. It
  * produces the best quality output of all the rasterizers.
  *
- * Install: cargo install resvg
+ * xl uses it when `resvg` is already on PATH; the install hints name no cargo command, since
+ * `cargo install` takes an unpinned registry release.
  *
  * Note: resvg requires file paths (doesn't support stdin), so the SVG goes through a scratch file —
  * in `XL_SPILL_DIR` when set (the CLI's one lever for where its scratch files land, GH-517), else

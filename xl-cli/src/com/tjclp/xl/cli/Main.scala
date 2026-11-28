@@ -2613,7 +2613,7 @@ EXAMPLES:
 
     // CairoSvg
     val cairoStatus = if cairoAvail then "available" else "missing"
-    val cairoNote = if cairoAvail then "pip install cairosvg" else "Not in PATH"
+    val cairoNote = if cairoAvail then "Python, found on PATH" else "Not in PATH"
 
     // rsvg-convert
     val rsvgStatus = if rsvgAvail then "available" else "missing"
@@ -2621,7 +2621,7 @@ EXAMPLES:
 
     // resvg
     val resvgStatus = if resvgAvail then "available" else "missing"
-    val resvgNote = if resvgAvail then "cargo install resvg" else "Not in PATH"
+    val resvgNote = if resvgAvail then "Found on PATH" else "Not in PATH"
 
     // ImageMagick (with delegate check) - explicit opt-in only, never tried automatically
     // "broken" = found but delegate missing, "missing" = not in PATH
@@ -2643,7 +2643,7 @@ EXAMPLES:
       RasterizerRow("imagemagick", imStatus, imNote)
     )
 
-  /** The table as printed, byte for byte what `xl rasterizers` has always shown. */
+  /** The table as printed by `xl rasterizers`. */
   private def renderRasterizerText(
     rows: Vector[RasterizerRow],
     anyAvailable: Boolean,
@@ -2668,16 +2668,11 @@ EXAMPLES:
         sb.append("This is the native binary: the bundled Batik backend needs AWT and can\n")
         sb.append("never work here - install one of the external tools below.\n")
       sb.append("\nInstall one of:\n")
-      // GH-866: on macOS one brew command gives a working backend, so it leads
-      val rsvg = f"  ${RasterInstall.rsvgConvertCommand(macOS)}%-30s # rsvg-convert, fast\n"
-      if macOS then sb.append(rsvg)
-      sb.append("  pip install cairosvg           # Python, most portable\n")
-      if !macOS then sb.append(rsvg)
-      sb.append(
-        "  cargo install resvg            # or prebuilt: github.com/linebender/resvg/releases\n"
-      )
+      // Package-manager installs only; cairosvg and resvg are used when already on PATH
+      sb.append(f"  ${RasterInstall.rsvgConvertCommand(macOS)}%-30s # rsvg-convert, fast\n")
       val imageMagick = f"${RasterInstall.imageMagick(macOS)}%-30s"
       sb.append(s"  $imageMagick # then pass --rasterizer imagemagick\n")
+      sb.append("cairosvg and resvg are used when already on PATH.\n")
 
     sb.toString
 
