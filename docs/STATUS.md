@@ -1,12 +1,18 @@
 # XL Project Status
 
-**Last Updated**: 2026-11-24 (0.28.0)
+**Last Updated**: 2026-11-28 (0.28.1)
 
 ## Current State
 
 > **For detailed phase completion status and roadmap, see [plan/roadmap.md](plan/roadmap.md)**
 
 ### What Works (Production-Ready)
+
+**New in 0.28.1** (2026-11-28) — Excel parity in the evaluator and package-manager-only rasterizer hints; no **Breaking** entries, each fix a marked behaviour change:
+- ✅ **`DATEVALUE` and date text** (#953, #956) — `=DATEVALUE("12/31/2028")` is 47118 in Excel's US date forms; date text is its serial in `VALUE`, arithmetic and numeric or date arguments, and in XIRR's and XNPV's dates range
+- ✅ **IRR and XIRR solve where Newton fails** (#954) — Newton runs first, so every rate it found is unchanged; otherwise a bracketing search finds the NPV's sign change nearest the guess
+- ✅ **Cached add-in formulas** (#962) — an `=_xll.…` formula saved with a value keeps it, its dependents recalculate, and `xl recalc` names those cells in one `ADDIN_CACHE_KEPT` warning
+- ✅ **Rasterizer hints** — `xl rasterizers` and the no-rasterizer errors name only `brew`/`apt` installs of librsvg or ImageMagick; cairosvg and resvg stay in the fallback chain when already on PATH
 
 **New in 0.28.0** (2026-11-24) — fixes from the Weaver dogfood of 0.27.0 (#930–#938); merge follows Excel, checked against Excel itself; one **Breaking** entry and several behaviour changes:
 - ✅ **Merge is Excel's cut-and-clear** (#935) — the first non-empty cell is cut onto an empty anchor (references follow, the anchor's readers become `#REF!`, line ranges grow or shrink, each formula is rewritten only when it depends on the moved cell, as Excel's dependency tracking decides), absorbed merges grow the area, spills show `#SPILL!` and re-spill on unmerge, arrays and data tables are refused, and `--stream` writes exactly the in-memory file or refuses; golden-tested against 128 scenarios run in Excel for Mac; `clear` refreshes its readers
@@ -298,15 +304,15 @@
 
 ### Test Coverage
 
-**10,907 test cases** (the 0.28.0 release branch, 2026-11-24): 10,906 passed, 0 failed, one platform-specific ACL test skipped. Counts include skipped cases.
+**10,988 test cases** (the 0.28.1 release branch, 2026-11-28): 10,987 passed, 0 failed, one platform-specific ACL test skipped. Counts include skipped cases.
 
 
 | Module | Tests | Covers |
 |--------|-------|--------|
-| xl-evaluator | 4649 | parser, evaluator, 128-function library, dependency graph, cross-sheet formulas, recalculation, structural editing, Excel comparison total order, array CSE semantics |
+| xl-evaluator | 4726 | parser, evaluator, 129-function library, dependency graph, cross-sheet formulas, recalculation, structural editing, Excel comparison total order, array CSE semantics |
 | xl-core | 2020 | addressing laws, Patch/StylePatch monoids, codecs, optics, RichText, interpolation, render (HTML/SVG), styles DSL, charts, drawings, conditional formatting |
 | xl-ooxml | 1528 | round-trips (cells, styles, tables, comments, hyperlinks, charts, drawings, conditional formatting), compression, security (XXE, ZIP bomb), preservation |
-| xl-cli | 2257 | command parsing, batch ops, view/eval/export, streaming mode, memory guard (GH-636) |
+| xl-cli | 2261 | command parsing, batch ops, view/eval/export, streaming mode, memory guard (GH-636) |
 | xl-cats-effect | 224 | streaming I/O, O(1) memory verification, SAX/StAX write, spill-directory routing |
 | xl-agent | 153 | benchmark engine, skill abstraction, failure-path diagnostics, release-asset resolution |
 | xl (prelude) | 76 | external-consumer probes (`xl/test/src/xlprelude/`) |

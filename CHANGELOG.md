@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-11-28
+
+Excel parity in the evaluator and package-manager-only rasterizer hints. `DATEVALUE` is new, and
+date text is its serial wherever a single value converts text to a number (#953), including
+XIRR's and XNPV's dates range (#956). IRR and XIRR fall back to a bracketing search when Newton
+from the guess fails (#954). A cached add-in (`_xll.`) formula keeps its saved value so its
+dependents recalculate (#962). The rasterizer install hints in the CLI and the skill docs name only
+OS package-manager installs. No **Breaking** entries; every fix below is a marked behaviour change.
+
 ### Added
 
 - **`DATEVALUE`** (#953): `=DATEVALUE("12/31/2028")` is 47118, the date's serial, as in Excel.
