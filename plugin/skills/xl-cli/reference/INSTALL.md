@@ -75,7 +75,8 @@ entry. It needs a JRE (25 or later).
 ## Rasterizer for PNG / JPEG / PDF / WebP export
 
 The native binary renders SVG itself but needs one external tool to rasterize it; `xl rasterizers`
-lists what it found.
+lists what it found. Install rsvg-convert from the OS package manager, which checks the package
+against its signed repository metadata:
 
 ```bash
 # macOS
@@ -83,7 +84,6 @@ brew install librsvg
 
 # Linux (Debian/Ubuntu)
 apt install librsvg2-bin
-
-# Python alternative
-pip install cairosvg
 ```
+
+xl also uses cairosvg or resvg when one is already on `PATH`.
