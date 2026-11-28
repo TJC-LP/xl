@@ -10,9 +10,9 @@
 
 ## TL;DR
 
-**Current Status**: Production-ready with **128 formula functions** (incl. dynamic arrays SEQUENCE/SORT/UNIQUE/FILTER, OFFSET, RRI, the `@` implicit-intersection operator and the `x#` spill reference), **structural editing** (insert/delete rows & columns with formula rewriting), the **scripting prelude** (`com.tjclp.xl.scripting`), whole-workbook `recalculate`, named-range & hyperlink authoring, **typed charts + embedded pictures** (0.12.0), **conditional formatting** (0.12.1), SAX streaming (36% faster than POI), Excel tables, and full OOXML round-trip. 10,907 tests (0.28.0 release branch, 2026-11-24).
+**Current Status**: Production-ready with **129 formula functions** (incl. dynamic arrays SEQUENCE/SORT/UNIQUE/FILTER, OFFSET, RRI, the `@` implicit-intersection operator and the `x#` spill reference), **structural editing** (insert/delete rows & columns with formula rewriting), the **scripting prelude** (`com.tjclp.xl.scripting`), whole-workbook `recalculate`, named-range & hyperlink authoring, **typed charts + embedded pictures** (0.12.0), **conditional formatting** (0.12.1), SAX streaming (36% faster than POI), Excel tables, and full OOXML round-trip. 10,988 tests (0.28.1 release branch, 2026-11-28).
 
-**Current Version**: **0.28.0** (merge follows Excel, checked against Excel itself (#935); range hyperlinks (#931, #932); unconverged cycles gate audit and recalc (#933, #934); exact file modes (#930); canonical sheet spelling (#936))
+**Current Version**: **0.28.1** (`DATEVALUE` and date text as serials (#953, #956); IRR/XIRR bracketing fallback (#954); cached add-in formulas keep their values (#962); package-manager-only rasterizer hints)
 
 ---
 
@@ -22,6 +22,15 @@ The full open backlog (triaged 2026-06-10) is scheduled as **six waves → four 
 executed as a parallel multi-agent run via `.claude/workflows/issue-wave.js` (baseline gate →
 worktree-isolated TDD clusters → adversarial review → integration). This roadmap is the single
 source of truth for scheduling.
+
+### v0.28.1 — Evaluator parity: DATEVALUE, IRR fallback, cached add-in formulas (Released 2026-11-28)
+
+**Evaluator (#953–#956, #962).** `DATEVALUE`, and date text read as its serial wherever a single
+value converts text to a number, including XIRR's and XNPV's dates range. IRR and XIRR fall back to
+a bracketing search when Newton fails. A cached `_xll.` add-in formula keeps its saved value so its
+dependents recalculate.
+
+**CLI and skills.** Rasterizer install hints name only OS package-manager installs.
 
 ### v0.28.0 — Excel's own rules: dogfood fixes, merge as Excel does it (Released 2026-11-24)
 
