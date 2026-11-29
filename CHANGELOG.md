@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-11-28
+
+Excel parity in the evaluator and package-manager-only rasterizer hints. `DATEVALUE` is new, and
+date text is its serial wherever a single value converts text to a number (#953), including
+XIRR's and XNPV's dates range (#956). IRR and XIRR fall back to a bracketing search when Newton
+from the guess fails (#954). A cached add-in (`_xll.`) formula keeps its saved value so its
+dependents recalculate (#962). The rasterizer install hints in the CLI and the skill docs name only
+OS package-manager installs. No **Breaking** entries; every fix below is a marked behaviour change.
+
 ### Added
 
 - **`DATEVALUE`** (#953): `=DATEVALUE("12/31/2028")` is 47118, the date's serial, as in Excel.
@@ -29,6 +38,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FunctionSpecs.NpvArgs`, `IrrArgs`, `XnpvArgs` and `XirrArgs` slots for cash flows and dates
   are now `ArgSpec.ValuesArg` (`Range(location)` or `Constant(expr)`), not `TExpr.RangeLocation`;
   the `TExpr.npv`/`irr`/`xnpv`/`xirr` builders keep their signatures.
+- **Rasterizer install hints name only OS package-manager installs**: `xl rasterizers`, the
+  no-rasterizer error and a forced backend that is missing named `pip install cairosvg`,
+  `cargo install resvg` and resvg's GitHub release page, none pinned to a version or digest.
+  They now name `brew install librsvg` / `apt install librsvg2-bin` and the ImageMagick package;
+  cairosvg and resvg stay in the fallback chain and are used when already on PATH. The xl-cli
+  skill and `docs/reference/cli.md` say the same.
+  **Behaviour change:** the `xl rasterizers` install block and the notes for an available
+  cairosvg (`Python, found on PATH`) or resvg (`Found on PATH`) changed text.
 - **A cached add-in formula keeps its saved value and its dependents recalculate** (#962): a
   formula calling a worksheet function from an add-in, stored as `=_xll.SomeAddin.FETCH("x",1)`,
   does not parse in xl, so `recalc` left it uncached and every formula reading it failed too.

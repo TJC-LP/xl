@@ -8,10 +8,9 @@ import cats.effect.IO
 /**
  * CairoSvg integration for converting SVG to raster formats.
  *
- * CairoSvg is a Python library that provides high-quality SVG rendering using Cairo. Very portable
- * since it only requires Python 3 and can be installed via pip.
- *
- * Install: pip install cairosvg
+ * CairoSvg is a Python library that provides high-quality SVG rendering using Cairo. xl uses it
+ * when the `cairosvg` command or Python module is already installed; the install hints name no pip
+ * command, since `pip install` takes an unpinned registry release.
  *
  * This is the primary fallback for native image builds since it's pre-installed in Claude.ai.
  */

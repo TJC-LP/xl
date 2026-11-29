@@ -79,9 +79,11 @@ class RasterizerListSpec extends FunSuite:
     val (out, hasWorking) = render()
     assert(!hasWorking)
     assert(out.contains("WARNING"), s"warning expected:\n$out")
-    assert(out.contains("pip install cairosvg"), "cairosvg one-liner")
     assert(out.contains("apt install librsvg2-bin"), "rsvg-convert one-liner")
-    assert(out.contains("linebender/resvg/releases"), "resvg prebuilt release pointer")
+    assert(!out.contains("pip install"), s"no unpinned PyPI install:\n$out")
+    assert(!out.contains("cargo install"), s"no unpinned crates.io install:\n$out")
+    assert(!out.contains("linebender/resvg/releases"), s"no undigested download:\n$out")
+    assert(out.contains("cairosvg and resvg are used when already on PATH"), out)
     assert(out.contains("--rasterizer imagemagick"), "ImageMagick opt-in reminder")
   }
 
@@ -102,24 +104,22 @@ class RasterizerListSpec extends FunSuite:
     assert(lineFor(linux, "rsvg-convert").endsWith("| librsvg2-bin"), linux)
   }
 
-  test("GH-866: the install block is byte for byte as before off macOS, brew-first on macOS") {
+  test("the install block names only package-manager installs: apt off macOS, brew on macOS") {
     def block(out: String): String = out.substring(out.indexOf("Install one of:"))
     assertEquals(
       block(render()._1),
       """Install one of:
-        |  pip install cairosvg           # Python, most portable
         |  apt install librsvg2-bin       # rsvg-convert, fast
-        |  cargo install resvg            # or prebuilt: github.com/linebender/resvg/releases
         |  apt install imagemagick        # then pass --rasterizer imagemagick
+        |cairosvg and resvg are used when already on PATH.
         |""".stripMargin
     )
     assertEquals(
       block(render(macOS = true)._1),
       """Install one of:
         |  brew install librsvg           # rsvg-convert, fast
-        |  pip install cairosvg           # Python, most portable
-        |  cargo install resvg            # or prebuilt: github.com/linebender/resvg/releases
         |  brew install imagemagick       # then pass --rasterizer imagemagick
+        |cairosvg and resvg are used when already on PATH.
         |""".stripMargin
     )
   }

@@ -76,10 +76,10 @@ The CLI automatically tries these four rasterizers in order until one succeeds; 
 available but fails the conversion falls through to the next:
 
 1. **Batik** (built-in) - Works in JVM mode, not in native image
-2. **cairosvg** - Python, very portable (`pip install cairosvg`)
-3. **rsvg-convert** - Fast C/Rust binary (`apt install librsvg2-bin`); since 0.23.1 the SVG is
+2. **cairosvg** - Python, used when already installed
+3. **rsvg-convert** - Fast C/Rust binary (`apt install librsvg2-bin`, `brew install librsvg`); since 0.23.1 the SVG is
    piped on stdin with no `-` positional, which librsvg 2.40-2.54 reject as a file named `-` (#664)
-4. **resvg** - Best quality Rust (`cargo install resvg`)
+4. **resvg** - Best quality Rust, used when already installed
 
 ImageMagick is never tried automatically (its SVG delegate configuration is fragile); opt in with
 `--rasterizer imagemagick` — the only backend for webp, and the fallback for png/jpeg when the
@@ -96,17 +96,11 @@ chain fails.
 xl -f data.xlsx view A1:E10 --format png --raster-output out.png --rasterizer cairosvg
 ```
 
-**Installation**:
+**Installation** (OS package manager only; cairosvg and resvg are used when already installed):
 ```bash
-# cairosvg (recommended for native image)
-pip install cairosvg
-
-# rsvg-convert
+# rsvg-convert (recommended for native image)
 brew install librsvg          # macOS
 sudo apt install librsvg2-bin # Ubuntu/Debian
-
-# resvg (best quality)
-cargo install resvg
 
 # ImageMagick
 brew install imagemagick      # macOS

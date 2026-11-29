@@ -8,7 +8,7 @@ Check: `which xl || echo "not installed"`; then `xl --version`.
 
 ## macOS / Linux / Windows Bash
 
-The pinned v0.28.0 native binary; no JDK required. The script verifies it against the
+The pinned v0.28.1 native binary; no JDK required. The script verifies it against the
 exact entry for its asset in that release's `SHA256SUMS` and fails closed when the manifest
 or entry is missing. The inline digests below are the legacy v0.25.0 fallback, which
 predates release manifests; they come from the official GitHub release asset metadata
@@ -17,7 +17,7 @@ predates release manifests; they come from the official GitHub release asset met
 ```bash
 (
 set -euo pipefail
-VERSION=0.28.0
+VERSION=0.28.1
 case "$VERSION" in *[!0-9A-Za-z.+-]*|'') echo "Invalid release version" >&2; exit 1 ;; esac
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) PLATFORM=linux-amd64; EXPECTED=b213be3184a37c936736a0a25719bf8fa9efa2b3c2539082ce5a87ed71319a53 ;;
@@ -75,7 +75,8 @@ entry. It needs a JRE (25 or later).
 ## Rasterizer for PNG / JPEG / PDF / WebP export
 
 The native binary renders SVG itself but needs one external tool to rasterize it; `xl rasterizers`
-lists what it found.
+lists what it found. Install rsvg-convert from the OS package manager, which verifies the package
+(apt checks signed repository metadata; Homebrew checks each bottle's SHA-256 checksum):
 
 ```bash
 # macOS
@@ -83,7 +84,6 @@ brew install librsvg
 
 # Linux (Debian/Ubuntu)
 apt install librsvg2-bin
-
-# Python alternative
-pip install cairosvg
 ```
+
+xl also uses cairosvg or resvg when one is already on `PATH`.

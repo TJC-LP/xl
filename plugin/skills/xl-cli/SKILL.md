@@ -5,9 +5,9 @@ description: "LLM-friendly Excel operations via the `xl` CLI. Read cells, view r
 
 # XL CLI - Excel Operations
 
-**Requires xl >= 0.28.0.** Check with `xl --version`. Older binaries lack `--json`, `xl schema`,
+**Requires xl >= 0.28.1.** Check with `xl --version`. Older binaries lack `--json`, `xl schema`,
 `xl batch --schema`, `describe`, `audit`, `deps`, the 0/1/2/3 exit table and globals-anywhere; every
-statement in this skill assumes 0.28.0 or later.
+statement in this skill assumes 0.28.1 or later.
 
 The binary documents itself and is the reference: `xl <verb> --help` for a verb's flags,
 `xl schema` for every verb, `xl batch --schema` for every batch op and field, `xl functions --json`
@@ -15,7 +15,7 @@ for every formula function. This skill is the map; those are the territory.
 
 ## Environment
 
-- `xl --version` must print `0.28.0` or later. Not installed, or older: follow
+- `xl --version` must print `0.28.1` or later. Not installed, or older: follow
   [reference/INSTALL.md](reference/INSTALL.md) (native binaries for macOS, Linux and Windows, the
   JAR fallback, the rasterizer for image export).
 - A deployment that vendors this skill may place a `reference/LOCAL.md` beside this file: where
@@ -209,9 +209,9 @@ edit into a batch heredoc (`<<'EOF'`), where nothing needs escaping.
 `formula`); `csv` with `--show-labels` keeps row numbers visible; `--format html` renders inline
 CSS (fonts, fills, number formats) with no rasterizer; `svg` is pure vector, no backend either;
 `png`/`jpeg`/`webp`/`pdf` need `--raster-output <path>` and a rasterizer — `xl rasterizers` lists
-what is available (the native binary needs one external tool: `pip install cairosvg` or
-`apt install librsvg2-bin` — `brew install librsvg` on macOS; the chain tries them in that order
-and falls through to the next on a failure). Since 0.23.1 the rsvg-convert backend pipes the SVG with no `-` positional, which
+what is available (the native binary needs one external tool: `apt install librsvg2-bin` for
+rsvg-convert — `brew install librsvg` on macOS; the chain tries Batik, cairosvg, rsvg-convert,
+then resvg, uses whichever is already installed, and falls through to the next on a failure). Since 0.23.1 the rsvg-convert backend pipes the SVG with no `-` positional, which
 librsvg 2.5x (Debian/Ubuntu) rejected as a filename ([#664](https://github.com/TJC-LP/xl/issues/664));
 on an older `xl`, or when every backend fails, `--rasterizer imagemagick` renders png/jpeg/webp
 (ImageMagick is never tried automatically) and `soffice --headless --convert-to pdf file.xlsx`
