@@ -616,12 +616,11 @@ List SVG-to-raster backends with live availability on this machine (no `-f` need
 | JAR (`java -jar`, `make install-jar`) | Works out of the box — Batik is bundled (pure JVM, needs AWT) |
 | Native binary (GitHub releases, `make install`) | Batik cannot work (no AWT under native-image, by design) — one external tool is required |
 
-**External tool installs** (any one is enough):
+**External tool installs** (any one backend is enough; cairosvg and resvg are used when already on `PATH`):
 
 ```bash
-pip install cairosvg          # Python, most portable
 apt install librsvg2-bin      # rsvg-convert (Debian/Ubuntu); brew install librsvg (macOS)
-cargo install resvg           # or a prebuilt binary: github.com/linebender/resvg/releases
+apt install imagemagick       # then pass --rasterizer imagemagick; brew install imagemagick (macOS)
 ```
 
 When no backend is available, raster exports fail with an error naming the probed chain and pointing back at `xl rasterizers`. `--format svg` always works (pure vector, no backend needed). A backend forced with `--rasterizer` that cannot write the format (`--rasterizer rsvg-convert --format jpeg`), or that runs and fails, is `RASTERIZER_UNAVAILABLE` (exit 3) too; a failure's message carries the backend's exit code and the last 4 KiB of its stderr (`rsvg-convert conversion failed (exit 1): …`), so retry with another backend and report that message.

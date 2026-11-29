@@ -34,9 +34,12 @@ import com.tjclp.xl.cli.contract.CliException
  * Batik (pure JVM, bundled) is the default backend. The subprocess backends remain automatic
  * fallbacks for environments where AWT is unavailable (native image):
  *   1. Batik (pure JVM, requires AWT - the default)
- *   2. cairosvg (Python, very portable - pip install cairosvg)
+ *   2. cairosvg (Python, used when already on PATH)
  *   3. rsvg-convert (librsvg, fast - apt install librsvg2-bin; brew install librsvg on macOS)
- *   4. resvg (Rust, best quality - cargo install resvg)
+ *   4. resvg (Rust, best quality, used when already on PATH)
+ *
+ * Install hints name only OS package-manager installs (brew, apt); cairosvg and resvg get no
+ * install command, since `pip install` and `cargo install` take an unpinned registry release.
  *
  * ImageMagick is not part of the automatic chain (its SVG delegate configuration is fragile,
  * GH-83/GH-86) but stays reachable explicitly via `--rasterizer imagemagick`.
@@ -127,9 +130,10 @@ object HostOs:
     prop("os.name").exists(_.toLowerCase(java.util.Locale.ROOT).startsWith("mac"))
 
 /**
- * The install one-liners for the external backends, by platform (GH-866): Homebrew on macOS — where
- * `rsvg-convert` is the quickest working backend and comes first — apt elsewhere. Every place that
- * tells a user how to get a rasterizer reads them here.
+ * The install one-liners for the external backends, by platform (GH-866): Homebrew on macOS, apt
+ * elsewhere. Only package-manager installs are named: cairosvg and resvg are used when already on
+ * PATH, and their hints point at rsvg-convert. Every place that tells a user how to get a
+ * rasterizer reads them here.
  */
 object RasterInstall:
 
@@ -159,10 +163,10 @@ object RasterInstall:
       if nativeImage then
         "Batik is bundled but needs AWT - unavailable in the native binary by design"
       else "Batik is bundled but requires AWT, which is unavailable in this environment"
-    case "cairosvg" => "Install: pip install cairosvg"
+    case "cairosvg" | "resvg" =>
+      s"$name is used when already on PATH; for a package-manager install use rsvg-convert: " +
+        rsvgConvert(macOS)
     case "rsvg-convert" => s"Install: ${rsvgConvert(macOS)}"
-    case "resvg" =>
-      "Install: cargo install resvg, or a prebuilt binary from https://github.com/linebender/resvg/releases"
     case "imagemagick" => s"Install: ${imageMagick(macOS)}"
     case _ => s"Unknown rasterizer: $name"
 
@@ -189,14 +193,6 @@ object RasterError:
           "Note: the JAR distribution rasterizes out-of-the-box (bundled Batik); the\n" +
             "native binary always needs one of the external tools below."
       val rsvg = s"  - rsvg-convert: ${RasterInstall.rsvgConvert(macOS)}"
-      val others = List(
-        "  - cairosvg: pip install cairosvg",
-        "  - resvg: cargo install resvg, or a prebuilt binary from",
-        "    https://github.com/linebender/resvg/releases"
-      )
-      // GH-866: on macOS one brew command gives a working backend, so it leads
-      val installLines =
-        (if macOS then rsvg :: others else others.head :: rsvg :: others.tail).mkString("\n")
       s"""No SVG rasterizer available. Tried: ${triedRasterizers.mkString(", ")}
          |
          |$platformNote
@@ -204,9 +200,10 @@ object RasterError:
          |Run `xl rasterizers` to see backend status on this machine.
          |
          |Install one of:
-         |$installLines
+         |$rsvg
          |  - ImageMagick (not tried automatically): ${RasterInstall.imageMagick(macOS)},
          |    then pass --rasterizer imagemagick
+         |cairosvg and resvg are used when already on PATH.
          |
          |Or use --format svg for vector output.""".stripMargin
 
@@ -272,9 +269,9 @@ object RasterizerChain:
    * Order rationale:
    *   - Batik: the default backend - pure JVM, bundled, no subprocess (covers PNG/JPEG); only
    *     unavailable where AWT is missing (native image)
-   *   - cairosvg: Very portable (Python), pre-installed in Claude.ai
+   *   - cairosvg: Python, pre-installed in Claude.ai
    *   - rsvg-convert: Fast (C/Rust), common on Linux
-   *   - resvg: Best SVG 2.0 support, but requires Rust/Cargo
+   *   - resvg: Best SVG 2.0 support, used when already on PATH
    *
    * ImageMagick is deliberately excluded: its SVG support depends on delegate configuration (rsvg)
    * that breaks in hard-to-diagnose ways (GH-83/GH-86). It remains available as an explicit opt-in
