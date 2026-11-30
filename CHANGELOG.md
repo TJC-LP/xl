@@ -33,6 +33,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a `[$-409]` locale tag shifts a date one place (`[$-409]m/d/yy` is `D2`). **Behaviour
   change:** these three info types returned `#VALUE!`.
 
+
+- **`XIRR` and `XNPV` refuse a first date that is not the earliest, and count days as Excel
+  serials** (#963): a date that precedes the first date in the dates range makes `XIRR` and
+  `XNPV` `#NUM!`, as Excel documents and desktop Excel does; later dates may still come in any
+  order. `XIRR` ignores the date of a zero amount (unused rows often hold 0 on a 0 date) and
+  makes no order check when the first row's amount is 0 or blank, and an error in its guess
+  comes before the order check; `XNPV` checks every date, as in desktop Excel. Day counts are now
+  differences of date serials, so a span that crosses Excel's phantom 1900-02-29 counts it:
+  `-1000` on serial 1 (1900-01-01) and `1100` on serial 367 (1901-01-01) are 366 days apart.
+  **Behaviour change:** `=XIRR({900,-1000,300},{44377,43831,43890})` was 0.1743292 (the sorted
+  series' rate) and is `#NUM!`; that 1900 pair's `XIRR` was exactly 0.1 and is
+  1.1^(365/366) - 1 ≈ 0.0997136, and `XNPV` moves the same way for flows dated before
+  1900-03-01 (serials 59 and 60, the phantom day, were the same day and are now one apart).
+  `=XNPV(0.1,{100,100},{44000,43900})` was 129.10 and is `#NUM!`, and so is an `XNPV` whose
+  unused rows hold 0 on a 0 or placeholder date before the first (desktop Excel agrees; `XIRR`
+  over the same rows is unchanged). Dates on or after 1900-03-01 in order are unchanged.
 - **`eval` and `evala` read a formula with whitespace before its `=` as `putf` does** (#929):
   `xl eval " =A1*2"`, `xl eval " A1*2"` and `xl eval "=A1*2 "` evaluate as `=A1*2`, as Excel reads
   ` =A1*2` typed into a cell, and as `putf`, `batch` and `SheetEvaluator.evaluateAt` already did
