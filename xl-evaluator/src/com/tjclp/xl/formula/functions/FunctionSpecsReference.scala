@@ -18,6 +18,7 @@ import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
 import com.tjclp.xl.cells.{CellError, CellValue, FormulaKind}
 import com.tjclp.xl.context.SourceContent
 import com.tjclp.xl.sheets.Sheet
+import com.tjclp.xl.styles.CellStyle
 
 trait FunctionSpecsReference extends FunctionSpecsBase:
   // extractARef is inherited from FunctionSpecsBase (shared with OFFSET).
@@ -347,6 +348,14 @@ trait FunctionSpecsReference extends FunctionSpecsBase:
   private val PaddingPx = 5.0
   private val StockColumnCharacters = 8
 
+  /** #982: the number format of a cell, as CELL("format"), "color" and "parentheses" read it. */
+  private def formatInfo(sheet: Sheet, at: ARef): CellFormatInfo.Info =
+    CellFormatInfo.of(
+      sheet(at).styleId.flatMap(sheet.styleRegistry.get).getOrElse(CellStyle.default)
+    )
+
+  private def flag(on: Boolean): CellValue = CellValue.Number(BigDecimal(if on then 1 else 0))
+
   /** #959: CELL("type") of a non-blank cell — "l" (label) for text, "v" for any other value. */
   private def cellType(value: ExprValue): String =
     if ScalarCoercion.cellText(toCellValue(value)).isDefined then "l" else "v"
@@ -360,14 +369,15 @@ trait FunctionSpecsReference extends FunctionSpecsBase:
    * string when neither is known, Excel's pre-save behavior), "address" (absolute A1 form of the
    * reference's top-left cell), "row" and "col" (1-based coordinates), "width" (#959: the top-left
    * cell's column width in whole characters, see [[cellWidth]]), "contents" (#959: the top-left
-   * cell's value) and "type" (#959: "b" blank, "l" text, "v" anything else). Every arm but
-   * "contents" and "type" reads only the reference's address and sheet, never its value
+   * cell's value), "type" (#959: "b" blank, "l" text, "v" anything else) and "format", "color" and
+   * "parentheses" (#982: the top-left cell's number format as Excel codes it, see
+   * [[CellFormatInfo]]). Every arm but "contents" and "type" reads only the reference's address and
+   * sheet, never its value
    * ([[com.tjclp.xl.formula.graph.ValueDependencies.cellAddressOnlyInfoTypes]]); omitted, the arms
    * fall back to the current cell (ROW()/COLUMN() convention; "filename" needs only the ambient
    * sheet), except "contents" and "type", which need a reference (#959: Excel reads the selected
-   * cell; the current cell would read itself). The arms xl does not model (format, color,
-   * parentheses, prefix, protect) and unknown ones are Excel's #VALUE! as a clean per-cell error
-   * value, never a throw.
+   * cell; the current cell would read itself). The arms xl does not model (prefix, protect) and
+   * unknown ones are Excel's #VALUE! as a clean per-cell error value, never a throw.
    *
    * Volatile like NOW(): the value derives from the evaluation context (workbook path, position),
    * never from cell data, so full recalculation always recomputes it fresh.
@@ -457,6 +467,12 @@ trait FunctionSpecsReference extends FunctionSpecsBase:
           case "col" => positional(aref => CellValue.Number(BigDecimal(aref.col.index0 + 1)))
           case "width" =>
             located.map((aref, sheet) => CellValue.Number(BigDecimal(cellWidth(sheet, aref))))
+          case "format" =>
+            located.map((aref, sheet) => CellValue.Text(formatInfo(sheet, aref).formatText))
+          case "color" =>
+            located.map((aref, sheet) => flag(formatInfo(sheet, aref).colored))
+          case "parentheses" =>
+            located.map((aref, sheet) => flag(formatInfo(sheet, aref).parenthesized))
           case "contents" =>
             readingArm("contents").flatMap(_ => topLeftValue.map(toCellValue))
           case "type" =>
@@ -475,7 +491,8 @@ trait FunctionSpecsReference extends FunctionSpecsBase:
                 CellError.Value,
                 Some(
                   s"CELL: info_type '$other' is not supported " +
-                    "(supported: filename, address, row, col, width, contents, type)"
+                    "(supported: filename, address, row, col, width, format, color, parentheses, " +
+                    "contents, type)"
                 )
               )
             )
