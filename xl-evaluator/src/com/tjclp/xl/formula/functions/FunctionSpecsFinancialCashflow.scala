@@ -547,8 +547,8 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
               )
             )
           else if precedesFirstDate(values, dates) then
-            // #963: Excel documents #NUM! when any date precedes the starting date (desktop Excel
-            // agrees); later dates may otherwise come in any order
+            // #963: #NUM! when a non-zero flow precedes the first non-zero flow's date (desktop
+            // Excel; see precedesFirstDate); later dates may otherwise come in any order
             Left(
               numError(
                 "XIRR: a date precedes the first date",
@@ -571,8 +571,10 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
             guessEither.flatMap { guess0 =>
               val maxIter = 100
               val tolerance = BigDecimal("1e-7")
-              dates match
-                case date0 :: _ =>
+              // #963: days count from the first non-zero flow, the start precedesFirstDate uses, so
+              // an ignored zero row on a distant date does not scale the solve (the rate is the same)
+              values.zip(dates).collectFirst { case (v, d) if v.signum != 0 => d } match
+                case Some(date0) =>
                   val yearFractions: List[BigDecimal] = dates.map { date =>
                     BigDecimal(date - date0) / BigDecimal(365)
                   }
@@ -634,8 +636,8 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
                           .toRight(newtonError)
                       )
                   }
-                case Nil =>
-                  Left(numError("XIRR: dates cannot be empty", "XIRR(values, dates[, guess])"))
+                case None =>
+                  Left(numError("XIRR: no non-zero cash flow", "XIRR(values, dates[, guess])"))
             }
         }
       yield result
