@@ -24,6 +24,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `=XNPV(0.1,{100,100},{44000,43900})` was 129.10 and is `#NUM!`, and so is an `XNPV` whose
   unused rows hold 0 on a 0 or placeholder date before the first (desktop Excel agrees; `XIRR`
   over the same rows is unchanged). Dates on or after 1900-03-01 in order are unchanged.
+- **A cached formula that reaches another workbook through a defined name keeps its saved
+  value** (#961): with `ExtText` defined as `[1]Data!$B$1` and the source workbook not loaded,
+  `=ExtText` and `=IF(A1=1,ExtText,A2)` keep the number, text, boolean or error Excel saved, as a
+  formula that names the external book in its own text already did, and their dependents
+  calculate from it. This holds inside `LET`, in array formulas and for members of a circular
+  reference under iterative calculation. A branch that never reaches the name still calculates (`IF` with `A1` ≠ 1
+  gives `A2`). **Behaviour change:** `recalc`, `put`/`putf` and `view --eval` reported such a
+  formula as an evaluation error, cleared its saved value and blocked its dependents. An uncached
+  formula through such a name, and `xl eval "=ExtText"`, still fail with the message that external
+  workbooks are not loaded; xl still does not read the `externalLink` part's cached values.
+  A circular-reference member under iterative calculation whose own text names another workbook
+  (`=IF(B1>=0,[1]Data!$B$1,0)` in a cycle with B1) now holds its saved value whatever its type.
+  **Behaviour change:** a saved number survived but a saved text, boolean or error became 0 (the
+  iteration's start value only carries numbers), and when the iteration started cold (data-table
+  seeding, `seedFromCaches = false`) even a number became 0.
 - **Comparison operators treat numbers that agree to 15 significant digits as equal** (#960):
   `=`, `<>`, `<`, `<=`, `>` and `>=` round both numbers to 15 significant digits before
   comparing them, as Excel does, so `=5/3-1=B1` is TRUE when B1 holds `0.6666666666666667`, and

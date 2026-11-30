@@ -702,25 +702,50 @@ object SheetEvaluator:
                           .spillExtent(ref, ar.rows, ar.cols)
                           .exists(e => sheet.mergedRanges.exists(_.intersects(e)))
                       case _ => false)
+                  // #961: an anchor that reached an unloaded workbook keeps its saved value
+                  val kept = externalFallback(value, raw)
                   val result =
                     if mergedSpill then
                       scala.util.Right(
                         CellOutcome(CellValue.Error(CellError.Spill), Some("spill range is merged"))
                       )
-                    else cellOutcome(expr, raw)
+                    else kept.getOrElse(cellOutcome(expr, raw))
                   // GH-695: the raw result goes to the generation memo for this generation's `x#`
                   // readers, which read it as they read an anchor they evaluate themselves; the
-                  // threaded sheet keeps only element (0,0) as the anchor's cache
-                  if result.isRight && !mergedSpill then
+                  // threaded sheet keeps only element (0,0) as the anchor's cache. A kept cache has
+                  // no evaluated array to record.
+                  if result.isRight && !mergedSpill && kept.isEmpty then
                     arrayEvaluator.generationMemo.foreach(_.recordSpill(sheet.name, ref, raw))
                   result
                 }
               // Pass the current cell ref for ROW()/COLUMN() without arguments
               case _ =>
-                parsedCell.flatMap(parsed =>
-                  cellOutcome(expr, cellEvaluator.eval(parsed, sheet, clock, workbook, Some(ref)))
-                )
+                parsedCell.flatMap { parsed =>
+                  val raw = cellEvaluator.eval(parsed, sheet, clock, workbook, Some(ref))
+                  externalFallback(value, raw).getOrElse(cellOutcome(expr, raw))
+                }
       case other => scala.util.Right(CellOutcome(other, None))
+
+  /**
+   * #961: the saved value of a cached formula whose evaluation failed only because it reached a
+   * workbook xl has not loaded through a route the text does not show — a defined name such as
+   * `ExtVal` → `[1]Data!$B$1`, a chain of names, or a name inside LET. Excel keeps showing a closed
+   * source's last values, so the cache stays, whatever its type (number, text, boolean or error),
+   * and dependents read it as they read any cached precedent. A formula whose own text names the
+   * external book never gets here: [[pinnedExternalCache]] pins it before evaluation. Unlike that
+   * pin, this runs after evaluation, so a branch that never touches the external book (`IF(A1=1,
+   * ExtVal, A2)` with A1 ≠ 1) still computes. An uncached formula keeps the per-cell error. An
+   * iterative cycle member gets the same rule through [[evaluateParsedWith]]'s `saved` value.
+   */
+  private def externalFallback(
+    value: CellValue,
+    raw: Either[EvalError, Any]
+  ): Option[XLResult[CellOutcome]] =
+    (value, raw) match
+      case (CellValue.Formula(_, Some(cached), _), scala.util.Left(error))
+          if Evaluator.isExternalRefUnsupported(error) =>
+        Some(scala.util.Right(CellOutcome(cached, None)))
+      case _ => None
 
   private def evaluateArrayFormulaImpl(
     sheet: Sheet,
@@ -935,7 +960,8 @@ object SheetEvaluator:
    * The evaluate half of [[evaluateFormulaWith]] for an ALREADY PARSED formula — GH-537: an
    * iterative fixpoint parses each member once and evaluates its `TExpr` every round. `formulaText`
    * is the source text the diagnostics quote; it must be the text `expr` was parsed from. The
-   * GH-344 boundary promotion lives here and nowhere else.
+   * GH-344 boundary promotion lives here and nowhere else. `saved`, when given, is the cell's saved
+   * value, kept when the evaluation reaches a workbook xl has not loaded (#961).
    */
   private[eval] def evaluateParsedWith(
     sheet: Sheet,
@@ -944,9 +970,15 @@ object SheetEvaluator:
     evaluator: Evaluator,
     clock: Clock,
     workbook: Option[Workbook],
-    currentCell: Option[ARef]
+    currentCell: Option[ARef],
+    saved: Option[CellValue] = None
   ): XLResult[CellValue] =
-    cellResult(formulaText, evaluator.eval(expr, sheet, clock, workbook, currentCell))
+    val raw = evaluator.eval(expr, sheet, clock, workbook, currentCell)
+    // #961: `saved` is the cell's saved value; an evaluation that fails only because it reached an
+    // unloaded workbook keeps it ([[externalFallback]]), as a cycle member must
+    saved
+      .flatMap(c => externalFallback(CellValue.Formula(formulaText, Some(c)), raw))
+      .fold(cellResult(formulaText, raw))(_.map(_.value))
 
   /** A cached formula record's value (nested caches unwrapped); any other value as it is. */
   @annotation.tailrec

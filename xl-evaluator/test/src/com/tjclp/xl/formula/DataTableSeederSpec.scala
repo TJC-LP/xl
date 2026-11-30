@@ -542,6 +542,41 @@ class DataTableSeederSpec extends FunSuite:
     assert((mid.toDouble - 50.2004008).abs < 1e-4, s"F11=$mid, expected ~50.2004008")
   }
 
+  // #961: a cycle member that reaches a workbook xl has not loaded keeps its saved value in the
+  // seeder's per-axis fixpoint, through a defined name exactly as through a direct `[1]` reference
+  // (which the fixpoint pins). Excel would read the external value from its link cache; xl reads
+  // the member's saved value, so the interiors are the same either way. The seeder starts its
+  // fixpoint cold, and a direct pin used to hold that seed (0) instead of the saved value.
+  private def externalCycleSheet(b1: String): Sheet =
+    Sheet("S")
+      .put(ref"A1", num(0))
+      .put(ref"B1", CellValue.Formula(b1, Some(num(110))))
+      .put(ref"B2", CellValue.Formula("$A$1*B1/2", Some(num(0))))
+      .put(ref"F9", CellValue.Formula("B1/2+B2"))
+      .put(ref"E10", num(1))
+      .put(ref"E11", num(2))
+      .put(ref"E12", num(3))
+      .put(ref"F10", CellValue.dataTable(colKind("F10:F12", "A1"), None))
+
+  private def externalCycleSeed(
+    b1: String
+  ): (Vector[Option[BigDecimal]], Vector[SeedTableWarning]) =
+    val wb = Workbook(externalCycleSheet(b1))
+      .withDefinedName("ExtRate", "[1]Data!$B$1")
+      .withCalcPr(tightCalcPr)
+    val report = wb.seedDataTablesReport().fold(err => fail(s"report failed: $err"), identity)
+    (interiorRefs.map(interiorNum(sheetNamed(report.workbook, "S"), _)), report.warnings)
+
+  test("#961: a cycle member reaching an external name seeds as a direct external pin does") {
+    val (direct, directWarnings) = externalCycleSeed("[1]Data!$B$1+B2")
+    val (named, namedWarnings) = externalCycleSeed("ExtRate+B2")
+    // B1 keeps its saved 110 on every axis; B2 = a*110/2; F9 = 55 + B2
+    val expected = Vector(110, 165, 220).map(n => Some(BigDecimal(n)))
+    assertEquals(direct, expected)
+    assertEquals(named, expected)
+    assertEquals(namedWarnings, directWarnings)
+  }
+
   test("GH-453: acyclic table on a cyclic book still seeds while the cyclic one skips") {
     val sheet = circularTableSheet
       .put(ref"H9", CellValue.Formula("$A$1*10"))

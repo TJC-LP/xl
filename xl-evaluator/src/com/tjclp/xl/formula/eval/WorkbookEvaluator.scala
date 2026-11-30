@@ -1417,8 +1417,9 @@ object WorkbookEvaluator:
    *     and its `TExpr` evaluated per round ([[SheetEvaluator.evaluateParsedWith]]); a parse
    *     failure is the same `Parse error:` XLError the acyclic path reports.
    *   - A member whose overlay is a PINNED cache (GH-353: a cached closed-workbook formula) never
-   *     evaluates — its `Some(previous)` overlay IS its value every round, i.e. it is the constant
-   *     `seed(q)`; that is decided once, not re-derived per round.
+   *     evaluates — it is the constant its saved value says (#961: falling back to `seed(q)` only
+   *     when the base sheets hold no cache), its overlay from the first round on; that is decided
+   *     once, not re-derived per round.
    *   - `roundEvaluator` is called once per Jacobi round with a FRESH aggregate memo: sound within
    *     a round (every member is overlaid cached, results apply at round end, so a range over
    *     members is fixed for the round) and unsound across rounds (the same range changes). A
@@ -1480,10 +1481,21 @@ object WorkbookEvaluator:
         case _ => evaluator
     def overlay(q: QualifiedRef, text: String, value: Option[CellValue]): CellValue =
       CellValue.Formula(text, value, kinds.getOrElse(q, FormulaKind.Normal()))
+    // #961: each member's saved value as the base sheets hold it (a cache the caller stripped is
+    // absent); a member reaching an unloaded workbook keeps it every round
+    val savedValue: Map[QualifiedRef, CellValue] =
+      members.flatMap { (q, idx, _) =>
+        baseSheets.lift(idx).map(_.cells.valueAt(q.ref)).collect {
+          case CellValue.Formula(_, Some(cached), _) => q -> cached
+        }
+      }.toMap
     // Pinned-ness depends on the text and on a cache being present — both fixed for the fixpoint.
+    // #961: a pinned member holds its saved value, not the iteration seed, which is 0 when the
+    // fixpoint starts cold (the data-table seeder, `seedFromCaches = false`)
     val pinnedConstant: Map[QualifiedRef, CellValue] =
       members.flatMap { (q, _, text) =>
-        SheetEvaluator.pinnedCache(CellValue.Formula(text, Some(seed(q))), parsedText).map(q -> _)
+        val pinValue = savedValue.getOrElse(q, seed(q))
+        SheetEvaluator.pinnedCache(CellValue.Formula(text, Some(pinValue)), parsedText).map(q -> _)
       }.toMap
 
     // Convergence: numeric values compare by |Δ| < maxChange (strict, per Excel); non-numeric
@@ -1522,7 +1534,8 @@ object WorkbookEvaluator:
                 memberEvaluator(q, evaluator),
                 pinnedClock,
                 Some(tempWb),
-                Some(q.ref)
+                Some(q.ref),
+                savedValue.get(q)
               )
             )
           }
@@ -1610,4 +1623,6 @@ object WorkbookEvaluator:
         FixpointOutcome(results, converged, round, maxDelta, stalled)
       else loop(round + 1, next)
 
-    loop(1, seed)
+    // #961: a pinned member's overlay holds its constant from the first round, so the members
+    // that read it never see the seed instead
+    loop(1, seed ++ pinnedConstant)
