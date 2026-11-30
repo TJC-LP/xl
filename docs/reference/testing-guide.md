@@ -1,6 +1,6 @@
 # Testing & Laws — Property Suites, Round-Trips, and Coverage
 
-**Current Status**: the 0.28.0 release branch, 2026-11-24 recorded **10,907 cases**: 10,906 passed, 0 failed, one platform-specific ACL test skipped.
+**Current Status**: the 0.28.1 release branch, 2026-11-28 recorded **10,988 cases**: 10,987 passed, 0 failed, one platform-specific ACL test skipped.
 
 
 ## Test Infrastructure
@@ -282,18 +282,18 @@ applies the timeout to synchronous tests too; the body keeps running, but the su
 
 ## Test Counts by Module
 
-As of the 0.28.0 release branch, 2026-11-24 (10,906 passed, 0 failed, one skipped). Counts include skipped cases.
+As of the 0.28.1 release branch, 2026-11-28 (10,987 passed, 0 failed, one skipped). Counts include skipped cases.
 
 | Module | Tests |
 |--------|-------|
-| xl-evaluator | 4649 |
+| xl-evaluator | 4726 |
 | xl-core | 2020 |
 | xl-ooxml | 1528 |
-| xl-cli | 2257 |
+| xl-cli | 2261 |
 | xl-cats-effect | 224 |
 | xl-agent | 153 |
 | xl (prelude probes, `xlprelude.ScriptingPreludeTest`) | 76 |
-| **Total** | **10,907** |
+| **Total** | **10,988** |
 
 
 ## Test Quality Metrics

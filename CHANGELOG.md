@@ -13,12 +13,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (#869): OOXML's `customWidth` flag (true when a width was set on purpose; `withWidth` sets a
   width and marks it so) and `<sheetFormatPr baseColWidth>`. Both have defaults, so existing code
   compiles unchanged; code that sets a width with `copy(width = …)` should use `withWidth`.
-- **`DATEVALUE`** (#953): `=DATEVALUE("12/31/2028")` is 47118, the date's serial, as in Excel.
-  It reads Excel's US date forms: `m/d/yyyy`, `m-d-yyyy`, `m/d/yy`, `yyyy-m-d`, `yyyy/m/d`,
-  `d-mmm-yyyy`, `d mmm yyyy`, `d-mmm-yy`, `mmm d, yyyy` and `mmm yyyy`, with three-letter or full
-  month names. It takes text only: a number, a date cell, a logical, text that is no date, or a
-  date outside 1900–9999 is `#VALUE!`. A time part and dates without a year are not read yet
-  (`docs/LIMITATIONS.md`).
 
 ### Fixed
 
@@ -42,6 +36,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written from the model alone. Both now round-trip. **Behaviour change:** written worksheets
   carry `baseColWidth` when the source had it, and `customWidth` only when the source or the edit
   set it.
+
+## [0.28.1] - 2026-11-28
+
+Excel parity in the evaluator and package-manager-only rasterizer hints. `DATEVALUE` is new, and
+date text is its serial wherever a single value converts text to a number (#953), including
+XIRR's and XNPV's dates range (#956). IRR and XIRR fall back to a bracketing search when Newton
+from the guess fails (#954). A cached add-in (`_xll.`) formula keeps its saved value so its
+dependents recalculate (#962). The rasterizer install hints in the CLI and the skill docs name only
+OS package-manager installs. No **Breaking** entries; every fix below is a marked behaviour change.
+
+### Added
+
+- **`DATEVALUE`** (#953): `=DATEVALUE("12/31/2028")` is 47118, the date's serial, as in Excel.
+  It reads Excel's US date forms: `m/d/yyyy`, `m-d-yyyy`, `m/d/yy`, `yyyy-m-d`, `yyyy/m/d`,
+  `d-mmm-yyyy`, `d mmm yyyy`, `d-mmm-yy`, `mmm d, yyyy` and `mmm yyyy`, with three-letter or full
+  month names. It takes text only: a number, a date cell, a logical, text that is no date, or a
+  date outside 1900–9999 is `#VALUE!`. A time part and dates without a year are not read yet
+  (`docs/LIMITATIONS.md`).
+
+### Fixed
+
+- **`IRR`, `NPV`, `XIRR` and `XNPV` take array constants** (#964): `=IRR({-100,50})` is -0.5 and
+  `=NPV(0.1,{50,60})` about 95.04, as in Excel; XIRR and XNPV take one for the values, the dates
+  or both (`=XIRR({-100,60,60},{45292,45474,45658})`). An array constant reads like the same
+  flows in cells, either orientation: text and logical elements are skipped, an error element is
+  skipped by NPV and returned by IRR, a missing sign change or a count mismatch is `#NUM!`. Other array-valued expressions in these slots
+  (`=IRR(A1:A3*1)`) are still a parse error (#940). **Behaviour change:** these formulas were a
+  `FORMULA_ERROR` ("expected range") and now compute; a LET name bound to an array value
+  (`=LET(x,{-100,50},IRR(x))`) reads like that array (it was `#VALUE!`). **API:** the
+  `FunctionSpecs.NpvArgs`, `IrrArgs`, `XnpvArgs` and `XirrArgs` slots for cash flows and dates
+  are now `ArgSpec.ValuesArg` (`Range(location)` or `Constant(expr)`), not `TExpr.RangeLocation`;
+  the `TExpr.npv`/`irr`/`xnpv`/`xirr` builders keep their signatures.
 - **Rasterizer install hints name only OS package-manager installs**: `xl rasterizers`, the
   no-rasterizer error and a forced backend that is missing named `pip install cairosvg`,
   `cargo install resvg` and resvg's GitHub release page, none pinned to a version or digest.
