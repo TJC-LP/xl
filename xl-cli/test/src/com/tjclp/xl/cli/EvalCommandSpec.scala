@@ -5,6 +5,7 @@ import java.nio.file.{Files, Path}
 import scala.concurrent.duration.*
 
 import cats.effect.IO
+import cats.syntax.all.*
 import munit.CatsEffectSuite
 
 import com.tjclp.xl.{*, given}
@@ -1445,4 +1446,85 @@ class EvalCommandSpec extends CatsEffectSuite:
         val message = firstLine.takeWhile(_ != '(')
         assert(!message.contains(cwd.toString), s"the absolute path leaked into: $message")
       }
+  }
+
+  // ========== #929: eval/evala read the formula by the canonical rule putf uses (GH-479) ==========
+
+  /** A1:B2 = 1,2 / 3,4: `A1*2` is 2, and `A1:B2*2` spills 2,4 / 6,8. */
+  private val paddedBook: Workbook =
+    Workbook(
+      Sheet("Data").put(
+        ref"A1" -> 1,
+        ref"B1" -> 2,
+        ref"A2" -> 3,
+        ref"B2" -> 4
+      )
+    )
+
+  /** Whitespace around the formula, with or without its `=`: Excel reads all of them as `=A1*2`. */
+  private val paddedSpellings = List(" =A1*2", " A1*2", "=A1*2 ", "  =  A1*2  ", "\t=A1*2\n")
+
+  test("#929: eval reads a padded formula as putf does, and echoes the canonical text") {
+    val sheet = paddedBook.sheets.head
+    for
+      expected <- ReadCommands.eval(paddedBook, Some(sheet), "=A1*2", None, Nil)
+      expectedAt <- ReadCommands.eval(paddedBook, Some(sheet), "=A1*2", Some("C3"), Nil)
+      expectedJson <- ReadCommands.evalData(paddedBook, Some(sheet), "=A1*2", None, Nil)
+      padded <- paddedSpellings.traverse(f =>
+        ReadCommands.eval(paddedBook, Some(sheet), f, None, Nil)
+      )
+      paddedAt <- paddedSpellings.traverse(f =>
+        ReadCommands.eval(paddedBook, Some(sheet), f, Some("C3"), Nil)
+      )
+      paddedJson <- paddedSpellings.traverse(f =>
+        ReadCommands.evalData(paddedBook, Some(sheet), f, None, Nil)
+      )
+    yield
+      assert(expected.startsWith("Formula: =A1*2\nResult: 2 (number)"), expected)
+      paddedSpellings.zip(padded).foreach((f, out) => assertEquals(out, expected, s"eval '$f'"))
+      paddedSpellings.zip(paddedAt).foreach((f, out) => assertEquals(out, expectedAt, s"--at '$f'"))
+      paddedSpellings
+        .zip(paddedJson)
+        .foreach((f, out) => assertEquals(out, expectedJson, s"--json '$f'"))
+  }
+
+  test("#929: evala reads a padded formula as putf does, and echoes the canonical text") {
+    val sheet = paddedBook.sheets.head
+    val spellings = paddedSpellings.map(_.replace("A1*2", "A1:B2*2"))
+    for
+      expected <- ReadCommands.evalArray(paddedBook, Some(sheet), "=A1:B2*2", None, Nil)
+      expectedJson <- ReadCommands.evalArrayData(paddedBook, Some(sheet), "=A1:B2*2", None, Nil)
+      padded <- spellings.traverse(f =>
+        ReadCommands.evalArray(paddedBook, Some(sheet), f, None, Nil)
+      )
+      paddedJson <- spellings.traverse(f =>
+        ReadCommands.evalArrayData(paddedBook, Some(sheet), f, None, Nil)
+      )
+    yield
+      assert(expected.startsWith("Array Formula: =A1:B2*2\n"), expected)
+      spellings.zip(padded).foreach((f, out) => assertEquals(out, expected, s"evala '$f'"))
+      spellings.zip(paddedJson).foreach((f, out) => assertEquals(out, expectedJson, s"--json '$f'"))
+  }
+
+  test("#929: a blank or lone '=' formula is still refused, padded or not") {
+    val sheet = paddedBook.sheets.head
+    List("", "   ", "=", " = ").traverse { f =>
+      ReadCommands.eval(paddedBook, Some(sheet), f, None, Nil).attempt.map { r =>
+        assert(r.isLeft, s"eval '$f' should be refused, got $r")
+      }
+    }
+  }
+
+  test("#929 CLI: eval and evala accept ' =A1*2' as putf does") {
+    written(paddedBook)
+      .bracket { book =>
+        for
+          eval <- CliHarness.run("-f", book, "eval", " =A1*2")
+          evala <- CliHarness.run("-f", book, "evala", " =A1:B2*2")
+        yield
+          assertEquals(eval.exit, 0, eval.stderr)
+          assert(eval.stdout.contains("Formula: =A1*2\nResult: 2 (number)"), eval.stdout)
+          assertEquals(evala.exit, 0, evala.stderr)
+          assert(evala.stdout.contains("Array Formula: =A1:B2*2\n"), evala.stdout)
+      }(book => IO.blocking(Files.deleteIfExists(Path.of(book))).void)
   }
