@@ -21,6 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`IRR` finds a rate where the NPV underflows in double precision** (#971): when Newton from
+  the guess fails, the bracket search (#954) sampled the NPV in `Double`, and over a long
+  schedule that opens with zero periods the NPV underflows to `0.0` across a whole range of
+  rates, hiding any rate there. A sample that underflows is now rescaled in log space so its sign
+  survives; every other sample is unchanged. **Behaviour change:** 1100 zero periods then -1, 3
+  (rate 2.0) was `#NUM!` and is now 2.0; 1100 zero periods then 2.5, -5.5, 1 (rates -0.8 and
+  1.0) was -0.8 and is now 1.0, the rate nearer the default guess. Desktop Excel gives 2.0 and
+  1.0.
 - **`CELL("format", ref)` reports the cell's number format code, as Excel does** (#982): `G` for
   General, text and fractions, `F2` for `0.00`, `,0` for `#,##0`, `C2` for Excel's currency
   formats (the quoted `"$"` Excel writes; a bare `$` is a literal, so `$#,##0.00` is `,2`), `P0`
