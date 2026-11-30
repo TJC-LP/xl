@@ -177,6 +177,8 @@ class CellFormatInfoSpec extends FunSuite:
     ("0.00;[Red](0.00)", "F2-", 1, 0),
     ("#,##0;-#,##0", ",0", 0, 0),
     ("0.0_);[Red](0.0)", "F1-", 1, 0),
+    // both suffixes: colour first (Excel, verify book on the PR head)
+    ("(0.00);[Red](0.00)", "F2-()", 1, 1),
     ("[$-409]mm/dd/yy", "D2", 0, 0),
     ("[$-409]m/d/yyyy", "D2", 0, 0),
     ("[$-409]d/m/yy", "G", 0, 0),
