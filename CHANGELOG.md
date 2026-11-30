@@ -36,6 +36,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `=XNPV(0.1,{100,100},{44000,43900})` was 129.10 and is `#NUM!`, and so is an `XNPV` whose
   unused rows hold 0 on a 0 or placeholder date before the first (desktop Excel agrees; `XIRR`
   over the same rows is unchanged). Dates on or after 1900-03-01 in order are unchanged.
+- **`eval` and `evala` read a formula with whitespace before its `=` as `putf` does** (#929):
+  `xl eval " =A1*2"`, `xl eval " A1*2"` and `xl eval "=A1*2 "` evaluate as `=A1*2`, as Excel reads
+  ` =A1*2` typed into a cell, and as `putf`, `batch` and `SheetEvaluator.evaluateAt` already did
+  (GH-479's canonical rule: trim, strip one `=`, trim). `evala` and both `--json` forms follow.
+  **Behaviour change:** a padded formula with an `=` was refused as `FORMULA_ERROR` ("Unexpected
+  character '='"), and the echoed `Formula:` / `Array Formula:` line kept the padding
+  (`= A1*2`, `=A1*2 `); it now echoes the canonical `=A1*2`. A blank or lone `=` is still refused.
+
 - **A cached formula that reaches another workbook through a defined name keeps its saved
   value** (#961): with `ExtText` defined as `[1]Data!$B$1` and the source workbook not loaded,
   `=ExtText` and `=IF(A1=1,ExtText,A2)` keep the number, text, boolean or error Excel saved, as a
