@@ -390,3 +390,20 @@ class ExternalRefSpec extends ScalaCheckSuite:
     val result = wb.recalculate()
     assert(result.isClean, s"expected clean recalc, got ${result.errors.map(_.render)}")
     assertEquals(cached(result.workbook, "S", d1), Some(CellValue.Text("x")))
+
+  test("#961 recalculate: a LET binding and an array formula over an external name keep the cache"):
+    // review: LET wraps the external error in its own message, and an array formula takes the
+    // array branch; both must keep the saved value like the scalar path
+    val arrayKind = com.tjclp.xl.cells.FormulaKind.ArrayFormula(CellRange(d2, d2))
+    val sheet = Sheet(SheetName.unsafe("S"))
+      .put(d1, CellValue.Formula("LET(x,ExtVal,x&\"\")", Some(CellValue.Text("n/a"))))
+      .put(d2, CellValue.Formula("SUM(ExtRange*2)", Some(num(12)), arrayKind))
+      .put(e1, formula("D2+1"))
+    val wb = Workbook(sheet)
+      .withDefinedName("ExtVal", "[1]Data!$B$1")
+      .withDefinedName("ExtRange", "[1]Data!$A$1:$A$3")
+    val result = wb.recalculate()
+    assert(result.isClean, s"expected clean recalc, got ${result.errors.map(_.render)}")
+    assertEquals(cached(result.workbook, "S", d1), Some(CellValue.Text("n/a")))
+    assertEquals(cached(result.workbook, "S", d2), Some(num(12)))
+    assertEquals(cached(result.workbook, "S", e1), Some(num(13)))

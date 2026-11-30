@@ -702,16 +702,19 @@ object SheetEvaluator:
                           .spillExtent(ref, ar.rows, ar.cols)
                           .exists(e => sheet.mergedRanges.exists(_.intersects(e)))
                       case _ => false)
+                  // #961: an anchor that reached an unloaded workbook keeps its saved value
+                  val kept = externalFallback(value, raw)
                   val result =
                     if mergedSpill then
                       scala.util.Right(
                         CellOutcome(CellValue.Error(CellError.Spill), Some("spill range is merged"))
                       )
-                    else cellOutcome(expr, raw)
+                    else kept.getOrElse(cellOutcome(expr, raw))
                   // GH-695: the raw result goes to the generation memo for this generation's `x#`
                   // readers, which read it as they read an anchor they evaluate themselves; the
-                  // threaded sheet keeps only element (0,0) as the anchor's cache
-                  if result.isRight && !mergedSpill then
+                  // threaded sheet keeps only element (0,0) as the anchor's cache. A kept cache has
+                  // no evaluated array to record.
+                  if result.isRight && !mergedSpill && kept.isEmpty then
                     arrayEvaluator.generationMemo.foreach(_.recordSpill(sheet.name, ref, raw))
                   result
                 }
@@ -726,12 +729,12 @@ object SheetEvaluator:
   /**
    * #961: the saved value of a cached formula whose evaluation failed only because it reached a
    * workbook xl has not loaded through a route the text does not show — a defined name such as
-   * `ExtVal` → `[1]Data!$B$1`, or a chain of names. Excel keeps showing a closed source's last
-   * values, so the cache stays, whatever its type (number, text, boolean or error), and dependents
-   * read it as they read any cached precedent. A formula whose own text names the external book
-   * never gets here: [[pinnedExternalCache]] pins it before evaluation. Unlike that pin, this runs
-   * after evaluation, so a branch that never touches the external book (`IF(A1=1, ExtVal, A2)` with
-   * A1 ≠ 1) still computes. An uncached formula keeps the per-cell error.
+   * `ExtVal` → `[1]Data!$B$1`, a chain of names, or a name inside LET. Excel keeps showing a closed
+   * source's last values, so the cache stays, whatever its type (number, text, boolean or error),
+   * and dependents read it as they read any cached precedent. A formula whose own text names the
+   * external book never gets here: [[pinnedExternalCache]] pins it before evaluation. Unlike that
+   * pin, this runs after evaluation, so a branch that never touches the external book (`IF(A1=1,
+   * ExtVal, A2)` with A1 ≠ 1) still computes. An uncached formula keeps the per-cell error.
    */
   private def externalFallback(
     value: CellValue,
