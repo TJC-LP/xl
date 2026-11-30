@@ -1480,18 +1480,21 @@ object WorkbookEvaluator:
         case _ => evaluator
     def overlay(q: QualifiedRef, text: String, value: Option[CellValue]): CellValue =
       CellValue.Formula(text, value, kinds.getOrElse(q, FormulaKind.Normal()))
-    // Pinned-ness depends on the text and on a cache being present — both fixed for the fixpoint.
-    val pinnedConstant: Map[QualifiedRef, CellValue] =
-      members.flatMap { (q, _, text) =>
-        SheetEvaluator.pinnedCache(CellValue.Formula(text, Some(seed(q))), parsedText).map(q -> _)
-      }.toMap
     // #961: each member's saved value as the base sheets hold it (a cache the caller stripped is
-    // absent); a member reaching an unloaded workbook through a name keeps it every round
+    // absent); a member reaching an unloaded workbook keeps it every round
     val savedValue: Map[QualifiedRef, CellValue] =
       members.flatMap { (q, idx, _) =>
         baseSheets.lift(idx).map(_.cells.valueAt(q.ref)).collect {
           case CellValue.Formula(_, Some(cached), _) => q -> cached
         }
+      }.toMap
+    // Pinned-ness depends on the text and on a cache being present — both fixed for the fixpoint.
+    // #961: a pinned member holds its saved value, not the iteration seed, which is 0 when the
+    // fixpoint starts cold (the data-table seeder, `seedFromCaches = false`)
+    val pinnedConstant: Map[QualifiedRef, CellValue] =
+      members.flatMap { (q, _, text) =>
+        val pinValue = savedValue.getOrElse(q, seed(q))
+        SheetEvaluator.pinnedCache(CellValue.Formula(text, Some(pinValue)), parsedText).map(q -> _)
       }.toMap
 
     // Convergence: numeric values compare by |Δ| < maxChange (strict, per Excel); non-numeric

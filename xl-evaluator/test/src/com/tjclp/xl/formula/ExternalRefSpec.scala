@@ -431,3 +431,18 @@ class ExternalRefSpec extends ScalaCheckSuite:
       assertEquals(cached(result.workbook, "S", b1), Some(num(11)))
       assertEquals(cached(result.workbook, "S", e1), Some(num(20)))
   }
+
+  test("#961 recalculate: a cold-started cycle pins a direct external member to its saved value"):
+    // with seedFromCaches = false the fixpoint starts every member at 0; a pinned direct external
+    // member must still hold the value Excel saved, not that seed
+    val a1 = ARef.from0(0, 0)
+    val b1 = ARef.from0(1, 0)
+    val sheet = Sheet(SheetName.unsafe("S"))
+      .put(a1, CellValue.Formula("[1]Data!$B$1+B1*0", Some(num(10))))
+      .put(b1, CellValue.Formula("A1+1", Some(num(11))))
+    val result = Workbook(sheet).recalculate(
+      com.tjclp.xl.formula.eval.IterativeCalc(100, BigDecimal("0.001"), seedFromCaches = false)
+    )
+    assert(result.isClean, s"expected clean recalc, got ${result.errors.map(_.render)}")
+    assertEquals(cached(result.workbook, "S", a1), Some(num(10)))
+    assertEquals(cached(result.workbook, "S", b1), Some(num(11)))
