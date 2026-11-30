@@ -344,8 +344,9 @@ object ArrayArithmetic:
 
   /**
    * #960: [[compareCellValues]] as Excel's comparison operators (`= <> < <= > >=`) see it — two
-   * numbers that agree to 15 significant digits are equal ([[compareOperatorNumbers]]). The lookups
-   * and SWITCH keep the exact [[compareCellValues]]: their Excel rule is not measured.
+   * numbers that agree to 15 significant digits are equal ([[compareOperatorNumbers]]). SWITCH
+   * matches its cases the same way. The lookups keep the exact [[compareCellValues]]: Excel's exact
+   * MATCH/VLOOKUP/XLOOKUP do not round (in Excel 16.115, 1.0000000000000044 does not find a 1).
    */
   def compareOperands(a: CellValue, b: CellValue): Either[EvalError, Int] =
     compareWith(a, b, compareOperatorNumbers)
@@ -708,9 +709,9 @@ object ArrayArithmetic:
     case _ => CellValue.Text(v.toString)
 
   /**
-   * Compare CellValues for equality (case-insensitive for text), numbers exactly: the rule SWITCH
-   * and the data-table seeder use. The `=` and `<>` operators (scalar and array) use
-   * [[operandsEqual]] instead, which treats numbers equal to 15 significant digits (#960).
+   * Compare CellValues for equality (case-insensitive for text), numbers exactly. The `=` and `<>`
+   * operators (scalar and array) and SWITCH use [[operandsEqual]] instead, which treats numbers
+   * equal to 15 significant digits (#960).
    * GH-335: defined via [[compareCellValues]] so
    * = and < agree — empty cells equal 0 / "" / FALSE, dates equal their serial number, and
    * cross-type values (which never coerce under comparison) are simply unequal. Error values

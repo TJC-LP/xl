@@ -319,3 +319,16 @@ class ComparisonSemanticsSpec extends FunSuite:
     assertBool("=A2<B2", true, sheet)
     assertBool("=A2=B2", false, sheet)
   }
+
+  test("#960: SWITCH matches a case that agrees to 15 significant digits") {
+    // Excel 16.115: SWITCH(1,1.0000000000000044,"eq","ne") is "eq"; the 1.0000000000000053 case
+    // does not match
+    val sheet = sheetWith(
+      ref"A1" -> 1,
+      ref"B1" -> num("1.0000000000000044"),
+      ref"B2" -> num("1.0000000000000053")
+    )
+    assertEquals(evalAs[Any]("=SWITCH(A1,B1,\"eq\",\"ne\")", sheet), Right("eq"))
+    assertEquals(evalAs[Any]("=SWITCH(A1,B2,\"eq\",\"ne\")", sheet), Right("ne"))
+    assertEquals(evalAs[Any]("=SWITCH(5/3-1,0.6666666666666667,\"eq\",\"ne\")", sheet), Right("eq"))
+  }

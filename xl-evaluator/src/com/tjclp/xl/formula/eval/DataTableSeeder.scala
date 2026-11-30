@@ -1408,7 +1408,7 @@ object DataTableSeeder:
           evalAnySelector(caseExpr, sheet, wb, evaluator, clock, at).toOption.flatMap { caseValue =>
             val caseCell = ArrayArithmetic.anyToCellValue(caseValue)
             if ArrayArithmetic.carriedError(caseCell).nonEmpty then None
-            else if ArrayArithmetic.cellValueEquals(target, caseCell) then
+            else if ArrayArithmetic.operandsEqual(target, caseCell) then
               firstFiredGuard(value, sheet, wb, evaluator, clock, at)
             else firstFiredSwitchCase(target, rest, sheet, wb, evaluator, clock, at)
           }
