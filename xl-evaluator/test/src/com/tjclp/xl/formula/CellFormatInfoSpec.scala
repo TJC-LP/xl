@@ -326,3 +326,27 @@ class CellFormatInfoSpec extends FunSuite:
     assertEquals(sheet.evaluateFormula("=CELL(\"format\",C5)"), Right(CellValue.Text("F2")))
     assertEquals(sheet.evaluateFormula("=CELL(\"format\",D9)"), Right(CellValue.Text("G")))
   }
+
+  test("#982 CELL format of a cell record with no style is G, even in a formatted row or column") {
+    // A <c> with no s attribute is General in Excel whatever its row or column carries: only a
+    // position with no cell record shows the row's or column's format (SheetEdits keeps an
+    // empty record for exactly this reason when a styled row's cell is cleared)
+    val withPercentColumn = emptySheet
+      .withCellStyle(ref"C1", CellStyle.default.withNumFmt(NumFmt.Percent))
+    val percentId = withPercentColumn(ref"C1").styleId
+    val withRedRow = withPercentColumn
+      .withCellStyle(ref"A1", CellStyle.default.withNumFmt(NumFmt.parse("(0.00);[Red](0.00)")))
+    val redId = withRedRow(ref"A1").styleId
+    val sheet = withRedRow
+      .setColumnProperties(Column.from0(2), ColumnProperties(styleId = percentId))
+      .setRowProperties(Row.from1(5), RowProperties(styleId = redId))
+      .put(ref"C9", CellValue.Number(BigDecimal(1)))
+      .put(ref"D5", CellValue.Text("label"))
+    assertEquals(sheet(ref"C9").styleId, None)
+    assertEquals(sheet.evaluateFormula("=CELL(\"format\",C9)"), Right(CellValue.Text("G")))
+    assertEquals(sheet.evaluateFormula("=CELL(\"format\",D5)"), Right(CellValue.Text("G")))
+    assertEquals(sheet.evaluateFormula("=CELL(\"color\",D5)"), Right(CellValue.Number(0)))
+    assertEquals(sheet.evaluateFormula("=CELL(\"parentheses\",D5)"), Right(CellValue.Number(0)))
+    // the same row's positions with no record still show the row's format
+    assertEquals(sheet.evaluateFormula("=CELL(\"format\",E5)"), Right(CellValue.Text("F2-()")))
+  }

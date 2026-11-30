@@ -349,13 +349,19 @@ trait FunctionSpecsReference extends FunctionSpecsBase:
   private val StockColumnCharacters = 8
 
   /**
-   * #982: the number format of a cell, as CELL("format"), "color" and "parentheses" read it. A cell
-   * with no style of its own shows its row's format, else its column's, as Excel displays it.
+   * #982: the number format of a cell, as CELL("format"), "color" and "parentheses" read it. A
+   * position with no cell record shows its row's format, else its column's, as Excel displays it; a
+   * record with no style of its own is General whatever its row or column carries (a `<c>` without
+   * `s` is xf 0, which is why SheetEdits keeps such a record when a styled row's cell is cleared).
    */
   private def formatInfo(sheet: Sheet, at: ARef): CellFormatInfo.Info =
-    val styleId = sheet(at).styleId
-      .orElse(sheet.getRowProperties(at.row).styleId)
-      .orElse(sheet.getColumnProperties(at.col).styleId)
+    val styleId = sheet.cells.get(at) match
+      case Some(cell) => cell.styleId
+      case None =>
+        sheet
+          .getRowProperties(at.row)
+          .styleId
+          .orElse(sheet.getColumnProperties(at.col).styleId)
     CellFormatInfo.of(styleId.flatMap(sheet.styleRegistry.get).getOrElse(CellStyle.default))
 
   private def flag(on: Boolean): CellValue = CellValue.Number(BigDecimal(if on then 1 else 0))
