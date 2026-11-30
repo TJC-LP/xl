@@ -269,8 +269,9 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
     valuesArg: ArgSpec.ValuesArg,
     datesArg: ArgSpec.ValuesArg,
     ctx: EvalContext
-  ): Either[EvalError, (List[BigDecimal], List[Long])] =
-    // Excel: differing counts are #NUM!, a value or date it cannot read #VALUE!
+  ): Either[EvalError, (List[BigDecimal], List[Long], Boolean)] =
+    // The Boolean: the first (value, date) pair is blank in both ranges, which the result drops
+    // but XIRR's date-order rule reads (#963). Excel: differing counts are #NUM!, a value or date it cannot read #VALUE!
     def mismatched(message: String): EvalError =
       EvalError.ErrorValue(CellError.Num, Some(s"$function: $message"))
     def invalid(message: String): EvalError =
@@ -333,7 +334,12 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
                 }
             }
             .map(_.reverse)
-    yield pairs.unzip
+      leadsBlank = values.headOption.zip(dates.headOption).exists { case ((v, _), (d, _)) =>
+        v.value == CellValue.Empty && d.value == CellValue.Empty
+      }
+    yield
+      val (amounts, serials) = pairs.unzip
+      (amounts, serials, leadsBlank)
 
   /**
    * #963: the serial day number of a dates-range cell that [[TExpr.decodeAsDate]] accepted. Excel
@@ -348,15 +354,22 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
       case _ => wholeDays(BigDecimal(CellValue.dateTimeToExcelSerial(decoded.atStartOfDay)))
 
   /**
-   * #963: whether a flow with a non-zero amount is dated before the first date, which Excel's XIRR
-   * refuses with `#NUM!`. Desktop Excel's XIRR ignores a zero amount's date (unused rows of a
-   * cash-flow block often carry 0 on a 0 or placeholder date); its XNPV does not. The starting date
-   * is the first non-zero flow's: a zero first row dated after the flows is ignored like any other
-   * zero row (desktop Excel returns a rate of about 3e-9 there, a quirk xl does not copy).
+   * #963: whether a flow with a non-zero amount is dated before the first row's date, which Excel's
+   * XIRR refuses with `#NUM!`. Desktop Excel (16.115, Mac) ignores a zero amount's date (unused
+   * rows of a cash-flow block often carry 0 on a 0 or placeholder date; its XNPV does not), and
+   * makes no such check when the first row's amount is 0 or the first row is blank: there it
+   * returns a rate of about 3e-9, a quirk xl does not copy (#991). xl then solves the flows as
+   * before.
    */
-  private def precedesFirstDate(values: List[BigDecimal], dates: List[Long]): Boolean =
-    val flows = values.zip(dates).collect { case (value, date) if value.signum != 0 => date }
-    flows.headOption.exists(first => flows.exists(_ < first))
+  private def precedesFirstDate(
+    values: List[BigDecimal],
+    dates: List[Long],
+    leadsBlank: Boolean
+  ): Boolean =
+    !leadsBlank && values.zip(dates).headOption.exists { case (firstValue, first) =>
+      firstValue.signum != 0 &&
+      values.zip(dates).exists((value, date) => date < first && value.signum != 0)
+    }
 
   /** Excel truncates a date serial to whole days; the decoder has refused negative serials. */
   private def wholeDays(serial: BigDecimal): Long =
@@ -482,7 +495,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
       for
         rate <- ctx.evalExpr(rateExpr)
         flows <- datedValues("XNPV", valuesRange, datesRange, ctx)
-        (values, dates) = flows
+        (values, dates, _) = flows
         result <- {
           if values.isEmpty || dates.isEmpty then
             Left(
@@ -530,7 +543,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
       val (valuesRange, datesRange, guessOpt) = args
       for
         flows <- datedValues("XIRR", valuesRange, datesRange, ctx)
-        (values, dates) = flows
+        (values, dates, leadsBlank) = flows
         result <- {
           if values.isEmpty || dates.isEmpty then
             Left(
@@ -543,15 +556,6 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
             Left(
               numError(
                 s"XIRR: values (${values.length}) and dates (${dates.length}) must have same length",
-                "XIRR(values, dates[, guess])"
-              )
-            )
-          else if precedesFirstDate(values, dates) then
-            // #963: #NUM! when a non-zero flow precedes the first non-zero flow's date (desktop
-            // Excel; see precedesFirstDate); later dates may otherwise come in any order
-            Left(
-              numError(
-                "XIRR: a date precedes the first date",
                 "XIRR(values, dates[, guess])"
               )
             )
@@ -568,11 +572,11 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
                 case Some(guessExpr) => ctx.evalExpr(guessExpr)
                 case None => Right(BigDecimal("0.1"))
 
-            guessEither.flatMap { guess0 =>
+            def solve(guess0: BigDecimal): Either[EvalError, BigDecimal] = {
               val maxIter = 100
               val tolerance = BigDecimal("1e-7")
-              // #963: days count from the first non-zero flow, the start precedesFirstDate uses, so
-              // an ignored zero row on a distant date does not scale the solve (the rate is the same)
+              // #963: days count from the first non-zero flow, so an ignored zero row on a distant
+              // date does not scale the solve (the rate is the same)
               values.zip(dates).collectFirst { case (v, d) if v.signum != 0 => d } match
                 case Some(date0) =>
                   val yearFractions: List[BigDecimal] = dates.map { date =>
@@ -638,6 +642,17 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
                   }
                 case None =>
                   Left(numError("XIRR: no non-zero cash flow", "XIRR(values, dates[, guess])"))
+            }
+
+            // #963: the guess is read before the date order, so its error wins (desktop Excel)
+            guessEither.flatMap { guess0 =>
+              if precedesFirstDate(values, dates, leadsBlank) then
+                // #NUM! when a non-zero flow precedes the first date (see precedesFirstDate);
+                // later dates may otherwise come in any order
+                Left(
+                  numError("XIRR: a date precedes the first date", "XIRR(values, dates[, guess])")
+                )
+              else solve(guess0)
             }
         }
       yield result

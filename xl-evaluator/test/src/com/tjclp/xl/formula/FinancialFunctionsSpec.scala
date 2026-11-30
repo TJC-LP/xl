@@ -1474,8 +1474,35 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
     )
   }
 
-  test("#963: XIRR starts from the first non-zero flow when the first amount is 0") {
-    // a zero first row dated after the flows does not make XIRR #NUM!; the rate is the flows'
+  test("#963: XIRR makes no date-order check when the first amount is 0") {
+    // desktop Excel skips the check here (and returns about 3e-9, #991); xl solves the flows
     val s = datedColumn(("0", 45000), ("-1000", 43831), ("0", 43831), ("1100", 44196))
     assertApprox(evalNumeric("=XIRR(A1:A4,B1:B4)", s), 0.1, 1e-7)
+  }
+
+  test("#963: XIRR's guess error wins over the date-order #NUM!, as in Excel") {
+    val s = datedColumn(("900", 44377), ("-1000", 43831), ("300", 43890))
+    assertEquals(
+      s.evaluateFormula("=XIRR(A1:A3,B1:B3,1/0)"),
+      Right(CellValue.Error(CellError.Div0))
+    )
+    assertEquals(
+      s.evaluateFormula("=XIRR(A1:A3,B1:B3,\"x\")"),
+      Right(CellValue.Error(CellError.Value))
+    )
+  }
+
+  test("#963: XIRR makes no date-order check when the first row is blank") {
+    // desktop Excel returns about 3e-9 here, not #NUM! (#991); xl solves the flows as main did
+    val s = sheetWith(
+      ARef.from0(0, 1) -> CellValue.Number(BigDecimal(-1000)),
+      ARef.from0(0, 2) -> CellValue.Number(BigDecimal(1100)),
+      ARef.from0(0, 3) -> CellValue.Number(BigDecimal(50)),
+      ARef.from0(1, 1) -> CellValue.Number(BigDecimal(43831)),
+      ARef.from0(1, 2) -> CellValue.Number(BigDecimal(44197)),
+      ARef.from0(1, 3) -> CellValue.Number(BigDecimal(43800))
+    )
+    s.evaluateFormula("=XIRR(A1:A4,B1:B4)") match
+      case Right(CellValue.Number(n)) => assertApprox(n.toDouble, 0.158194036, 1e-6)
+      case other => fail(s"expected a rate, got $other")
   }
