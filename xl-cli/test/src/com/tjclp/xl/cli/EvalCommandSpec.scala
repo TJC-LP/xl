@@ -1500,7 +1500,12 @@ class EvalCommandSpec extends CatsEffectSuite:
       paddedJson <- spellings.traverse(f =>
         ReadCommands.evalArrayData(paddedBook, Some(sheet), f, None, Nil)
       )
+      expectedAt <- ReadCommands.evalArray(paddedBook, Some(sheet), "=A1:B2*2", Some("D5"), Nil)
+      paddedAt <- spellings.traverse(f =>
+        ReadCommands.evalArray(paddedBook, Some(sheet), f, Some("D5"), Nil)
+      )
     yield
+      spellings.zip(paddedAt).foreach((f, out) => assertEquals(out, expectedAt, s"--at '$f'"))
       assert(expected.startsWith("Array Formula: =A1:B2*2\n"), expected)
       spellings.zip(padded).foreach((f, out) => assertEquals(out, expected, s"evala '$f'"))
       spellings.zip(paddedJson).foreach((f, out) => assertEquals(out, expectedJson, s"--json '$f'"))
