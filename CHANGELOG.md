@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`CELL` reads a column's width, a cell's contents and type, and the file it was opened from**
+  (#959): `=CELL("width",A1)` is the column's width in whole characters, as Excel shows it
+  (8 for a default column, 0 for a hidden one); `=CELL("contents",A1)` is A1's value;
+  `=CELL("type",A1)` is `b` for a blank cell, `l` for text and `v` for anything else. Without a
+  reference, `contents` and `type` are `#VALUE!` (Excel reads the selected cell).
+  **Behaviour change:** these were `#VALUE!`. `=CELL("filename",A1)` in a workbook read from a
+  file is `dir/[file]sheet` for that file, as when the embedder passes the path; **behaviour
+  change:** it was `""` unless the embedder did, so at the CLI it was always `""`. The CLI
+  records the input's absolute path, so a relative `-f` gives the full path too. A value written
+  to `-o` names the input file; CELL is volatile, so Excel recomputes it when it opens the
+  output. A book never saved still gives `""`. `format`, `color`, `parentheses`, `prefix` and
+  `protect` stay `#VALUE!`.
+
 ## [0.28.1] - 2026-11-28
 
 Excel parity in the evaluator and package-manager-only rasterizer hints. `DATEVALUE` is new, and
@@ -27,18 +42,6 @@ OS package-manager installs. No **Breaking** entries; every fix below is a marke
 
 ### Fixed
 
-- **`CELL` reads a column's width, a cell's contents and type, and the file it was opened from**
-  (#959): `=CELL("width",A1)` is the column's width in whole characters, as Excel shows it
-  (8 for a default column, 0 for a hidden one); `=CELL("contents",A1)` is A1's value;
-  `=CELL("type",A1)` is `b` for a blank cell, `l` for text and `v` for anything else. Without a
-  reference, `contents` and `type` are `#VALUE!` (Excel reads the selected cell).
-  **Behaviour change:** these were `#VALUE!`. `=CELL("filename",A1)` in a workbook read from a
-  file is `dir/[file]sheet` for that file, as when the embedder passes the path; **behaviour
-  change:** it was `""` unless the embedder did, so at the CLI it was always `""`. The CLI
-  records the input's absolute path, so a relative `-f` gives the full path too. A value written
-  to `-o` names the input file; CELL is volatile, so Excel recomputes it when it opens the
-  output. A book never saved still gives `""`. `format`, `color`, `parentheses`, `prefix` and
-  `protect` stay `#VALUE!`.
 - **`IRR`, `NPV`, `XIRR` and `XNPV` take array constants** (#964): `=IRR({-100,50})` is -0.5 and
   `=NPV(0.1,{50,60})` about 95.04, as in Excel; XIRR and XNPV take one for the values, the dates
   or both (`=XIRR({-100,60,60},{45292,45474,45658})`). An array constant reads like the same
