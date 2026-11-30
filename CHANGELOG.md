@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`XIRR` and `XNPV` refuse a first date that is not the earliest, and count days as Excel
   serials** (#963): a date that precedes the first date in the dates range makes `XIRR` and
   `XNPV` `#NUM!`, as Excel documents and desktop Excel does; later dates may still come in any
-  order, and a zero amount's date is ignored (unused rows often hold 0 on a 0 date). Day counts are now
+  order. `XIRR` ignores the date of a zero amount (unused rows often hold 0 on a 0 date);
+  `XNPV` does not, as in desktop Excel. Day counts are now
   differences of date serials, so a span that crosses Excel's phantom 1900-02-29 counts it:
   `-1000` on serial 1 (1900-01-01) and `1100` on serial 367 (1901-01-01) are 366 days apart.
   **Behaviour change:** `=XIRR({900,-1000,300},{44377,43831,43890})` was 0.1743292 (the sorted

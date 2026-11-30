@@ -349,8 +349,8 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
 
   /**
    * #963: whether a flow with a non-zero amount is dated before the first date, which Excel's XIRR
-   * and XNPV refuse with `#NUM!`. A zero amount adds nothing to the NPV and Excel ignores its date:
-   * unused rows of a cash-flow block often carry 0 on a 0 or placeholder date.
+   * refuses with `#NUM!`. Desktop Excel's XIRR ignores a zero amount's date (unused rows of a
+   * cash-flow block often carry 0 on a 0 or placeholder date); its XNPV does not.
    */
   private def precedesFirstDate(values: List[BigDecimal], dates: List[Long]): Boolean =
     dates.headOption.exists { first =>
@@ -497,8 +497,9 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
                 "XNPV(rate, values, dates)"
               )
             )
-          else if precedesFirstDate(values, dates) then
-            // #963: as XIRR, a date before the starting date is #NUM! (desktop Excel agrees)
+          else if dates.headOption.exists(first => dates.exists(_ < first)) then
+            // #963: a date before the starting date is #NUM!, whatever its amount (desktop Excel
+            // agrees; XIRR, below, ignores a zero amount's date)
             Left(numError("XNPV: a date precedes the first date", "XNPV(rate, values, dates)"))
           else
             dates match

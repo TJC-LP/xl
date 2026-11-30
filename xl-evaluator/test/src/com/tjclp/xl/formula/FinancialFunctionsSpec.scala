@@ -1454,14 +1454,14 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
     )
   }
 
-  test("#963: a zero amount dated before the first date is ignored, as in Excel") {
-    // unused rows of a cash-flow block: 0 on serial 0 or a placeholder date before the start
+  test("#963: XIRR ignores a zero amount dated before the first date; XNPV does not") {
+    // unused rows of a cash-flow block: 0 on serial 0 or a placeholder date before the start.
+    // Desktop Excel (16.115, Mac) gives XIRR a rate here and XNPV #NUM!
     val s = datedColumn(("-1000", 43831), ("0", 0), ("0", 43000), ("1100", 44196))
     assertApprox(evalNumeric("=XIRR(A1:A4,B1:B4)", s), 0.1, 1e-7)
-    assertApprox(
-      evalNumeric("=XNPV(0.1,A1:A4,B1:B4)", s),
-      -1000 + 1100 / math.pow(1.1, 365.0 / 365.0),
-      1e-9
+    assertEquals(
+      s.evaluateFormula("=XNPV(0.1,A1:A4,B1:B4)"),
+      Right(CellValue.Error(CellError.Num))
     )
   }
 
