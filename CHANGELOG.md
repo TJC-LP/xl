@@ -33,7 +33,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a `[$-409]` locale tag shifts a date one place (`[$-409]m/d/yy` is `D2`). **Behaviour
   change:** these three info types returned `#VALUE!`.
 
-
 - **`XIRR` and `XNPV` refuse a first date that is not the earliest, and count days as Excel
   serials** (#963): a date that precedes the first date in the dates range makes `XIRR` and
   `XNPV` `#NUM!`, as Excel documents and desktop Excel does; later dates may still come in any
