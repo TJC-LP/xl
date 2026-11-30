@@ -27,7 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rates, hiding any rate there. A sample that underflows is now rescaled in log space so its sign
   survives; every other sample is unchanged. **Behaviour change:** 1100 zero periods then -1, 3
   (rate 2.0) was `#NUM!` and is now 2.0; 1100 zero periods then 2.5, -5.5, 1 (rates -0.8 and
-  1.0) was -0.8 and is now 1.0, the rate nearer the default guess.
+  1.0) was -0.8 and is now 1.0, the rate nearer the default guess. Desktop Excel gives 2.0 and
+  1.0.
 - **`XIRR` and `XNPV` refuse a first date that is not the earliest, and count days as Excel
   serials** (#963): a date that precedes the first date in the dates range makes `XIRR` and
   `XNPV` `#NUM!`, as Excel documents and desktop Excel does; later dates may still come in any
