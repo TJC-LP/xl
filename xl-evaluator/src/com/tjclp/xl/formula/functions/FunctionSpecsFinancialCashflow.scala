@@ -8,7 +8,6 @@ import com.tjclp.xl.formula.{Clock, Arity}
 import com.tjclp.xl.addressing.{ARef, CellRange}
 import com.tjclp.xl.cells.{Cell, CellError, CellValue}
 import java.time.LocalDate
-import java.time.temporal.ChronoUnit
 import scala.util.control.NonFatal
 
 /**
@@ -270,7 +269,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
     valuesArg: ArgSpec.ValuesArg,
     datesArg: ArgSpec.ValuesArg,
     ctx: EvalContext
-  ): Either[EvalError, (List[BigDecimal], List[LocalDate])] =
+  ): Either[EvalError, (List[BigDecimal], List[Long])] =
     // Excel: differing counts are #NUM!, a value or date it cannot read #VALUE!
     def mismatched(message: String): EvalError =
       EvalError.ErrorValue(CellError.Num, Some(s"$function: $message"))
@@ -287,7 +286,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
         else
           values
             .zip(dates)
-            .foldLeft[Either[EvalError, List[(BigDecimal, LocalDate)]]](Right(Nil)) {
+            .foldLeft[Either[EvalError, List[(BigDecimal, Long)]]](Right(Nil)) {
               case (result, ((valueCell, valueAt), (dateCell, dateAt))) =>
                 result.flatMap { acc =>
                   if valueCell.value == CellValue.Empty && dateCell.value == CellValue.Empty then
@@ -323,18 +322,34 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
                             if date1904 then None
                             else ScalarCoercion.cellText(other).flatMap(DateText.serial)
                           fromText match
-                            case Some(serial) =>
-                              Right(CellValue.excelSerialToDateTime(serial.toDouble).toLocalDate)
+                            case Some(serial) => Right(wholeDays(serial))
                             case None =>
                               TExpr
                                 .decodeAsDate(dateCell)
                                 .left
                                 .map(_ => invalid(s"invalid date at ${dateAt.label}"))
+                                .map(decoded => dateSerial(other, decoded))
                     yield (value, date) :: acc
                 }
             }
             .map(_.reverse)
     yield pairs.unzip
+
+  /**
+   * #963: the serial day number of a dates-range cell that [[TExpr.decodeAsDate]] accepted. Excel
+   * computes XIRR and XNPV on serials truncated to whole days, so a day count is a difference of
+   * serials and includes the phantom 1900-02-29 (serial 60) for dates before 1900-03-01. A number
+   * is its own serial; a LocalDate cannot hold serial 60 and would make 59 and 60 the same day.
+   */
+  private def dateSerial(value: CellValue, decoded: LocalDate): Long =
+    value match
+      case CellValue.Number(n) => wholeDays(n)
+      case CellValue.Formula(_, Some(CellValue.Number(n)), _) => wholeDays(n)
+      case _ => wholeDays(BigDecimal(CellValue.dateTimeToExcelSerial(decoded.atStartOfDay)))
+
+  /** Excel truncates a date serial to whole days; the decoder has refused negative serials. */
+  private def wholeDays(serial: BigDecimal): Long =
+    serial.setScale(0, BigDecimal.RoundingMode.DOWN).toLong
 
   val npv: FunctionSpec[BigDecimal] { type Args = NpvArgs } =
     FunctionSpec.simple[BigDecimal, NpvArgs](
@@ -479,8 +494,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
                   val onePlusR = BigDecimal(1) + rate
                   val npv =
                     values.zip(dates).foldLeft(BigDecimal(0)) { case (acc, (value, date)) =>
-                      val daysDiff = ChronoUnit.DAYS.between(date0, date)
-                      val yearFraction = BigDecimal(daysDiff) / BigDecimal(365)
+                      val yearFraction = BigDecimal(date - date0) / BigDecimal(365)
                       val discountFactor = math.pow(onePlusR.toDouble, yearFraction.toDouble)
                       acc + value / BigDecimal(discountFactor)
                     }
@@ -517,6 +531,15 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
                 "XIRR(values, dates[, guess])"
               )
             )
+          else if dates.headOption.exists(first => dates.exists(_ < first)) then
+            // #963: Excel documents #NUM! when any date precedes the starting date; later dates
+            // may otherwise come in any order
+            Left(
+              numError(
+                "XIRR: a date precedes the first date",
+                "XIRR(values, dates[, guess])"
+              )
+            )
           else if !values.exists(_ < 0) || !values.exists(_ > 0) then
             Left(
               numError(
@@ -536,8 +559,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
               dates match
                 case date0 :: _ =>
                   val yearFractions: List[BigDecimal] = dates.map { date =>
-                    val daysDiff = ChronoUnit.DAYS.between(date0, date)
-                    BigDecimal(daysDiff) / BigDecimal(365)
+                    BigDecimal(date - date0) / BigDecimal(365)
                   }
 
                   def xnpvAt(rate: BigDecimal): BigDecimal =
