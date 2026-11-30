@@ -1494,7 +1494,13 @@ object DependencyGraph:
           values.zipWithIndex.foldLeft(Set.empty[QualifiedRef]) { case (acc, (value, index)) =>
             // #941: ordering skips a reference read only for its address (ROW, CELL("row"), …)
             val addressOnly = preciseLookups &&
-              ValueDependencies.addressOnlyArgument(call.spec.name, index, values, referenceOnly)
+              ValueDependencies.addressOnlyArgument(
+                call.spec.name,
+                index,
+                values,
+                referenceOnly,
+                ValueDependencies.cellPositionOnlyInfoTypes
+              )
             value match
               case ArgValue.Expr(expr) => union(acc, walk(inner, addressOnly)(expr))
               case ArgValue.Range(range) if addressOnly => union(acc, addressCells(inner)(range))

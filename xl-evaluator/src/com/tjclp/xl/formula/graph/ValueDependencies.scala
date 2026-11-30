@@ -29,19 +29,29 @@ private[xl] object ValueDependencies:
   private[graph] val inspectors = Set("ROW", "COLUMN", "ROWS", "COLUMNS", "AREAS")
 
   /**
-   * #959: the CELL info types that read only the reference's address, sheet or column, never the
-   * referenced value. "contents" and "type" read the value; an info type known only at run time may
-   * name either kind, so it reads too. ValueDependenciesSpec checks this set against what CELL
-   * evaluates.
+   * #959: the CELL info types that read only the reference's address, sheet, column or number
+   * format (#982), never the referenced value. "contents" and "type" read the value; an info type
+   * known only at run time may name either kind, so it reads too. ValueDependenciesSpec checks this
+   * set against what CELL evaluates.
    */
   private[formula] val cellAddressOnlyInfoTypes =
-    Set("address", "col", "filename", "row", "width")
+    Set("address", "col", "color", "filename", "format", "parentheses", "row", "width")
 
-  /** Whether CELL's reference is address-only for the info type `infoType` (its first argument). */
-  private def cellReferenceAddressOnly(infoType: Option[ArgValue]): Boolean = infoType match
-    case Some(ArgValue.Expr(TExpr.Lit(text: String))) =>
-      cellAddressOnlyInfoTypes.contains(text.toLowerCase(java.util.Locale.ROOT))
-    case _ => false
+  /**
+   * #941: the CELL info types whose result is fixed by the reference's position alone. The ordering
+   * graph drops CELL's edge only for these: "width", "format", "color" and "parentheses" change
+   * when an edit restyles the cell or an autofit widens its column, and CELL is volatile only to a
+   * full recalculation (an after-edit pass recomputes what the edited cells reach, GH-504), so
+   * their edge is what refreshes them. A self-reference through one of them stays circular there.
+   */
+  private[formula] val cellPositionOnlyInfoTypes = Set("address", "col", "filename", "row")
+
+  /** Whether CELL's info type `infoType` (its first argument) is a literal in `types`. */
+  private def cellInfoTypeIn(types: Set[String], infoType: Option[ArgValue]): Boolean =
+    infoType match
+      case Some(ArgValue.Expr(TExpr.Lit(text: String))) =>
+        types.contains(text.toLowerCase(java.util.Locale.ROOT))
+      case _ => false
 
   /**
    * Whether argument `index` of a call to `name` (with arguments `args`) is read for its address or
@@ -50,17 +60,19 @@ private[xl] object ValueDependencies:
    * address-only when its literal info_type names an arm that never reads the value (#959:
    * "contents" and "type" do); info_type itself is a value read. ValueDependenciesSpec pins the
    * arms, so adding one fails until this is revisited. #941: the ordering graph
-   * (`DependencyGraph.extractQualifiedDependencies` with `preciseLookups`) asks the same question,
-   * so `=ROW(A1)` in A1 is no circular reference there either.
+   * (`DependencyGraph.extractQualifiedDependencies` with `preciseLookups`) asks the same question
+   * with `cellInfoTypes` = [[cellPositionOnlyInfoTypes]], so `=ROW(A1)` in A1 is no circular
+   * reference there either.
    */
   private[graph] def addressOnlyArgument(
     name: String,
     index: Int,
     args: Seq[ArgValue],
-    referenceOnly: Boolean
+    referenceOnly: Boolean,
+    cellInfoTypes: Set[String] = cellAddressOnlyInfoTypes
   ): Boolean =
     inspectors.contains(name) ||
-      (name == "CELL" && index == 1 && cellReferenceAddressOnly(args.headOption)) ||
+      (name == "CELL" && index == 1 && cellInfoTypeIn(cellInfoTypes, args.headOption)) ||
       (referenceOnly && referencePassing.get(name).exists(_(index, args.size)))
 
   /**

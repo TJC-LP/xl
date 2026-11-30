@@ -3,10 +3,17 @@ package com.tjclp.xl.formula
 import com.tjclp.xl.{*, given}
 import com.tjclp.xl.addressing.{ARef, SheetName}
 import com.tjclp.xl.cells.CellValue
-import com.tjclp.xl.formula.eval.{IterativeMode, RecalcOptions, RecalcResult}
+import com.tjclp.xl.formula.eval.{
+  DependentRecalculation,
+  IterativeMode,
+  RecalcOptions,
+  RecalcResult
+}
 import com.tjclp.xl.formula.graph.DependencyGraph
 import com.tjclp.xl.formula.graph.DependencyGraph.QualifiedRef
 import com.tjclp.xl.sheets.Sheet
+import com.tjclp.xl.styles.CellStyle
+import com.tjclp.xl.styles.numfmt.NumFmt
 import com.tjclp.xl.workbooks.Workbook
 import munit.FunSuite
 
@@ -139,4 +146,36 @@ class AddressOnlyDependencySpec extends FunSuite:
     val d2 = QualifiedRef(S, ARef.from0(3, 1))
     assertEquals(index.transitiveDependents(Set(b5)), Set(QualifiedRef(S, ARef.from0(0, 0))))
     assertEquals(index.transitiveDependents(Set(d2)), Set(QualifiedRef(S, ARef.from0(2, 0))))
+  }
+
+  // CELL is volatile, but an after-edit pass recomputes only what the edited cells reach (GH-504).
+  // "format", "color", "parentheses" and "width" change with an edit to the cell (its style, an
+  // autofit widening its column), so the ordering graph keeps their edge: only the position-only
+  // info types drop it. A self-reference through one of them therefore stays circular.
+  test("#941: CELL(\"format\") of another cell refreshes after an edit restyles that cell") {
+    val first = recalc(book("A1" -> "CELL(\"format\",B1)"))
+    assertEquals(cached(first, "A1"), Some(CellValue.Text("G")))
+    val edited = first.workbook.sheets.find(_.name == S).fold(fail("no sheet S")) { sheet =>
+      first.workbook.put(
+        sheet
+          .put(ARef.from0(1, 0), CellValue.Number(BigDecimal("0.5")))
+          .withCellStyle(ARef.from0(1, 0), CellStyle.default.withNumFmt(NumFmt.Percent))
+      )
+    }
+    val after =
+      DependentRecalculation.recalculateAfterEdit(edited, S, Set(ARef.from0(1, 0)), options.clock)
+    assertEquals(cached(after, "A1"), Some(CellValue.Text("P0")))
+  }
+
+  test("#941: CELL(\"format\") of its own cell keeps its edge, so it stays circular") {
+    assertEquals(circular(recalc(book("A1" -> "CELL(\"format\",A1)"))), Set("A1"))
+  }
+
+  test("#941: the position-only CELL info types are address-only ones") {
+    import com.tjclp.xl.formula.graph.ValueDependencies
+    assert(
+      ValueDependencies.cellPositionOnlyInfoTypes.subsetOf(
+        ValueDependencies.cellAddressOnlyInfoTypes
+      )
+    )
   }

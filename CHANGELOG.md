@@ -21,6 +21,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`CELL("format", ref)` reports the cell's number format code, as Excel does** (#982): `G` for
+  General, text and fractions, `F2` for `0.00`, `,0` for `#,##0`, `C2` for Excel's currency
+  formats (the quoted `"$"` Excel writes; a bare `$` is a literal, so `$#,##0.00` is `,2`), `P0`
+  for `0%`, `S2` for `0.00E+00`, `D1`–`D9` for dates and times, with `-` when the negative section
+  is coloured and `()` when positives are in parentheses. `CELL("color", ref)` and
+  `CELL("parentheses", ref)` report those two flags as 1 or 0. A built-in format id reads as the
+  code Excel shows for it (id 15 is `D1`, id 6 `C0-`). A position with no cell record reads its row's format, else its column's; a cell
+  record with no style is General, as Excel shows a `<c>` without `s`. Every rule was taken from Excel 16.115 for
+  Mac recalculating made-up books, including its quirks: `yyyy-mm-dd` and `[h]:mm:ss` are `G`,
+  and a `[$-409]` locale tag shifts a date one place (`[$-409]m/d/yy` is `D2`). **Behaviour
+  change:** these three info types returned `#VALUE!`.
 - **ROW, COLUMN, ROWS, COLUMNS, AREAS and CELL("address"/"row"/"col") naming their own cell are
   no longer circular references** (#941): these read only the reference's address or shape, so
   Excel computes `=ROW(A1)` in A1 as 1 and `=COLUMNS($A$1:B1)` in B1 as 2. xl's recalculation
@@ -31,7 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read the cell and stay circular. A defined name bound to a range or a cell counts as that
   reference (`=ROW(here)` with `here` = the cell itself); one that computes its reference
   (`OFFSET(…)`) still reads its selectors. A LET binding counted this way
-  (`=ROWS(LET(x,A1:A3,x))` in A1) is still reported circular (#1006). `xl deps` still lists such a reference as a precedent, as
+  (`=ROWS(LET(x,A1:A3,x))` in A1) is still reported circular (#1006), and so is
+  `CELL("format"/"width"/"color"/"parentheses")` of its own cell: an edit that restyles a cell or
+  widens its column changes those, so their reference stays an edge that refreshes them. `xl deps` still lists such a reference as a precedent, as
   Excel's Trace Precedents does. **Behaviour change:** `=ROW(A1)` in A1 recalculates to 1 instead
   of a circular-reference error, and a running count such as `=ROWS($A$2:A2)` filled down column A
   caches 1, 2, 3, ….
