@@ -23,6 +23,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `=XNPV(0.1,{100,100},{44000,43900})` was 129.10 and is `#NUM!`, and so is an `XNPV` whose
   unused rows hold 0 on a 0 or placeholder date before the first (desktop Excel agrees; `XIRR`
   over the same rows is unchanged). Dates on or after 1900-03-01 in order are unchanged.
+- **Comparison operators treat numbers that agree to 15 significant digits as equal** (#960):
+  `=`, `<>`, `<`, `<=`, `>` and `>=` round both numbers to 15 significant digits before
+  comparing them, as Excel does, so `=5/3-1=B1` is TRUE when B1 holds `0.6666666666666667`, and
+  `=(5/3)^(1/5)-1=B1` is TRUE against the double Excel computes for it. It is a rounding, not a
+  tolerance: `=1=1.0000000000000044` is TRUE but `=-1=-0.9999999999999991` is FALSE, as in Excel
+  16.115. **Behaviour change:** these comparisons were exact, so a computed value checked against
+  a typed double could be FALSE (and `<` TRUE) where Excel says equal. SWITCH matches its cases
+  the same way (**behaviour change:** `=SWITCH(1,1.0000000000000044,"eq","ne")` was `"ne"`).
+  Exact lookups (MATCH, VLOOKUP, XLOOKUP) still compare exactly, as Excel does. COUNTIF, SUMIF
+  and the other criteria functions still compare exactly too, where Excel rounds (#988).
 - **`CELL` reads a column's width, a cell's contents and type, and the file it was opened from**
   (#959): `=CELL("width",A1)` is the column's width rounded to whole characters, as Excel shows
   it (8 for a default column, 11 for a 10.71-character one, 0 for a hidden one);

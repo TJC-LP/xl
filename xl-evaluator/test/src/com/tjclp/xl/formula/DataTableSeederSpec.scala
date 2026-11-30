@@ -1160,6 +1160,14 @@ class DataTableSeederSpec extends FunSuite:
     }
   }
 
+  test("#960: the SWITCH guard matches a case equal to 15 significant digits") {
+    // Excel matches 1 with 1.0000000000000044, so the guarded default is never selected
+    val report = seedReport(guardedColumnTable("SWITCH(1,1.0000000000000044,42,IFERROR(1/A1,0))"))
+    val out = sheetNamed(report.workbook, "S")
+    interiorRefs.foreach(r => assertSeededNumber(out, r, 42.0, 1e-9))
+    assertEquals(report.warnings, Vector.empty, "the near-equal case is the selected path")
+  }
+
   test("GH-494: SWITCH scalar-collapses dynamic-array targets and cases") {
     Vector(
       "SWITCH(SEQUENCE(1),1,42,IFERROR(1/A1,0))",
