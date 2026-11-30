@@ -1,9 +1,9 @@
 package com.tjclp.xl.formula
 
 import com.tjclp.xl.{*, given}
-import com.tjclp.xl.addressing.SheetName
+import com.tjclp.xl.addressing.{Column, Row, SheetName}
 import com.tjclp.xl.cells.{CellError, CellValue}
-import com.tjclp.xl.sheets.Sheet
+import com.tjclp.xl.sheets.{ColumnProperties, RowProperties, Sheet}
 import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.numfmt.NumFmt
 import munit.FunSuite
@@ -306,4 +306,21 @@ class CellFormatInfoSpec extends FunSuite:
       .put(ref"B5", CellValue.Formula("CELL(\"format\")", None))
       .withCellStyle(ref"B5", CellStyle.default.withNumFmt(NumFmt.ThousandsDecimal))
     assertEquals(sheet.evaluateCell(ref"B5"), Right(CellValue.Text(",2")))
+  }
+
+  test("#982 CELL format of a cell with no style of its own is its row's, else its column's") {
+    // Excel shows an unstyled cell in a formatted row or column in that format
+    val withPercentColumn = emptySheet
+      .withCellStyle(ref"C1", CellStyle.default.withNumFmt(NumFmt.Percent))
+    val percentId = withPercentColumn(ref"C1").styleId
+    val withDecimalRow = withPercentColumn
+      .withCellStyle(ref"A1", CellStyle.default.withNumFmt(NumFmt.Decimal))
+    val decimalId = withDecimalRow(ref"A1").styleId
+    val sheet = withDecimalRow
+      .setColumnProperties(Column.from0(2), ColumnProperties(styleId = percentId))
+      .setRowProperties(Row.from1(5), RowProperties(styleId = decimalId))
+    assertEquals(sheet.evaluateFormula("=CELL(\"format\",C9)"), Right(CellValue.Text("P0")))
+    assertEquals(sheet.evaluateFormula("=CELL(\"format\",D5)"), Right(CellValue.Text("F2")))
+    assertEquals(sheet.evaluateFormula("=CELL(\"format\",C5)"), Right(CellValue.Text("F2")))
+    assertEquals(sheet.evaluateFormula("=CELL(\"format\",D9)"), Right(CellValue.Text("G")))
   }

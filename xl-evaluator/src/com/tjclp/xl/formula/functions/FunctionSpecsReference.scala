@@ -348,11 +348,15 @@ trait FunctionSpecsReference extends FunctionSpecsBase:
   private val PaddingPx = 5.0
   private val StockColumnCharacters = 8
 
-  /** #982: the number format of a cell, as CELL("format"), "color" and "parentheses" read it. */
+  /**
+   * #982: the number format of a cell, as CELL("format"), "color" and "parentheses" read it. A cell
+   * with no style of its own shows its row's format, else its column's, as Excel displays it.
+   */
   private def formatInfo(sheet: Sheet, at: ARef): CellFormatInfo.Info =
-    CellFormatInfo.of(
-      sheet(at).styleId.flatMap(sheet.styleRegistry.get).getOrElse(CellStyle.default)
-    )
+    val styleId = sheet(at).styleId
+      .orElse(sheet.getRowProperties(at.row).styleId)
+      .orElse(sheet.getColumnProperties(at.col).styleId)
+    CellFormatInfo.of(styleId.flatMap(sheet.styleRegistry.get).getOrElse(CellStyle.default))
 
   private def flag(on: Boolean): CellValue = CellValue.Number(BigDecimal(if on then 1 else 0))
 
@@ -371,16 +375,16 @@ trait FunctionSpecsReference extends FunctionSpecsBase:
    * cell's column width in whole characters, see [[cellWidth]]), "contents" (#959: the top-left
    * cell's value), "type" (#959: "b" blank, "l" text, "v" anything else) and "format", "color" and
    * "parentheses" (#982: the top-left cell's number format as Excel codes it, see
-   * [[CellFormatInfo]]). Every arm but "contents" and "type" reads only the reference's address and
-   * sheet, never its value
+   * [[CellFormatInfo]]). Every arm but "contents" and "type" reads only the reference's address,
+   * sheet, column or number format, never its value
    * ([[com.tjclp.xl.formula.graph.ValueDependencies.cellAddressOnlyInfoTypes]]); omitted, the arms
    * fall back to the current cell (ROW()/COLUMN() convention; "filename" needs only the ambient
    * sheet), except "contents" and "type", which need a reference (#959: Excel reads the selected
    * cell; the current cell would read itself). The arms xl does not model (prefix, protect) and
    * unknown ones are Excel's #VALUE! as a clean per-cell error value, never a throw.
    *
-   * Volatile like NOW(): the value derives from the evaluation context (workbook path, position),
-   * never from cell data, so full recalculation always recomputes it fresh.
+   * Volatile like NOW(): the value derives from the evaluation context (workbook path, position,
+   * column width, number format), so full recalculation always recomputes it fresh.
    */
   val cellFn: FunctionSpec[CellValue] { type Args = CellArgs } =
     FunctionSpec.simple[CellValue, CellArgs]("CELL", Arity.Range(1, 2)) { (args, ctx) =>
