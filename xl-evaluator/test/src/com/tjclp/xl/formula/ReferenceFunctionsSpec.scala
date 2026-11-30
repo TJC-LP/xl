@@ -498,8 +498,9 @@ class ReferenceFunctionsSpec extends FunSuite:
   }
 
   test("CELL: unsupported or unknown info_type is a clean #VALUE! error value, never a throw") {
+    // #982: "format" is supported now; "prefix" is still unmodelled
     assertEquals(
-      emptySheet.evaluateFormula("=CELL(\"format\", A1)"),
+      emptySheet.evaluateFormula("=CELL(\"prefix\", A1)"),
       Right(CellValue.Error(CellError.Value))
     )
     assertEquals(
@@ -673,7 +674,8 @@ class ReferenceFunctionsSpec extends FunSuite:
   }
 
   test("#959 CELL: every info type xl does not support is #VALUE!") {
-    List("format", "prefix", "protect", "color", "parentheses", "no_such_arm").foreach { info =>
+    // #982 moved format, color and parentheses to the supported arms (CellFormatInfoSpec)
+    List("prefix", "protect", "no_such_arm").foreach { info =>
       assertEquals(
         emptySheet.evaluateFormula(s"=CELL(\"$info\",A1)"),
         Right(CellValue.Error(CellError.Value)),
