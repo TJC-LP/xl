@@ -60,7 +60,10 @@ audit
       ]
     ],
     "dataTableCheck": "checked",
-    "dataTableStale": []
+    "dataTableStale": [],
+    "inconsistentFormulas": [],
+    "formulasOmittingCells": [],
+    "numbersAsText": []
   },
   "warnings": [],
   "error": null

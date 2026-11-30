@@ -366,8 +366,17 @@ object InspectCommands:
           }),
           "message" -> ujson.Str(t.render)
         )
-      })
+      }),
+      // #865, notes: Excel's background error-checking rules, each cell with what the rule saw
+      "inconsistentFormulas" -> notesJson(audit.inconsistentFormulas),
+      "formulasOmittingCells" -> notesJson(audit.formulasOmittingCells),
+      "numbersAsText" -> notesJson(audit.numbersAsText)
     )
+
+  private def notesJson(notes: Vector[(QualifiedRef, String)]): ujson.Arr =
+    ujson.Arr.from(notes.map { (q, message) =>
+      ujson.Obj("ref" -> ujson.Str(q.toString), "message" -> ujson.Str(message))
+    })
 
   /** The headline, then one section per non-empty bucket: findings first, notes after. */
   private def auditText(audit: WorkbookAudit): String =
@@ -404,6 +413,19 @@ object InspectCommands:
         section("Volatile", audit.volatile.map(q => one(q.toString))) ++
         section("Dynamic", audit.dynamic.map(q => one(q.toString))) ++
         section("External references", audit.externalRefs.map(q => one(q.toString))) ++
+        // #865: Excel's error-check rules, under the names Excel's green-triangle menu uses
+        section(
+          "Formula inconsistent with other formulas in the region (Excel error check, a note)",
+          audit.inconsistentFormulas.map((q, detail) => one(s"$q  $detail"))
+        ) ++
+        section(
+          "Formula omits adjacent cells (Excel error check, a note)",
+          audit.formulasOmittingCells.map((q, detail) => one(s"$q  $detail"))
+        ) ++
+        section(
+          "Number stored as text (Excel error check, a note)",
+          audit.numbersAsText.map((q, detail) => one(s"$q  $detail"))
+        ) ++
         audit.calcPr.toList.map(cp => s"Calculation: ${calcPrText(Some(cp))}").toVector
     (findingsHeadline(audit) +: sections).mkString("\n")
 

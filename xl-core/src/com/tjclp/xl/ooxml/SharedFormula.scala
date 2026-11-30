@@ -50,8 +50,113 @@ private[xl] object SharedFormula:
    * Structured-reference payloads stay deliberately opaque: horizontal table-column translation
    * requires table schema/context that this low-level OOXML reader does not have.
    */
-  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
   private def translateExpression(expression: String, colDelta: Int, rowDelta: Int): String =
+    rewriteReferences(expression) {
+      case Reference.Cells(start, end, _) => renderCellRange(start, end, colDelta, rowDelta)
+      case Reference.Columns(start, end, _) => renderColumnRange(start, end, colDelta)
+      case Reference.Rows(start, end, _) => renderRowRange(start, end, rowDelta)
+      case Reference.Cell(cell, _) => renderCell(cell, colDelta, rowDelta)
+    }
+
+  /**
+   * #865: `expression` with every A1 reference respelled in R1C1 notation relative to `origin` —
+   * `B2*C2` at D2 becomes `RC[-2]*RC[-1]`, `$A$1` becomes `R1C1`. Two cells whose keys are equal
+   * hold "the same formula" in Excel's sense (a fill-drag of one gives the other), which is what
+   * Excel's inconsistent-formula error check compares. Function and defined names are folded to
+   * upper case (Excel stores `=sum(A1)` as `=SUM(A1)`; xl keeps what was typed); strings, quoted
+   * names and structured references stay as written, exactly as [[translate]] leaves them.
+   */
+  def r1c1Key(expression: String, origin: ARef): String =
+    def col(index0: Int, absolute: Boolean): String =
+      if absolute then s"C${index0 + 1}" else relative('C', index0 - origin.col.index0)
+    def row(index0: Int, absolute: Boolean): String =
+      if absolute then s"R${index0 + 1}" else relative('R', index0 - origin.row.index0)
+    def cell(c: CellPart): String =
+      row(c.rowIndex0, c.rowAbsolute) + col(c.colIndex0, c.colAbsolute)
+    rewriteReferences(expression, foldCase = true) {
+      case Reference.Cells(start, end, _) => s"${cell(start)}:${cell(end)}"
+      case Reference.Columns(start, end, _) =>
+        s"${col(start.index0, start.absolute)}:${col(end.index0, end.absolute)}"
+      case Reference.Rows(start, end, _) =>
+        s"${row(start.index0, start.absolute)}:${row(end.index0, end.absolute)}"
+      case Reference.Cell(c, _) => cell(c)
+    }
+
+  private def relative(axis: Char, delta: Int): String =
+    if delta == 0 then axis.toString else s"$axis[$delta]"
+
+  /**
+   * The sheet qualifier ending just before `index` (`Model!` or `'My Model'!`), if any: `Some("")`
+   * when it is not a single local sheet (a 3-D span or an external `[1]` / `[Book.xlsx]` prefix).
+   */
+  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
+  private def qualifierBefore(input: String, index: Int): Option[String] =
+    if index == 0 || input.charAt(index - 1) != '!' then None
+    else
+      val bang = index - 1
+      if bang > 0 && input.charAt(bang - 1) == '\'' then
+        // walk back to the opening quote, stepping over doubled quotes inside the name
+        var j = bang - 2
+        var open = -1
+        while j >= 0 && open < 0 do
+          if input.charAt(j) == '\'' then
+            if j > 0 && input.charAt(j - 1) == '\'' then j -= 2 else open = j
+          else j -= 1
+        if open < 0 then Some("")
+        else
+          val name = input.substring(open + 1, bang - 1).replace("''", "'")
+          Some(if name.startsWith("[") || name.contains(":") then "" else name)
+      else
+        var start = bang
+        while start > 0 && isNameChar(input.charAt(start - 1)) do start -= 1
+        val foreign =
+          start > 0 && (input.charAt(start - 1) == ']' || input.charAt(start - 1) == ':')
+        Some(if foreign || start == bang then "" else input.substring(start, bang))
+
+  /**
+   * #865: every reference `expression` makes to the sheet `own` — unqualified, or qualified with
+   * that sheet's own name (`Model!B3:B5`, `'My Model'!B3:B5`, matched ignoring case as Excel
+   * resolves it) — as ranges in the order written: a single cell is a one-cell range, `A:A` and
+   * `1:2` span the whole column or row. References to another sheet, across sheets (`S1:S2!A1:A2`)
+   * or into another workbook (`[1]S!A1:A2`) are not listed. Read lexically, like [[translate]], so
+   * it works on any formula Excel can store.
+   */
+  def localReferences(expression: String, own: String): Vector[CellRange] =
+    val found = Vector.newBuilder[CellRange]
+    def local(qualifier: Option[String]): Boolean = qualifier.forall(_.equalsIgnoreCase(own))
+    def at(c: CellPart): ARef = ARef.from0(c.colIndex0, c.rowIndex0)
+    rewriteReferences(expression) { reference =>
+      reference match
+        case Reference.Cells(start, end, q) if local(q) => found += CellRange(at(start), at(end))
+        case Reference.Cell(c, q) if local(q) => found += CellRange(at(c), at(c))
+        case Reference.Columns(start, end, q) if local(q) =>
+          found += CellRange(ARef.from0(start.index0, 0), ARef.from0(end.index0, Row.MaxIndex0))
+        case Reference.Rows(start, end, q) if local(q) =>
+          found += CellRange(ARef.from0(0, start.index0), ARef.from0(Column.MaxIndex0, end.index0))
+        case _ => ()
+      ""
+    }
+    found.result()
+
+  /**
+   * One A1 reference token the lexer found, with its `Sheet!` qualifier: `None` when unqualified,
+   * `Some(name)` for one plain sheet (quotes removed), `Some("")` for a qualifier that is not one
+   * sheet of this workbook (3-D, external) — never equal to a sheet's name.
+   */
+  private enum Reference:
+    case Cells(start: CellPart, end: CellPart, qualifier: Option[String])
+    case Columns(start: ColPart, end: ColPart, qualifier: Option[String])
+    case Rows(start: RowPart, end: RowPart, qualifier: Option[String])
+    case Cell(cell: CellPart, qualifier: Option[String])
+
+  /**
+   * The one reference lexer: `expression` with each reference token replaced by `render(token)`,
+   * everything else copied.
+   */
+  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
+  private def rewriteReferences(expression: String, foldCase: Boolean = false)(
+    render: Reference => String
+  ): String =
     val out = new StringBuilder(expression.length + 16)
     var index = 0
     var bracketDepth = 0
@@ -89,19 +194,22 @@ private[xl] object SharedFormula:
             val replacement =
               parseCellRange(expression, index)
                 .map { case (start, end) =>
-                  val rendered = renderCellRange(start, end, colDelta, rowDelta)
-                  (end.end, rendered)
+                  (end.end, render(Reference.Cells(start, end, qualifierBefore(expression, index))))
                 }
                 .orElse {
                   parseColumnRange(expression, index).map { case (start, end) =>
-                    val rendered = renderColumnRange(start, end, colDelta)
-                    (end.end, rendered)
+                    (
+                      end.end,
+                      render(Reference.Columns(start, end, qualifierBefore(expression, index)))
+                    )
                   }
                 }
                 .orElse {
                   parseRowRange(expression, index).map { case (start, end) =>
-                    val rendered = renderRowRange(start, end, rowDelta)
-                    (end.end, rendered)
+                    (
+                      end.end,
+                      render(Reference.Rows(start, end, qualifierBefore(expression, index)))
+                    )
                   }
                 }
                 .orElse {
@@ -115,8 +223,10 @@ private[xl] object SharedFormula:
                       .map { cell =>
                         val original = expression.substring(index, cell.end)
                         val rendered =
-                          if isNonReferenceUse(expression, cell.end) then original
-                          else renderCell(cell, colDelta, rowDelta)
+                          if isNonReferenceUse(expression, cell.end) then
+                            if foldCase then original.toUpperCase(java.util.Locale.ROOT)
+                            else original
+                          else render(Reference.Cell(cell, qualifierBefore(expression, index)))
                         (cell.end, rendered)
                       }
                 }
@@ -126,7 +236,7 @@ private[xl] object SharedFormula:
                 out.append(text)
                 index = end
               case None =>
-                out.append(ch)
+                out.append(if foldCase then ch.toUpper else ch)
                 index += 1
 
     out.result()
