@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A cached formula that reaches another workbook through a defined name keeps its saved
+  value** (#961): with `ExtText` defined as `[1]Data!$B$1` and the source workbook not loaded,
+  `=ExtText` and `=IF(A1=1,ExtText,A2)` keep the number, text, boolean or error Excel saved, as a
+  formula that names the external book in its own text already did, and their dependents
+  calculate from it. A branch that never reaches the name still calculates (`IF` with `A1` ≠ 1
+  gives `A2`). **Behaviour change:** `recalc`, `put`/`putf` and `view --eval` reported such a
+  formula as an evaluation error, cleared its saved value and blocked its dependents. An uncached
+  formula through such a name, and `xl eval "=ExtText"`, still fail with the message that external
+  workbooks are not loaded; xl still does not read the `externalLink` part's cached values.
 - **`CELL` reads a column's width, a cell's contents and type, and the file it was opened from**
   (#959): `=CELL("width",A1)` is the column's width rounded to whole characters, as Excel shows
   it (8 for a default column, 11 for a 10.71-character one, 0 for a hidden one);

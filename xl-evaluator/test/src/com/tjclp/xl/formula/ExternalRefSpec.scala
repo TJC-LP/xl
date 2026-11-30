@@ -303,3 +303,90 @@ class ExternalRefSpec extends ScalaCheckSuite:
     val sheet = Sheet(SheetName.unsafe("S"))
       .put(d1, CellValue.Formula("=SUM([2]Book1!A1:A2)", Some(num(42))))
     assertEquals(sheet.evaluateCell(d1), Right(num(42)))
+
+  // ==================== #961: every cached type survives ====================
+
+  private val cachedKinds: Vector[(String, CellValue)] = Vector(
+    "number" -> num(42),
+    "text" -> CellValue.Text("n/a"),
+    "boolean" -> CellValue.Bool(true),
+    "error" -> CellValue.Error(com.tjclp.xl.cells.CellError.NA)
+  )
+
+  cachedKinds.foreach { (kind, value) =>
+    test(s"#961 recalculate: a direct external ref keeps its cached $kind"):
+      val sheet = Sheet(SheetName.unsafe("S"))
+        .put(ARef.from0(0, 0), num(1))
+        .put(d1, CellValue.Formula("[1]Data!$A$1", Some(value)))
+        .put(d2, CellValue.Formula("IF(A1=1,[1]Data!$A$1,A2)", Some(value)))
+      val result = Workbook(sheet).recalculate()
+      assert(result.isClean, s"expected clean recalc, got ${result.errors.map(_.render)}")
+      assertEquals(cached(result.workbook, "S", d1), Some(value))
+      assertEquals(cached(result.workbook, "S", d2), Some(value))
+
+    test(s"#961 recalculate: a defined name into an external book keeps its cached $kind"):
+      val sheet = Sheet(SheetName.unsafe("S"))
+        .put(ARef.from0(0, 0), num(1))
+        .put(d1, CellValue.Formula("ExtVal", Some(value)))
+        .put(d2, CellValue.Formula("IF(A1=1,ExtVal,A2)", Some(value)))
+      val wb = Workbook(sheet).withDefinedName("ExtVal", "[1]Data!$B$1")
+      val result = wb.recalculate()
+      assert(result.isClean, s"expected clean recalc, got ${result.errors.map(_.render)}")
+      assertEquals(cached(result.workbook, "S", d1), Some(value))
+      assertEquals(cached(result.workbook, "S", d2), Some(value))
+  }
+
+  test("#961 recalculate: a name chain into an external book keeps the cache; dependents read it"):
+    val sheet = Sheet(SheetName.unsafe("S"))
+      .put(d1, CellValue.Formula("Outer", Some(CellValue.Text("n/a"))))
+      .put(e1, formula("LEN(D1)"))
+    val wb = Workbook(sheet)
+      .withDefinedName("Inner", "[1]Data!$B$1")
+      .withDefinedName("Outer", "Inner")
+    val result = wb.recalculate()
+    assert(result.isClean, s"expected clean recalc, got ${result.errors.map(_.render)}")
+    assertEquals(cached(result.workbook, "S", d1), Some(CellValue.Text("n/a")))
+    assertEquals(cached(result.workbook, "S", e1), Some(num(3)))
+
+  test("#961 recalculate: a branch that never reaches the external name still computes"):
+    // Unlike a formula whose own text names the external book (pinned before evaluation), a
+    // name-routed external is only reached when evaluated: here A1 = 2 selects A2
+    val sheet = Sheet(SheetName.unsafe("S"))
+      .put(ARef.from0(0, 0), num(2))
+      .put(ARef.from0(0, 1), num(7))
+      .put(d1, CellValue.Formula("IF(A1=1,ExtVal,A2)", Some(CellValue.Text("n/a"))))
+    val wb = Workbook(sheet).withDefinedName("ExtVal", "[1]Data!$B$1")
+    val result = wb.recalculate()
+    assert(result.isClean, s"expected clean recalc, got ${result.errors.map(_.render)}")
+    assertEquals(cached(result.workbook, "S", d1), Some(num(7)))
+
+  test("#961 recalculate: an UNCACHED formula through an external name is still a per-cell error"):
+    val sheet = Sheet(SheetName.unsafe("S"))
+      .put(d1, formula("ExtVal"))
+      .put(e1, formula("LEN(D1)"))
+    val wb = Workbook(sheet).withDefinedName("ExtVal", "[1]Data!$B$1")
+    val result = wb.recalculate()
+    assertEquals(result.errors.map(_.ref).toSet, Set(d1, e1))
+    assertEquals(cached(result.workbook, "S", d1), None)
+    assert(
+      result.errors.exists(_.error.message.contains("External workbook reference [1]Data!B1")),
+      result.errors.map(_.render).mkString("; ")
+    )
+
+  test("#961 evaluateFormula: a name into an external book explains why it cannot be read"):
+    val wb = Workbook(Sheet(SheetName.unsafe("S"))).withDefinedName("ExtVal", "[1]Data!$B$1")
+    wb.evaluateFormula("=ExtVal", SheetName.unsafe("S")) match
+      case Left(err) =>
+        assert(err.message.contains("External workbook reference [1]Data!B1"), err.message)
+        assert(err.message.contains("external workbooks are not loaded"), err.message)
+      case Right(v) => fail(s"expected error, got $v")
+
+  test("#961 recalculate: IFERROR catches a name-routed external (documented limit)"):
+    // Excel would read the external value from its link cache; xl does not read that cache, so
+    // the unresolvable reference is an error IFERROR catches (docs/LIMITATIONS.md, #961)
+    val sheet = Sheet(SheetName.unsafe("S"))
+      .put(d1, CellValue.Formula("IFERROR(ExtVal,\"x\")", Some(CellValue.Text("n/a"))))
+    val wb = Workbook(sheet).withDefinedName("ExtVal", "[1]Data!$B$1")
+    val result = wb.recalculate()
+    assert(result.isClean, s"expected clean recalc, got ${result.errors.map(_.render)}")
+    assertEquals(cached(result.workbook, "S", d1), Some(CellValue.Text("x")))

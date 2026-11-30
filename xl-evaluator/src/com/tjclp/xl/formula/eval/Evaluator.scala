@@ -270,16 +270,28 @@ object Evaluator:
    * GH-353: external-workbook references cannot be resolved (the external workbook is not loaded).
    * Closed-workbook semantics live OUTSIDE the evaluator: a formula cell bearing an external ref
    * keeps its Excel-written cached value (SheetEvaluator.pinnedExternalCache) and is never
-   * re-evaluated; this error surfaces only for direct evaluation or cells with no cache, and
-   * propagates to dependents as a normal per-cell error.
+   * re-evaluated, and a cached cell reaching one through a defined name keeps its cache when this
+   * error comes back (#961, SheetEvaluator.externalFallback); it surfaces only for direct
+   * evaluation or cells with no cache, and propagates to dependents as a normal per-cell error.
    */
+  private val externalRefPrefix = "External workbook reference "
+
   private[formula] def externalRefUnsupported(refStr: String): EvalError =
     EvalError.EvalFailed(
-      s"External workbook reference $refStr cannot be resolved: external workbooks are not " +
+      s"$externalRefPrefix$refStr cannot be resolved: external workbooks are not " +
         "loaded. Excel's cached value is used when the cell has one; recalculate in Excel to " +
         "refresh it.",
       None
     )
+
+  /**
+   * #961: whether `error` is [[externalRefUnsupported]] — the evaluation reached a reference into a
+   * workbook xl has not loaded, by any route (a direct `[1]Data!A1`, or a defined name whose
+   * definition points there).
+   */
+  private[formula] def isExternalRefUnsupported(error: EvalError): Boolean = error match
+    case EvalError.EvalFailed(reason, _) => reason.startsWith(externalRefPrefix)
+    case _ => false
 
   private[formula] def sheetNotFoundError(
     sheetName: SheetName,

@@ -717,10 +717,31 @@ object SheetEvaluator:
                 }
               // Pass the current cell ref for ROW()/COLUMN() without arguments
               case _ =>
-                parsedCell.flatMap(parsed =>
-                  cellOutcome(expr, cellEvaluator.eval(parsed, sheet, clock, workbook, Some(ref)))
-                )
+                parsedCell.flatMap { parsed =>
+                  val raw = cellEvaluator.eval(parsed, sheet, clock, workbook, Some(ref))
+                  externalFallback(value, raw).getOrElse(cellOutcome(expr, raw))
+                }
       case other => scala.util.Right(CellOutcome(other, None))
+
+  /**
+   * #961: the saved value of a cached formula whose evaluation failed only because it reached a
+   * workbook xl has not loaded through a route the text does not show — a defined name such as
+   * `ExtVal` → `[1]Data!$B$1`, or a chain of names. Excel keeps showing a closed source's last
+   * values, so the cache stays, whatever its type (number, text, boolean or error), and dependents
+   * read it as they read any cached precedent. A formula whose own text names the external book
+   * never gets here: [[pinnedExternalCache]] pins it before evaluation. Unlike that pin, this runs
+   * after evaluation, so a branch that never touches the external book (`IF(A1=1, ExtVal, A2)` with
+   * A1 ≠ 1) still computes. An uncached formula keeps the per-cell error.
+   */
+  private def externalFallback(
+    value: CellValue,
+    raw: Either[EvalError, Any]
+  ): Option[XLResult[CellOutcome]] =
+    (value, raw) match
+      case (CellValue.Formula(_, Some(cached), _), scala.util.Left(error))
+          if Evaluator.isExternalRefUnsupported(error) =>
+        Some(scala.util.Right(CellOutcome(cached, None)))
+      case _ => None
 
   private def evaluateArrayFormulaImpl(
     sheet: Sheet,
