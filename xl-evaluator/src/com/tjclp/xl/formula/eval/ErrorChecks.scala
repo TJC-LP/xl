@@ -18,7 +18,9 @@ import com.tjclp.xl.sheets.Sheet
  *   - `omitsAdjacent` — "Formula omits adjacent cells": a one-column (or one-row) range the formula
  *     names on its own sheet (unqualified, or qualified with that sheet's name) lies in the
  *     formula's column (row), and the cell just past either end of the range — not the formula cell
- *     itself — holds a number (a constant, or a formula whose cached result is a number).
+ *     itself — holds a number constant. A formula there (the subtotal above the next block, a
+ *     running total) does not count: stacked subtotals are the common shape, and Excel shows no
+ *     triangle on them.
  *   - `numbersAsText` — "Number stored as text": a text constant (plain or rich text) that reads as
  *     a plain decimal number (sign, digits with optional thousands commas in groups of three,
  *     decimals, exponent).
@@ -160,11 +162,9 @@ private[formula] object ErrorChecks:
       .find(next => next != at && sheet.cells.get(next).exists(c => isNumber(c.value)))
       .map(next => s"range ${range.toA1} omits ${next.toA1}")
 
-  /** A number Excel would count as data next to a range: a constant or a cached numeric result. */
+  /** A number constant: the data a range next to it may have left out. */
   private def isNumber(value: CellValue): Boolean = value match
     case _: CellValue.Number => true
-    case CellValue.Formula(_, Some(_: CellValue.Number), _: FormulaKind.DataTable) => false
-    case CellValue.Formula(_, Some(_: CellValue.Number), _) => true
     case _ => false
 
   /**

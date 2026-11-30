@@ -60,14 +60,19 @@ class AuditErrorChecksSpec extends FunSuite:
     assertEquals(year.formulasOmittingCells, Vector(q("B4") -> "range B2:B3 omits B1"))
   }
 
-  test("#865: a number just past the range's far end counts, and so does a numeric formula") {
-    val below = audit(
-      "B1" -> num(1),
-      "B2" -> num(2),
-      "B3" -> f("B1+B2", 3),
-      "B5" -> f("SUM(B1:B2)", 3)
-    )
+  test("#865: a number just past the range's far end counts; a formula there does not") {
+    val below = audit("B1" -> num(1), "B2" -> num(2), "B3" -> num(3), "B5" -> f("SUM(B1:B2)", 3))
     assertEquals(below.formulasOmittingCells, Vector(q("B5") -> "range B1:B2 omits B3"))
+    // stacked subtotals: the block total B10 sits under the first block's subtotal B6
+    val subtotals = audit(
+      "B2" -> num(1),
+      "B3" -> num(2),
+      "B6" -> f("SUM(B2:B3)", 3),
+      "B7" -> num(4),
+      "B8" -> num(5),
+      "B10" -> f("SUM(B7:B8)", 9)
+    )
+    assertEquals(subtotals.formulasOmittingCells, Vector.empty)
   }
 
   test("#865: a row works like a column; the formula cell itself is never 'omitted'") {

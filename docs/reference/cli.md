@@ -815,8 +815,8 @@ error-checking rules (#865; the green-triangle warnings, each line a cell and wh
 in its row (else its column) are the same formula in R1C1 terms (function names compared ignoring case) and the cell's is not
 (`differs from C5 and E5`), so a run's first or last cell and a total under a column are never noted;
 `Formula omits adjacent cells` — a one-column (one-row) range the formula names on its own sheet
-(unqualified, or qualified with that sheet's name) lies in the formula's column (row) and the cell just past one end holds a number, a constant or a
-numeric formula result (`range B3:B5 omits B2`; a numeric header such as a year counts, as in
+(unqualified, or qualified with that sheet's name) lies in the formula's column (row) and the cell just past one end holds a number constant (`range B3:B5 omits B2`; a formula there,
+such as the subtotal above the next block, does not count; a numeric header such as a year counts, as in
 Excel); `Number stored as text` — a text cell that reads as a plain decimal number (`"00123"`,
 `"-1,234.50"`, `"1E3"`; currency, percent and dates are not read as numbers here). The book's
 `<ignoredErrors>` (cells the author told Excel to ignore) are not read yet, so such a cell is
