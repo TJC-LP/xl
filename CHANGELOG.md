@@ -21,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`IRR` finds a rate where the NPV underflows in double precision** (#971): when Newton from
+  the guess fails, the bracket search (#954) sampled the NPV in `Double`, and over a long
+  schedule that opens with zero periods the NPV underflows to `0.0` across a whole range of
+  rates, hiding any rate there. A sample that underflows is now rescaled in log space so its sign
+  survives; every other sample is unchanged. **Behaviour change:** 1100 zero periods then -1, 3
+  (rate 2.0) was `#NUM!` and is now 2.0; 1100 zero periods then 2.5, -5.5, 1 (rates -0.8 and
+  1.0) was -0.8 and is now 1.0, the rate nearer the default guess.
 - **`XIRR` and `XNPV` refuse a first date that is not the earliest, and count days as Excel
   serials** (#963): a date that precedes the first date in the dates range makes `XIRR` and
   `XNPV` `#NUM!`, as Excel documents and desktop Excel does; later dates may still come in any

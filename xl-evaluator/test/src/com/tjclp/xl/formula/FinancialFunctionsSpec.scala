@@ -394,16 +394,30 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
 
   test("#954: a crossing several steps below the guess is bracketed below the guess") {
     // NPV = x^1100 · (2.5 - 5.5x + x^2), x = 1/(1+rate): rates -0.8 (x = 5) and 1.0 (x = 0.5).
-    // Above the guess the Double NPV underflows to 0.0, so the scan finds only the crossing well
-    // below the guess; its bracket must end at the last sample below the guess, not at the
-    // mirrored point above it (where both ends would be positive and refine would give up).
-    // Which of the two rates Excel returns here is not verified; this pins that a rate is found.
+    // From -0.7 the nearer rate, -0.8, lies four grid steps below the guess; its bracket must end
+    // at the last sample below the guess, not at the mirrored point above it (where both ends
+    // would be positive and refine would give up). Before #971 the default guess exercised this,
+    // because the 1.0 region underflowed; the scan now sees 1.0 from there (see #971 below).
     val s = column(Seq.fill(1100)("0") ++ Seq("2.5", "-5.5", "1")*)
-    val rate = evalNumeric("=IRR(A1:A1103)", s)
-    assert(
-      math.abs(rate - -0.8) < 1e-9 || math.abs(rate - 1.0) < 1e-9,
-      s"expected one of the rates -0.8 or 1.0, got $rate"
-    )
+    assertApprox(evalNumeric("=IRR(A1:A1103, -0.7)", s), -0.8, 1e-9)
+  }
+
+  // #971: the scan samples a scaled NPV whose sign survives Double underflow and overflow
+
+  test("#971: IRR finds a rate whose whole region underflows in Double") {
+    // NPV = x^1100 · (-1 + 3x), x = 1/(1+rate): the only rate is 2.0. From the default guess the
+    // Double NPV underflows to 0.0 for every rate above ~0.97, so an unscaled scan sees no sign
+    // change at all.
+    val s = column(Seq.fill(1100)("0") ++ Seq("-1", "3")*)
+    assertApprox(evalNumeric("=IRR(A1:A1102)", s), 2.0, 1e-9)
+  }
+
+  test("#971: with two rates, the one nearer the guess is found even when it underflows") {
+    // NPV = x^1100 · (2.5 - 5.5x + x^2): rates -0.8 and 1.0. From 0.1, 1.0 is nearer in
+    // ln(1 + rate) (0.60 vs 1.70 away), but its region underflows in Double. Which rate desktop
+    // Excel returns here is not verified; this pins the nearest-the-guess rule the fallback uses.
+    val s = column(Seq.fill(1100)("0") ++ Seq("2.5", "-5.5", "1")*)
+    assertApprox(evalNumeric("=IRR(A1:A1103)", s), 1.0, 1e-9)
   }
 
   test("#954: flows whose NPV never crosses zero stay #NUM!") {

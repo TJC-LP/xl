@@ -39,7 +39,10 @@ private[functions] object NumericGuard:
  *      at a time on each side, and yields the intervals whose ends differ in sign, nearest the
  *      guess first. Rates stay above -100%, where the NPV is continuous, so a sign change always
  *      holds a root. Sampling uses a `Double` NPV; ±Infinity counts by its sign, NaN and an exact
- *      0.0 (usually an underflow) carry none.
+ *      0.0 carry none. IRR samples through [[signSafe]] (#971), which rescales a sample that
+ *      underflowed, so a rate in such a range stays visible. XIRR's samples cannot all underflow
+ *      (the first non-zero flow is undiscounted), and where its terms overflow its BigDecimal NPV
+ *      overflows too, so it samples plainly.
  *   2. [[refine]] narrows that bracket with safeguarded Newton (`rtsafe`): a Newton step is taken
  *      only when it lands inside the bracket and is under half the step before last, otherwise the
  *      bracket is bisected. It stops at the caller's tolerance, the same one Newton uses, within
@@ -158,6 +161,42 @@ private[functions] object RateSolver:
 
       val width = (hi - lo).abs
       loop(0, (lo + hi) / two, neg0, pos0, width, width)
+
+  /**
+   * #971: the scan's NPV sample `Σ flows(i) / (1 + rate)^times(i)`, from `plain` when that is
+   * finite and non-zero, and otherwise rescaled so its sign survives.
+   *
+   * In Double the whole NPV underflows to 0.0 over a range of rates when the schedule opens with
+   * many zero periods (`x^1100` with `x = 1/(1+rate) < 1`). That sample has no sign, so a rate
+   * inside the range is invisible to [[brackets]]. The rescaled sample works in log space: each
+   * term is `sign · exp(ln|flow| - time · ln(1 + rate) - m)`, with `m` the largest exponent, so the
+   * largest term is ±1 and the sum keeps the NPV's sign. Only the sign is used, so the scale does
+   * not matter. A finite, non-zero `plain` sample is returned as is, so every bracket the scan
+   * already found is unchanged.
+   */
+  def signSafe(
+    plain: Double => Double,
+    flows: => Array[Double],
+    times: => Array[Double]
+  ): Double => Double =
+    lazy val terms: (Array[Double], Array[Double], Array[Double]) =
+      val fs = flows
+      val ts = times
+      val live = fs.indices.filter(i => fs(i) != 0.0 && fs(i).isFinite).toArray
+      (
+        live.map(i => math.signum(fs(i))),
+        live.map(i => math.log(math.abs(fs(i)))),
+        live.map(i => ts(i))
+      )
+    def rescaled(rate: Double): Double =
+      val (signs, logs, ts) = terms
+      val l = math.log1p(rate)
+      val exponents = Array.tabulate(logs.length)(i => logs(i) - ts(i) * l)
+      val m = exponents.foldLeft(Double.NegativeInfinity)(math.max)
+      exponents.indices.foldLeft(0.0)((acc, i) => acc + signs(i) * math.exp(exponents(i) - m))
+    rate =>
+      val v = plain(rate)
+      if v.isFinite && v != 0.0 then v else rescaled(rate)
 
 /**
  * #670(h): a financial function's argument failure as Excel's `#NUM!` — XIRR/XNPV over values and
@@ -466,11 +505,17 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
 
             // Horner in x = 1/(1+rate), for the fallback's bracket scan. The flows are converted
             // once, and only if the fallback runs: BigDecimal.toDouble per sample dominated the scan.
-            lazy val flowsLastFirst: Array[Double] =
-              cashFlows.reverseIterator.map(_.toDouble).toArray
-            def npvDouble(rate: Double): Double =
+            lazy val flowsDouble: Array[Double] = cashFlows.map(_.toDouble).toArray
+            lazy val flowsLastFirst: Array[Double] = flowsDouble.reverse
+            def npvPlain(rate: Double): Double =
               val x = 1.0 / (1.0 + rate)
               flowsLastFirst.foldLeft(0.0)((acc, cf) => cf + x * acc)
+            // #971: a sample that underflows to 0.0 is rescaled so its sign survives
+            val npvDouble = RateSolver.signSafe(
+              npvPlain,
+              flowsDouble,
+              Array.tabulate(flowsDouble.length)(_.toDouble)
+            )
 
             val usage = "IRR(values[, guess])"
             // #954: Newton first, so every rate it already finds is unchanged
