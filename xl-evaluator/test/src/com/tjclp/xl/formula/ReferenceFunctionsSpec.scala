@@ -555,7 +555,7 @@ class ReferenceFunctionsSpec extends FunSuite:
       case other => fail(s"expected filename text, got $other")
   }
 
-  test("#959 CELL: width of a default-width column is 8 (Excel's 8.43 characters, truncated)") {
+  test("#959 CELL: width of a default-width column is 8 (Excel's 8.43 characters, rounded)") {
     assertEquals(
       emptySheet.evaluateFormula("=CELL(\"width\",A1)"),
       Right(CellValue.Number(BigDecimal(8)))
@@ -568,10 +568,20 @@ class ReferenceFunctionsSpec extends FunSuite:
     val sheet = emptySheet
       .setColumnProperties(Column.from0(1), ColumnProperties(width = Some(11.42578125)))
       .setColumnProperties(Column.from0(2), ColumnProperties(width = Some(15.0)))
-    assertEquals(sheet.evaluateFormula("=CELL(\"width\",B1)"), Right(CellValue.Number(10)))
+    assertEquals(sheet.evaluateFormula("=CELL(\"width\",B1)"), Right(CellValue.Number(11)))
     assertEquals(sheet.evaluateFormula("=CELL(\"width\",C7)"), Right(CellValue.Number(14)))
     // a range reports its top-left cell's column
     assertEquals(sheet.evaluateFormula("=CELL(\"width\",C1:D9)"), Right(CellValue.Number(14)))
+  }
+
+  test("#959 CELL: width rounds to the nearest whole character, as Excel does") {
+    // Excel for Mac: a 9.33-character column is 9 and a 9.5-character one 10. Stored 10.140625
+    // and 10.28515625 are 9.43 and 9.57 characters at the 7px digit
+    val sheet = emptySheet
+      .setColumnProperties(Column.from0(1), ColumnProperties(width = Some(10.140625)))
+      .setColumnProperties(Column.from0(2), ColumnProperties(width = Some(10.28515625)))
+    assertEquals(sheet.evaluateFormula("=CELL(\"width\",B1)"), Right(CellValue.Number(9)))
+    assertEquals(sheet.evaluateFormula("=CELL(\"width\",C1)"), Right(CellValue.Number(10)))
   }
 
   test("#959 CELL: width of a hidden column is 0") {

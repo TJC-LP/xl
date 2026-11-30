@@ -325,9 +325,10 @@ trait FunctionSpecsReference extends FunctionSpecsBase:
    * #959: CELL("width") — a column's width as Excel reports it, in whole characters of the default
    * font's widest digit. A stored width (`<col width>`, `<sheetFormatPr defaultColWidth>`) carries
    * 5px of cell padding; ECMA-376 §18.3.1.13 turns it into pixels and back into characters, at the
-   * 7px digit of Excel's default Calibri 11, and Excel drops the fraction (8.43 characters → 8). A
-   * hidden column is 0 wide. An unsized column takes the sheet's default width, else Excel's stock
-   * 8.43 characters.
+   * 7px digit of Excel's default Calibri 11, and Excel rounds to the nearest whole character (8.43
+   * → 8, 10.71 → 11; observed in Excel for Mac, where 9.33 → 9 and 9.5 → 10). A width in characters
+   * is a multiple of 1/7 here, so it never falls exactly on a half. A hidden column is 0 wide. An
+   * unsized column takes the sheet's default width, else Excel's stock 8.43 characters.
    */
   private def cellWidth(sheet: Sheet, at: ARef): Int =
     val props = sheet.getColumnProperties(at.col)
@@ -337,7 +338,7 @@ trait FunctionSpecsReference extends FunctionSpecsBase:
         case None => StockColumnCharacters
         case Some(stored) =>
           val pixels = math.floor((256 * stored + math.floor(128.0 / DigitPx)) / 256 * DigitPx)
-          math.max(0, math.floor((pixels - PaddingPx) / DigitPx)).toInt
+          math.max(0, math.floor((pixels - PaddingPx) / DigitPx + 0.5)).toInt
 
   // unreachable: topLeft reports positional's error first when there is no cell
   private val noCell = EvalError.EvalFailed("CELL: no cell to read", None)
