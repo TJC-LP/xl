@@ -461,3 +461,23 @@ class ExternalRefSpec extends ScalaCheckSuite:
       )
       assertEquals(cached(result.workbook, "S", a1), Some(value))
   }
+
+  test(
+    "#961 recalculate: one iterative round already reads a pinned external member's saved value"
+  ):
+    // review: the first round's overlay held the seed (0) for the pinned member, so with a single
+    // Jacobi round (every member reads the round's starting overlay) its readers computed from 0
+    val a1 = ARef.from0(0, 0)
+    val b1 = ARef.from0(1, 0)
+    val sheet = Sheet(SheetName.unsafe("S"))
+      .put(a1, CellValue.Formula("IF(LEN(B1)>=0,[1]Data!$B$1,0)", Some(CellValue.Text("n/a"))))
+      .put(b1, CellValue.Formula("A1&\"!\"", Some(CellValue.Text("n/a!"))))
+    val result = Workbook(sheet).recalculate(
+      com.tjclp.xl.formula.eval.IterativeCalc(
+        1,
+        BigDecimal("0.001"),
+        scheme = com.tjclp.xl.formula.eval.IterationScheme.Jacobi
+      )
+    )
+    assertEquals(cached(result.workbook, "S", a1), Some(CellValue.Text("n/a")))
+    assertEquals(cached(result.workbook, "S", b1), Some(CellValue.Text("n/a!")))
