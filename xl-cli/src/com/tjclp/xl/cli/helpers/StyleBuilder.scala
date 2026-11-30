@@ -401,9 +401,15 @@ object StyleBuilder:
         rows.foldLeft(sheet) { (s, r) =>
           s.withRowStyle(r, restyle(rowStyle(s, r).getOrElse(CellStyle.default)))
         }
-    val withCells = existing.foldLeft(withAxes) { (s, cell) =>
-      s.withCellStyle(cell.ref, restyle(ownStyle(s, cell.styleId)))
-    }
+    // one merge into the store (#891): a write per cell copies its row each time
+    val (registry, restyled) =
+      existing.foldLeft((withAxes.styleRegistry, Vector.empty[com.tjclp.xl.cells.Cell])) {
+        case ((reg, acc), cell) =>
+          val (next, id) = reg.register(restyle(ownStyle(withAxes, cell.styleId)))
+          (next, acc :+ cell.withStyle(id))
+      }
+    val withCells =
+      withAxes.copy(styleRegistry = registry, cells = withAxes.cells.putAll(restyled))
     crossingTargets.foldLeft(withCells) { case (s, (ref, target)) =>
       if inherited(s, ref).canonicalKey == target.canonicalKey then s
       else s.withCellStyle(ref, target)
