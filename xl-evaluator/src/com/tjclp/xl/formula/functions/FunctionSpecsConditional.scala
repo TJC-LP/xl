@@ -146,7 +146,7 @@ trait FunctionSpecsConditional extends FunctionSpecsBase:
                             case Some(err) => Left(EvalError.ErrorValue(err, Some("SWITCH")))
                             case None =>
                               if ArrayArithmetic
-                                  .cellValueEquals(tcv, ArrayArithmetic.anyToCellValue(cv))
+                                  .operandsEqual(tcv, ArrayArithmetic.anyToCellValue(cv))
                               then evalSelected(ctx, value)
                               else loop(rest2)
                     case default :: Nil => evalSelected(ctx, default) // trailing default

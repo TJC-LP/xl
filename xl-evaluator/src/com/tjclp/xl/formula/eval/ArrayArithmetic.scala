@@ -340,6 +340,64 @@ object ArrayArithmetic:
    *   the comparison sign (negative, zero, positive), or Left for incomparable values
    */
   def compareCellValues(a: CellValue, b: CellValue): Either[EvalError, Int] =
+    compareWith(a, b, _.compare(_))
+
+  /**
+   * #960: [[compareCellValues]] as Excel's comparison operators (`= <> < <= > >=`) see it — two
+   * numbers that agree to 15 significant digits are equal ([[compareOperatorNumbers]]). SWITCH
+   * matches its cases the same way. The lookups keep the exact [[compareCellValues]]: Excel's exact
+   * MATCH/VLOOKUP/XLOOKUP do not round (in Excel 16.115, 1.0000000000000044 does not find a 1).
+   */
+  def compareOperands(a: CellValue, b: CellValue): Either[EvalError, Int] =
+    compareWith(a, b, compareOperatorNumbers)
+
+  /** #960: equality as the `=` and `<>` operators see it; see [[compareOperands]]. */
+  def operandsEqual(a: CellValue, b: CellValue): Boolean =
+    compareOperands(a, b).fold(_ => false, _ == 0)
+
+  /**
+   * #960: Excel's comparison operators treat two numbers as equal when they agree after rounding to
+   * 15 significant digits. It is a rounding, not a tolerance: in Excel 16.115
+   * `1=1.0000000000000044` is TRUE (a 4.4e-15 gap) while `-1=-0.9999999999999991` is FALSE (a 9e-16
+   * gap that crosses a 15th-digit boundary), and `<` orders the rounded values, so
+   * `1<1.0000000000000044` is FALSE. The rounding applies to the IEEE double Excel holds for the
+   * value (its exact binary expansion, half up); a value outside the double range rounds as the
+   * decimal xl holds.
+   */
+  private[formula] def compareOperatorNumbers(x: BigDecimal, y: BigDecimal): Int =
+    val exact = x.compare(y)
+    // rounding is monotone: when the roundings differ they order the same way as the values
+    if exact == 0 || !mayRoundTogether(x, y) || round15(x).compareTo(round15(y)) != 0 then exact
+    else 0
+
+  /**
+   * A cheap pre-check that keeps the exact expansion off the common path: two numbers whose
+   * 15-digit roundings agree have the same sign and differ by at most one unit in the 15th digit,
+   * under 1e-14 of their magnitude. A gap of 1e-13 or more (as doubles) cannot round together.
+   */
+  private def mayRoundTogether(x: BigDecimal, y: BigDecimal): Boolean =
+    x.signum == y.signum && {
+      val dx = x.toDouble
+      val dy = y.toDouble
+      val scale = math.max(math.abs(dx), math.abs(dy))
+      // outside the double range (both underflow to 0, or overflow) round15 reads the decimals
+      scale == 0.0 || scale.isInfinite || math.abs(dx - dy) < 1e-13 * scale
+    }
+
+  private val FifteenDigits = new java.math.MathContext(15, java.math.RoundingMode.HALF_UP)
+
+  private def round15(n: BigDecimal): java.math.BigDecimal =
+    val d = n.toDouble
+    val asHeld =
+      if d.isInfinite || (d == 0.0 && n.signum != 0) then n.bigDecimal
+      else new java.math.BigDecimal(d)
+    asHeld.round(FifteenDigits)
+
+  private def compareWith(
+    a: CellValue,
+    b: CellValue,
+    numbers: (BigDecimal, BigDecimal) => Int
+  ): Either[EvalError, Int] =
     (normalizeForCompare(a), normalizeForCompare(b)) match
       // GH-344: an error OPERAND propagates as that error VALUE, left operand first (matching
       // equalityElement). The whole-formula refusal became Excel's absorption: `=1<#REF!` is
@@ -348,7 +406,7 @@ object ArrayArithmetic:
         Left(EvalError.ErrorValue(err, Some("comparison")))
       case (_, CellValue.Error(err)) =>
         Left(EvalError.ErrorValue(err, Some("comparison")))
-      case (CellValue.Number(x), CellValue.Number(y)) => Right(x.compare(y))
+      case (CellValue.Number(x), CellValue.Number(y)) => Right(numbers(x, y))
       case (CellValue.Text(x), CellValue.Text(y)) => Right(x.compareToIgnoreCase(y))
       case (CellValue.Bool(x), CellValue.Bool(y)) => Right(java.lang.Boolean.compare(x, y))
       case (CellValue.Empty, CellValue.Empty) => Right(0)
@@ -394,7 +452,7 @@ object ArrayArithmetic:
    * with #N/A elements.
    *
    * @param op
-   *   interprets the comparison sign from [[compareCellValues]] (e.g. `_ < 0` for Lt)
+   *   interprets the comparison sign from [[compareOperands]] (e.g. `_ < 0` for Lt)
    * @return
    *   ArrayResult of CellValue.Bool values with carried CellValue.Error elements
    */
@@ -424,7 +482,7 @@ object ArrayArithmetic:
       carriedError(l).orElse(carriedError(r)) match
         case Some(err) => Right(CellValue.Error(err))
         case None =>
-          compareCellValues(l, r) match
+          compareOperands(l, r) match
             case Right(sign) => Right(CellValue.Bool(op(sign)))
             case Left(e) => toErrorElement(e)
     }
@@ -466,7 +524,7 @@ object ArrayArithmetic:
     carriedError(l).orElse(carriedError(r)) match
       case Some(err) => CellValue.Error(err)
       case None =>
-        val eq = cellValueEquals(l, r)
+        val eq = operandsEqual(l, r)
         CellValue.Bool(if negate then !eq else eq)
 
   /**
@@ -651,10 +709,10 @@ object ArrayArithmetic:
     case _ => CellValue.Text(v.toString)
 
   /**
-   * Compare CellValues for equality (case-insensitive for text), matching Excel.
-   *
-   * Shared with the scalar equality fast path in Evaluator (GH-234) so scalar `=A1=B1` and array
-   * `=A1:A3=B1:B3` equality use identical semantics. GH-335: defined via [[compareCellValues]] so
+   * Compare CellValues for equality (case-insensitive for text), numbers exactly. The `=` and `<>`
+   * operators (scalar and array) and SWITCH use [[operandsEqual]] instead, which treats numbers
+   * equal to 15 significant digits (#960).
+   * GH-335: defined via [[compareCellValues]] so
    * = and < agree — empty cells equal 0 / "" / FALSE, dates equal their serial number, and
    * cross-type values (which never coerce under comparison) are simply unequal. Error values
    * equal nothing on this scalar path; the equality broadcast pre-checks them with
