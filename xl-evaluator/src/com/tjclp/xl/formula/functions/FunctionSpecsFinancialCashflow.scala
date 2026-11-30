@@ -347,6 +347,16 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
       case CellValue.Formula(_, Some(CellValue.Number(n)), _) => wholeDays(n)
       case _ => wholeDays(BigDecimal(CellValue.dateTimeToExcelSerial(decoded.atStartOfDay)))
 
+  /**
+   * #963: whether a flow with a non-zero amount is dated before the first date, which Excel's XIRR
+   * and XNPV refuse with `#NUM!`. A zero amount adds nothing to the NPV and Excel ignores its date:
+   * unused rows of a cash-flow block often carry 0 on a 0 or placeholder date.
+   */
+  private def precedesFirstDate(values: List[BigDecimal], dates: List[Long]): Boolean =
+    dates.headOption.exists { first =>
+      values.zip(dates).exists((value, date) => date < first && value.signum != 0)
+    }
+
   /** Excel truncates a date serial to whole days; the decoder has refused negative serials. */
   private def wholeDays(serial: BigDecimal): Long =
     serial.setScale(0, BigDecimal.RoundingMode.DOWN).toLong
@@ -487,7 +497,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
                 "XNPV(rate, values, dates)"
               )
             )
-          else if dates.headOption.exists(first => dates.exists(_ < first)) then
+          else if precedesFirstDate(values, dates) then
             // #963: as XIRR, a date before the starting date is #NUM! (desktop Excel agrees)
             Left(numError("XNPV: a date precedes the first date", "XNPV(rate, values, dates)"))
           else
@@ -534,7 +544,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
                 "XIRR(values, dates[, guess])"
               )
             )
-          else if dates.headOption.exists(first => dates.exists(_ < first)) then
+          else if precedesFirstDate(values, dates) then
             // #963: Excel documents #NUM! when any date precedes the starting date (desktop Excel
             // agrees); later dates may otherwise come in any order
             Left(

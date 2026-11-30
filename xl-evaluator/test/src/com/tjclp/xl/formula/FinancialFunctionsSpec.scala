@@ -1453,3 +1453,23 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
       1e-9
     )
   }
+
+  test("#963: a zero amount dated before the first date is ignored, as in Excel") {
+    // unused rows of a cash-flow block: 0 on serial 0 or a placeholder date before the start
+    val s = datedColumn(("-1000", 43831), ("0", 0), ("0", 43000), ("1100", 44196))
+    assertApprox(evalNumeric("=XIRR(A1:A4,B1:B4)", s), 0.1, 1e-7)
+    assertApprox(
+      evalNumeric("=XNPV(0.1,A1:A4,B1:B4)", s),
+      -1000 + 1100 / math.pow(1.1, 365.0 / 365.0),
+      1e-9
+    )
+  }
+
+  test("#963: a non-zero amount dated before the first date is still #NUM!") {
+    val s = datedColumn(("-1000", 43831), ("50", 0), ("1100", 44196))
+    assertEquals(s.evaluateFormula("=XIRR(A1:A3,B1:B3)"), Right(CellValue.Error(CellError.Num)))
+    assertEquals(
+      s.evaluateFormula("=XNPV(0.1,A1:A3,B1:B3)"),
+      Right(CellValue.Error(CellError.Num))
+    )
+  }
