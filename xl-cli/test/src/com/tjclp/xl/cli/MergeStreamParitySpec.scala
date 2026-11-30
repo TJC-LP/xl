@@ -103,10 +103,11 @@ class MergeStreamParitySpec extends FunSuite:
       }
     ),
     Scenario(
-      "a plain merge with a filled anchor",
+      "a plain merge with a filled anchor and a reader of the cleared cell",
       sheet("A1" -> num(1), "B1" -> num(2), "D1" -> f("SUM(A1:B1)", Some(num(3)))),
       """[{"op":"merge","range":"A1:B1"}]""",
-      streamRefuses = false
+      streamRefuses = true,
+      check = s => assertEquals(cache(s, "D1"), Some(num(1)))
     ),
     Scenario(
       "two merges in one batch, the second growing over the first",
@@ -285,8 +286,109 @@ class MergeStreamParitySpec extends FunSuite:
         assert(s.stderr.contains("drop --stream") || m.exit != 0, s"$ops: ${s.stderr}")
     }
 
+  test("GH-948: streaming refuses a merge that clears a cached formula's precedent") {
+    withDir { dir =>
+      val in = dir.resolve("input.xlsx")
+      val mem = dir.resolve("memory.xlsx")
+      val stream = dir.resolve("stream.xlsx")
+      write(Workbook(sheet("A1" -> num(1), "B1" -> num(7), "E1" -> f("B1+1", Some(num(8))))), in)
+      val cases = List(
+        """[{"op":"merge","range":"A1:B1"}]""" -> 1,
+        """[{"op":"merge","range":"A1:B1"},{"op":"unmerge","range":"A1:B1"},{"op":"put","ref":"B1","value":9}]""" -> 10
+      )
+      for (ops, expected) <- cases do
+        val inMemory = runIn(ops, "-f", in.toString, "-o", mem.toString, "batch", "-")
+        assertEquals(inMemory.exit, 0, inMemory.stderr)
+        assertEquals(cache(read(mem), "E1"), Some(num(expected)))
+
+        val streamed =
+          runIn(ops, "-f", in.toString, "-o", stream.toString, "--stream", "batch", "-")
+        assert(streamed.exit != 0, "a merge that would keep a stale cache must be refused")
+        assert(streamed.stderr.contains("BATCH_OP_FAILED"), streamed.stderr)
+        assert(streamed.stderr.contains("drop --stream"), streamed.stderr)
+        assert(!Files.exists(stream), "a refused merge must leave no output workbook")
+    }
+  }
+
+  test("GH-948: a value introduced and cleared in the same batch leaves existing caches valid") {
+    withDir { dir =>
+      val in = dir.resolve("input.xlsx")
+      val out = dir.resolve("out.xlsx")
+      write(Workbook(sheet("A1" -> num(1), "E1" -> f("B1+1", Some(num(1))))), in)
+      val ops = """[{"op":"put","ref":"B1","value":7},{"op":"merge","range":"A1:B1"}]"""
+      val streamed = runIn(ops, "-f", in.toString, "-o", out.toString, "--stream", "batch", "-")
+      assertEquals(streamed.exit, 0, streamed.stderr)
+      assertEquals(valueOf(read(out), "B1"), CellValue.Empty)
+      assertEquals(cache(read(out), "E1"), Some(num(1)))
+    }
+  }
+
+  test("GH-948: a literal error written by the batch has no hidden dependency") {
+    withDir { dir =>
+      val in = dir.resolve("input.xlsx")
+      val out = dir.resolve("out.xlsx")
+      write(Workbook(sheet("A1" -> num(1), "B1" -> num(7))), in)
+      val ops = """[{"op":"merge","range":"A1:B1"},{"op":"putf","ref":"D1","formula":"=#REF!"}]"""
+      val streamed = runIn(ops, "-f", in.toString, "-o", out.toString, "--stream", "batch", "-")
+      assertEquals(streamed.exit, 0, streamed.stderr)
+      assertEquals(formulaText(read(out), "D1"), Some("#REF!"))
+    }
+  }
+
+  test("GH-948: a shared-formula master after its dependent cannot hide a stale cache") {
+    withDir { dir =>
+      val in = dir.resolve("input.xlsx")
+      val mem = dir.resolve("memory.xlsx")
+      val out = dir.resolve("stream.xlsx")
+      val utf8 = java.nio.charset.StandardCharsets.UTF_8
+      val sheetData = """<sheetData>
+        |  <row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>7</v></c>
+        |    <c r="E1"><f t="shared" si="0"/><v>8</v></c></row>
+        |  <row r="2"><c r="B2"><v>4</v></c>
+        |    <c r="E2"><f t="shared" si="0" ref="E1:E2">B2+1</f><v>5</v></c></row>
+        |</sheetData>""".stripMargin
+      write(Workbook(sheet("A1" -> num(1))), in)
+      com.tjclp.xl.cli.read.ReadTestKit
+        .rewriteZip(in) { (name, data) =>
+          if name == "xl/worksheets/sheet1.xml" then
+            new String(data, utf8)
+              .replaceFirst("(?s)<sheetData>.*?</sheetData>", sheetData)
+              .getBytes(utf8)
+          else data
+        }
+        .unsafeRunSync()
+      val ops = """[{"op":"merge","range":"A1:B1"}]"""
+      assertEquals(cache(read(in), "E1"), Some(num(8)))
+      assertEquals(runIn(ops, "-f", in.toString, "-o", mem.toString, "batch", "-").exit, 0)
+      assertEquals(cache(read(mem), "E1"), Some(num(1)))
+      val streamed = runIn(ops, "-f", in.toString, "-o", out.toString, "--stream", "batch", "-")
+      assert(streamed.exit != 0, streamed.stdout)
+      assert(streamed.stderr.contains("BATCH_OP_FAILED"), streamed.stderr)
+      assert(!Files.exists(out))
+    }
+  }
+
+  test("GH-948: a reader on another sheet also makes the streamed merge refuse") {
+    withDir { dir =>
+      val in = dir.resolve("input.xlsx")
+      val out = dir.resolve("out.xlsx")
+      write(
+        Workbook(
+          sheet("A1" -> num(1), "B1" -> num(7)),
+          Sheet("Summary").put(at("A1"), f("Sheet1!B1+1", Some(num(8))))
+        ),
+        in
+      )
+      val ops = """[{"op":"merge","sheet":"Sheet1","range":"A1:B1"}]"""
+      val streamed = runIn(ops, "-f", in.toString, "-o", out.toString, "--stream", "batch", "-")
+      assert(streamed.exit != 0, streamed.stdout)
+      assert(streamed.stderr.contains("Summary!A1 reads B1"), streamed.stderr)
+      assert(!Files.exists(out))
+    }
+  }
+
   test("GH-935 review 3: a second merge over a cleared cell keeps it cleared in the stream") {
-    val p = sheet("A1" -> num(1), "A2" -> num(3), "D1" -> f("SUM(A1:B2)", Some(num(4))))
+    val p = sheet("A1" -> num(1), "A2" -> num(3), "D1" -> f("""LEN("[")""", Some(num(1))))
     for ops <- List(
         """[{"op":"merge","range":"A1:A2"},{"op":"merge","range":"A1:B2"}]""",
         """[{"op":"merge","range":"A1:B2"},{"op":"put","ref":"B1","value":9},{"op":"merge","range":"B2:E2"}]""",

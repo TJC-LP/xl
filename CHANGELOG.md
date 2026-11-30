@@ -47,6 +47,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unused rows hold 0 on a 0 or placeholder date before the first (desktop Excel agrees; `XIRR`
   over the same rows is unchanged). Dates on or after 1900-03-01 in order are unchanged.
 
+- **Streaming batch merge refuses a change that can leave a stale formula cache** (#948).
+  If a merge clears a value and a surviving formula reads it, or its reads cannot be determined
+  from the streamed input, the batch reports `BATCH_OP_FAILED` before writing the output.
+  The in-memory batch recalculates the formula.
+
 - **`eval` and `evala` read a formula with whitespace before its `=` as `putf` does** (#929):
   `xl eval " =A1*2"`, `xl eval " A1*2"` and `xl eval "=A1*2 "` evaluate as `=A1*2`, as Excel reads
   ` =A1*2` typed into a cell, and as `putf`, `batch` and `SheetEvaluator.evaluateAt` already did
@@ -104,7 +109,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FunctionSpecs.NpvArgs`, `IrrArgs`, `XnpvArgs` and `XirrArgs` slots for cash flows and dates
   are now `ArgSpec.ValuesArg` (`Range(location)` or `Constant(expr)`), not `TExpr.RangeLocation`;
   the `TExpr.npv`/`irr`/`xnpv`/`xirr` builders keep their signatures.
-
 ## [0.28.1] - 2026-11-28
 
 Excel parity in the evaluator and package-manager-only rasterizer hints. `DATEVALUE` is new, and

@@ -137,11 +137,19 @@ object DependencyGraph:
     expr: TExpr[A],
     resolveName: (String, Option[SheetName]) => Boolean,
     includeDynamicCalls: Boolean,
-    nameIsComputed: (String, Option[SheetName]) => Boolean = (_, _) => false
+    nameIsComputed: (String, Option[SheetName]) => Boolean = (_, _) => false,
+    includeTableReferences: Boolean = false
   ): Boolean =
     def recurse(e: TExpr[?]): Boolean =
-      referencesMatching(e, resolveName, includeDynamicCalls, nameIsComputed)
+      referencesMatching(
+        e,
+        resolveName,
+        includeDynamicCalls,
+        nameIsComputed,
+        includeTableReferences
+      )
     expr match
+      case TableColumnReferences.Ref(_) if includeTableReferences => true
       case call: TExpr.Call[?] =>
         val values = call.spec.argSpec.toValues(call.args)
         // GH-713: a computed range its own edges do not cover reads cells the graph cannot see
@@ -155,7 +163,8 @@ object DependencyGraph:
           case ArgValue.Expr(e) => recurse(e)
           // GH-669: a table column's cells come from table metadata, which both graphs resolve
           // exactly, so it is static like a plain range
-          case ArgValue.Range(TExpr.RangeLocation.Computed(TableColumnReferences.Ref(_))) => false
+          case ArgValue.Range(TExpr.RangeLocation.Computed(TableColumnReferences.Ref(_))) =>
+            includeTableReferences
           case ArgValue.Range(TExpr.RangeLocation.Computed(e)) =>
             includeDynamicCalls || recurse(e)
           case ArgValue.Range(TExpr.RangeLocation.Name(name, scope)) =>
@@ -182,6 +191,7 @@ object DependencyGraph:
       case TExpr.Aggregate(_, location) =>
         location match
           case TExpr.RangeLocation.Name(name, scope) => resolveName(name, scope)
+          case TExpr.RangeLocation.Computed(_) if includeTableReferences => true
           case _ => false
       // Leaves, listed rather than a wildcard: a new TExpr case is a "match may not be exhaustive"
       // warning here until it is classified as a wrapper to descend through or a leaf
@@ -285,6 +295,15 @@ object DependencyGraph:
 
   def containsDynamicReference[A](expr: TExpr[A]): Boolean =
     containsDynamicReferenceResolved(expr, (_, _) => false)
+
+  /** True when a lightweight scan without a workbook cannot rule out an indirect value read. */
+  private[xl] def containsOpaqueReference[A](expr: TExpr[A]): Boolean =
+    referencesMatching(
+      expr,
+      (_, _) => true,
+      includeDynamicCalls = true,
+      includeTableReferences = true
+    )
 
   /**
    * GH-520: workbook-aware dynamic classification, including parseable defined-name chains.

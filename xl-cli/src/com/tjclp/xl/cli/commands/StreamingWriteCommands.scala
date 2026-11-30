@@ -11,7 +11,9 @@ import com.tjclp.xl.addressing.{ARef, CellRange, Column, RefType, Row, SheetName
 import com.tjclp.xl.cells.CellValue
 import com.tjclp.xl.error.XLError
 import com.tjclp.xl.formula.{FormulaParser, FormulaPrinter, FormulaShifter, TExpr}
+import com.tjclp.xl.formula.graph.{DependencyGraph, ValueDependencies}
 import com.tjclp.xl.formula.printer.FormulaOps
+import com.tjclp.xl.io.ExcelIO
 import com.tjclp.xl.io.streaming.{StreamingTransform, StylePatcher, ZipTransformer}
 import com.tjclp.xl.ooxml.XmlSecurity
 import com.tjclp.xl.ooxml.metadata.{LightMetadata, WorkbookMetadataReader}
@@ -180,7 +182,7 @@ object StreamingWriteCommands:
         batchOps,
         batchErrors = false
       )
-      (cellPatches, updatedStylesXml, worksheetMetadata, _, _) = patches
+      (cellPatches, updatedStylesXml, worksheetMetadata, _, _, _) = patches
 
       // Execute streaming transform, including any detected number formats.
       result <- ZipTransformer.transformWithMetadata[IO](
@@ -524,8 +526,15 @@ object StreamingWriteCommands:
       )
 
       // Separate operations into cell patches vs worksheet metadata
-      (cellPatches, stylesXml, worksheetMetadata, summary, offGrid) <-
+      (cellPatches, stylesXml, worksheetMetadata, summary, offGrid, clearedByMerge) <-
         buildStreamingBatchPatches(sourcePath, worksheetPath, ops)
+      _ <- refuseStaleMergeCaches(
+        sourcePath,
+        meta,
+        SheetName.unsafe(sheetName),
+        cellPatches,
+        clearedByMerge
+      )
       // GH-628: a dragged putf that wrote #REF! for an off-grid reference is reported, not silent
       _ <- OffGridHit
         .warning(offGrid.map(OffGridHit(sheetName, _)), OffGridHit.streamingHint)
@@ -709,7 +718,8 @@ object StreamingWriteCommands:
       Option[String],
       StreamingTransform.WorksheetMetadata,
       String,
-      Vector[OffGridRef]
+      Vector[OffGridRef],
+      Map[ARef, ScopedOp]
     )
   ] =
     IO.delay {
@@ -784,6 +794,7 @@ object StreamingWriteCommands:
 
       // Accumulate patches and metadata
       val cellPatches = mutable.Map[ARef, StreamingTransform.CellPatch]()
+      val mergeClears = mutable.Map.empty[ARef, ScopedOp]
       val contentAreas = plainOps.flatMap(contentTargets)
       var liveSpills =
         if contentAreas.nonEmpty then StreamingSpills.read(sourcePath, worksheetPath, contentAreas)
@@ -1055,6 +1066,7 @@ object StreamingWriteCommands:
             (cellPatches.keysIterator ++ filledInMerges.iterator).toVector.distinct
               .filter(r => hiddenCells.exists(_.contains(r)) && holdsValue(r))
               .foreach { ref =>
+                mergeClears.update(ref, scoped)
                 val inFile = filledInMerges.contains(ref)
                 cellPatches.get(ref) match
                   case Some(StreamingTransform.CellPatch.SetStyle(styleId)) =>
@@ -1172,8 +1184,113 @@ object StreamingWriteCommands:
         updatedStylesXml,
         worksheetMetadata,
         summaryLines.mkString("\n"),
-        offGrid.toVector
+        offGrid.toVector,
+        mergeClears.iterator.filter { (ref, _) =>
+          filledInMerges.contains(ref) ||
+          cellPatches.get(ref).flatMap(writtenValue).exists(_ != CellValue.Empty)
+        }.toMap
       )
+    }
+
+  private def writtenValue(patch: StreamingTransform.CellPatch): Option[CellValue] =
+    import StreamingTransform.CellPatch
+    patch match
+      case CellPatch.SetValue(value, _) => Some(value)
+      case CellPatch.SetStyleAndValue(_, value) => Some(value)
+      case CellPatch.SetStyle(_) => None
+
+  /**
+   * GH-948: a streamed write cannot refresh a formula cache. Scan surviving formulas across all
+   * sheets only when a merge cleared a value. Later writes can change the same precedent without
+   * refreshing its cache. An opaque reference can reach any cleared cell.
+   */
+  private def refuseStaleMergeCaches(
+    path: Path,
+    meta: LightMetadata,
+    editedSheet: SheetName,
+    patches: Map[ARef, StreamingTransform.CellPatch],
+    mergeClears: Map[ARef, ScopedOp]
+  ): IO[Unit] =
+    IO.defer {
+      mergeClears.minByOption { (ref, op) => (op.index, ref.row.index0, ref.col.index0) } match
+        case None => IO.unit
+        case Some(firstClear) =>
+          def hits(range: CellRange): Option[(ARef, ScopedOp)] =
+            if range.cellCount <= mergeClears.size then
+              range.cells.flatMap(ref => mergeClears.get(ref).map(ref -> _)).nextOption()
+            else mergeClears.iterator.find((ref, _) => range.contains(ref))
+
+          def refusal(
+            reader: ValueDependencies.Reader,
+            sheet: SheetName,
+            ref: ARef,
+            formula: String,
+            fromStream: Boolean = false
+          ): Option[CliException] =
+            // A one-pass read emits #REF! for a shared formula whose master appears later.
+            // The original XML survives the transform, so its dependencies are unknown here.
+            val parsed =
+              if fromStream && formula == "#REF!" then None
+              else FormulaParser.parse(formula).toOption
+            val opaque = parsed.forall(DependencyGraph.containsOpaqueReference(_))
+            val hit =
+              if opaque then Some(firstClear)
+              else
+                parsed.iterator.flatMap(reader.readRanges(_, Some(ref))).flatMap(hits).nextOption()
+            hit.map { (cleared, op) =>
+              val why =
+                if opaque then s"cannot rule out a read of ${cleared.toA1}"
+                else s"reads ${cleared.toA1}"
+              BatchParser.opFailed(
+                op,
+                CliException(
+                  CliError(
+                    ErrorCode.UNSUPPORTED_IN_STREAM,
+                    s"${sheet.value}!${ref.toA1} ${why}, which the merge clears; " +
+                      "drop --stream to refresh its cache",
+                    hint = Some("drop --stream to apply it in memory")
+                  )
+                )
+              )
+            }
+
+          val excel = ExcelIO.instance[IO]
+          val added = patches.iterator.flatMap { (ref, patch) =>
+            writtenValue(patch).collect { case CellValue.Formula(text, _, _) => (ref, text) }
+          }
+          val editedReader = ValueDependencies.Reader(None, Some(editedSheet))
+          val addedFailure = added
+            .flatMap((ref, text) => refusal(editedReader, editedSheet, ref, text))
+            .nextOption()
+          val existingFailure = fs2.Stream
+            .emits(meta.sheets)
+            .covary[IO]
+            .flatMap { info =>
+              val isEdited = info.name == editedSheet
+              val reader =
+                if isEdited then editedReader
+                else ValueDependencies.Reader(None, Some(editedSheet), localReads = false)
+              // Formula text does not depend on shared strings, even with a text-valued cache.
+              excel.readSheetStream(path, info.name.value, None).flatMap { row =>
+                fs2.Stream.fromIterator[IO](
+                  row.cells.iterator.flatMap {
+                    case (col, CellValue.Formula(text, _, _)) =>
+                      val ref = ARef.from1(col + 1, row.rowIndex)
+                      if isEdited && patches.get(ref).flatMap(writtenValue).isDefined then None
+                      else refusal(reader, info.name, ref, text, fromStream = true)
+                    case _ => None
+                  },
+                  1
+                )
+              }
+            }
+            .take(1)
+            .compile
+            .last
+          addedFailure.fold(existingFailure)(e => IO.pure(Some(e))).flatMap {
+            case Some(error) => IO.raiseError(error)
+            case None => IO.unit
+          }
     }
 
   private def contentTargets(op: BatchParser.BatchOp): Vector[CellRange] =
