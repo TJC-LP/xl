@@ -193,7 +193,18 @@ class ValueDependenciesSpec extends FunSuite:
     }
     assertEquals(
       supported.toSet,
-      Set("address", "col", "contents", "filename", "row", "type", "width")
+      Set(
+        "address",
+        "col",
+        "color",
+        "contents",
+        "filename",
+        "format",
+        "parentheses",
+        "row",
+        "type",
+        "width"
+      )
     )
     assertEquals(
       supported.filter(info => addressOnly(s"=CELL(\"$info\",A1)")).toSet,
