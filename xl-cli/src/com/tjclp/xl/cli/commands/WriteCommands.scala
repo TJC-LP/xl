@@ -211,7 +211,14 @@ object WriteCommands:
       // entry does — measured after the refresh, so a formula counts by the value it displays
       val (finalWb, widened) =
         val recalculated = result.fold(wb0)(_.workbook)
-        if widen then ColumnAutoFit.widenForWrites(recalculated, modifiedRefs0.map(sheetName -> _))
+        if widen then
+          val (wider, cols) =
+            ColumnAutoFit.widenForWrites(recalculated, modifiedRefs0.map(sheetName -> _))
+          // a CELL("width") cache must follow the new width (unless --no-recalc)
+          val refreshed =
+            if result.isEmpty then wider
+            else ColumnAutoFit.refreshWidthReaders(wider, cols, clock.getOrElse(Clock.system))
+          (refreshed, cols)
         else (recalculated, Vector.empty)
       val widenedLine = ColumnAutoFit.widenedNote(widened)
       writeWorkbook(finalWb, outputPath, config, stream).flatMap { report =>
@@ -1930,7 +1937,11 @@ object WriteCommands:
                   val written0 = BatchParser
                     .putTargets(refreshedWb, sheetOpt, result.scoped)
                     .flatMap((name, r) => r.cells.map(name -> _))
-                  val (finalWb, widened) = ColumnAutoFit.widenForWrites(refreshedWb, written0)
+                  val (widerWb, widened) = ColumnAutoFit.widenForWrites(refreshedWb, written0)
+                  // a CELL("width") cache must follow the new width (unless --no-recalc)
+                  val finalWb =
+                    if policy.noRecalc then widerWb
+                    else ColumnAutoFit.refreshWidthReaders(widerWb, widened, clock)
                   val widenedLine = ColumnAutoFit.widenedNote(widened)
                   writeWorkbook(finalWb, outputPath, config, stream).flatMap { written =>
                     val ops = result.ops

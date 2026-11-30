@@ -165,6 +165,25 @@ class PutWidensColumnSpec extends FunSuite:
     }
   }
 
+  private def cachedAt(path: Path, a1: String): Option[CellValue] =
+    val wb = ExcelIO.instance[IO].read(path).unsafeRunSync()
+    val sheet = wb.sheets.headOption.getOrElse(fail("no sheet"))
+    val ref = ARef.parse(a1).fold(e => fail(e), identity)
+    sheet.cells.valueAt(ref) match
+      case CellValue.Formula(_, cached, _) => cached
+      case other => fail(s"$a1 is not a formula: $other")
+
+  test("put: a CELL(\"width\") reading the widened column is refreshed (GH-869 review)") {
+    withOut { out =>
+      // C1 was saved while B was unsized, so its cache is Excel's 8
+      val sheet = Sheet("Data")
+        .put(ARef.from0(2, 0), CellValue.Formula("CELL(\"width\",B1)", Some(CellValue.Number(8))))
+      put(sheet, "B1", "$1,234,567.89", out)
+      val width = widthOf(out, "B").getOrElse(fail("column B was not widened"))
+      assertEquals(cachedAt(out, "C1"), Some(CellValue.Number(BigDecimal(math.round(width)))))
+    }
+  }
+
   // ===== batch =====
 
   test("batch: put and putf with a currency format widen their columns (GH-869)") {
@@ -179,6 +198,17 @@ class PutWidensColumnSpec extends FunSuite:
         assert(widthOf(out, letter).exists(_ > 8.43), s"$letter is ${widthOf(out, letter)}")
       assertEquals(widthOf(out, "D"), None)
       assert(message.contains("Widened column(s) A to"), message)
+    }
+  }
+
+  test("batch: a CELL(\"width\") reading the widened column is refreshed (GH-869 review)") {
+    withOut { out =>
+      val ops =
+        """[{"op":"put","ref":"B1","value":"$1,234,567.89"},
+          | {"op":"putf","ref":"C1","formula":"=CELL(\"width\",B1)"}]""".stripMargin
+      batch(ops, out)
+      val width = widthOf(out, "B").getOrElse(fail("column B was not widened"))
+      assertEquals(cachedAt(out, "C1"), Some(CellValue.Number(BigDecimal(math.round(width)))))
     }
   }
 

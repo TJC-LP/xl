@@ -68,6 +68,32 @@ object ColumnAutoFit:
             else (acc.put(widened), notes ++ cols.map((c, w) => (name, c, w)))
     }
 
+  /**
+   * GH-869 review: a widening changes what `CELL("width")` reads (#959), and it runs after the
+   * write's dependent refresh. Re-evaluate once every formula that calls `CELL`, with the formulas
+   * downstream of it, so the saved caches match the saved widths. A no-op when nothing was widened.
+   */
+  def refreshWidthReaders(
+    wb: Workbook,
+    widened: Vector[(SheetName, Column, Double)],
+    clock: Clock
+  ): Workbook =
+    if widened.isEmpty then wb
+    else
+      wb.sheets.foldLeft(wb) { (acc, sheet) =>
+        val readers = sheet.cells.iterator.collect {
+          case cell if callsCell(cell.value) => cell.ref
+        }.toSet
+        if readers.isEmpty then acc
+        else DependentRecalculation.recalculateAfterEdit(acc, sheet.name, readers, clock).workbook
+      }
+
+  private val CellCall = """(?i)(?<![A-Za-z0-9_.])CELL\s*\(""".r
+
+  private def callsCell(value: CellValue): Boolean = value match
+    case CellValue.Formula(text, _, _) => CellCall.findFirstIn(text).isDefined
+    case _ => false
+
   /** The summary line for the columns [[widenForWrites]] widened; empty when there were none. */
   def widenedNote(widened: Vector[(SheetName, Column, Double)]): String =
     if widened.isEmpty then ""
