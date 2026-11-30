@@ -1389,19 +1389,37 @@ object DependencyGraph:
 
     def go(e: TExpr[?]): Set[QualifiedRef] = walk(reader)(e)
 
+    // #941: a range argument read for its address alone (ROWS(A1:A2)) adds no ordering edge; a
+    // computed one still reads its selectors, and a defined name stays conservative
+    def addressCells(at: Option[ARef])(location: TExpr.RangeLocation): Set[QualifiedRef] =
+      location match
+        case TExpr.RangeLocation.Local(_, _) | TExpr.RangeLocation.CrossSheet(_, _, _) |
+            TExpr.RangeLocation.External(_, _, _, _) | TExpr.RangeLocation.Error(_, _) |
+            TExpr.RangeLocation.Binding(_) =>
+          Set.empty
+        case TExpr.RangeLocation.Computed(expr) => walk(at, referenceOnly = true)(expr)
+        case named: TExpr.RangeLocation.Name => locCells(named)
+
     // #743: `at`, the cell the formula sits in, as the operands of `e` are read (operandReader)
-    def walk(at: Option[ARef])(e: TExpr[?]): Set[QualifiedRef] =
+    // #941: `referenceOnly`, set only when ordering (`preciseLookups`): `e` sits where its
+    // reference's address or shape is read, never its value (ROW(A1), ROWS(IF(…, A1:A3, …))), so a
+    // plain reference there is no edge. Whatever computes the reference is still a value read.
+    def walk(at: Option[ARef], referenceOnly: Boolean = false)(e: TExpr[?]): Set[QualifiedRef] =
       def go(child: TExpr[?]): Set[QualifiedRef] = walk(at)(child)
+      def point(sheet: SheetName, ref: ARef): Set[QualifiedRef] =
+        if referenceOnly then Set.empty else Set(QualifiedRef(sheet, ref))
+      def area(sheet: SheetName, range: CellRange): Set[QualifiedRef] =
+        if referenceOnly then Set.empty else cellsFor(sheet, range)
       e match
         // Same-sheet references - qualify with current sheet
-        case TExpr.Ref(at, _, _) => Set(QualifiedRef(currentSheet, at))
-        case TExpr.PolyRef(at, _) => Set(QualifiedRef(currentSheet, at))
-        case TExpr.RangeRef(range, _) => cellsFor(currentSheet, range)
+        case TExpr.Ref(at, _, _) => point(currentSheet, at)
+        case TExpr.PolyRef(at, _) => point(currentSheet, at)
+        case TExpr.RangeRef(range, _) => area(currentSheet, range)
 
         // Cross-sheet references - use the target sheet as the workbook spells it
-        case TExpr.SheetRef(sheet, at, _, _) => Set(QualifiedRef(canonicalSheet(sheet), at))
-        case TExpr.SheetPolyRef(sheet, at, _) => Set(QualifiedRef(canonicalSheet(sheet), at))
-        case TExpr.SheetRange(sheet, range, _) => cellsFor(canonicalSheet(sheet), range)
+        case TExpr.SheetRef(sheet, at, _, _) => point(canonicalSheet(sheet), at)
+        case TExpr.SheetPolyRef(sheet, at, _) => point(canonicalSheet(sheet), at)
+        case TExpr.SheetRange(sheet, range, _) => area(canonicalSheet(sheet), range)
         // GH-353: external-workbook refs target cells OUTSIDE the workbook — no edges ever
         case TExpr.ExternalRef(_, _, _, _) => Set.empty
         case TExpr.ExternalRange(_, _, _, _) => Set.empty
@@ -1420,6 +1438,7 @@ object DependencyGraph:
         // Reference functions
         case TExpr.Aggregate(_, location) => locCells(location)
 
+        case TableColumnReferences.Ref(_) if referenceOnly => Set.empty
         case TableColumnReferences.Ref(column) =>
           source
             .flatMap(sheet => TableColumnReferences.resolve(column, sheet, workbook).toOption)
@@ -1467,8 +1486,12 @@ object DependencyGraph:
           // `values`, and the fold visits it as before.
           val selected = lookupCells(call.spec.name, values)
           values.zipWithIndex.foldLeft(Set.empty[QualifiedRef]) { case (acc, (value, index)) =>
+            // #941: ordering skips a reference read only for its address (ROW, CELL("row"), …)
+            val addressOnly = preciseLookups &&
+              ValueDependencies.addressOnlyArgument(call.spec.name, index, values, referenceOnly)
             value match
-              case ArgValue.Expr(expr) => union(acc, walk(inner)(expr))
+              case ArgValue.Expr(expr) => union(acc, walk(inner, addressOnly)(expr))
+              case ArgValue.Range(range) if addressOnly => union(acc, addressCells(inner)(range))
               case ArgValue.Range(_) if index == 1 && selected.isDefined =>
                 union(acc, selected.getOrElse(Set.empty))
               case ArgValue.Range(range) => union(acc, locCells(range))
@@ -1476,7 +1499,10 @@ object DependencyGraph:
 
         // GH-193: LET — union of binding-value and body dependencies; BindingRef has none
         case TExpr.Let(bindings, body) =>
-          bindings.foldLeft(go(body)) { case (acc, (_, value)) => union(acc, go(value)) }
+          // #941: the body keeps its position; a binding is read as a value (conservative)
+          bindings.foldLeft(walk(at, referenceOnly)(body)) { case (acc, (_, value)) =>
+            union(acc, go(value))
+          }
         case TExpr.BindingRef(_) => Set.empty
         case TExpr.CoercedBindingRef(_, _) => Set.empty
 
@@ -1493,7 +1519,7 @@ object DependencyGraph:
           expandName(Some(canonicalSheet(qualifier)), name)
 
         // GH-306: runtime coercion wrapper — transparent for analysis
-        case TExpr.Coerced(inner, _) => go(inner)
+        case TExpr.Coerced(inner, _) => walk(at, referenceOnly)(inner)
 
         // Literals and nullary functions (no dependencies)
         case TExpr.Lit(_) => Set.empty

@@ -44,6 +44,26 @@ private[xl] object ValueDependencies:
     case _ => false
 
   /**
+   * Whether argument `index` of a call to `name` (with arguments `args`) is read for its address or
+   * shape alone, never its value. `referenceOnly`: the call itself sits in such a position, so a
+   * reference it passes through ([[referencePassing]]) is not read either. CELL's reference is
+   * address-only when its literal info_type names an arm that never reads the value (#959:
+   * "contents" and "type" do); info_type itself is a value read. ValueDependenciesSpec pins the
+   * arms, so adding one fails until this is revisited. #941: the ordering graph
+   * (`DependencyGraph.extractQualifiedDependencies` with `preciseLookups`) asks the same question,
+   * so `=ROW(A1)` in A1 is no circular reference there either.
+   */
+  private[graph] def addressOnlyArgument(
+    name: String,
+    index: Int,
+    args: Seq[ArgValue],
+    referenceOnly: Boolean
+  ): Boolean =
+    inspectors.contains(name) ||
+      (name == "CELL" && index == 1 && cellReferenceAddressOnly(args.headOption)) ||
+      (referenceOnly && referencePassing.get(name).exists(_(index, args.size)))
+
+  /**
    * The functions whose result can be a reference, each with the arguments (by index, given the
    * argument count) its reference passes through. In a reference-only position (ROWS(...), a LET
    * binding that ROW inspects) those arguments are not read; the others still are. INDIRECT passes
@@ -255,16 +275,8 @@ private[xl] object ValueDependencies:
             at = at
           )
           val inner = ReferenceOperators.operandReader(call, ReferenceOperators.staticShape, at)
-          val passes = if referenceOnly then referencePassing.get(name) else None
           args.zipWithIndex.foldLeft(Set.empty[CellRange]) { case (acc, (a, index)) =>
-            // CELL's reference is address-only when its literal info_type names an arm that
-            // never reads the value (#959: "contents" and "type" do); info_type itself is a value
-            // read. ValueDependenciesSpec pins the arms, so adding one fails until this is
-            // revisited.
-            val addressOnly = inspectors.contains(name) ||
-              (name == "CELL" && index == 1 && cellReferenceAddressOnly(args.headOption)) ||
-              passes.exists(_(index, args.size))
-            acc ++ arg(a, addressOnly, inner)
+            acc ++ arg(a, addressOnlyArgument(name, index, args, referenceOnly), inner)
           }
         // defined names: their targets live in workbook metadata ([[Names]] when given)
         case TExpr.NameRef(name) => named(None, name)
