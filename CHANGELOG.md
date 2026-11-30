@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`xl audit` notes three of Excel's background error-checking rules** (#865): `Formula
+  inconsistent with other formulas in the region` (the formulas either side of a cell, in its row
+  or column, are the same formula in R1C1 terms and the cell's differs), `Formula omits adjacent
+  cells` (a one-column or one-row range in the formula's own column or row stops one cell short
+  of a number constant) and `Number stored as text` (a text cell that reads as a plain decimal number).
+  Each is a note with the cell and what the rule saw, never a finding, so `--fail-on-findings` is
+  unaffected; `--json` gains `inconsistentFormulas`, `formulasOmittingCells` and `numbersAsText`
+  (`[{ref, message}]`), and `WorkbookAudit` the same three fields. A book's `<ignoredErrors>` are
+  not read yet, and the unlocked-formula rule is not checked (xl does not model cell protection).
+
 ### Fixed
 
 - **A cached formula that reaches another workbook through a defined name keeps its saved
