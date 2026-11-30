@@ -21,6 +21,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The writer stores a number past a ±20 exponent in Excel's E notation, so Excel opens the
+  file** (#984): a cell holding `1E-300`, or a formula whose cached result is `-2E-300`, was written
+  as `<v>0.000…0001</v>`, about 300 characters, and Microsoft Excel refused to open the book. Such a
+  number is now written the way Excel writes it, with the shortest mantissa and a signed exponent:
+  `<v>1E-300</v>`, `<v>-2.5E+300</v>`. A number whose exponent is within ±20 (`1E-20` through
+  `1E+20`, every ordinary value) is written byte-for-byte as before. This also bounds the writer
+  for exponents no double holds (`1E+999999999` is 12 characters, not a billion digits; the
+  writer's site of #797). **Behaviour change:** `<v>` text for numbers below `1E-20` or at or
+  above `1E+21` in magnitude, in cells, cached formula results and chart caches.
+
 - **`eval` and `evala` read a formula with whitespace before its `=` as `putf` does** (#929):
   `xl eval " =A1*2"`, `xl eval " A1*2"` and `xl eval "=A1*2 "` evaluate as `=A1*2`, as Excel reads
   ` =A1*2` typed into a cell, and as `putf`, `batch` and `SheetEvaluator.evaluateAt` already did
