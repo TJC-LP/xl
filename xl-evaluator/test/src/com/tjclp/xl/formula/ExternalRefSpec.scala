@@ -407,3 +407,27 @@ class ExternalRefSpec extends ScalaCheckSuite:
     assertEquals(cached(result.workbook, "S", d1), Some(CellValue.Text("n/a")))
     assertEquals(cached(result.workbook, "S", d2), Some(num(12)))
     assertEquals(cached(result.workbook, "S", e1), Some(num(13)))
+
+  Vector(
+    com.tjclp.xl.formula.eval.IterationScheme.GaussSeidel,
+    com.tjclp.xl.formula.eval.IterationScheme.Jacobi
+  ).foreach { scheme =>
+    test(
+      s"#961 recalculate: an iterative cycle member reaching an external name keeps its cache ($scheme)"
+    ):
+      // review: cycle members evaluate in the fixpoint, not through the per-cell path
+      val a1 = ARef.from0(0, 0)
+      val b1 = ARef.from0(1, 0)
+      val sheet = Sheet(SheetName.unsafe("S"))
+        .put(a1, CellValue.Formula("ExtRate*B1", Some(num(10))))
+        .put(b1, CellValue.Formula("A1+1", Some(num(11))))
+        .put(e1, formula("A1*2"))
+      val wb = Workbook(sheet).withDefinedName("ExtRate", "[1]Data!$B$1")
+      val result = wb.recalculate(
+        com.tjclp.xl.formula.eval.IterativeCalc(100, BigDecimal("0.001"), scheme = scheme)
+      )
+      assert(result.isClean, s"expected clean recalc, got ${result.errors.map(_.render)}")
+      assertEquals(cached(result.workbook, "S", a1), Some(num(10)))
+      assertEquals(cached(result.workbook, "S", b1), Some(num(11)))
+      assertEquals(cached(result.workbook, "S", e1), Some(num(20)))
+  }

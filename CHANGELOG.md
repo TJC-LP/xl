@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value** (#961): with `ExtText` defined as `[1]Data!$B$1` and the source workbook not loaded,
   `=ExtText` and `=IF(A1=1,ExtText,A2)` keep the number, text, boolean or error Excel saved, as a
   formula that names the external book in its own text already did, and their dependents
-  calculate from it. A branch that never reaches the name still calculates (`IF` with `A1` ≠ 1
+  calculate from it. This holds inside `LET`, in array formulas and for members of a circular
+  reference under iterative calculation. A branch that never reaches the name still calculates (`IF` with `A1` ≠ 1
   gives `A2`). **Behaviour change:** `recalc`, `put`/`putf` and `view --eval` reported such a
   formula as an evaluation error, cleared its saved value and blocked its dependents. An uncached
   formula through such a name, and `xl eval "=ExtText"`, still fail with the message that external

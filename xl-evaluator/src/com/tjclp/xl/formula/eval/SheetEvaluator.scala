@@ -734,7 +734,8 @@ object SheetEvaluator:
    * and dependents read it as they read any cached precedent. A formula whose own text names the
    * external book never gets here: [[pinnedExternalCache]] pins it before evaluation. Unlike that
    * pin, this runs after evaluation, so a branch that never touches the external book (`IF(A1=1,
-   * ExtVal, A2)` with A1 ≠ 1) still computes. An uncached formula keeps the per-cell error.
+   * ExtVal, A2)` with A1 ≠ 1) still computes. An uncached formula keeps the per-cell error. An
+   * iterative cycle member gets the same rule through [[evaluateParsedWith]]'s `saved` value.
    */
   private def externalFallback(
     value: CellValue,
@@ -959,7 +960,8 @@ object SheetEvaluator:
    * The evaluate half of [[evaluateFormulaWith]] for an ALREADY PARSED formula — GH-537: an
    * iterative fixpoint parses each member once and evaluates its `TExpr` every round. `formulaText`
    * is the source text the diagnostics quote; it must be the text `expr` was parsed from. The
-   * GH-344 boundary promotion lives here and nowhere else.
+   * GH-344 boundary promotion lives here and nowhere else. `saved`, when given, is the cell's saved
+   * value, kept when the evaluation reaches a workbook xl has not loaded (#961).
    */
   private[eval] def evaluateParsedWith(
     sheet: Sheet,
@@ -968,9 +970,15 @@ object SheetEvaluator:
     evaluator: Evaluator,
     clock: Clock,
     workbook: Option[Workbook],
-    currentCell: Option[ARef]
+    currentCell: Option[ARef],
+    saved: Option[CellValue] = None
   ): XLResult[CellValue] =
-    cellResult(formulaText, evaluator.eval(expr, sheet, clock, workbook, currentCell))
+    val raw = evaluator.eval(expr, sheet, clock, workbook, currentCell)
+    // #961: `saved` is the cell's saved value; an evaluation that fails only because it reached an
+    // unloaded workbook keeps it ([[externalFallback]]), as a cycle member must
+    saved
+      .flatMap(c => externalFallback(CellValue.Formula(formulaText, Some(c)), raw))
+      .fold(cellResult(formulaText, raw))(_.map(_.value))
 
   /** A cached formula record's value (nested caches unwrapped); any other value as it is. */
   @annotation.tailrec
