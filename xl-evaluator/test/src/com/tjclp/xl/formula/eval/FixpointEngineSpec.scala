@@ -62,7 +62,9 @@ class FixpointEngineSpec extends FunSuite:
     assertEquals(outcome.rounds, 1)
   }
 
-  test("GH-537: a pinned external-ref member is the constant its seed says, decided once") {
+  test(
+    "GH-537/#961: a pinned external-ref member is the constant its saved value says, decided once"
+  ) {
     val text = "=[2]Book!A1*B1"
     val sheet = Sheet(s)
       .put(a1, CellValue.Formula(text, Some(num(7))))
@@ -74,13 +76,13 @@ class FixpointEngineSpec extends FunSuite:
     assertEquals(warm.results(q(b1)), Right(CellValue.Number(BigDecimal("3.5"))))
     assert(warm.converged)
     assertEquals(warm.rounds, 2)
-    // Cold-seeded (the seeder's posture) the same member is the constant 0: a pinned cell returns
-    // its overlay's `Some(previous)`, round after round, exactly as before parse-once.
+    // Cold-seeded (the seeder's posture) the member is still its saved 7: #961 — it used to be
+    // the seed, 0, so a cold fixpoint lost the value Excel saved for an unloaded workbook.
     val cold = run(sheet, members)
-    assertEquals(cold.results(q(a1)), Right(num(0)))
-    assertEquals(cold.results(q(b1)), Right(num(0)))
+    assertEquals(cold.results(q(a1)), Right(num(7)))
+    assertEquals(cold.results(q(b1)), Right(CellValue.Number(BigDecimal("3.5"))))
     assert(cold.converged)
-    assertEquals(cold.rounds, 1)
+    assertEquals(cold.rounds, 2)
   }
 
   test("GH-537/GH-482: the factory runs once per Jacobi round, once per Gauss–Seidel evaluation") {
