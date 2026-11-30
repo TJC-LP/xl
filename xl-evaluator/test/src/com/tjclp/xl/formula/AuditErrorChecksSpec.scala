@@ -216,6 +216,95 @@ class AuditErrorChecksSpec extends FunSuite:
     assert(a.isClean)
   }
 
+  // ---------------------------------------------------------------------------------------------
+  // PR #992 review: formula results, other references, raw formula text
+  // ---------------------------------------------------------------------------------------------
+
+  private def array(range: String, expr: String): CellValue =
+    CellValue.Formula(
+      expr,
+      Some(CellValue.Text("001")),
+      FormulaKind.ArrayFormula(CellRange.parse(range).fold(err => fail(err), identity))
+    )
+
+  test("#865 review: an array's results are not numbers stored as text, nor omitted constants") {
+    // A1:A3 spill =TEXT(...) results; the members below the anchor hold plain text and numbers
+    val a = audit(
+      "A1" -> array("A1:A3", "TEXT(ROW(1:3),\"000\")"),
+      "A2" -> CellValue.Text("002"),
+      "A3" -> CellValue.Text("003"),
+      // C1:C3 spills numbers; C4:C5 is data summed in C7, and C3 (a result) sits just above it
+      "C1" -> CellValue.Formula(
+        "SEQUENCE(3)",
+        Some(num(1)),
+        FormulaKind.ArrayFormula(
+          CellRange.parse("C1:C3").fold(err => fail(err), identity)
+        )
+      ),
+      "C2" -> num(2),
+      "C3" -> num(3),
+      "C4" -> num(4),
+      "C5" -> num(5),
+      "C7" -> f("SUM(C4:C5)", 9),
+      // a typed numeral outside any array is still noted
+      "E1" -> CellValue.Text("004")
+    )
+    assertEquals(a.numbersAsText, Vector(q("E1") -> "\"004\""))
+    assertEquals(a.formulasOmittingCells, Vector.empty)
+  }
+
+  test("#865 review: a data table's interior results are not constants next to a range") {
+    val kind = FormulaKind.DataTable(
+      CellRange(a1("B2"), a1("B4")),
+      dt2D = false,
+      dtr = false,
+      r1 = Some(a1("A1")),
+      r2 = None
+    )
+    val a = audit(
+      "B2" -> CellValue.Formula("TABLE(,A1)", Some(num(1)), kind),
+      "B3" -> num(2),
+      "B4" -> num(3),
+      "B5" -> num(4),
+      "B6" -> num(5),
+      "B8" -> f("SUM(B5:B6)", 9)
+    )
+    assertEquals(a.formulasOmittingCells, Vector.empty)
+  }
+
+  test("#865 review: a neighbour the formula reads through another reference is not omitted") {
+    val a = audit(
+      "B2" -> num(-1000),
+      "B3" -> num(250),
+      "B4" -> num(350),
+      "B5" -> num(900),
+      "B8" -> f("B2-SUM(B3:B5)", -2500),
+      "C2" -> num(1),
+      "C3" -> num(2),
+      "C4" -> num(3),
+      "C5" -> num(4),
+      "C6" -> num(5),
+      "C8" -> f("SUM(C2:C3,C4:C6)", 15),
+      // still noted when nothing else reads the neighbour
+      "D2" -> num(1),
+      "D3" -> num(2),
+      "D4" -> num(3),
+      "D8" -> f("D9-SUM(D3:D4)", 5)
+    )
+    assertEquals(a.formulasOmittingCells, Vector(q("D8") -> "range D3:D4 omits D2"))
+  }
+
+  test("#865 review: a raw '=' or spaces in stored formula text is not an inconsistency") {
+    val a = audit(
+      column ++ Seq(
+        "D2" -> f("B2*C2"),
+        "D3" -> f(" =B3*C3 "),
+        "D4" -> f("B4*C4")
+      )*
+    )
+    assertEquals(a.inconsistentFormulas, Vector.empty)
+  }
+
   test("#865: the notes restrict to one sheet, in workbook order") {
     val s1 = Sheet(SheetName.unsafe("S")).put(a1("A1"), CellValue.Text("1"))
     val s2 = Sheet(SheetName.unsafe("T")).put(a1("A1"), CellValue.Text("2"))

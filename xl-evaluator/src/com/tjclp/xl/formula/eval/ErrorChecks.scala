@@ -28,7 +28,11 @@ import com.tjclp.xl.sheets.Sheet
  * What is not modelled: the cells a workbook marks `<ignoredErrors>` (xl keeps that element as
  * written but does not read it, so a cell the author told Excel to ignore is still noted), and the
  * application-wide switches that turn a rule off (they live in Excel's settings, not the file).
- * Data-table records take part in none of the rules. Pure and total; every list is in row-major
+ * Formula results take part in none of the rules: data-table records, and the cells an array
+ * formula (dynamic spill or legacy CSE) or a data table fills, which hold their results as plain
+ * values — a spilled `"002"` is not a number stored as text, a spilled number is not data a range
+ * left out. Formula text is compared in its canonical form (`CellValue.canonicalFormulaText`: a raw
+ * leading `=` and surrounding spaces do not count). Pure and total; every list is in row-major
  * order within a sheet.
  */
 private[formula] object ErrorChecks:
@@ -44,6 +48,7 @@ private[formula] object ErrorChecks:
   private final case class KeyedRow(row: Int, cells: Vector[Cell], keys: Map[Int, String])
 
   def of(sheet: Sheet): SheetNotes =
+    val results = resultCells(sheet)
     val inconsistent = Vector.newBuilder[(QualifiedRef, String)]
     val omits = Vector.newBuilder[(QualifiedRef, String)]
     val asText = Vector.newBuilder[(QualifiedRef, String)]
@@ -52,7 +57,10 @@ private[formula] object ErrorChecks:
     // large book never keeps a second copy of all its formulas.
     val rows = rowsOf(sheet.cells.iterator).map { (row, cells) =>
       val keys = cells.iterator.flatMap { cell =>
-        formulaText(cell.value).map(t => cell.ref.col.index0 -> SharedFormula.r1c1Key(t, cell.ref))
+        formulaText(cell.value).map { t =>
+          cell.ref.col.index0 ->
+            SharedFormula.r1c1Key(CellValue.canonicalFormulaText(t), cell.ref)
+        }
       }.toMap
       KeyedRow(row, cells, keys)
     }
@@ -72,13 +80,33 @@ private[formula] object ErrorChecks:
             }
           }
           formulaText(cell.value).foreach { text =>
-            omittedNext(sheet, ref, text).foreach(detail => omits += q -> detail)
+            omittedNext(sheet, results, ref, text).foreach(detail => omits += q -> detail)
           }
-          textOf(cell.value).filter(looksNumeric).foreach(t => asText += q -> s"\"$t\"")
+          if !results(ref) then
+            textOf(cell.value).filter(looksNumeric).foreach(t => asText += q -> s"\"$t\"")
         }
       case _ => ()
     }
     SheetNotes(inconsistent.result(), omits.result(), asText.result())
+
+  /**
+   * Whether a cell lies in the extent an array formula or a data table fills — the cells holding a
+   * formula's results rather than typed constants. The extents are indexed by row, so a lookup
+   * costs the extents crossing that row, not every extent on the sheet.
+   */
+  private def resultCells(sheet: Sheet): ARef => Boolean =
+    val extents = sheet.cells.iterator.flatMap { cell =>
+      cell.value match
+        case CellValue.Formula(_, _, k: FormulaKind.ArrayFormula) => Some(k.ref)
+        case CellValue.Formula(_, _, k: FormulaKind.DataTable) => Some(k.ref)
+        case _ => None
+    }.toVector
+    if extents.isEmpty then _ => false
+    else
+      val byRow: Map[Int, Vector[CellRange]] = extents
+        .flatMap(r => (r.start.row.index0 to r.end.row.index0).map(_ -> r))
+        .groupMap(_._1)(_._2)
+      ref => byRow.get(ref.row.index0).exists(_.exists(_.contains(ref)))
 
   /** Row-major cells grouped into their rows, lazily. */
   @SuppressWarnings(Array("org.wartremover.warts.While"))
@@ -130,16 +158,22 @@ private[formula] object ErrorChecks:
 
   /**
    * `range B3:B5 omits B2` when a one-column range in the formula's column (or one-row range in its
-   * row) stops one cell short of a number. The first such range and end is reported.
+   * row) stops one cell short of a number constant that no other reference in the formula reads
+   * (`=B2-SUM(B3:B5)` omits nothing). The first such range and end is reported.
    */
-  private def omittedNext(sheet: Sheet, at: ARef, text: String): Option[String] =
-    SharedFormula
-      .localRanges(text, sheet.name.value)
-      .iterator
-      .flatMap(r => omittedBy(sheet, at, r))
-      .nextOption()
+  private def omittedNext(
+    sheet: Sheet,
+    results: ARef => Boolean,
+    at: ARef,
+    text: String
+  ): Option[String] =
+    val references = SharedFormula.localReferences(text, sheet.name.value)
+    def omitted(next: ARef): Boolean =
+      next != at && !results(next) && !references.exists(_.contains(next)) &&
+        sheet.cells.get(next).exists(c => isNumber(c.value))
+    references.iterator.flatMap(r => omittedBy(at, r, omitted)).nextOption()
 
-  private def omittedBy(sheet: Sheet, at: ARef, range: CellRange): Option[String] =
+  private def omittedBy(at: ARef, range: CellRange, omitted: ARef => Boolean): Option[String] =
     val s = range.start
     val e = range.end
     val vertical = s.col == e.col && s.row != e.row && at.col == s.col &&
@@ -158,9 +192,7 @@ private[formula] object ErrorChecks:
           Option.when(e.col.index0 < Column.MaxIndex0)(ARef.from0(e.col.index0 + 1, e.row.index0))
         ).flatten
       else Vector.empty
-    beyond
-      .find(next => next != at && sheet.cells.get(next).exists(c => isNumber(c.value)))
-      .map(next => s"range ${range.toA1} omits ${next.toA1}")
+    beyond.find(omitted).map(next => s"range ${range.toA1} omits ${next.toA1}")
 
   /** A number constant: the data a range next to it may have left out. */
   private def isNumber(value: CellValue): Boolean = value match

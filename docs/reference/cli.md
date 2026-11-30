@@ -816,10 +816,12 @@ in its row (else its column) are the same formula in R1C1 terms (function names 
 (`differs from C5 and E5`), so a run's first or last cell and a total under a column are never noted;
 `Formula omits adjacent cells` — a one-column (one-row) range the formula names on its own sheet
 (unqualified, or qualified with that sheet's name) lies in the formula's column (row) and the cell just past one end holds a number constant (`range B3:B5 omits B2`; a formula there,
-such as the subtotal above the next block, does not count; a numeric header such as a year counts, as in
+such as the subtotal above the next block, does not count, nor does a cell the formula reads
+through another reference, as in `=B2-SUM(B3:B5)`; a numeric header such as a year counts, as in
 Excel); `Number stored as text` — a text cell that reads as a plain decimal number (`"00123"`,
-`"-1,234.50"`, `"1E3"`; currency, percent and dates are not read as numbers here). The book's
-`<ignoredErrors>` (cells the author told Excel to ignore) are not read yet, so such a cell is
+`"-1,234.50"`, `"1E3"`; currency, percent and dates are not read as numbers here).
+The cells an array formula or a data table fills hold results, not typed values, and are never
+noted. The book's `<ignoredErrors>` (cells the author told Excel to ignore) are not read yet, so such a cell is
 still noted, and the Unlocked-formula rule is not checked (xl does not model cell protection).
 JSON keys `inconsistentFormulas`, `formulasOmittingCells`, `numbersAsText`, each `[{ref, message}]`.
 

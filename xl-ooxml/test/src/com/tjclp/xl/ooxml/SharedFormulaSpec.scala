@@ -60,23 +60,34 @@ class SharedFormulaSpec extends FunSuite:
     )
   }
 
-  test("#865: localRanges lists the unqualified A1:B2 ranges a formula names, in order") {
-    import com.tjclp.xl.addressing.CellRange
+  test("#865: localReferences lists every reference to the formula's own sheet, in order") {
+    import com.tjclp.xl.addressing.{CellRange, Column, Row}
+    def r(a: String, b: String) = CellRange(cellRef(a), cellRef(b))
     assertEquals(
-      SharedFormula.localRanges(
-        """SUM(B3:B5)+S!A1:A2+'T 1'!C1:C3+"D1:D2"+A:A+1:2+E1+$F$1:F4+'it''s'!G1:G2+""" +
-          """t!H1:H2+S1:T!J1:J2+[1]T!K1:K2+'[B.xlsx]T'!L1:L2""",
+      SharedFormula.localReferences(
+        """SUM(B3:B5)+S!A1:A2+'T 1'!C1:C3+"D1:D2"+E1+$F$1:F4+'it''s'!G1:G2+t!H1:H2+""" +
+          """S1:T!J1:J2+[1]T!K1:K2+'[B.xlsx]T'!L1:L2+T!M1+S!N1+LOG10(P1)""",
         "T"
       ),
       Vector(
-        CellRange(cellRef("B3"), cellRef("B5")),
-        CellRange(cellRef("F1"), cellRef("F4")),
-        CellRange(cellRef("H1"), cellRef("H2"))
+        r("B3", "B5"),
+        r("E1", "E1"),
+        r("F1", "F4"),
+        r("H1", "H2"),
+        r("M1", "M1"),
+        r("P1", "P1")
       )
     )
     assertEquals(
-      SharedFormula.localRanges("""'it''s'!G1:G2+'T 1'!C1:C3""", "IT'S"),
-      Vector(CellRange(cellRef("G1"), cellRef("G2")))
+      SharedFormula.localReferences("""'it''s'!G1:G2+'T 1'!C1:C3""", "IT'S"),
+      Vector(r("G1", "G2"))
+    )
+    assertEquals(
+      SharedFormula.localReferences("SUM(A:B)+SUM(2:3)", "T"),
+      Vector(
+        CellRange(ARef.from0(0, 0), ARef.from0(1, Row.MaxIndex0)),
+        CellRange(ARef.from0(0, 1), ARef.from0(Column.MaxIndex0, 2))
+      )
     )
   }
 
