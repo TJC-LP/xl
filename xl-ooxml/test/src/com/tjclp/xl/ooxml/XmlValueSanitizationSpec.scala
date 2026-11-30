@@ -12,7 +12,8 @@ import com.tjclp.xl.sheets.Sheet
 import munit.FunSuite
 
 /**
- * GH-237 (control-char sanitization) + GH-238 (plain-decimal numerics).
+ * GH-237 (control-char sanitization) + GH-238/GH-984 (numerics: plain decimals within a ±20
+ * exponent, never Java's `1.0E+10`; Excel's `1E-300` form beyond it).
  *
  * Both write paths (ScalaXml `toXml` + SaxStax `writeCharacters`) share `XmlUtil.sanitizeXmlText`
  * and `XmlUtil.plainNumber`, so output is backend-independent and OOXML-valid.
@@ -119,9 +120,11 @@ class XmlValueSanitizationSpec extends FunSuite:
           ref"A4" -> BigDecimal("0.1"),
           ref"A5" -> BigDecimal("1E+20")
         )
-        val sheet = values.foldLeft(Sheet("S")) { case (s, (r, n)) =>
-          s.put(r, CellValue.Number(n))
-        }
+        // the issue's second trigger: a formula whose cached result is tiny
+        val cached = CellValue.Formula("B2-B3", Some(CellValue.Number(BigDecimal("-2E-300"))))
+        val sheet = values
+          .foldLeft(Sheet("S")) { case (s, (r, n)) => s.put(r, CellValue.Number(n)) }
+          .put(ref"B1", cached)
         val path = Files.createTempFile(s"gh984-$label", ".xlsx")
         try
           XlsxWriter
@@ -133,7 +136,8 @@ class XmlValueSanitizationSpec extends FunSuite:
             "-2.2250738585072014E-308",
             "1.7976931348623157E+308",
             "0.1",
-            "100000000000000000000"
+            "100000000000000000000",
+            "-2E-300"
           )
             .foreach(v => assert(xml.contains(s"<v>$v</v>"), s"<v>$v</v> missing: $xml"))
           val reread = XlsxReader.read(path).fold(e => fail(s"read failed: $e"), identity)
@@ -141,6 +145,10 @@ class XmlValueSanitizationSpec extends FunSuite:
           values.foreach { case (r, n) =>
             assertEquals(back.cells.get(r).map(_.value), Some(CellValue.Number(n)), r.toA1)
           }
+          val cachedBack = back.cells.get(ref"B1").map(_.value) match
+            case Some(CellValue.Formula(_, c, _)) => c
+            case other => fail(s"B1 is not a formula: $other")
+          assertEquals(cachedBack, Some(CellValue.Number(BigDecimal("-2E-300"))))
         finally Files.deleteIfExists(path)
       }
   }
