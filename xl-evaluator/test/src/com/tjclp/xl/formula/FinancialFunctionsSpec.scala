@@ -1473,3 +1473,9 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
       Right(CellValue.Error(CellError.Num))
     )
   }
+
+  test("#963: XIRR starts from the first non-zero flow when the first amount is 0") {
+    // a zero first row dated after the flows does not make XIRR #NUM!; the rate is the flows'
+    val s = datedColumn(("0", 45000), ("-1000", 43831), ("0", 43831), ("1100", 44196))
+    assertApprox(evalNumeric("=XIRR(A1:A4,B1:B4)", s), 0.1, 1e-7)
+  }

@@ -350,12 +350,13 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
   /**
    * #963: whether a flow with a non-zero amount is dated before the first date, which Excel's XIRR
    * refuses with `#NUM!`. Desktop Excel's XIRR ignores a zero amount's date (unused rows of a
-   * cash-flow block often carry 0 on a 0 or placeholder date); its XNPV does not.
+   * cash-flow block often carry 0 on a 0 or placeholder date); its XNPV does not. The starting date
+   * is the first non-zero flow's: a zero first row dated after the flows is ignored like any other
+   * zero row (desktop Excel returns a rate of about 3e-9 there, a quirk xl does not copy).
    */
   private def precedesFirstDate(values: List[BigDecimal], dates: List[Long]): Boolean =
-    dates.headOption.exists { first =>
-      values.zip(dates).exists((value, date) => date < first && value.signum != 0)
-    }
+    val flows = values.zip(dates).collect { case (value, date) if value.signum != 0 => date }
+    flows.headOption.exists(first => flows.exists(_ < first))
 
   /** Excel truncates a date serial to whole days; the decoder has refused negative serials. */
   private def wholeDays(serial: BigDecimal): Long =
