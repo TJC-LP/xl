@@ -70,23 +70,23 @@ object ColumnAutoFit:
 
   /**
    * GH-869 review: a widening changes what `CELL("width")` reads (#959), and it runs after the
-   * write's dependent refresh. Re-evaluate once every formula that calls `CELL`, with the formulas
-   * downstream of it, so the saved caches match the saved widths. A no-op when nothing was widened.
+   * write's dependent refresh. The formulas that call `CELL`, by sheet, to seed one more refresh so
+   * the saved caches match the saved widths; empty when nothing was widened.
    */
-  def refreshWidthReaders(
+  def widthReaders(
     wb: Workbook,
-    widened: Vector[(SheetName, Column, Double)],
-    clock: Clock
-  ): Workbook =
-    if widened.isEmpty then wb
+    widened: Vector[(SheetName, Column, Double)]
+  ): Map[SheetName, Set[ARef]] =
+    if widened.isEmpty then Map.empty
     else
-      wb.sheets.foldLeft(wb) { (acc, sheet) =>
-        val readers = sheet.cells.iterator.collect {
-          case cell if callsCell(cell.value) => cell.ref
-        }.toSet
-        if readers.isEmpty then acc
-        else DependentRecalculation.recalculateAfterEdit(acc, sheet.name, readers, clock).workbook
-      }
+      wb.sheets.iterator
+        .map { sheet =>
+          sheet.name -> sheet.cells.iterator.collect {
+            case cell if callsCell(cell.value) => cell.ref
+          }.toSet
+        }
+        .filter(_._2.nonEmpty)
+        .toMap
 
   private val CellCall = """(?i)(?<![A-Za-z0-9_.])CELL\s*\(""".r
 

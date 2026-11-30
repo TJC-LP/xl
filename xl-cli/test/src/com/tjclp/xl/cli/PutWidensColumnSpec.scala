@@ -184,6 +184,34 @@ class PutWidensColumnSpec extends FunSuite:
     }
   }
 
+  test(
+    "put: refreshing CELL(\"width\") keeps an iterative book's converged cycle (GH-869 review)"
+  ) {
+    withOut { out =>
+      // D1 is an intended circular cell, converged at 2, and C1 reads it: the width refresh must
+      // honor the book's iterative calculation, refreshing C1 and keeping D1
+      val sheet = Sheet("Data")
+        .put(
+          ARef.from0(2, 0),
+          CellValue.Formula("CELL(\"width\",B1)+D1*0", Some(CellValue.Number(8)))
+        )
+        .put(ARef.from0(3, 0), CellValue.Formula("D1*0.5+1", Some(CellValue.Number(2))))
+      val wb = Workbook(sheet).withCalcPr(
+        com.tjclp.xl.workbooks.CalcPr(
+          iterativeCalculation = true,
+          maxIterations = Some(100),
+          maxChange = Some(BigDecimal("0.000001"))
+        )
+      )
+      WriteCommands
+        .put(wb, wb.sheets.headOption, "B1", List("$1,234,567.89"), out, config)
+        .unsafeRunSync()
+      val width = widthOf(out, "B").getOrElse(fail("column B was not widened"))
+      assertEquals(cachedAt(out, "C1"), Some(CellValue.Number(BigDecimal(math.round(width)))))
+      assertEquals(cachedAt(out, "D1"), Some(CellValue.Number(BigDecimal(2))))
+    }
+  }
+
   // ===== batch =====
 
   test("batch: put and putf with a currency format widen their columns (GH-869)") {
