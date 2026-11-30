@@ -487,6 +487,9 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
                 "XNPV(rate, values, dates)"
               )
             )
+          else if dates.headOption.exists(first => dates.exists(_ < first)) then
+            // #963: as XIRR, a date before the starting date is #NUM! (desktop Excel agrees)
+            Left(numError("XNPV: a date precedes the first date", "XNPV(rate, values, dates)"))
           else
             dates match
               case date0 :: _ =>
@@ -532,8 +535,8 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
               )
             )
           else if dates.headOption.exists(first => dates.exists(_ < first)) then
-            // #963: Excel documents #NUM! when any date precedes the starting date; later dates
-            // may otherwise come in any order
+            // #963: Excel documents #NUM! when any date precedes the starting date (desktop Excel
+            // agrees); later dates may otherwise come in any order
             Left(
               numError(
                 "XIRR: a date precedes the first date",

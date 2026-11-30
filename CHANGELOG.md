@@ -9,16 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **`XIRR` refuses a first date that is not the earliest, and `XIRR`/`XNPV` count days as Excel
-  serials** (#963): a date that precedes the first date in the dates range makes `XIRR`
-  `#NUM!`, as Excel documents; later dates may still come in any order. Day counts are now
+- **`XIRR` and `XNPV` refuse a first date that is not the earliest, and count days as Excel
+  serials** (#963): a date that precedes the first date in the dates range makes `XIRR` and
+  `XNPV` `#NUM!`, as Excel documents and desktop Excel does; later dates may still come in any
+  order. Day counts are now
   differences of date serials, so a span that crosses Excel's phantom 1900-02-29 counts it:
   `-1000` on serial 1 (1900-01-01) and `1100` on serial 367 (1901-01-01) are 366 days apart.
   **Behaviour change:** `=XIRR({900,-1000,300},{44377,43831,43890})` was 0.1743292 (the sorted
   series' rate) and is `#NUM!`; that 1900 pair's `XIRR` was exactly 0.1 and is
   1.1^(365/366) - 1 ≈ 0.0997136, and `XNPV` moves the same way for flows dated before
   1900-03-01 (serials 59 and 60, the phantom day, were the same day and are now one apart).
-  Dates on or after 1900-03-01 are unchanged. `XNPV` keeps accepting a date before the first.
+  `=XNPV(0.1,{100,100},{44000,43900})` was 129.10 and is `#NUM!`. Dates on or after 1900-03-01
+  in order are unchanged.
 - **`CELL` reads a column's width, a cell's contents and type, and the file it was opened from**
   (#959): `=CELL("width",A1)` is the column's width rounded to whole characters, as Excel shows
   it (8 for a default column, 11 for a 10.71-character one, 0 for a hidden one);

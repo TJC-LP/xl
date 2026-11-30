@@ -1441,3 +1441,15 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
     )
     assertApprox(evalNumeric("=XIRR(A1:A2,B1:B2)", s), math.pow(1.1, 365.0 / 366.0) - 1, 1e-9)
   }
+
+  test("#963: XNPV is #NUM! when a later date precedes the first date") {
+    val s = datedColumn(("100", 44000), ("100", 43900))
+    assertEquals(s.evaluateFormula("=XNPV(0.1,A1:A2,B1:B2)"), Right(CellValue.Error(CellError.Num)))
+    val unsorted = datedColumn(("-1000", 43831), ("900", 44377), ("300", 43890))
+    val sorted = datedColumn(("-1000", 43831), ("300", 43890), ("900", 44377))
+    assertApprox(
+      evalNumeric("=XNPV(0.1,A1:A3,B1:B3)", unsorted),
+      evalNumeric("=XNPV(0.1,A1:A3,B1:B3)", sorted),
+      1e-9
+    )
+  }
