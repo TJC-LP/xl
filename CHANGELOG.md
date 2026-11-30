@@ -21,6 +21,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`CELL("format", ref)` reports the cell's number format code, as Excel does** (#982): `G` for
+  General, text and fractions, `F2` for `0.00`, `,0` for `#,##0`, `C2` for Excel's currency
+  formats (the quoted `"$"` Excel writes; a bare `$` is a literal, so `$#,##0.00` is `,2`), `P0`
+  for `0%`, `S2` for `0.00E+00`, `D1`–`D9` for dates and times, with `-` when the negative section
+  is coloured and `()` when positives are in parentheses. `CELL("color", ref)` and
+  `CELL("parentheses", ref)` report those two flags as 1 or 0. A built-in format id reads as the
+  code Excel shows for it (id 15 is `D1`, id 6 `C0-`). A position with no cell record reads its row's format, else its column's; a cell
+  record with no style is General, as Excel shows a `<c>` without `s`. Every rule was taken from Excel 16.115 for
+  Mac recalculating made-up books, including its quirks: `yyyy-mm-dd` and `[h]:mm:ss` are `G`,
+  and a `[$-409]` locale tag shifts a date one place (`[$-409]m/d/yy` is `D2`). **Behaviour
+  change:** these three info types returned `#VALUE!`.
+
 - **The writer stores a number past a ±20 exponent in Excel's E notation, so Excel opens the
   file** (#984): a cell holding `1E-300`, or a formula whose cached result is `-2E-300`, was written
   as `<v>0.000…0001</v>`, about 300 characters, and Microsoft Excel refused to open the book. Such a
