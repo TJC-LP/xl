@@ -21,6 +21,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`style` on a whole row or column sets a row or column style** (#1000): `style C:C` sets
+  the column's `<col style>` and `style 5:5` the row's `<row s customFormat="1">`, the way Excel
+  formats a whole column or row, and restyles only the cells already there. **Behaviour change:**
+  `style C:C --bold` on an empty sheet wrote 1,048,576 empty bold cells (a 5 MB file whose used
+  range was C1:C1048576) and `style 5:5` 16,384; both now write none. An empty cell where a styled
+  row crosses the column (or a styled column crosses a newly styled row) is written with both
+  formats, since a row style would otherwise hide the column's. `style A:XFD` (the whole sheet)
+  sets every column's style and restyles existing row styles instead of building 17 billion cells.
+  The batch `style` op and `--stream style` still refuse whole-column and whole-row ranges.
+
 - **`XIRR` and `XNPV` refuse a first date that is not the earliest, and count days as Excel
   serials** (#963): a date that precedes the first date in the dates range makes `XIRR` and
   `XNPV` `#NUM!`, as Excel documents and desktop Excel does; later dates may still come in any

@@ -4,7 +4,10 @@ import scala.util.chaining.*
 
 import cats.effect.IO
 import cats.syntax.traverse.*
+import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
 import com.tjclp.xl.cli.ColorParser
+import com.tjclp.xl.sheets.Sheet
+import com.tjclp.xl.sheets.styleSyntax.{withCellStyle, withRangeStyle}
 import com.tjclp.xl.styles.alignment.{Align, HAlign, VAlign}
 import com.tjclp.xl.styles.border.{Border, BorderSide, BorderStyle}
 import com.tjclp.xl.styles.fill.Fill
@@ -330,3 +333,78 @@ object StyleBuilder:
       numFmt = mergedNumFmt,
       align = mergedAlign
     )
+
+  /**
+   * Style `range` on `sheet`: `replace` sets `style` outright, otherwise it is merged into each
+   * target's existing style ([[mergeStyles]]).
+   *
+   * A whole column (`C:C`) or a whole row (`5:5`) is styled the way Excel formats one (GH-1000):
+   * the column's `<col style>` or the row's `<row s customFormat>` default changes, and only cells
+   * that already exist there are restyled, instead of writing 1,048,576 or 16,384 empty cells. An
+   * empty position whose look comes from the other axis keeps it, so Excel writes it as a cell: a
+   * styled row crossing a styled column (a row default wins over a column default), and a styled
+   * column crossing a row being styled for the first time. The whole sheet (`A:XFD`) sets every
+   * column's default and restyles the row defaults already present.
+   */
+  def styleRange(sheet: Sheet, range: CellRange, style: CellStyle, replace: Boolean): Sheet =
+    val restyle: CellStyle => CellStyle =
+      if replace then _ => style else existing => mergeStyles(existing, style)
+    if range.isFullColumn || range.isFullRow then styleAxes(sheet, range, restyle)
+    else if replace then sheet.withRangeStyle(range, style)
+    else
+      range.cells.foldLeft(sheet) { (s, ref) =>
+        s.withCellStyle(ref, restyle(ownStyle(s, s.cells.get(ref).flatMap(_.styleId))))
+      }
+
+  private def ownStyle(sheet: Sheet, id: Option[com.tjclp.xl.styles.units.StyleId]): CellStyle =
+    id.flatMap(sheet.styleRegistry.get).getOrElse(CellStyle.default)
+
+  private def rowStyle(sheet: Sheet, row: Row): Option[CellStyle] =
+    sheet.rowProperties.get(row).flatMap(_.styleId).flatMap(sheet.styleRegistry.get)
+
+  private def colStyle(sheet: Sheet, col: Column): Option[CellStyle] =
+    sheet.columnProperties.get(col).flatMap(_.styleId).flatMap(sheet.styleRegistry.get)
+
+  /** What a position with no cell record shows: its row default, else its column default. */
+  private def inherited(sheet: Sheet, ref: ARef): CellStyle =
+    rowStyle(sheet, ref.row).orElse(colStyle(sheet, ref.col)).getOrElse(CellStyle.default)
+
+  private def styleAxes(sheet: Sheet, range: CellRange, restyle: CellStyle => CellStyle): Sheet =
+    val wholeSheet = range.isFullColumn && range.isFullRow
+    val byColumn = range.isFullColumn
+    val cols = (range.colStart.index0 to range.colEnd.index0).map(Column.from0)
+    val rows = (range.rowStart.index0 to range.rowEnd.index0).map(Row.from0)
+    val styledRows = sheet.rowProperties.collect { case (r, p) if p.styleId.isDefined => r }
+    val styledCols = sheet.columnProperties.collect { case (c, p) if p.styleId.isDefined => c }
+    // empty positions inside the range whose look comes from the other axis's default
+    val crossing: Vector[ARef] =
+      if wholeSheet then Vector.empty
+      else if byColumn then
+        styledRows.toVector.sortBy(_.index0).flatMap(r => cols.map(c => ARef(c, r)))
+      else styledCols.toVector.sortBy(_.index0).flatMap(c => rows.map(r => ARef(c, r)))
+    val crossingTargets = crossing
+      .filter(ref => sheet.cells.get(ref).isEmpty)
+      .map(ref => ref -> restyle(inherited(sheet, ref)))
+    val existing = sheet.cells.inRange(range).toVector
+    val withAxes =
+      if byColumn then
+        val withCols = cols.foldLeft(sheet) { (s, c) =>
+          s.withColumnStyle(c, restyle(colStyle(s, c).getOrElse(CellStyle.default)))
+        }
+        // every column changes, so the row defaults that override them change too
+        if wholeSheet then
+          styledRows.foldLeft(withCols)((s, r) =>
+            s.withRowStyle(r, restyle(rowStyle(s, r).getOrElse(CellStyle.default)))
+          )
+        else withCols
+      else
+        rows.foldLeft(sheet) { (s, r) =>
+          s.withRowStyle(r, restyle(rowStyle(s, r).getOrElse(CellStyle.default)))
+        }
+    val withCells = existing.foldLeft(withAxes) { (s, cell) =>
+      s.withCellStyle(cell.ref, restyle(ownStyle(s, cell.styleId)))
+    }
+    crossingTargets.foldLeft(withCells) { case (s, (ref, target)) =>
+      if inherited(s, ref).canonicalKey == target.canonicalKey then s
+      else s.withCellStyle(ref, target)
+    }

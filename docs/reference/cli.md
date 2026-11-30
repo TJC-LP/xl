@@ -1335,6 +1335,16 @@ Styles **merge** with existing formatting by default; `--replace` overwrites.
 xl -f input.xlsx -s S1 -o output.xlsx style A1:D1 --bold --bg yellow --align center
 ```
 
+A whole column (`C:C`, `C:E`) or a whole row (`5:5`, `5:9`) sets that column's or row's default
+style, as Excel does when you format one, instead of writing a styled cell into every position:
+cells already in it are restyled, and an empty cell whose look comes from a styled row crossing the
+column (or a styled column crossing a newly styled row) is written so it keeps that look. Under
+`--stream` a whole-column or whole-row range is refused.
+
+```bash
+xl -f input.xlsx -s S1 -o output.xlsx style C:C --format currency
+```
+
 ---
 
 ### `xl row <n> [options]`
