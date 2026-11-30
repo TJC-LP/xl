@@ -494,17 +494,44 @@ object XmlUtil:
       sb.toString
 
   /**
-   * Format a BigDecimal for an OOXML `<v>` element as a plain decimal, never scientific notation
-   * (GH-238). Excel never writes `1.0E+10` in `<v>` and stricter consumers reject it.
+   * Largest decimal exponent, either way, that [[plainNumber]] still writes as a plain decimal.
+   * `1E-20` is 22 characters plain; `1E-300` would be 302, which Excel refuses to open (GH-984).
    */
-  def plainNumber(n: BigDecimal): String = n.bigDecimal.toPlainString
+  private val PlainExponentLimit = 20L
 
   /**
-   * Plain-decimal rendering of a Double serial (date/time). Routes through the Double's shortest
-   * round-trip string so normal serials are byte-identical to the previous `toString` output while
-   * scientific notation (if it ever arose) is expanded.
+   * Format a BigDecimal for an OOXML `<v>` element.
+   *
+   * A number whose decimal exponent is within ±[[PlainExponentLimit]] is written as a plain decimal
+   * (`toPlainString`), never Java's `1.0E+10` (GH-238). Past that it is written the way Excel
+   * writes it: the shortest mantissa and a signed exponent, `1E-300`, `-2.5E+300` (GH-984). Plain
+   * text there would run to hundreds of digits, which Excel will not open, or to billions for an
+   * exponent outside a double (GH-797). Total and bounded: the exponent is computed as a Long and
+   * the output length is the stored digits plus the exponent's.
    */
-  def plainNumber(d: Double): String = BigDecimal(d.toString).bigDecimal.toPlainString
+  def plainNumber(n: BigDecimal): String =
+    val bd = n.bigDecimal
+    // exponent of the leading digit: 1E-300 → -300, 12345 → 4; Long so a scale near Int.MinValue
+    // cannot overflow
+    val exponent = bd.precision.toLong - 1L - bd.scale.toLong
+    if math.abs(exponent) <= PlainExponentLimit then bd.toPlainString
+    else if bd.signum == 0 then "0"
+    else
+      val digits = bd.unscaledValue.abs.toString
+      val significant = digits.substring(0, digits.lastIndexWhere(_ != '0') + 1)
+      val mantissa =
+        if significant.length == 1 then significant
+        else s"${significant.charAt(0)}.${significant.substring(1)}"
+      val sign = if bd.signum < 0 then "-" else ""
+      val expSign = if exponent < 0 then "-" else "+"
+      s"$sign${mantissa}E$expSign${math.abs(exponent)}"
+
+  /**
+   * Rendering of a Double serial (date/time). Routes through the Double's shortest round-trip
+   * string so normal serials are byte-identical to the previous `toString` output, then applies the
+   * BigDecimal rule above.
+   */
+  def plainNumber(d: Double): String = plainNumber(BigDecimal(d.toString))
 
   /**
    * Extract text content from XML element, preserving whitespace.
