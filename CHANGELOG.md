@@ -27,7 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for `0%`, `S2` for `0.00E+00`, `D1`–`D9` for dates and times, with `-` when the negative section
   is coloured and `()` when positives are in parentheses. `CELL("color", ref)` and
   `CELL("parentheses", ref)` report those two flags as 1 or 0. A built-in format id reads as the
-  code Excel shows for it (id 15 is `D1`, id 6 `C0-`). Every rule was taken from Excel 16.115 for
+  code Excel shows for it (id 15 is `D1`, id 6 `C0-`). A position with no cell record reads its row's format, else its column's; a cell
+  record with no style is General, as Excel shows a `<c>` without `s`. Every rule was taken from Excel 16.115 for
   Mac recalculating made-up books, including its quirks: `yyyy-mm-dd` and `[h]:mm:ss` are `G`,
   and a `[$-409]` locale tag shifts a date one place (`[$-409]m/d/yy` is `D2`). **Behaviour
   change:** these three info types returned `#VALUE!`.
