@@ -446,3 +446,18 @@ class ExternalRefSpec extends ScalaCheckSuite:
     assert(result.isClean, s"expected clean recalc, got ${result.errors.map(_.render)}")
     assertEquals(cached(result.workbook, "S", a1), Some(num(10)))
     assertEquals(cached(result.workbook, "S", b1), Some(num(11)))
+
+  cachedKinds.foreach { (kind, value) =>
+    test(s"#961 recalculate: an iterative cycle keeps a direct external member's cached $kind"):
+      // the issue's report: the warm start seeds only numeric caches, so a pinned member whose
+      // saved value was text (or a boolean or an error) was held at 0 while a number survived
+      val a1 = ARef.from0(0, 0)
+      val b1 = ARef.from0(1, 0)
+      val sheet = Sheet(SheetName.unsafe("S"))
+        .put(a1, CellValue.Formula("IF(B1>=0,[1]Data!$B$1,0)", Some(value)))
+        .put(b1, CellValue.Formula("IF(ISNUMBER(A1),A1,0)+0*ROWS(A1)", Some(num(0))))
+      val result = Workbook(sheet).recalculate(
+        com.tjclp.xl.formula.eval.IterativeCalc(100, BigDecimal("0.001"))
+      )
+      assertEquals(cached(result.workbook, "S", a1), Some(value))
+  }

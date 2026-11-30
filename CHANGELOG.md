@@ -19,9 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   formula as an evaluation error, cleared its saved value and blocked its dependents. An uncached
   formula through such a name, and `xl eval "=ExtText"`, still fail with the message that external
   workbooks are not loaded; xl still does not read the `externalLink` part's cached values.
-  A circular-reference member whose own text names another workbook (`=[1]Data!$B$1+B2`) now
-  holds its saved value when the iteration starts cold — always in data-table seeding, and in
-  `recalculate` with `seedFromCaches = false`; **behaviour change:** it was held at 0.
+  A circular-reference member under iterative calculation whose own text names another workbook
+  (`=IF(B1>=0,[1]Data!$B$1,0)` in a cycle with B1) now holds its saved value whatever its type.
+  **Behaviour change:** a saved number survived but a saved text, boolean or error became 0 (the
+  iteration's start value only carries numbers), and when the iteration started cold (data-table
+  seeding, `seedFromCaches = false`) even a number became 0.
 - **Comparison operators treat numbers that agree to 15 significant digits as equal** (#960):
   `=`, `<>`, `<`, `<=`, `>` and `>=` round both numbers to 15 significant digits before
   comparing them, as Excel does, so `=5/3-1=B1` is TRUE when B1 holds `0.6666666666666667`, and
