@@ -261,6 +261,9 @@ heap) proceeds under a `MEMORY_PRESSURE` warning; one that then exhausts the hea
 recalculating, evaluating, rendering or serialising — fails as `RESOURCE_LIMIT` with the
 `--stream`/`-Xmx` hint, never a raw `OutOfMemoryError`. `--max-size` below 0 is a usage error.
 
+`cell --stream` omits both direct cell hyperlinks and links covering a range. Omit
+`--stream` when you need the hyperlink target.
+
 ```bash
 xl -f huge.xlsx --stream search "pattern" --limit 10
 xl -f huge.xlsx -o out.xlsx --stream putf A2 "=B2*1.1"
