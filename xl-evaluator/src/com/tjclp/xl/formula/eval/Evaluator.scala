@@ -2055,7 +2055,7 @@ private class EvaluatorImpl(
       // ===== Comparison Operators =====
       // GH-197: Use evalComparison for array-aware comparisons
       // GH-335: polymorphic Excel ordering (number < text < logical, case-insensitive text,
-      // empty coerces) — op interprets the comparison sign from compareCellValues
+      // empty coerces) — op interprets the comparison sign from compareOperands (#960)
       case TExpr.Lt(x, y) =>
         evalComparison(x, y, _ < 0, sheet, clock, workbook, currentCell)
           .asInstanceOf[Either[EvalError, A]]
@@ -3471,7 +3471,7 @@ private class EvaluatorImpl(
    * GH-197/GH-335: Evaluate an ordered comparison (< <= > >=) with array support.
    *
    * Operands evaluate polymorphically and compare with Excel's total order
-   * (ArrayArithmetic.compareCellValues): text lexicographic/case-insensitive, number < text <
+   * (ArrayArithmetic.compareOperands, #960): text lexicographic/case-insensitive, number < text <
    * logical across types, empty coercing to the other operand's zero value. When either operand is
    * a range or array the comparison broadcasts elementwise into an ArrayResult of booleans; two
    * scalars return a plain Boolean.
@@ -3506,7 +3506,7 @@ private class EvaluatorImpl(
         // Both scalars -> plain boolean (fast path)
         case (x, y) =>
           ArrayArithmetic
-            .compareCellValues(
+            .compareOperands(
               ArrayArithmetic.anyToCellValue(x),
               ArrayArithmetic.anyToCellValue(y)
             )
@@ -3551,7 +3551,7 @@ private class EvaluatorImpl(
             .flatMap(collapseUnlessArrayMode("comparison", BindingCoercion.Bool))
         // Both scalars -> plain boolean (fast path).
         // GH-234: use the same case-insensitive/coercing semantics as the array path
-        // (ArrayArithmetic.cellValueEquals) so scalar and array equality agree with Excel
+        // (ArrayArithmetic.operandsEqual, #960) so scalar and array equality agree with Excel
         // (e.g. ="A"="a" -> TRUE). Previously used raw `x == y` (case-sensitive).
         // GH-344: an error OPERAND propagates before equality is judged (left first, matching
         // equalityElement) — errors are never "equal" or "unequal". cellValueEquals itself stays
@@ -3563,7 +3563,7 @@ private class EvaluatorImpl(
           ArrayArithmetic.carriedError(xcv).orElse(ArrayArithmetic.carriedError(ycv)) match
             case Some(err) => Left(EvalError.ErrorValue(err, Some("comparison")))
             case None =>
-              val eq = ArrayArithmetic.cellValueEquals(xcv, ycv)
+              val eq = ArrayArithmetic.operandsEqual(xcv, ycv)
               Right(if negate then !eq else eq)
     yield result
 
