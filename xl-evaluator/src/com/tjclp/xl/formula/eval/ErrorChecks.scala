@@ -1,7 +1,7 @@
 package com.tjclp.xl.formula.eval
 
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
-import com.tjclp.xl.cells.{CellValue, FormulaKind}
+import com.tjclp.xl.cells.{Cell, CellValue, FormulaKind}
 import com.tjclp.xl.formula.graph.DependencyGraph.QualifiedRef
 import com.tjclp.xl.ooxml.SharedFormula
 import com.tjclp.xl.sheets.Sheet
@@ -11,16 +11,17 @@ import com.tjclp.xl.sheets.Sheet
  * NOTES — each marks a likely model mistake that recalculation cannot catch, and each can be
  * intentional, so none is a finding. Every entry is a cell and one line saying what the rule saw.
  *
- *   - [[inconsistent]] — "Formula inconsistent with other formulas in the region": the formulas on
+ *   - `inconsistent` — "Formula inconsistent with other formulas in the region": the formulas on
  *     both sides of the cell, in its row or its column, are the same formula (equal R1C1 text,
  *     [[SharedFormula.r1c1Key]]) and the cell's differs. Both sides must agree, so the first and
  *     last cells of a run and a total under a column of formulas are not flagged.
- *   - [[omitsAdjacent]] — "Formula omits adjacent cells": a one-column (or one-row) range the
- *     formula names on its own sheet lies in the formula's column (row), and the cell just past
- *     either end of the range — not the formula cell itself — holds a number (a constant, or a
- *     formula whose cached result is a number).
- *   - [[numbersAsText]] — "Number stored as text": a text constant that reads as a plain decimal
- *     number (sign, digits with optional thousands commas in groups of three, decimals, exponent).
+ *   - `omitsAdjacent` — "Formula omits adjacent cells": a one-column (or one-row) range the formula
+ *     names on its own sheet (unqualified, or qualified with that sheet's name) lies in the
+ *     formula's column (row), and the cell just past either end of the range — not the formula cell
+ *     itself — holds a number (a constant, or a formula whose cached result is a number).
+ *   - `numbersAsText` — "Number stored as text": a text constant (plain or rich text) that reads as
+ *     a plain decimal number (sign, digits with optional thousands commas in groups of three,
+ *     decimals, exponent).
  *
  * What is not modelled: the cells a workbook marks `<ignoredErrors>` (xl keeps that element as
  * written but does not read it, so a cell the author told Excel to ignore is still noted), and the
@@ -37,30 +38,64 @@ private[formula] object ErrorChecks:
     numbersAsText: Vector[(QualifiedRef, String)]
   )
 
+  /** One stored row: its index and each ordinary formula's R1C1 key by column. */
+  private final case class KeyedRow(row: Int, cells: Vector[Cell], keys: Map[Int, String])
+
   def of(sheet: Sheet): SheetNotes =
-    // One R1C1 key per ordinary formula cell, computed once: the inconsistent rule reads each
-    // cell's key up to five times
-    val keys: Map[ARef, String] = sheet.cells.iterator.flatMap { cell =>
-      formulaText(cell.value).map(text => cell.ref -> SharedFormula.r1c1Key(text, cell.ref))
-    }.toMap
     val inconsistent = Vector.newBuilder[(QualifiedRef, String)]
     val omits = Vector.newBuilder[(QualifiedRef, String)]
     val asText = Vector.newBuilder[(QualifiedRef, String)]
-    // the store iterates row-major, so every list comes out in reading order
-    sheet.cells.iterator.foreach { cell =>
-      val ref = cell.ref
-      val q = QualifiedRef(sheet.name, ref)
-      keys.get(ref).foreach { key =>
-        inconsistentWith(ref, key, keys).foreach(detail => inconsistent += q -> detail)
-      }
-      formulaText(cell.value).foreach { text =>
-        omittedNext(sheet, ref, text).foreach(detail => omits += q -> detail)
-      }
-      cell.value match
-        case CellValue.Text(t) if looksNumeric(t) => asText += q -> s"\"$t\""
-        case _ => ()
+    // The store iterates row-major, so every list comes out in reading order. The inconsistent
+    // rule reads the rows above and below, so R1C1 keys are held for a three-row window only: a
+    // large book never keeps a second copy of all its formulas.
+    val rows = rowsOf(sheet.cells.iterator).map { (row, cells) =>
+      val keys = cells.iterator.flatMap { cell =>
+        formulaText(cell.value).map(t => cell.ref.col.index0 -> SharedFormula.r1c1Key(t, cell.ref))
+      }.toMap
+      KeyedRow(row, cells, keys)
+    }
+    (Iterator(None) ++ rows.map(Some(_)) ++ Iterator(None)).sliding(3).foreach {
+      case Seq(above, Some(current), below) =>
+        def keysAt(r: Option[KeyedRow], index: Int): Map[Int, String] =
+          r.filter(_.row == index).fold(Map.empty[Int, String])(_.keys)
+        val up = keysAt(above, current.row - 1)
+        val down = keysAt(below, current.row + 1)
+        current.cells.foreach { cell =>
+          val ref = cell.ref
+          val q = QualifiedRef(sheet.name, ref)
+          val col = ref.col.index0
+          current.keys.get(col).foreach { key =>
+            inconsistentWith(ref, key, current.keys, up, down).foreach { detail =>
+              inconsistent += q -> detail
+            }
+          }
+          formulaText(cell.value).foreach { text =>
+            omittedNext(sheet, ref, text).foreach(detail => omits += q -> detail)
+          }
+          textOf(cell.value).filter(looksNumeric).foreach(t => asText += q -> s"\"$t\"")
+        }
+      case _ => ()
     }
     SheetNotes(inconsistent.result(), omits.result(), asText.result())
+
+  /** Row-major cells grouped into their rows, lazily. */
+  @SuppressWarnings(Array("org.wartremover.warts.While"))
+  private def rowsOf(cells: Iterator[Cell]): Iterator[(Int, Vector[Cell])] =
+    val buffered = cells.buffered
+    Iterator.unfold(buffered) { it =>
+      it.headOption.map { first =>
+        val row = first.ref.row.index0
+        val builder = Vector.newBuilder[Cell]
+        while it.hasNext && it.head.ref.row.index0 == row do builder += it.next()
+        ((row, builder.result()), it)
+      }
+    }
+
+  /** A text constant's characters: plain text, or rich text's runs joined. */
+  private def textOf(value: CellValue): Option[String] = value match
+    case CellValue.Text(t) => Some(t)
+    case CellValue.RichText(rt) => Some(rt.toPlainText)
+    case _ => None
 
   /** The text of an ordinary formula; a data-table record is a pinned value source, not one. */
   private def formulaText(value: CellValue): Option[String] = value match
@@ -70,29 +105,37 @@ private[formula] object ErrorChecks:
 
   /**
    * `differs from C5 and E5` when the formulas either side of `ref` in its row (else its column)
-   * agree with each other and not with it.
+   * agree with each other and not with it. `row`, `up` and `down` are the keys by column of the
+   * cell's row and the rows just above and below.
    */
-  private def inconsistentWith(ref: ARef, key: String, keys: Map[ARef, String]): Option[String] =
-    def at(dc: Int, dr: Int): Option[ARef] =
-      val c = ref.col.index0 + dc
-      val r = ref.row.index0 + dr
-      Option.when(c >= 0 && r >= 0 && c <= Column.MaxIndex0 && r <= Row.MaxIndex0)(ARef.from0(c, r))
-    def pair(before: Option[ARef], after: Option[ARef]): Option[String] =
+  private def inconsistentWith(
+    ref: ARef,
+    key: String,
+    row: Map[Int, String],
+    up: Map[Int, String],
+    down: Map[Int, String]
+  ): Option[String] =
+    val c = ref.col.index0
+    val r = ref.row.index0
+    def pair(ka: Option[String], kb: Option[String], a: => ARef, b: => ARef): Option[String] =
       for
-        a <- before
-        b <- after
-        ka <- keys.get(a)
-        kb <- keys.get(b)
-        if ka == kb && ka != key
+        x <- ka
+        y <- kb
+        if x == y && x != key
       yield s"differs from ${a.toA1} and ${b.toA1}"
-    pair(at(-1, 0), at(1, 0)).orElse(pair(at(0, -1), at(0, 1)))
+    pair(row.get(c - 1), row.get(c + 1), ARef.from0(c - 1, r), ARef.from0(c + 1, r))
+      .orElse(pair(up.get(c), down.get(c), ARef.from0(c, r - 1), ARef.from0(c, r + 1)))
 
   /**
-   * `SUM range B3:B5 omits B2` when a one-column range in the formula's column (or one-row range in
-   * its row) stops one cell short of a number. The first such range and end is reported.
+   * `range B3:B5 omits B2` when a one-column range in the formula's column (or one-row range in its
+   * row) stops one cell short of a number. The first such range and end is reported.
    */
   private def omittedNext(sheet: Sheet, at: ARef, text: String): Option[String] =
-    SharedFormula.localRanges(text).iterator.flatMap(r => omittedBy(sheet, at, r)).nextOption()
+    SharedFormula
+      .localRanges(text, sheet.name.value)
+      .iterator
+      .flatMap(r => omittedBy(sheet, at, r))
+      .nextOption()
 
   private def omittedBy(sheet: Sheet, at: ARef, range: CellRange): Option[String] =
     val s = range.start

@@ -45,6 +45,15 @@ class SharedFormulaSpec extends FunSuite:
       SharedFormula.r1c1Key(SharedFormula.translate(master, cellRef("E9")), cellRef("E9")),
       SharedFormula.r1c1Key(text, cellRef("C2"))
     )
+    // function and name case is folded, as Excel stores it; strings keep theirs
+    assertEquals(
+      SharedFormula.r1c1Key("""sum(b2:c2)&"x"&log10(b2)""", cellRef("D2")),
+      SharedFormula.r1c1Key("""SUM(B3:C3)&"x"&LOG10(B3)""", cellRef("D3"))
+    )
+    assertNotEquals(
+      SharedFormula.r1c1Key("\"x\"&B2", cellRef("D2")),
+      SharedFormula.r1c1Key("\"X\"&B3", cellRef("D3"))
+    )
     assertNotEquals(
       SharedFormula.r1c1Key("B2+C2", cellRef("D2")),
       SharedFormula.r1c1Key("B3*C3", cellRef("D3"))
@@ -54,11 +63,20 @@ class SharedFormulaSpec extends FunSuite:
   test("#865: localRanges lists the unqualified A1:B2 ranges a formula names, in order") {
     import com.tjclp.xl.addressing.CellRange
     assertEquals(
-      SharedFormula.localRanges("""SUM(B3:B5)+S!A1:A2+'T 1'!C1:C3+"D1:D2"+A:A+1:2+E1+$F$1:F4"""),
+      SharedFormula.localRanges(
+        """SUM(B3:B5)+S!A1:A2+'T 1'!C1:C3+"D1:D2"+A:A+1:2+E1+$F$1:F4+'it''s'!G1:G2+""" +
+          """t!H1:H2+S1:T!J1:J2+[1]T!K1:K2+'[B.xlsx]T'!L1:L2""",
+        "T"
+      ),
       Vector(
         CellRange(cellRef("B3"), cellRef("B5")),
-        CellRange(cellRef("F1"), cellRef("F4"))
+        CellRange(cellRef("F1"), cellRef("F4")),
+        CellRange(cellRef("H1"), cellRef("H2"))
       )
+    )
+    assertEquals(
+      SharedFormula.localRanges("""'it''s'!G1:G2+'T 1'!C1:C3""", "IT'S"),
+      Vector(CellRange(cellRef("G1"), cellRef("G2")))
     )
   }
 

@@ -812,10 +812,10 @@ leaves the note out — `dataTableCheck` is `"skipped"` instead of `"checked"` a
 `Calculation` (the file's calcPr, when it has one), and three of Excel's background
 error-checking rules (#865; the green-triangle warnings, each line a cell and what the rule saw):
 `Formula inconsistent with other formulas in the region` — the formulas on both sides of the cell
-in its row (else its column) are the same formula in R1C1 terms and the cell's is not (`differs
-from C5 and E5`), so a run's first or last cell and a total under a column are never noted;
+in its row (else its column) are the same formula in R1C1 terms (function names compared ignoring case) and the cell's is not
+(`differs from C5 and E5`), so a run's first or last cell and a total under a column are never noted;
 `Formula omits adjacent cells` — a one-column (one-row) range the formula names on its own sheet
-lies in the formula's column (row) and the cell just past one end holds a number, a constant or a
+(unqualified, or qualified with that sheet's name) lies in the formula's column (row) and the cell just past one end holds a number, a constant or a
 numeric formula result (`range B3:B5 omits B2`; a numeric header such as a year counts, as in
 Excel); `Number stored as text` — a text cell that reads as a plain decimal number (`"00123"`,
 `"-1,234.50"`, `"1E3"`; currency, percent and dates are not read as numbers here). The book's

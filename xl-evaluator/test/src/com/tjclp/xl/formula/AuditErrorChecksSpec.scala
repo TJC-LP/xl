@@ -84,6 +84,11 @@ class AuditErrorChecksSpec extends FunSuite:
     assertEquals(qualified.formulasOmittingCells, Vector.empty)
   }
 
+  test("#865: a range qualified with the formula's own sheet is checked like an unqualified one") {
+    val own = audit("B2" -> num(1), "B3" -> num(2), "B4" -> num(3), "B9" -> f("SUM(s!B3:B4)"))
+    assertEquals(own.formulasOmittingCells, Vector(q("B9") -> "range B3:B4 omits B2"))
+  }
+
   // ---------------------------------------------------------------------------------------------
   // Formula inconsistent with other formulas in the region
   // ---------------------------------------------------------------------------------------------
@@ -132,6 +137,29 @@ class AuditErrorChecksSpec extends FunSuite:
     assertEquals(a.inconsistentFormulas, Vector.empty)
   }
 
+  test("#865: function-name case is not a difference (Excel stores names upper-cased)") {
+    val a = audit(
+      column ++ Seq(
+        "D2" -> f("SUM(B2:C2)"),
+        "D3" -> f("sum(B3:C3)"),
+        "D4" -> f("SUM(B4:C4)")
+      )*
+    )
+    assertEquals(a.inconsistentFormulas, Vector.empty)
+  }
+
+  test("#865: rows with gaps are not neighbours; columns are compared across stored rows") {
+    val a = audit(
+      "D2" -> f("B2*2"),
+      "D3" -> f("B3+2"),
+      "D5" -> f("B5*2"),
+      "F1" -> f("E1*2"),
+      "F2" -> f("E2+2"),
+      "F3" -> f("E3*2")
+    )
+    assertEquals(a.inconsistentFormulas, Vector(q("F2") -> "differs from F1 and F3"))
+  }
+
   test("#865: neighbours that disagree with each other give no pattern to break") {
     val a = audit("A1" -> f("1+1"), "A2" -> f("2*3"), "A3" -> f("A1-A2"))
     assertEquals(a.inconsistentFormulas, Vector.empty)
@@ -166,13 +194,15 @@ class AuditErrorChecksSpec extends FunSuite:
       "B3" -> CellValue.Text("1,23"),
       "B4" -> CellValue.Text(""),
       "B5" -> CellValue.Text("A-12"),
-      "C1" -> num(5)
+      "C1" -> num(5),
+      "C2" -> CellValue.RichText("00".bold + "7")
     )
     assertEquals(
       a.numbersAsText,
       Vector(
         q("A1") -> "\"123\"",
         q("A2") -> "\"00123\"",
+        q("C2") -> "\"007\"",
         q("A3") -> "\"-1,234.50\"",
         q("A4") -> "\"1E3\"",
         q("A5") -> "\".5\""
