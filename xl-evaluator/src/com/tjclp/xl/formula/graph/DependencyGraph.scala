@@ -1398,7 +1398,13 @@ object DependencyGraph:
             TExpr.RangeLocation.Binding(_) =>
           Set.empty
         case TExpr.RangeLocation.Computed(expr) => walk(at, referenceOnly = true)(expr)
-        case named: TExpr.RangeLocation.Name => locCells(named)
+        case named: TExpr.RangeLocation.Name =>
+          if staticName(named) then Set.empty else locCells(named)
+
+    // #941: a defined name bound to a range or a cell (through any chain of names) denotes a fixed
+    // reference, so reading only its address reads nothing; one that computes its reference
+    // (OFFSET, INDIRECT) or does not resolve is expanded as a value read, the conservative side
+    def staticName(location: TExpr.RangeLocation.Name): Boolean = resolved(location).isDefined
 
     // #743: `at`, the cell the formula sits in, as the operands of `e` are read (operandReader)
     // #941: `referenceOnly`, set only when ordering (`preciseLookups`): `e` sits where its
@@ -1511,10 +1517,16 @@ object DependencyGraph:
         // cells 'case' targets, so Kahn orders a computed toggle before its name-gated
         // dependents and Tarjan sees cycles routed through names. Unresolvable/unparseable names
         // contribute no edges (evaluation reports the per-cell error).
+        case TExpr.NameRef(name)
+            if referenceOnly && staticName(TExpr.RangeLocation.Name(name, None)) =>
+          Set.empty
         case TExpr.NameRef(name) => expandName(None, name)
 
         // GH-394: a sheet-qualified name resolves like NameRef, but the lookup runs as seen
         // from its QUALIFIER (sheet-scoped names on that sheet shadow workbook-scoped ones)
+        case TExpr.SheetNameRef(qualifier, name)
+            if referenceOnly && staticName(TExpr.RangeLocation.Name(name, Some(qualifier))) =>
+          Set.empty
         case TExpr.SheetNameRef(qualifier, name) =>
           expandName(Some(canonicalSheet(qualifier)), name)
 

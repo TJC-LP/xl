@@ -4,6 +4,8 @@ import com.tjclp.xl.{*, given}
 import com.tjclp.xl.addressing.{ARef, SheetName}
 import com.tjclp.xl.cells.CellValue
 import com.tjclp.xl.formula.eval.{IterativeMode, RecalcOptions, RecalcResult}
+import com.tjclp.xl.formula.graph.DependencyGraph
+import com.tjclp.xl.formula.graph.DependencyGraph.QualifiedRef
 import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.workbooks.Workbook
 import munit.FunSuite
@@ -94,4 +96,47 @@ class AddressOnlyDependencySpec extends FunSuite:
     assertEquals(circular(result), Set.empty[String])
     assertEquals(cached(result, "A1"), number(5))
     assertEquals(cached(result, "B5"), number(6))
+  }
+
+  test("#941: a sheet-qualified reference to its own cell is not circular either") {
+    val result = recalc(book("C2" -> "ROW(S!C2)*10+COLUMNS(S!A1:C2)"))
+    assertEquals(circular(result), Set.empty[String])
+    assertEquals(cached(result, "C2"), number(23))
+  }
+
+  test("#941: a defined name bound to its own cell, read for its address, is not circular") {
+    val wb = book("A3" -> "ROW(here)+ROWS(block)")
+      .withDefinedName("here", "S!$A$3")
+      .withDefinedName("block", "S!$A$1:$A$4")
+    val result = recalc(wb)
+    assertEquals(circular(result), Set.empty[String])
+    assertEquals(cached(result, "A3"), number(7))
+  }
+
+  test("#941: a name read as a value beside the address read stays circular") {
+    val wb = book("A3" -> "ROW(here)+here").withDefinedName("here", "S!$A$3")
+    assertEquals(circular(recalc(wb)), Set("A3"))
+  }
+
+  test("#941: a name that computes its reference still reads its selector") {
+    val wb = book("A3" -> "ROW(dyn)").withDefinedName("dyn", "OFFSET(S!$B$1,S!$A$3,0)")
+    assertEquals(circular(recalc(wb)), Set("A3"))
+  }
+
+  // Pending (#1006): the graph reads every LET binding as a value (BindingRef adds no edge of its own), so
+  // a plain-reference binding counted by ROWS is still a false cycle; the eval --at placement
+  // check (ValueDependencies) already accepts it. A conservative over-report, never a stale value.
+  test("#941 PENDING: a LET-bound reference counted by ROWS is not circular".fail) {
+    val result = recalc(book("A1" -> "ROWS(LET(x,A1:A3,x))"))
+    assertEquals(circular(result), Set.empty[String])
+    assertEquals(cached(result, "A1"), number(3))
+  }
+
+  test("#941: the dependency index (deps, structural edits) still records the address read") {
+    val wb = book("A1" -> "ROW(B5)", "C1" -> "ROWS(D1:D3)")
+    val index = DependencyGraph.fromWorkbookDependencyIndex(wb)
+    val b5 = QualifiedRef(S, ARef.from0(1, 4))
+    val d2 = QualifiedRef(S, ARef.from0(3, 1))
+    assertEquals(index.transitiveDependents(Set(b5)), Set(QualifiedRef(S, ARef.from0(0, 0))))
+    assertEquals(index.transitiveDependents(Set(d2)), Set(QualifiedRef(S, ARef.from0(2, 0))))
   }

@@ -28,7 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   graph that orders recalculation now skips a reference read only for its address, as the
   `eval --at` placement check already did; a selector that computes the reference
   (`ROWS(INDEX(A:A,A1))`), a value read beside it (`ROW(A1)+A1`) and `CELL("contents",A1)` still
-  read the cell and stay circular. `xl deps` still lists such a reference as a precedent, as
+  read the cell and stay circular. A defined name bound to a range or a cell counts as that
+  reference (`=ROW(here)` with `here` = the cell itself); one that computes its reference
+  (`OFFSET(…)`) still reads its selectors. A LET binding counted this way
+  (`=ROWS(LET(x,A1:A3,x))` in A1) is still reported circular (#1006). `xl deps` still lists such a reference as a precedent, as
   Excel's Trace Precedents does. **Behaviour change:** `=ROW(A1)` in A1 recalculates to 1 instead
   of a circular-reference error, and a running count such as `=ROWS($A$2:A2)` filled down column A
   caches 1, 2, 3, ….
