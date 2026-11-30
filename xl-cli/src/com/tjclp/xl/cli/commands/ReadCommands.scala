@@ -118,7 +118,7 @@ object ReadCommands:
     at: Option[String],
     overrides: List[String]
   ): IO[(String, Option[String], CellValue)] =
-    val formula = if formulaStr.startsWith("=") then formulaStr else s"=$formulaStr"
+    val formula = canonicalFormula(formulaStr)
     at match
       case None =>
         positionless(wb, sheetOpt, formula, overrides).map((formula, None, _))
@@ -346,7 +346,7 @@ object ReadCommands:
     targetRefOpt: Option[String],
     overrides: List[String]
   ): IO[(String, Sheet, CellRange)] =
-    val formula = if formulaStr.startsWith("=") then formulaStr else s"=$formulaStr"
+    val formula = canonicalFormula(formulaStr)
 
     // Array formulas always need a sheet context
     if wb.sheets.isEmpty then
@@ -390,6 +390,15 @@ object ReadCommands:
   // ==========================================================================
   // Private helpers
   // ==========================================================================
+
+  /**
+   * The formula argument as `eval`/`evala` read it (#929): the canonical text every writing entry
+   * shares (GH-479 [[CellValue.canonicalFormulaText]]: trimmed, one leading `=` stripped, trimmed
+   * again) with its display `=`. So `" =A1*2"`, `" A1*2"` and `"=A1*2 "` all read as `=A1*2`, as
+   * `putf` and Excel's formula bar read them, and the echoed `Formula:` line is that text.
+   */
+  private def canonicalFormula(formulaStr: String): String =
+    s"=${CellValue.canonicalFormulaText(formulaStr)}"
 
   /** Parse CLI values once; duplicates retain the last override, as before. */
   private def overrideValues(sheet: Sheet, overrides: List[String]): IO[Map[ARef, CellValue]] =

@@ -89,6 +89,13 @@ object StaleDataTable:
  * false when the caller skipped that note, #891 — it re-evaluates each table's corner, which on a
  * large circular model costs many recalculations).
  *
+ * #865 adds three notes that mirror Excel's background error-checking rules (the green-triangle
+ * warnings; [[ErrorChecks]] says exactly what each compares), each a cell with a one-line detail:
+ * `inconsistentFormulas` ("Formula inconsistent with other formulas in the region"),
+ * `formulasOmittingCells` ("Formula omits adjacent cells") and `numbersAsText` ("Number stored as
+ * text"). They are likely mistakes recalculation cannot catch, and often intentional, so they are
+ * never findings.
+ *
  * Every bucket is in workbook order — sheet position, then row, then column — so two runs on the
  * same file print the same report. Pure and total.
  */
@@ -105,7 +112,10 @@ final case class WorkbookAudit(
   iterativeCycles: Vector[Scc],
   staleDataTables: Vector[StaleDataTable] = Vector.empty,
   dataTablesChecked: Boolean = true,
-  unconvergedCycles: Vector[SccReport] = Vector.empty
+  unconvergedCycles: Vector[SccReport] = Vector.empty,
+  inconsistentFormulas: Vector[(QualifiedRef, String)] = Vector.empty,
+  formulasOmittingCells: Vector[(QualifiedRef, String)] = Vector.empty,
+  numbersAsText: Vector[(QualifiedRef, String)] = Vector.empty
 ) derives CanEqual:
 
   /**
@@ -117,8 +127,8 @@ final case class WorkbookAudit(
       unresolvedReaders.size + unconvergedCycles.size
 
   /**
-   * No findings. Converging iterative cycles, volatile, dynamic and external references and
-   * `calcPr` do not count.
+   * No findings. Converging iterative cycles, volatile, dynamic and external references, `calcPr`
+   * and the error-check notes (#865) do not count.
    */
   def isClean: Boolean = findings == 0
 
@@ -144,7 +154,10 @@ final case class WorkbookAudit(
       unresolvedReaders = unresolvedReaders.filter(_.sheet == sheet),
       iterativeCycles = iterativeCycles.filter(_.members.exists(_.sheet == sheet)),
       staleDataTables = staleDataTables.filter(_.sheet == sheet),
-      unconvergedCycles = unconvergedCycles.filter(_.members.exists(_._1 == sheet))
+      unconvergedCycles = unconvergedCycles.filter(_.members.exists(_._1 == sheet)),
+      inconsistentFormulas = inconsistentFormulas.filter(_._1.sheet == sheet),
+      formulasOmittingCells = formulasOmittingCells.filter(_._1.sheet == sheet),
+      numbersAsText = numbersAsText.filter(_._1.sheet == sheet)
     )
 
 object WorkbookAudit:
@@ -240,6 +253,8 @@ object WorkbookAudit:
     val unconverged = unconvergedOf(wb, clock, cyclic, recalcGraph, counters)
     val unconvergedMembers = unconverged.map(_.members.toSet).toSet
     def memberPairs(scc: Scc): Set[(SheetName, ARef)] = scc.members.map(q => (q.sheet, q.ref)).toSet
+    // #865: Excel's error-check rules, sheet by sheet in workbook order (row-major within each)
+    val checks = wb.sheets.map(ErrorChecks.of)
 
     WorkbookAudit(
       errorCells = scanned.collect { case Finding.ErrorValue(q, e) => (q, e) }.sortBy(_._1),
@@ -275,7 +290,10 @@ object WorkbookAudit:
           )
       ,
       dataTablesChecked = checkDataTables,
-      unconvergedCycles = unconverged.sortBy(_.members.map((s, r) => QualifiedRef(s, r)).minOption)
+      unconvergedCycles = unconverged.sortBy(_.members.map((s, r) => QualifiedRef(s, r)).minOption),
+      inconsistentFormulas = checks.flatMap(_.inconsistent),
+      formulasOmittingCells = checks.flatMap(_.omitsAdjacent),
+      numbersAsText = checks.flatMap(_.numbersAsText)
     )
 
   /**

@@ -1347,3 +1347,162 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
       assertEquals(printed, Right(formula.drop(1)), formula)
     }
   }
+
+  // ==================== #963: XIRR/XNPV dates are Excel serials ====================
+  // Expected values from Excel's documentation and serial arithmetic (the issue's made-up
+  // flows): XIRR is #NUM! when a date precedes the first, and day counts are serial
+  // differences, so the phantom 1900-02-29 (serial 60) counts as a day.
+
+  test("#963: XIRR is #NUM! when a later date precedes the first date") {
+    val s = datedColumn(("900", 44377), ("-1000", 43831), ("300", 43890))
+    assertEquals(s.evaluateFormula("=XIRR(A1:A3,B1:B3)"), Right(CellValue.Error(CellError.Num)))
+    assertEquals(s.evaluateFormula("=XIRR(A1:A3,B1:B3,2)"), Right(CellValue.Error(CellError.Num)))
+  }
+
+  test("#963: XIRR takes later dates in any order once the first is the earliest") {
+    val sorted = datedColumn(("-1000", 43831), ("300", 43890), ("900", 44377))
+    val unsorted = datedColumn(("-1000", 43831), ("900", 44377), ("300", 43890))
+    assertApprox(evalNumeric("=XIRR(A1:A3,B1:B3)", unsorted), 0.17432922593135303, 1e-9)
+    assertApprox(
+      evalNumeric("=XIRR(A1:A3,B1:B3)", unsorted),
+      evalNumeric("=XIRR(A1:A3,B1:B3)", sorted),
+      1e-12
+    )
+  }
+
+  test("#963: a later date equal to the first date is allowed") {
+    // -900 now (the two flows on the first date) and 1000 a year later: 1000 / 900 - 1
+    val s = datedColumn(("-1000", 43831), ("100", 43831), ("1000", 44196))
+    assertApprox(evalNumeric("=XIRR(A1:A3,B1:B3)", s), 1.0 / 9.0, 1e-7)
+  }
+
+  test("#963: XIRR counts the phantom 1900-02-29 between serials 1 and 367") {
+    val s = datedColumn(("-1000", 1), ("1100", 367))
+    assertApprox(evalNumeric("=XIRR(A1:A2,B1:B2)", s), math.pow(1.1, 365.0 / 366.0) - 1, 1e-9)
+  }
+
+  test("#963: serials 59 and 60 are one day apart in XNPV") {
+    // 59 is 1900-02-28 and 60 Excel's phantom 1900-02-29; a LocalDate made both the 28th
+    val s = datedColumn(("-1000", 59), ("1100", 60))
+    assertApprox(
+      evalNumeric("=XNPV(0.1,A1:A2,B1:B2)", s),
+      -1000 + 1100 / math.pow(1.1, 1.0 / 365.0),
+      1e-9
+    )
+  }
+
+  test("#963: XNPV discounts serials 1 to 367 over 366 days") {
+    val s = datedColumn(("-1000", 1), ("1100", 367))
+    assertApprox(
+      evalNumeric("=XNPV(0.1,A1:A2,B1:B2)", s),
+      -1000 + 1100 / math.pow(1.1, 366.0 / 365.0),
+      1e-9
+    )
+  }
+
+  test("#963: DateTime cells before 1900-03-01 count like their serials") {
+    val s = sheetWith(
+      ARef.from0(0, 0) -> CellValue.Number(BigDecimal(-1000)),
+      ARef.from0(0, 1) -> CellValue.Number(BigDecimal(1100)),
+      ARef.from0(1, 0) -> CellValue.DateTime(LocalDate.of(1900, 1, 1).atStartOfDay),
+      ARef.from0(1, 1) -> CellValue.DateTime(LocalDate.of(1901, 1, 1).atStartOfDay)
+    )
+    assertApprox(evalNumeric("=XIRR(A1:A2,B1:B2)", s), math.pow(1.1, 365.0 / 366.0) - 1, 1e-9)
+  }
+
+  test("#963: dates on or after 1900-03-01 keep their real day counts") {
+    val s = datedColumn(("-1000", 61), ("1100", 426))
+    assertApprox(evalNumeric("=XIRR(A1:A2,B1:B2)", s), 0.1, 1e-9)
+  }
+
+  test("#963: date text before 1900-03-01 counts like its serial") {
+    val s = sheetWith(
+      ARef.from0(0, 0) -> CellValue.Number(BigDecimal(-1000)),
+      ARef.from0(0, 1) -> CellValue.Number(BigDecimal(1100)),
+      ARef.from0(1, 0) -> CellValue.Text("1/1/1900"),
+      ARef.from0(1, 1) -> CellValue.Text("1/1/1901")
+    )
+    assertApprox(evalNumeric("=XIRR(A1:A2,B1:B2)", s), math.pow(1.1, 365.0 / 366.0) - 1, 1e-9)
+  }
+
+  test("#963: array-constant dates out of order are #NUM! in XIRR") {
+    assertEquals(
+      sheetWith().evaluateFormula("=XIRR({900,-1000,300},{44377,43831,43890})"),
+      Right(CellValue.Error(CellError.Num))
+    )
+  }
+
+  test("#963: a formula's cached date serial before 1900-03-01 counts like the serial") {
+    val s = sheetWith(
+      ARef.from0(0, 0) -> CellValue.Number(BigDecimal(-1000)),
+      ARef.from0(0, 1) -> CellValue.Number(BigDecimal(1100)),
+      ARef.from0(1, 0) -> CellValue.Formula("=0+1", Some(CellValue.Number(BigDecimal(1)))),
+      ARef.from0(1, 1) -> CellValue.Formula("=0+367", Some(CellValue.Number(BigDecimal(367))))
+    )
+    assertApprox(evalNumeric("=XIRR(A1:A2,B1:B2)", s), math.pow(1.1, 365.0 / 366.0) - 1, 1e-9)
+  }
+
+  test("#963: XNPV is #NUM! when a later date precedes the first date") {
+    val s = datedColumn(("100", 44000), ("100", 43900))
+    assertEquals(s.evaluateFormula("=XNPV(0.1,A1:A2,B1:B2)"), Right(CellValue.Error(CellError.Num)))
+    val unsorted = datedColumn(("-1000", 43831), ("900", 44377), ("300", 43890))
+    val sorted = datedColumn(("-1000", 43831), ("300", 43890), ("900", 44377))
+    assertApprox(
+      evalNumeric("=XNPV(0.1,A1:A3,B1:B3)", unsorted),
+      evalNumeric("=XNPV(0.1,A1:A3,B1:B3)", sorted),
+      1e-9
+    )
+  }
+
+  test("#963: XIRR ignores a zero amount dated before the first date; XNPV does not") {
+    // unused rows of a cash-flow block: 0 on serial 0 or a placeholder date before the start.
+    // Desktop Excel (16.115, Mac) gives XIRR a rate here and XNPV #NUM!
+    val s = datedColumn(("-1000", 43831), ("0", 0), ("0", 43000), ("1100", 44196))
+    assertApprox(evalNumeric("=XIRR(A1:A4,B1:B4)", s), 0.1, 1e-7)
+    assertEquals(
+      s.evaluateFormula("=XNPV(0.1,A1:A4,B1:B4)"),
+      Right(CellValue.Error(CellError.Num))
+    )
+  }
+
+  test("#963: a non-zero amount dated before the first date is still #NUM!") {
+    val s = datedColumn(("-1000", 43831), ("50", 0), ("1100", 44196))
+    assertEquals(s.evaluateFormula("=XIRR(A1:A3,B1:B3)"), Right(CellValue.Error(CellError.Num)))
+    assertEquals(
+      s.evaluateFormula("=XNPV(0.1,A1:A3,B1:B3)"),
+      Right(CellValue.Error(CellError.Num))
+    )
+  }
+
+  test("#963: XIRR makes no date-order check when the first amount is 0") {
+    // desktop Excel skips the check here (and returns about 3e-9, #991); xl solves the flows
+    val s = datedColumn(("0", 45000), ("-1000", 43831), ("0", 43831), ("1100", 44196))
+    assertApprox(evalNumeric("=XIRR(A1:A4,B1:B4)", s), 0.1, 1e-7)
+  }
+
+  test("#963: XIRR's guess error wins over the date-order #NUM!, as in Excel") {
+    val s = datedColumn(("900", 44377), ("-1000", 43831), ("300", 43890))
+    assertEquals(
+      s.evaluateFormula("=XIRR(A1:A3,B1:B3,1/0)"),
+      Right(CellValue.Error(CellError.Div0))
+    )
+    assertEquals(
+      s.evaluateFormula("=XIRR(A1:A3,B1:B3,\"x\")"),
+      Right(CellValue.Error(CellError.Value))
+    )
+  }
+
+  test("#963: XIRR makes no date-order check when the first row is blank") {
+    // desktop Excel returns about 3e-9 here, not #NUM! (#991); xl solves the flows as main did
+    val s = sheetWith(
+      ARef.from0(0, 1) -> CellValue.Number(BigDecimal(-1000)),
+      ARef.from0(0, 2) -> CellValue.Number(BigDecimal(1100)),
+      ARef.from0(0, 3) -> CellValue.Number(BigDecimal(50)),
+      ARef.from0(1, 1) -> CellValue.Number(BigDecimal(43831)),
+      ARef.from0(1, 2) -> CellValue.Number(BigDecimal(44197)),
+      ARef.from0(1, 3) -> CellValue.Number(BigDecimal(43800))
+    )
+    s.evaluateFormula("=XIRR(A1:A4,B1:B4)") match
+      case Right(CellValue.Number(n)) => assertApprox(n.toDouble, 0.158194036, 1e-6)
+      case other => fail(s"expected a rate, got $other")
+  }

@@ -303,3 +303,181 @@ class ExternalRefSpec extends ScalaCheckSuite:
     val sheet = Sheet(SheetName.unsafe("S"))
       .put(d1, CellValue.Formula("=SUM([2]Book1!A1:A2)", Some(num(42))))
     assertEquals(sheet.evaluateCell(d1), Right(num(42)))
+
+  // ==================== #961: every cached type survives ====================
+
+  private val cachedKinds: Vector[(String, CellValue)] = Vector(
+    "number" -> num(42),
+    "text" -> CellValue.Text("n/a"),
+    "boolean" -> CellValue.Bool(true),
+    "error" -> CellValue.Error(com.tjclp.xl.cells.CellError.NA)
+  )
+
+  cachedKinds.foreach { (kind, value) =>
+    test(s"#961 recalculate: a direct external ref keeps its cached $kind"):
+      val sheet = Sheet(SheetName.unsafe("S"))
+        .put(ARef.from0(0, 0), num(1))
+        .put(d1, CellValue.Formula("[1]Data!$A$1", Some(value)))
+        .put(d2, CellValue.Formula("IF(A1=1,[1]Data!$A$1,A2)", Some(value)))
+      val result = Workbook(sheet).recalculate()
+      assert(result.isClean, s"expected clean recalc, got ${result.errors.map(_.render)}")
+      assertEquals(cached(result.workbook, "S", d1), Some(value))
+      assertEquals(cached(result.workbook, "S", d2), Some(value))
+
+    test(s"#961 recalculate: a defined name into an external book keeps its cached $kind"):
+      val sheet = Sheet(SheetName.unsafe("S"))
+        .put(ARef.from0(0, 0), num(1))
+        .put(d1, CellValue.Formula("ExtVal", Some(value)))
+        .put(d2, CellValue.Formula("IF(A1=1,ExtVal,A2)", Some(value)))
+      val wb = Workbook(sheet).withDefinedName("ExtVal", "[1]Data!$B$1")
+      val result = wb.recalculate()
+      assert(result.isClean, s"expected clean recalc, got ${result.errors.map(_.render)}")
+      assertEquals(cached(result.workbook, "S", d1), Some(value))
+      assertEquals(cached(result.workbook, "S", d2), Some(value))
+  }
+
+  test("#961 recalculate: a name chain into an external book keeps the cache; dependents read it"):
+    val sheet = Sheet(SheetName.unsafe("S"))
+      .put(d1, CellValue.Formula("Outer", Some(CellValue.Text("n/a"))))
+      .put(e1, formula("LEN(D1)"))
+    val wb = Workbook(sheet)
+      .withDefinedName("Inner", "[1]Data!$B$1")
+      .withDefinedName("Outer", "Inner")
+    val result = wb.recalculate()
+    assert(result.isClean, s"expected clean recalc, got ${result.errors.map(_.render)}")
+    assertEquals(cached(result.workbook, "S", d1), Some(CellValue.Text("n/a")))
+    assertEquals(cached(result.workbook, "S", e1), Some(num(3)))
+
+  test("#961 recalculate: a branch that never reaches the external name still computes"):
+    // Unlike a formula whose own text names the external book (pinned before evaluation), a
+    // name-routed external is only reached when evaluated: here A1 = 2 selects A2
+    val sheet = Sheet(SheetName.unsafe("S"))
+      .put(ARef.from0(0, 0), num(2))
+      .put(ARef.from0(0, 1), num(7))
+      .put(d1, CellValue.Formula("IF(A1=1,ExtVal,A2)", Some(CellValue.Text("n/a"))))
+    val wb = Workbook(sheet).withDefinedName("ExtVal", "[1]Data!$B$1")
+    val result = wb.recalculate()
+    assert(result.isClean, s"expected clean recalc, got ${result.errors.map(_.render)}")
+    assertEquals(cached(result.workbook, "S", d1), Some(num(7)))
+
+  test("#961 recalculate: an UNCACHED formula through an external name is still a per-cell error"):
+    val sheet = Sheet(SheetName.unsafe("S"))
+      .put(d1, formula("ExtVal"))
+      .put(e1, formula("LEN(D1)"))
+    val wb = Workbook(sheet).withDefinedName("ExtVal", "[1]Data!$B$1")
+    val result = wb.recalculate()
+    assertEquals(result.errors.map(_.ref).toSet, Set(d1, e1))
+    assertEquals(cached(result.workbook, "S", d1), None)
+    assert(
+      result.errors.exists(_.error.message.contains("External workbook reference [1]Data!B1")),
+      result.errors.map(_.render).mkString("; ")
+    )
+
+  test("#961 evaluateFormula: a name into an external book explains why it cannot be read"):
+    val wb = Workbook(Sheet(SheetName.unsafe("S"))).withDefinedName("ExtVal", "[1]Data!$B$1")
+    wb.evaluateFormula("=ExtVal", SheetName.unsafe("S")) match
+      case Left(err) =>
+        assert(err.message.contains("External workbook reference [1]Data!B1"), err.message)
+        assert(err.message.contains("external workbooks are not loaded"), err.message)
+      case Right(v) => fail(s"expected error, got $v")
+
+  test("#961 recalculate: IFERROR catches a name-routed external (documented limit)"):
+    // Excel would read the external value from its link cache; xl does not read that cache, so
+    // the unresolvable reference is an error IFERROR catches (docs/LIMITATIONS.md, #961)
+    val sheet = Sheet(SheetName.unsafe("S"))
+      .put(d1, CellValue.Formula("IFERROR(ExtVal,\"x\")", Some(CellValue.Text("n/a"))))
+    val wb = Workbook(sheet).withDefinedName("ExtVal", "[1]Data!$B$1")
+    val result = wb.recalculate()
+    assert(result.isClean, s"expected clean recalc, got ${result.errors.map(_.render)}")
+    assertEquals(cached(result.workbook, "S", d1), Some(CellValue.Text("x")))
+
+  test("#961 recalculate: a LET binding and an array formula over an external name keep the cache"):
+    // review: LET wraps the external error in its own message, and an array formula takes the
+    // array branch; both must keep the saved value like the scalar path
+    val arrayKind = com.tjclp.xl.cells.FormulaKind.ArrayFormula(CellRange(d2, d2))
+    val sheet = Sheet(SheetName.unsafe("S"))
+      .put(d1, CellValue.Formula("LET(x,ExtVal,x&\"\")", Some(CellValue.Text("n/a"))))
+      .put(d2, CellValue.Formula("SUM(ExtRange*2)", Some(num(12)), arrayKind))
+      .put(e1, formula("D2+1"))
+    val wb = Workbook(sheet)
+      .withDefinedName("ExtVal", "[1]Data!$B$1")
+      .withDefinedName("ExtRange", "[1]Data!$A$1:$A$3")
+    val result = wb.recalculate()
+    assert(result.isClean, s"expected clean recalc, got ${result.errors.map(_.render)}")
+    assertEquals(cached(result.workbook, "S", d1), Some(CellValue.Text("n/a")))
+    assertEquals(cached(result.workbook, "S", d2), Some(num(12)))
+    assertEquals(cached(result.workbook, "S", e1), Some(num(13)))
+
+  Vector(
+    com.tjclp.xl.formula.eval.IterationScheme.GaussSeidel,
+    com.tjclp.xl.formula.eval.IterationScheme.Jacobi
+  ).foreach { scheme =>
+    test(
+      s"#961 recalculate: an iterative cycle member reaching an external name keeps its cache ($scheme)"
+    ):
+      // review: cycle members evaluate in the fixpoint, not through the per-cell path
+      val a1 = ARef.from0(0, 0)
+      val b1 = ARef.from0(1, 0)
+      val sheet = Sheet(SheetName.unsafe("S"))
+        .put(a1, CellValue.Formula("ExtRate*B1", Some(num(10))))
+        .put(b1, CellValue.Formula("A1+1", Some(num(11))))
+        .put(e1, formula("A1*2"))
+      val wb = Workbook(sheet).withDefinedName("ExtRate", "[1]Data!$B$1")
+      val result = wb.recalculate(
+        com.tjclp.xl.formula.eval.IterativeCalc(100, BigDecimal("0.001"), scheme = scheme)
+      )
+      assert(result.isClean, s"expected clean recalc, got ${result.errors.map(_.render)}")
+      assertEquals(cached(result.workbook, "S", a1), Some(num(10)))
+      assertEquals(cached(result.workbook, "S", b1), Some(num(11)))
+      assertEquals(cached(result.workbook, "S", e1), Some(num(20)))
+  }
+
+  test("#961 recalculate: a cold-started cycle pins a direct external member to its saved value"):
+    // with seedFromCaches = false the fixpoint starts every member at 0; a pinned direct external
+    // member must still hold the value Excel saved, not that seed
+    val a1 = ARef.from0(0, 0)
+    val b1 = ARef.from0(1, 0)
+    val sheet = Sheet(SheetName.unsafe("S"))
+      .put(a1, CellValue.Formula("[1]Data!$B$1+B1*0", Some(num(10))))
+      .put(b1, CellValue.Formula("A1+1", Some(num(11))))
+    val result = Workbook(sheet).recalculate(
+      com.tjclp.xl.formula.eval.IterativeCalc(100, BigDecimal("0.001"), seedFromCaches = false)
+    )
+    assert(result.isClean, s"expected clean recalc, got ${result.errors.map(_.render)}")
+    assertEquals(cached(result.workbook, "S", a1), Some(num(10)))
+    assertEquals(cached(result.workbook, "S", b1), Some(num(11)))
+
+  cachedKinds.foreach { (kind, value) =>
+    test(s"#961 recalculate: an iterative cycle keeps a direct external member's cached $kind"):
+      // the issue's report: the warm start seeds only numeric caches, so a pinned member whose
+      // saved value was text (or a boolean or an error) was held at 0 while a number survived
+      val a1 = ARef.from0(0, 0)
+      val b1 = ARef.from0(1, 0)
+      val sheet = Sheet(SheetName.unsafe("S"))
+        .put(a1, CellValue.Formula("IF(B1>=0,[1]Data!$B$1,0)", Some(value)))
+        .put(b1, CellValue.Formula("IF(ISNUMBER(A1),A1,0)+0*ROWS(A1)", Some(num(0))))
+      val result = Workbook(sheet).recalculate(
+        com.tjclp.xl.formula.eval.IterativeCalc(100, BigDecimal("0.001"))
+      )
+      assertEquals(cached(result.workbook, "S", a1), Some(value))
+  }
+
+  test(
+    "#961 recalculate: one iterative round already reads a pinned external member's saved value"
+  ):
+    // review: the first round's overlay held the seed (0) for the pinned member, so with a single
+    // Jacobi round (every member reads the round's starting overlay) its readers computed from 0
+    val a1 = ARef.from0(0, 0)
+    val b1 = ARef.from0(1, 0)
+    val sheet = Sheet(SheetName.unsafe("S"))
+      .put(a1, CellValue.Formula("IF(LEN(B1)>=0,[1]Data!$B$1,0)", Some(CellValue.Text("n/a"))))
+      .put(b1, CellValue.Formula("A1&\"!\"", Some(CellValue.Text("n/a!"))))
+    val result = Workbook(sheet).recalculate(
+      com.tjclp.xl.formula.eval.IterativeCalc(
+        1,
+        BigDecimal("0.001"),
+        scheme = com.tjclp.xl.formula.eval.IterationScheme.Jacobi
+      )
+    )
+    assertEquals(cached(result.workbook, "S", a1), Some(CellValue.Text("n/a")))
+    assertEquals(cached(result.workbook, "S", b1), Some(CellValue.Text("n/a!")))

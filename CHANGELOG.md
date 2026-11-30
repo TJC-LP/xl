@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (#869): OOXML's `customWidth` flag (true when a width was set on purpose; `withWidth` sets a
   width and marks it so) and `<sheetFormatPr baseColWidth>`. Both have defaults, so existing code
   compiles unchanged; code that sets a width with `copy(width = …)` should use `withWidth`.
+- **`xl audit` notes three of Excel's background error-checking rules** (#865): `Formula
+  inconsistent with other formulas in the region` (the formulas either side of a cell, in its row
+  or column, are the same formula in R1C1 terms and the cell's differs), `Formula omits adjacent
+  cells` (a one-column or one-row range in the formula's own column or row stops one cell short
+  of a number constant) and `Number stored as text` (a text cell that reads as a plain decimal number).
+  Each is a note with the cell and what the rule saw, never a finding, so `--fail-on-findings` is
+  unaffected; `--json` gains `inconsistentFormulas`, `formulasOmittingCells` and `numbersAsText`
+  (`[{ref, message}]`), and `WorkbookAudit` the same three fields. A book's `<ignoredErrors>` are
+  not read yet, and the unlocked-formula rule is not checked (xl does not model cell protection).
 
 ### Fixed
 
@@ -37,6 +46,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   carry `baseColWidth` when the source had it, and `customWidth` only when the source or the edit
   set it.
 
+- **`CELL("format", ref)` reports the cell's number format code, as Excel does** (#982): `G` for
+  General, text and fractions, `F2` for `0.00`, `,0` for `#,##0`, `C2` for Excel's currency
+  formats (the quoted `"$"` Excel writes; a bare `$` is a literal, so `$#,##0.00` is `,2`), `P0`
+  for `0%`, `S2` for `0.00E+00`, `D1`–`D9` for dates and times, with `-` when the negative section
+  is coloured and `()` when positives are in parentheses. `CELL("color", ref)` and
+  `CELL("parentheses", ref)` report those two flags as 1 or 0. A built-in format id reads as the
+  code Excel shows for it (id 15 is `D1`, id 6 `C0-`). A position with no cell record reads its row's format, else its column's; a cell
+  record with no style is General, as Excel shows a `<c>` without `s`. Every rule was taken from Excel 16.115 for
+  Mac recalculating made-up books, including its quirks: `yyyy-mm-dd` and `[h]:mm:ss` are `G`,
+  and a `[$-409]` locale tag shifts a date one place (`[$-409]m/d/yy` is `D2`). **Behaviour
+  change:** these three info types returned `#VALUE!`.
+
+- **The writer stores a number past a ±20 exponent in Excel's E notation, so Excel opens the
+  file** (#984): a cell holding `1E-300`, or a formula whose cached result is `-2E-300`, was written
+  as `<v>0.000…0001</v>`, about 300 characters, and Microsoft Excel refused to open the book. Such a
+  number is now written the way Excel writes it, with the shortest mantissa and a signed exponent:
+  `<v>1E-300</v>`, `<v>-2.5E+300</v>`. A number whose exponent is within ±20 (`1E-20` through
+  `1E+20`, every ordinary value) is written byte-for-byte as before. This also bounds the writer
+  for exponents no double holds (`1E+999999999` is 12 characters, not a billion digits; the
+  writer's site of #797). **Behaviour change:** `<v>` text for numbers below `1E-20` or at or
+  above `1E+21` in magnitude, in cells, cached formula results and chart caches.
+
+- **`XIRR` and `XNPV` refuse a first date that is not the earliest, and count days as Excel
+  serials** (#963): a date that precedes the first date in the dates range makes `XIRR` and
+  `XNPV` `#NUM!`, as Excel documents and desktop Excel does; later dates may still come in any
+  order. `XIRR` ignores the date of a zero amount (unused rows often hold 0 on a 0 date) and
+  makes no order check when the first row's amount is 0 or blank, and an error in its guess
+  comes before the order check; `XNPV` checks every date, as in desktop Excel. Day counts are now
+  differences of date serials, so a span that crosses Excel's phantom 1900-02-29 counts it:
+  `-1000` on serial 1 (1900-01-01) and `1100` on serial 367 (1901-01-01) are 366 days apart.
+  **Behaviour change:** `=XIRR({900,-1000,300},{44377,43831,43890})` was 0.1743292 (the sorted
+  series' rate) and is `#NUM!`; that 1900 pair's `XIRR` was exactly 0.1 and is
+  1.1^(365/366) - 1 ≈ 0.0997136, and `XNPV` moves the same way for flows dated before
+  1900-03-01 (serials 59 and 60, the phantom day, were the same day and are now one apart).
+  `=XNPV(0.1,{100,100},{44000,43900})` was 129.10 and is `#NUM!`, and so is an `XNPV` whose
+  unused rows hold 0 on a 0 or placeholder date before the first (desktop Excel agrees; `XIRR`
+  over the same rows is unchanged). Dates on or after 1900-03-01 in order are unchanged.
+
+- **`eval` and `evala` read a formula with whitespace before its `=` as `putf` does** (#929):
+  `xl eval " =A1*2"`, `xl eval " A1*2"` and `xl eval "=A1*2 "` evaluate as `=A1*2`, as Excel reads
+  ` =A1*2` typed into a cell, and as `putf`, `batch` and `SheetEvaluator.evaluateAt` already did
+  (GH-479's canonical rule: trim, strip one `=`, trim). `evala` and both `--json` forms follow.
+  **Behaviour change:** a padded formula with an `=` was refused as `FORMULA_ERROR` ("Unexpected
+  character '='"), and the echoed `Formula:` / `Array Formula:` line kept the padding
+  (`= A1*2`, `=A1*2 `); it now echoes the canonical `=A1*2`. A blank or lone `=` is still refused.
+
+- **A cached formula that reaches another workbook through a defined name keeps its saved
+  value** (#961): with `ExtText` defined as `[1]Data!$B$1` and the source workbook not loaded,
+  `=ExtText` and `=IF(A1=1,ExtText,A2)` keep the number, text, boolean or error Excel saved, as a
+  formula that names the external book in its own text already did, and their dependents
+  calculate from it. This holds inside `LET`, in array formulas and for members of a circular
+  reference under iterative calculation. A branch that never reaches the name still calculates (`IF` with `A1` ≠ 1
+  gives `A2`). **Behaviour change:** `recalc`, `put`/`putf` and `view --eval` reported such a
+  formula as an evaluation error, cleared its saved value and blocked its dependents. An uncached
+  formula through such a name, and `xl eval "=ExtText"`, still fail with the message that external
+  workbooks are not loaded; xl still does not read the `externalLink` part's cached values.
+  A circular-reference member under iterative calculation whose own text names another workbook
+  (`=IF(B1>=0,[1]Data!$B$1,0)` in a cycle with B1) now holds its saved value whatever its type.
+  **Behaviour change:** a saved number survived but a saved text, boolean or error became 0 (the
+  iteration's start value only carries numbers), and when the iteration started cold (data-table
+  seeding, `seedFromCaches = false`) even a number became 0.
 - **Comparison operators treat numbers that agree to 15 significant digits as equal** (#960):
   `=`, `<>`, `<`, `<=`, `>` and `>=` round both numbers to 15 significant digits before
   comparing them, as Excel does, so `=5/3-1=B1` is TRUE when B1 holds `0.6666666666666667`, and

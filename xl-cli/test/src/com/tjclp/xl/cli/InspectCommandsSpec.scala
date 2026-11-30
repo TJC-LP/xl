@@ -253,7 +253,10 @@ class InspectCommandsSpec extends CatsEffectSuite:
           "calcPr",
           "iterativeCycles",
           "dataTableCheck",
-          "dataTableStale"
+          "dataTableStale",
+          "inconsistentFormulas",
+          "formulasOmittingCells",
+          "numbersAsText"
         )
       )
       assertEquals(d("clean"), ujson.False)
@@ -348,6 +351,46 @@ class InspectCommandsSpec extends CatsEffectSuite:
       assert(out.contains("Calc!E1, Calc!F1"), out)
       assert(out.contains("iterative"), out)
     }
+  }
+
+  test("#865: audit notes Excel's error-check rules by name, and the book stays clean") {
+    val book = Workbook(
+      Sheet("Model")
+        .put(ref"B2", CellValue.Number(-1000000))
+        .put(ref"B3", CellValue.Number(250000))
+        .put(ref"B4", CellValue.Number(350000))
+        .put(ref"B5", CellValue.Number(900000))
+        .put(ref"B8", CellValue.Formula("SUM(B3:B5)", Some(CellValue.Number(1500000))))
+        .put(ref"D2", CellValue.Formula("B2*2", Some(CellValue.Number(-2000000))))
+        .put(ref"D3", CellValue.Formula("B3+2", Some(CellValue.Number(250002))))
+        .put(ref"D4", CellValue.Formula("B4*2", Some(CellValue.Number(700000))))
+        .put(ref"F2", CellValue.Text("1,250"))
+    )
+    val path = fixtures().resolve("error-checks.xlsx")
+    for
+      _ <- ExcelIO.instance[IO].write(book, path)
+      text <- CliHarness.run("-f", path.toString, "audit", "--fail-on-findings")
+      json <- CliHarness.run("-f", path.toString, "--json", "audit")
+    yield
+      assertEquals(text.exit, 0, text.stderr)
+      assertEquals(
+        text.stdout,
+        """Audit: clean
+          |Formula inconsistent with other formulas in the region (Excel error check, a note) (1):
+          |  Model!D3  differs from D2 and D4
+          |Formula omits adjacent cells (Excel error check, a note) (1):
+          |  Model!B8  range B3:B5 omits B2
+          |Number stored as text (Excel error check, a note) (1):
+          |  Model!F2  "1,250"
+          |""".stripMargin
+      )
+      val d = data(json)
+      assertEquals(d("clean"), ujson.True)
+      def notes(key: String): Vector[(String, String)] =
+        d(key).arr.toVector.map(n => (n("ref").str, n("message").str))
+      assertEquals(notes("inconsistentFormulas"), Vector("Model!D3" -> "differs from D2 and D4"))
+      assertEquals(notes("formulasOmittingCells"), Vector("Model!B8" -> "range B3:B5 omits B2"))
+      assertEquals(notes("numbersAsText"), Vector("Model!F2" -> "\"1,250\""))
   }
 
   test("#678: an edit that moves a data table's model leaves a data-table-stale audit note") {

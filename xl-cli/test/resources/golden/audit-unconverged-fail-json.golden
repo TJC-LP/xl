@@ -46,7 +46,10 @@ audit
     },
     "iterativeCycles": [],
     "dataTableCheck": "checked",
-    "dataTableStale": []
+    "dataTableStale": [],
+    "inconsistentFormulas": [],
+    "formulasOmittingCells": [],
+    "numbersAsText": []
   },
   "warnings": [],
   "error": {
