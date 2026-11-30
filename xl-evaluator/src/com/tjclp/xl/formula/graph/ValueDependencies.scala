@@ -29,13 +29,13 @@ private[xl] object ValueDependencies:
   private[graph] val inspectors = Set("ROW", "COLUMN", "ROWS", "COLUMNS", "AREAS")
 
   /**
-   * #959: the CELL info types that read only the reference's address, sheet or column, never the
-   * referenced value. "contents" and "type" read the value; an info type known only at run time may
-   * name either kind, so it reads too. ValueDependenciesSpec checks this set against what CELL
-   * evaluates.
+   * #959: the CELL info types that read only the reference's address, sheet, column or number
+   * format (#982), never the referenced value. "contents" and "type" read the value; an info type
+   * known only at run time may name either kind, so it reads too. ValueDependenciesSpec checks this
+   * set against what CELL evaluates.
    */
   private[formula] val cellAddressOnlyInfoTypes =
-    Set("address", "col", "filename", "row", "width")
+    Set("address", "col", "color", "filename", "format", "parentheses", "row", "width")
 
   /** Whether CELL's reference is address-only for the info type `infoType` (its first argument). */
   private def cellReferenceAddressOnly(infoType: Option[ArgValue]): Boolean = infoType match
