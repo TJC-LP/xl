@@ -163,16 +163,16 @@ private[functions] object RateSolver:
       loop(0, (lo + hi) / two, neg0, pos0, width, width)
 
   /**
-   * #971: the scan's NPV sample `Σ flows(i) / (1 + rate)^times(i)`, from `plain` when that is
-   * finite and non-zero, and otherwise rescaled so its sign survives.
+   * #971: the scan's NPV sample `Σ flows(i) / (1 + rate)^times(i)`, from `plain` unless that is 0.0
+   * or NaN, which carry no sign; those are rescaled so the sign survives.
    *
    * In Double the whole NPV underflows to 0.0 over a range of rates when the schedule opens with
    * many zero periods (`x^1100` with `x = 1/(1+rate) < 1`). That sample has no sign, so a rate
    * inside the range is invisible to [[brackets]]. The rescaled sample works in log space: each
    * term is `sign · exp(ln|flow| - time · ln(1 + rate) - m)`, with `m` the largest exponent, so the
    * largest term is ±1 and the sum keeps the NPV's sign. Only the sign is used, so the scale does
-   * not matter. A finite, non-zero `plain` sample is returned as is, so every bracket the scan
-   * already found is unchanged.
+   * not matter. Any other `plain` sample (±Infinity included) is returned as is, so every bracket
+   * the scan already found is unchanged.
    */
   def signSafe(
     plain: Double => Double,
@@ -196,7 +196,9 @@ private[functions] object RateSolver:
       exponents.indices.foldLeft(0.0)((acc, i) => acc + signs(i) * math.exp(exponents(i) - m))
     rate =>
       val v = plain(rate)
-      if v.isFinite && v != 0.0 then v else rescaled(rate)
+      // ±Infinity already carries the right sign (the dominant term's), so only 0.0 and NaN are
+      // rescaled: an O(n) pass of exp per sample is paid only where the sign was lost
+      if v.isNaN || v == 0.0 then rescaled(rate) else v
 
 /**
  * #670(h): a financial function's argument failure as Excel's `#NUM!` — XIRR/XNPV over values and
