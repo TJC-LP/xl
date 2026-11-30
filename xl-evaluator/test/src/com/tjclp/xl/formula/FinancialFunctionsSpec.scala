@@ -402,20 +402,20 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
     assertApprox(evalNumeric("=IRR(A1:A1103, -0.7)", s), -0.8, 1e-9)
   }
 
-  // #971: the scan samples a scaled NPV whose sign survives Double underflow and overflow
+  // #971: a scan sample that underflows to 0.0 is rescaled so its sign survives
 
   test("#971: IRR finds a rate whose whole region underflows in Double") {
-    // NPV = x^1100 · (-1 + 3x), x = 1/(1+rate): the only rate is 2.0. From the default guess the
-    // Double NPV underflows to 0.0 for every rate above ~0.97, so an unscaled scan sees no sign
-    // change at all.
+    // NPV = x^1100 · (-1 + 3x), x = 1/(1+rate): the only rate is 2.0 (desktop Excel 16.115, Mac,
+    // gives 2). From the default guess the Double NPV underflows to 0.0 for every rate above
+    // ~0.97, so an unscaled scan sees no sign change at all.
     val s = column(Seq.fill(1100)("0") ++ Seq("-1", "3")*)
     assertApprox(evalNumeric("=IRR(A1:A1102)", s), 2.0, 1e-9)
   }
 
   test("#971: with two rates, the one nearer the guess is found even when it underflows") {
     // NPV = x^1100 · (2.5 - 5.5x + x^2): rates -0.8 and 1.0. From 0.1, 1.0 is nearer in
-    // ln(1 + rate) (0.60 vs 1.70 away), but its region underflows in Double. Which rate desktop
-    // Excel returns here is not verified; this pins the nearest-the-guess rule the fallback uses.
+    // ln(1 + rate) (0.60 vs 1.70 away), but its region underflows in Double. Desktop Excel (16.115,
+    // Mac) returns 1.0 here too.
     val s = column(Seq.fill(1100)("0") ++ Seq("2.5", "-5.5", "1")*)
     assertApprox(evalNumeric("=IRR(A1:A1103)", s), 1.0, 1e-9)
   }
