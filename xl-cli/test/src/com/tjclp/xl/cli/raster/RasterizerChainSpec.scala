@@ -125,12 +125,13 @@ class RasterizerChainSpec extends CatsEffectSuite:
     )
   }
 
-  test("NoRasterizerAvailable message mentions resvg prebuilt releases (GH-359)") {
-    val error = RasterError.NoRasterizerAvailable(List("Batik"))
-    assert(
-      error.message.contains("releases"),
-      s"Should mention resvg prebuilt release binaries: ${error.message}"
-    )
+  test("NoRasterizerAvailable names no unpinned registry install or undigested download") {
+    for macOS <- List(true, false) do
+      val error = RasterError.NoRasterizerAvailable(List("Batik"), macOS = macOS)
+      assert(!error.message.contains("pip install"), error.message)
+      assert(!error.message.contains("cargo install"), error.message)
+      assert(!error.message.contains("releases"), error.message)
+      assert(error.message.contains("cairosvg and resvg are used when already on PATH"))
   }
 
   test("NoRasterizerAvailable on the native binary says Batik is unavailable by design (GH-359)") {
@@ -141,7 +142,6 @@ class RasterizerChainSpec extends CatsEffectSuite:
     )
     assert(error.message.contains("native binary"), s"native wording: ${error.message}")
     assert(error.message.contains("by design"), s"by-design wording: ${error.message}")
-    assert(error.message.contains("pip install cairosvg"), "install one-liner: cairosvg")
     assert(error.message.contains("librsvg2-bin"), "install one-liner: rsvg-convert")
   }
 
@@ -155,9 +155,9 @@ class RasterizerChainSpec extends CatsEffectSuite:
   }
 
   test("RasterizerNotFound message includes name and hint") {
-    val error = RasterError.RasterizerNotFound("cairosvg", "Install: pip install cairosvg")
-    assert(error.message.contains("cairosvg"), "Should mention rasterizer name")
-    assert(error.message.contains("pip install"), "Should include install hint")
+    val error = RasterError.RasterizerNotFound("rsvg-convert", "Install: apt install librsvg2-bin")
+    assert(error.message.contains("rsvg-convert"), "Should mention rasterizer name")
+    assert(error.message.contains("apt install"), "Should include install hint")
   }
 
   test("RasterizerNotFound message points at xl rasterizers (GH-359)") {
@@ -229,8 +229,6 @@ class RasterizerChainSpec extends CatsEffectSuite:
     assertEquals(first, Some("  - rsvg-convert: brew install librsvg"), error.message)
     assert(error.message.contains("brew install imagemagick"), error.message)
     assert(!error.message.contains("apt install"), s"no apt on macOS: ${error.message}")
-    assert(error.message.contains("pip install cairosvg"), error.message)
-    assert(error.message.contains("linebender/resvg/releases"), error.message)
   }
 
   test("GH-866: off macOS the no-rasterizer message is unchanged (apt, no brew)") {
@@ -256,7 +254,16 @@ class RasterizerChainSpec extends CatsEffectSuite:
       RasterInstall.hintFor("imagemagick", macOS = false),
       "Install: apt install imagemagick"
     )
-    assertEquals(RasterInstall.hintFor("cairosvg", macOS = true), "Install: pip install cairosvg")
+    assertEquals(
+      RasterInstall.hintFor("cairosvg", macOS = true),
+      "cairosvg is used when already on PATH; for a package-manager install use rsvg-convert: " +
+        "brew install librsvg"
+    )
+    assertEquals(
+      RasterInstall.hintFor("resvg", macOS = false),
+      "resvg is used when already on PATH; for a package-manager install use rsvg-convert: " +
+        "apt install librsvg2-bin (Debian/Ubuntu)"
+    )
   }
 
   // ========== RasterizerChain Configuration Tests ==========
