@@ -366,7 +366,22 @@ object ArrayArithmetic:
   private[formula] def compareOperatorNumbers(x: BigDecimal, y: BigDecimal): Int =
     val exact = x.compare(y)
     // rounding is monotone: when the roundings differ they order the same way as the values
-    if exact == 0 || round15(x).compareTo(round15(y)) != 0 then exact else 0
+    if exact == 0 || !mayRoundTogether(x, y) || round15(x).compareTo(round15(y)) != 0 then exact
+    else 0
+
+  /**
+   * A cheap pre-check that keeps the exact expansion off the common path: two numbers whose
+   * 15-digit roundings agree have the same sign and differ by at most one unit in the 15th digit,
+   * under 1e-14 of their magnitude. A gap of 1e-13 or more (as doubles) cannot round together.
+   */
+  private def mayRoundTogether(x: BigDecimal, y: BigDecimal): Boolean =
+    x.signum == y.signum && {
+      val dx = x.toDouble
+      val dy = y.toDouble
+      val scale = math.max(math.abs(dx), math.abs(dy))
+      // outside the double range (both underflow to 0, or overflow) round15 reads the decimals
+      scale == 0.0 || scale.isInfinite || math.abs(dx - dy) < 1e-13 * scale
+    }
 
   private val FifteenDigits = new java.math.MathContext(15, java.math.RoundingMode.HALF_UP)
 
@@ -693,10 +708,10 @@ object ArrayArithmetic:
     case _ => CellValue.Text(v.toString)
 
   /**
-   * Compare CellValues for equality (case-insensitive for text), matching Excel.
-   *
-   * Shared with the scalar equality fast path in Evaluator (GH-234) so scalar `=A1=B1` and array
-   * `=A1:A3=B1:B3` equality use identical semantics. GH-335: defined via [[compareCellValues]] so
+   * Compare CellValues for equality (case-insensitive for text), numbers exactly: the rule SWITCH
+   * and the data-table seeder use. The `=` and `<>` operators (scalar and array) use
+   * [[operandsEqual]] instead, which treats numbers equal to 15 significant digits (#960).
+   * GH-335: defined via [[compareCellValues]] so
    * = and < agree — empty cells equal 0 / "" / FALSE, dates equal their serial number, and
    * cross-type values (which never coerce under comparison) are simply unequal. Error values
    * equal nothing on this scalar path; the equality broadcast pre-checks them with

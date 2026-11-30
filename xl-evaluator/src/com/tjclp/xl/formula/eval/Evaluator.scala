@@ -3471,7 +3471,7 @@ private class EvaluatorImpl(
    * GH-197/GH-335: Evaluate an ordered comparison (< <= > >=) with array support.
    *
    * Operands evaluate polymorphically and compare with Excel's total order
-   * (ArrayArithmetic.compareCellValues): text lexicographic/case-insensitive, number < text <
+   * (ArrayArithmetic.compareOperands, #960): text lexicographic/case-insensitive, number < text <
    * logical across types, empty coercing to the other operand's zero value. When either operand is
    * a range or array the comparison broadcasts elementwise into an ArrayResult of booleans; two
    * scalars return a plain Boolean.

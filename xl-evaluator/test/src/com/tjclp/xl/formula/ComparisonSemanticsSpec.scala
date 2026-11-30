@@ -275,3 +275,47 @@ class ComparisonSemanticsSpec extends FunSuite:
     assertNum("=SUMPRODUCT((B1:B3>=1)*1)", 2, sheet)
     assertNum("=SUMPRODUCT((B1:B3=1)*1)", 1, sheet)
   }
+
+  test("#960: the rounding reads the double a typed value is held as") {
+    // 2.000000000000005 is held as 2.00000000000000488…, which rounds to 2.00000000000000, while
+    // 1.000000000000005 is held as 1.00000000000000510…, which rounds to 1.00000000000001;
+    // rounding the decimals themselves half up would make all three unequal
+    val sheet = sheetWith(
+      ref"A1" -> 2,
+      ref"B1" -> num("2.000000000000005"),
+      ref"A2" -> 1,
+      ref"B2" -> num("1.000000000000005"),
+      ref"A3" -> 3,
+      ref"B3" -> num("3.000000000000005")
+    )
+    assertBool("=A1=B1", true, sheet)
+    assertBool("=A1<B1", false, sheet)
+    assertBool("=A2=B2", false, sheet)
+    assertBool("=A2<B2", true, sheet)
+    assertBool("=A3=B3", true, sheet)
+    assertBool("=A3<B3", false, sheet)
+  }
+
+  test("#960: numbers beyond the double range compare by their decimals") {
+    val sheet = sheetWith(
+      ref"A1" -> num("1E400"),
+      ref"B1" -> num("1.0000000000000001E400"),
+      ref"B2" -> num("1.0000000000001E400"),
+      ref"A3" -> num("1E-400"),
+      ref"B3" -> num("1.0000000000000001E-400")
+    )
+    assertBool("=A1=B1", true, sheet)
+    assertBool("=A1=B2", false, sheet)
+    assertBool("=A1<B2", true, sheet)
+    assertBool("=A3=B3", true, sheet)
+    assertBool("=A3=0", false, sheet)
+  }
+
+  test("#960: far-apart and opposite-sign numbers keep their exact order") {
+    val sheet =
+      sheetWith(ref"A1" -> 3, ref"B1" -> 5, ref"A2" -> num("-1E-20"), ref"B2" -> num("1E-20"))
+    assertBool("=A1<B1", true, sheet)
+    assertBool("=A1=B1", false, sheet)
+    assertBool("=A2<B2", true, sheet)
+    assertBool("=A2=B2", false, sheet)
+  }
