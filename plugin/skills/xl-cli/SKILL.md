@@ -277,8 +277,9 @@ Writes recalculate the edit's dependency cone. With `--strict`, formula evaluati
 iterative non-convergence, data-table seeding warnings, and off-grid references from a formula drag
 cause exit 1 (`RECALC_GATE`). A formula that successfully evaluates to an Excel error value such
 as `#DIV/0!` still caches that value and can exit 0. A gate failure leaves existing `-o` and `-i`
-files intact and leaves a new output path absent. The summary still names the failing cells. To keep
-the calculated file, run the same command without `--strict`. `--no-recalc` (`--preserve-caches`) applies the edit and
+files intact and leaves a new output path absent. For evaluation failures, the recalculation
+summary names the first few failing cells. To keep the calculated file, run the same command
+without `--strict`. `--no-recalc` (`--preserve-caches`) applies the edit and
 recalculates nothing — for books whose numbers come from another engine; structural edits then
 keep only the caches the edit provably left unchanged, write every formula it could have changed
 without a `<v>` (the summary counts both), and mark the workbook `fullCalcOnLoad`: Excel recomputes
