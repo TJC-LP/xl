@@ -190,3 +190,88 @@ class ComparisonSemanticsSpec extends FunSuite:
     // (text<"y") -> [TRUE, FALSE]; * B gives [10, 0]
     assertNum("=SUMPRODUCT((A1:A2<\"y\")*B1:B2)", 10, sheet)
   }
+
+  // ===== #960: numbers compare to 15 significant digits =====
+  // Excel's comparison operators treat two numbers as equal when they agree after rounding to 15
+  // significant digits; it is a rounding, not a tolerance (−1 vs −0.9999999999999991 differ by
+  // 9e-16 yet are unequal, 1 vs 1.0000000000000044 differ by 4.4e-15 yet are equal). Every
+  // expected value below was observed in Excel 16.115 (Mac) on 2026-11-30.
+
+  private def num(s: String): BigDecimal = BigDecimal(s)
+
+  test("#960: a computed value equals the typed double Excel computes for it") {
+    val sheet = sheetWith(
+      ref"B1" -> num("0.10756634324829006"),
+      ref"B2" -> num("0.18466445254224406"),
+      ref"B3" -> num("0.6666666666666667"),
+      ref"B4" -> num("1.4142135623730951")
+    )
+    assertBool("=(5/3)^(1/5)-1=B1", true, sheet)
+    assertBool("=(7/3)^0.2-1=B2", true, sheet)
+    assertBool("=5/3-1=B3", true, sheet)
+    assertBool("=SQRT(2)=B4", true, sheet)
+    assertBool("=(5/3)^(1/5)-1<>B1", false, sheet)
+    assertBool("=5/3-1<>B3", false, sheet)
+  }
+
+  test("#960: 0.1+0.2=0.3 is TRUE") {
+    assertBool("=0.1+0.2=0.3", true)
+    assertBool("=0.1+0.2<>0.3", false)
+    assertBool("=0.1+0.2>0.3", false)
+  }
+
+  test("#960: equal when the 15-digit roundings agree, ordered when they don't") {
+    val sheet = sheetWith(
+      ref"A1" -> 1,
+      ref"B1" -> num("1.0000000000000044"), // rounds to 1.00000000000000
+      ref"B2" -> num("1.0000000000000053"), // rounds to 1.00000000000001
+      ref"A3" -> -1,
+      ref"B3" -> num("-0.9999999999999996"), // rounds to -1.00000000000000
+      ref"B4" -> num("-0.9999999999999991"), // rounds to -0.999999999999999
+      ref"A5" -> num("1000"),
+      ref"B5" -> num("1000.0000000000038"), // rounds to 1000.00000000000
+      ref"B6" -> num("1000.0000000000055") // rounds to 1000.00000000001
+    )
+    assertBool("=A1=B1", true, sheet)
+    assertBool("=A1<B1", false, sheet)
+    assertBool("=B1<=A1", true, sheet)
+    assertBool("=A1>=B1", true, sheet)
+    assertBool("=A1<>B1", false, sheet)
+    assertBool("=A1=B2", false, sheet)
+    assertBool("=A1<B2", true, sheet)
+    assertBool("=B2<=A1", false, sheet)
+    assertBool("=A1>=B2", false, sheet)
+    assertBool("=A1<>B2", true, sheet)
+    assertBool("=A3=B3", true, sheet)
+    assertBool("=A3=B4", false, sheet)
+    assertBool("=A3<B4", true, sheet)
+    assertBool("=B4>A3", true, sheet)
+    assertBool("=A5=B5", true, sheet)
+    assertBool("=A5=B6", false, sheet)
+    assertBool("=B6>A5", true, sheet)
+  }
+
+  test("#960: a tiny number never equals zero") {
+    val sheet = sheetWith(ref"A1" -> 0, ref"B1" -> num("1E-20"))
+    assertBool("=A1=B1", false, sheet)
+    assertBool("=A1<B1", true, sheet)
+    assertBool("=B1=0", false, sheet)
+    assertBool("=C1=B1", false, sheet) // an empty cell is 0
+  }
+
+  test("#960: the array paths use the same rule") {
+    val sheet = sheetWith(
+      ref"A1" -> 1,
+      ref"A2" -> 1,
+      ref"A3" -> -1,
+      ref"B1" -> num("1.0000000000000044"),
+      ref"B2" -> num("1.0000000000000053"),
+      ref"B3" -> num("-0.9999999999999996")
+    )
+    assertNum("=SUMPRODUCT((A1:A3=B1:B3)*1)", 2, sheet)
+    assertNum("=SUMPRODUCT((A1:A3<>B1:B3)*1)", 1, sheet)
+    assertNum("=SUMPRODUCT((A1:A3<B1:B3)*1)", 1, sheet)
+    assertNum("=SUMPRODUCT((B1:B3<=A1:A3)*1)", 2, sheet)
+    assertNum("=SUMPRODUCT((B1:B3>=1)*1)", 2, sheet)
+    assertNum("=SUMPRODUCT((B1:B3=1)*1)", 1, sheet)
+  }
