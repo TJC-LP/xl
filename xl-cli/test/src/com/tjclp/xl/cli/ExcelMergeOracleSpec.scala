@@ -49,15 +49,8 @@ class ExcelMergeOracleSpec extends FunSuite:
    * still matches and is asserted; only the listed values are checked separately, by a test that is
    * expected to fail until the limit is lifted (so a fix shows up as a failing `.fail` test).
    */
-  private val selfReference =
-    "xl's dependency graph counts the cell arguments of ROW/COLUMN/ROWS/COLUMNS as value reads, so " +
-      "a formula naming its own cell there is reported circular and left uncached (Excel reads only " +
-      "the address)"
+  // #941 lifted f4-13 to f4-16: ROW/COLUMN/ROWS/COLUMNS naming their own cell are not circular
   private val pendingValues: Map[String, (Set[String], String)] = Map(
-    "f4-13" -> (Set("Sheet1!A1"), selfReference),
-    "f4-14" -> (Set("Sheet1!A1"), selfReference),
-    "f4-15" -> (Set("Sheet1!A1"), selfReference),
-    "f4-16" -> (Set("Sheet1!A1"), selfReference),
     "f9-03" -> (
       Set("Sheet1!F19"),
       "xl evaluates ROWS' argument expression in the formula's mode, so ROWS(A1:C1*1) in a plain " +

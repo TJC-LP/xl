@@ -32,6 +32,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Mac recalculating made-up books, including its quirks: `yyyy-mm-dd` and `[h]:mm:ss` are `G`,
   and a `[$-409]` locale tag shifts a date one place (`[$-409]m/d/yy` is `D2`). **Behaviour
   change:** these three info types returned `#VALUE!`.
+- **ROW, COLUMN, ROWS, COLUMNS, AREAS and CELL("address"/"row"/"col") naming their own cell are
+  no longer circular references** (#941): these read only the reference's address or shape, so
+  Excel computes `=ROW(A1)` in A1 as 1 and `=COLUMNS($A$1:B1)` in B1 as 2. xl's recalculation
+  graph recorded a read of the cell, reported a circular reference and left the cell uncached. The
+  graph that orders recalculation now skips a reference read only for its address, as the
+  `eval --at` placement check already did; a selector that computes the reference
+  (`ROWS(INDEX(A:A,A1))`), a value read beside it (`ROW(A1)+A1`) and `CELL("contents",A1)` still
+  read the cell and stay circular. A defined name bound to a range or a cell counts as that
+  reference (`=ROW(here)` with `here` = the cell itself); one that computes its reference
+  (`OFFSET(…)`) still reads its selectors. A LET binding counted this way
+  (`=ROWS(LET(x,A1:A3,x))` in A1) is still reported circular (#1006), and so is
+  `CELL("format"/"width"/"color"/"parentheses")` of its own cell: an edit that restyles a cell or
+  widens its column changes those, so their reference stays an edge that refreshes them. `xl deps` still lists such a reference as a precedent, as
+  Excel's Trace Precedents does. **Behaviour change:** `=ROW(A1)` in A1 recalculates to 1 instead
+  of a circular-reference error, and a running count such as `=ROWS($A$2:A2)` filled down column A
+  caches 1, 2, 3, ….
 
 - **The writer stores a number past a ±20 exponent in Excel's E notation, so Excel opens the
   file** (#984): a cell holding `1E-300`, or a formula whose cached result is `-2E-300`, was written
