@@ -50,8 +50,72 @@ private[xl] object SharedFormula:
    * Structured-reference payloads stay deliberately opaque: horizontal table-column translation
    * requires table schema/context that this low-level OOXML reader does not have.
    */
-  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
   private def translateExpression(expression: String, colDelta: Int, rowDelta: Int): String =
+    rewriteReferences(expression) {
+      case Reference.Cells(start, end, _) => renderCellRange(start, end, colDelta, rowDelta)
+      case Reference.Columns(start, end) => renderColumnRange(start, end, colDelta)
+      case Reference.Rows(start, end) => renderRowRange(start, end, rowDelta)
+      case Reference.Cell(cell) => renderCell(cell, colDelta, rowDelta)
+    }
+
+  /**
+   * #865: `expression` with every A1 reference respelled in R1C1 notation relative to `origin` —
+   * `B2*C2` at D2 becomes `RC[-2]*RC[-1]`, `$A$1` becomes `R1C1`. Two cells whose keys are equal
+   * hold "the same formula" in Excel's sense (a fill-drag of one gives the other), which is what
+   * Excel's inconsistent-formula error check compares. Strings, quoted names and structured
+   * references stay as written, exactly as [[translate]] leaves them.
+   */
+  def r1c1Key(expression: String, origin: ARef): String =
+    def col(index0: Int, absolute: Boolean): String =
+      if absolute then s"C${index0 + 1}" else relative('C', index0 - origin.col.index0)
+    def row(index0: Int, absolute: Boolean): String =
+      if absolute then s"R${index0 + 1}" else relative('R', index0 - origin.row.index0)
+    def cell(c: CellPart): String =
+      row(c.rowIndex0, c.rowAbsolute) + col(c.colIndex0, c.colAbsolute)
+    rewriteReferences(expression) {
+      case Reference.Cells(start, end, _) => s"${cell(start)}:${cell(end)}"
+      case Reference.Columns(start, end) =>
+        s"${col(start.index0, start.absolute)}:${col(end.index0, end.absolute)}"
+      case Reference.Rows(start, end) =>
+        s"${row(start.index0, start.absolute)}:${row(end.index0, end.absolute)}"
+      case Reference.Cell(c) => cell(c)
+    }
+
+  private def relative(axis: Char, delta: Int): String =
+    if delta == 0 then axis.toString else s"$axis[$delta]"
+
+  /**
+   * #865: the `A1:B2`-shaped ranges `expression` names on its own sheet — no sheet or workbook
+   * qualifier — in the order written. Whole-column and whole-row ranges and single cells are not
+   * listed. Read lexically, like [[translate]], so it works on any formula Excel can store.
+   */
+  def localRanges(expression: String): Vector[CellRange] =
+    val found = Vector.newBuilder[CellRange]
+    rewriteReferences(expression) {
+      case Reference.Cells(start, end, qualified) =>
+        if !qualified then
+          found += CellRange(
+            ARef.from0(start.colIndex0, start.rowIndex0),
+            ARef.from0(end.colIndex0, end.rowIndex0)
+          )
+        ""
+      case _ => ""
+    }
+    found.result()
+
+  /** One A1 reference token the lexer found; `qualified` when a `Sheet!` prefix precedes it. */
+  private enum Reference:
+    case Cells(start: CellPart, end: CellPart, qualified: Boolean)
+    case Columns(start: ColPart, end: ColPart)
+    case Rows(start: RowPart, end: RowPart)
+    case Cell(cell: CellPart)
+
+  /**
+   * The one reference lexer: `expression` with each reference token replaced by `render(token)`,
+   * everything else copied.
+   */
+  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
+  private def rewriteReferences(expression: String)(render: Reference => String): String =
     val out = new StringBuilder(expression.length + 16)
     var index = 0
     var bracketDepth = 0
@@ -89,19 +153,17 @@ private[xl] object SharedFormula:
             val replacement =
               parseCellRange(expression, index)
                 .map { case (start, end) =>
-                  val rendered = renderCellRange(start, end, colDelta, rowDelta)
-                  (end.end, rendered)
+                  val qualified = index > 0 && expression.charAt(index - 1) == '!'
+                  (end.end, render(Reference.Cells(start, end, qualified)))
                 }
                 .orElse {
                   parseColumnRange(expression, index).map { case (start, end) =>
-                    val rendered = renderColumnRange(start, end, colDelta)
-                    (end.end, rendered)
+                    (end.end, render(Reference.Columns(start, end)))
                   }
                 }
                 .orElse {
                   parseRowRange(expression, index).map { case (start, end) =>
-                    val rendered = renderRowRange(start, end, rowDelta)
-                    (end.end, rendered)
+                    (end.end, render(Reference.Rows(start, end)))
                   }
                 }
                 .orElse {
@@ -116,7 +178,7 @@ private[xl] object SharedFormula:
                         val original = expression.substring(index, cell.end)
                         val rendered =
                           if isNonReferenceUse(expression, cell.end) then original
-                          else renderCell(cell, colDelta, rowDelta)
+                          else render(Reference.Cell(cell))
                         (cell.end, rendered)
                       }
                 }

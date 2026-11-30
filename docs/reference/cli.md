@@ -809,7 +809,19 @@ in the JSON report, each entry with its `sampled` cells and `stale` cached/recom
 re-evaluation can cost many recalculations on a large circular model, and `--skip-data-tables`
 leaves the note out — `dataTableCheck` is `"skipped"` instead of `"checked"` and text mode prints
 `Stale data tables: not checked`; being a note, it never changes `clean` or `findings`),
-`Calculation` (the file's calcPr, when it has one).
+`Calculation` (the file's calcPr, when it has one), and three of Excel's background
+error-checking rules (#865; the green-triangle warnings, each line a cell and what the rule saw):
+`Formula inconsistent with other formulas in the region` — the formulas on both sides of the cell
+in its row (else its column) are the same formula in R1C1 terms and the cell's is not (`differs
+from C5 and E5`), so a run's first or last cell and a total under a column are never noted;
+`Formula omits adjacent cells` — a one-column (one-row) range the formula names on its own sheet
+lies in the formula's column (row) and the cell just past one end holds a number, a constant or a
+numeric formula result (`range B3:B5 omits B2`; a numeric header such as a year counts, as in
+Excel); `Number stored as text` — a text cell that reads as a plain decimal number (`"00123"`,
+`"-1,234.50"`, `"1E3"`; currency, percent and dates are not read as numbers here). The book's
+`<ignoredErrors>` (cells the author told Excel to ignore) are not read yet, so such a cell is
+still noted, and the Unlocked-formula rule is not checked (xl does not model cell protection).
+JSON keys `inconsistentFormulas`, `formulasOmittingCells`, `numbersAsText`, each `[{ref, message}]`.
 
 Text mode prints the headline, then one section per non-empty bucket, findings before notes, every
 list in workbook order (sheet, row, column). `-s <sheet>` restricts the cell buckets to one sheet (a
@@ -851,7 +863,8 @@ A clean book prints `Audit: clean`.
 
 **JSON** (`--json`): `data` = `{clean, findings, errorCells: [{ref, error}], uncachedFormulas: [ref],
 unparseable: [{ref, message}], volatile: [ref], dynamic: [ref], cycles: [[ref]], externalRefs: [ref],
-unresolvedReaders: [ref], calcPr}` — refs as `Sheet!A1` (quoted when the name needs it).
+unresolvedReaders: [ref], calcPr, inconsistentFormulas: [{ref, message}], formulasOmittingCells:
+[{ref, message}], numbersAsText: [{ref, message}]}` — refs as `Sheet!A1` (quoted when the name needs it).
 
 ---
 
@@ -2585,7 +2598,7 @@ otherwise:
   [`xl schema`](#xl-schema---json)); `describe` → `{sheets, definedNames, date1904}` (`--full`
   adds per-sheet counts and `calcPr`); `audit` → `{clean, findings, errorCells,
   uncachedFormulas, unparseable, volatile, dynamic, cycles, externalRefs, unresolvedReaders,
-  calcPr}`; `deps` → `{ref, formula, value, direction, depth, expand, precedents, dependents}`.
+  calcPr, inconsistentFormulas, formulasOmittingCells, numbersAsText}`; `deps` → `{ref, formula, value, direction, depth, expand, precedents, dependents}`.
 - The record-based reads are typed too (since 0.21.0): `cell` → the cell record with `style`,
   `comment`, `hyperlink`, `dependencies`, `dependents`; `search` → `{pattern, sheets, count,
   total, totalExact, matches}`; `stats` → `{sheet, range, count, sum, min, max, mean}` — every

@@ -34,6 +34,34 @@ class SharedFormulaSpec extends FunSuite:
     )
   }
 
+  test("#865: r1c1Key spells references relative to the cell, so a fill-drag keeps the key") {
+    val text = """B2*$A$1+SUM(B1:C2)+'Other 1'!C1+"B2"+A:A+$1:2+LOG10(B2)"""
+    assertEquals(
+      SharedFormula.r1c1Key(text, cellRef("C2")),
+      """RC[-1]*R1C1+SUM(R[-1]C[-1]:RC)+'Other 1'!R[-1]C+"B2"+C[-2]:C[-2]+R1:R+LOG10(RC[-1])"""
+    )
+    val master = SharedFormula.Master(cellRef("C2"), text)
+    assertEquals(
+      SharedFormula.r1c1Key(SharedFormula.translate(master, cellRef("E9")), cellRef("E9")),
+      SharedFormula.r1c1Key(text, cellRef("C2"))
+    )
+    assertNotEquals(
+      SharedFormula.r1c1Key("B2+C2", cellRef("D2")),
+      SharedFormula.r1c1Key("B3*C3", cellRef("D3"))
+    )
+  }
+
+  test("#865: localRanges lists the unqualified A1:B2 ranges a formula names, in order") {
+    import com.tjclp.xl.addressing.CellRange
+    assertEquals(
+      SharedFormula.localRanges("""SUM(B3:B5)+S!A1:A2+'T 1'!C1:C3+"D1:D2"+A:A+1:2+E1+$F$1:F4"""),
+      Vector(
+        CellRange(cellRef("B3"), cellRef("B5")),
+        CellRange(cellRef("F1"), cellRef("F4"))
+      )
+    )
+  }
+
   test("shared formula indexes normalize the xsd:unsignedInt lexical space") {
     assertEquals(SharedFormula.parseIndex(" 0001 "), Some(1L))
     assertEquals(SharedFormula.parseIndex("4294967295"), Some(4_294_967_295L))

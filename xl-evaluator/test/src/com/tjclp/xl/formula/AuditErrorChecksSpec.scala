@@ -1,0 +1,196 @@
+package com.tjclp.xl.formula
+
+import com.tjclp.xl.{*, given}
+import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
+import com.tjclp.xl.cells.{CellValue, FormulaKind}
+import com.tjclp.xl.formula.eval.WorkbookAudit
+import com.tjclp.xl.formula.graph.DependencyGraph.QualifiedRef
+import com.tjclp.xl.sheets.Sheet
+import com.tjclp.xl.workbooks.Workbook
+import munit.FunSuite
+
+/**
+ * #865: `xl audit` notes three of Excel's background error-checking rules — inconsistent formula,
+ * formula omits adjacent cells, number stored as text. Each is a NOTE: the book stays clean.
+ */
+class AuditErrorChecksSpec extends FunSuite:
+
+  private def num(n: BigDecimal): CellValue = CellValue.Number(n)
+  private def f(expr: String, cached: BigDecimal = 0): CellValue =
+    CellValue.Formula(expr, Some(num(cached)))
+  private def a1(s: String): ARef = ARef.parse(s).fold(err => fail(err), identity)
+  private def q(ref: String): QualifiedRef = QualifiedRef(SheetName.unsafe("S"), a1(ref))
+
+  private def audit(cells: (String, CellValue)*): WorkbookAudit =
+    val sheet = cells.foldLeft(Sheet(SheetName.unsafe("S"))) { case (s, (ref, value)) =>
+      s.put(a1(ref), value)
+    }
+    WorkbookAudit.of(Workbook(Vector(sheet)))
+
+  // ---------------------------------------------------------------------------------------------
+  // Formula omits adjacent cells
+  // ---------------------------------------------------------------------------------------------
+
+  test("#865 repro: a total that stops one cell short of a number is noted, and still clean") {
+    val a = audit(
+      "B2" -> num(-1000000),
+      "B3" -> num(250000),
+      "B4" -> num(350000),
+      "B5" -> num(900000),
+      "B8" -> f("SUM(B3:B5)", 1500000)
+    )
+    assertEquals(a.formulasOmittingCells, Vector(q("B8") -> "range B3:B5 omits B2"))
+    assert(a.isClean, s"a note is not a finding: $a")
+    assertEquals(a.inconsistentFormulas, Vector.empty)
+    assertEquals(a.numbersAsText, Vector.empty)
+  }
+
+  test("#865: a text header above the range, or nothing past it, is no omission") {
+    val header = audit(
+      "B1" -> CellValue.Text("Revenue"),
+      "B2" -> num(1),
+      "B3" -> num(2),
+      "B4" -> f("SUM(B2:B3)", 3)
+    )
+    assertEquals(header.formulasOmittingCells, Vector.empty)
+  }
+
+  test("#865: a numeric header (a year) right above the range is an omission, as in Excel") {
+    val year = audit("B1" -> num(2025), "B2" -> num(1), "B3" -> num(2), "B4" -> f("SUM(B2:B3)", 3))
+    assertEquals(year.formulasOmittingCells, Vector(q("B4") -> "range B2:B3 omits B1"))
+  }
+
+  test("#865: a number just past the range's far end counts, and so does a numeric formula") {
+    val below = audit(
+      "B1" -> num(1),
+      "B2" -> num(2),
+      "B3" -> f("B1+B2", 3),
+      "B5" -> f("SUM(B1:B2)", 3)
+    )
+    assertEquals(below.formulasOmittingCells, Vector(q("B5") -> "range B1:B2 omits B3"))
+  }
+
+  test("#865: a row works like a column; the formula cell itself is never 'omitted'") {
+    val row = audit("A1" -> num(9), "B1" -> num(1), "C1" -> num(2), "D1" -> f("SUM(B1:C1)", 3))
+    assertEquals(row.formulasOmittingCells, Vector(q("D1") -> "range B1:C1 omits A1"))
+    val selfAdjacent = audit("B1" -> num(1), "B2" -> num(2), "B3" -> f("SUM(B1:B2)", 3))
+    assertEquals(selfAdjacent.formulasOmittingCells, Vector.empty)
+  }
+
+  test("#865: a range outside the formula's line, or on another sheet, is not checked") {
+    val elsewhere = audit("B2" -> num(1), "B3" -> num(2), "B4" -> num(3), "D9" -> f("SUM(B3:B4)"))
+    assertEquals(elsewhere.formulasOmittingCells, Vector.empty)
+    val qualified = audit("B2" -> num(1), "B3" -> num(2), "B4" -> num(3), "B9" -> f("SUM(T!B3:B4)"))
+    assertEquals(qualified.formulasOmittingCells, Vector.empty)
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Formula inconsistent with other formulas in the region
+  // ---------------------------------------------------------------------------------------------
+
+  private val column: Seq[(String, CellValue)] =
+    (2 to 6).flatMap(r => Seq(s"B$r" -> num(r), s"C$r" -> num(10)))
+
+  test("#865: a formula breaking its column's pattern is noted, its neighbours are not") {
+    val a = audit(
+      column ++ Seq(
+        "D2" -> f("B2*C2"),
+        "D3" -> f("B3*C3"),
+        "D4" -> f("B4+C4"),
+        "D5" -> f("B5*C5"),
+        "D6" -> f("B6*C6")
+      )*
+    )
+    assertEquals(a.inconsistentFormulas, Vector(q("D4") -> "differs from D3 and D5"))
+    assert(a.isClean)
+  }
+
+  test("#865: a row of formulas is compared left and right; anchored references keep the pattern") {
+    val a = audit(
+      "A1" -> num(1),
+      "B1" -> f("A1*$A$1"),
+      "C1" -> f("B1*$A$1"),
+      "D1" -> f("C1*$A$2"),
+      "E1" -> f("D1*$A$1")
+    )
+    assertEquals(a.inconsistentFormulas, Vector(q("D1") -> "differs from C1 and E1"))
+  }
+
+  test(
+    "#865: the end of a run and a total under a column are not inconsistent (both sides agree)"
+  ) {
+    val a = audit(
+      column ++ Seq(
+        "D2" -> f("B2*C2"),
+        "D3" -> f("B3*C3"),
+        "D4" -> f("B4*C4"),
+        "D5" -> f("B5*C5"),
+        "D6" -> f("B6+C6"),
+        "D7" -> f("SUM(D2:D6)")
+      )*
+    )
+    assertEquals(a.inconsistentFormulas, Vector.empty)
+  }
+
+  test("#865: neighbours that disagree with each other give no pattern to break") {
+    val a = audit("A1" -> f("1+1"), "A2" -> f("2*3"), "A3" -> f("A1-A2"))
+    assertEquals(a.inconsistentFormulas, Vector.empty)
+  }
+
+  test("#865: data-table records take no part in the inconsistent-formula rule") {
+    val kind = FormulaKind.DataTable(
+      CellRange(a1("D2"), a1("D2")),
+      dt2D = false,
+      dtr = false,
+      r1 = Some(a1("A1")),
+      r2 = None
+    )
+    val table = CellValue.Formula("TABLE(,A1)", Some(num(1)), kind)
+    val a = audit("D1" -> f("B1*2"), "D2" -> table, "D3" -> f("B3*2"))
+    assertEquals(a.inconsistentFormulas, Vector.empty)
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Number stored as text
+  // ---------------------------------------------------------------------------------------------
+
+  test("#865: text that reads as a plain number is noted; words and number-like codes are not") {
+    val a = audit(
+      "A1" -> CellValue.Text("123"),
+      "A2" -> CellValue.Text("00123"),
+      "A3" -> CellValue.Text("-1,234.50"),
+      "A4" -> CellValue.Text("1E3"),
+      "A5" -> CellValue.Text(".5"),
+      "B1" -> CellValue.Text("abc"),
+      "B2" -> CellValue.Text("12a"),
+      "B3" -> CellValue.Text("1,23"),
+      "B4" -> CellValue.Text(""),
+      "B5" -> CellValue.Text("A-12"),
+      "C1" -> num(5)
+    )
+    assertEquals(
+      a.numbersAsText,
+      Vector(
+        q("A1") -> "\"123\"",
+        q("A2") -> "\"00123\"",
+        q("A3") -> "\"-1,234.50\"",
+        q("A4") -> "\"1E3\"",
+        q("A5") -> "\".5\""
+      )
+    )
+    assert(a.isClean)
+  }
+
+  test("#865: the notes restrict to one sheet, in workbook order") {
+    val s1 = Sheet(SheetName.unsafe("S")).put(a1("A1"), CellValue.Text("1"))
+    val s2 = Sheet(SheetName.unsafe("T")).put(a1("A1"), CellValue.Text("2"))
+    val a = WorkbookAudit.of(Workbook(Vector(s2, s1)))
+    assertEquals(
+      a.numbersAsText.map(_._1),
+      Vector(
+        QualifiedRef(SheetName.unsafe("T"), a1("A1")),
+        QualifiedRef(SheetName.unsafe("S"), a1("A1"))
+      )
+    )
+    assertEquals(a.restrictTo(SheetName.unsafe("S")).numbersAsText.map(_._1), Vector(q("A1")))
+  }
