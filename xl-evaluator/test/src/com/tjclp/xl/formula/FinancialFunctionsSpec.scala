@@ -1424,3 +1424,20 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
     )
     assertApprox(evalNumeric("=XIRR(A1:A2,B1:B2)", s), math.pow(1.1, 365.0 / 366.0) - 1, 1e-9)
   }
+
+  test("#963: array-constant dates out of order are #NUM! in XIRR") {
+    assertEquals(
+      sheetWith().evaluateFormula("=XIRR({900,-1000,300},{44377,43831,43890})"),
+      Right(CellValue.Error(CellError.Num))
+    )
+  }
+
+  test("#963: a formula's cached date serial before 1900-03-01 counts like the serial") {
+    val s = sheetWith(
+      ARef.from0(0, 0) -> CellValue.Number(BigDecimal(-1000)),
+      ARef.from0(0, 1) -> CellValue.Number(BigDecimal(1100)),
+      ARef.from0(1, 0) -> CellValue.Formula("=0+1", Some(CellValue.Number(BigDecimal(1)))),
+      ARef.from0(1, 1) -> CellValue.Formula("=0+367", Some(CellValue.Number(BigDecimal(367))))
+    )
+    assertApprox(evalNumeric("=XIRR(A1:A2,B1:B2)", s), math.pow(1.1, 365.0 / 366.0) - 1, 1e-9)
+  }
