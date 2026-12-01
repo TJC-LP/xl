@@ -23,7 +23,7 @@ object rangeSyntax:
      *   Updated sheet with filled cells
      */
     def fillBy(range: CellRange)(f: (Column, Row) => CellValue): Sheet =
-      val newCells = range.cells.map { ref => Cell(ref, f(ref.col, ref.row)) }
+      val newCells = range.cells.map(ref => sheet.newCell(ref, f(ref.col, ref.row))) // GH-1002
       sheet.copy(cells = sheet.cells.putAll(newCells))
 
     /**
@@ -40,7 +40,7 @@ object rangeSyntax:
      */
     def tabulate(range: CellRange)(f: (Int, Int) => CellValue): Sheet =
       val newCells = range.cells.map { ref =>
-        Cell(ref, f(ref.col.index0, ref.row.index0))
+        sheet.newCell(ref, f(ref.col.index0, ref.row.index0)) // GH-1002
       }
       sheet.copy(cells = sheet.cells.putAll(newCells))
 
@@ -66,7 +66,7 @@ object rangeSyntax:
       if expected != actual then
         Left(XLError.ValueCountMismatch(expected, actual, s"range ${range.toA1}"))
       else
-        val newCells = refs.zip(supplied).map { case (ref, value) => Cell(ref, value) }
+        val newCells = refs.zip(supplied).map { case (ref, value) => sheet.newCell(ref, value) }
         Right(sheet.copy(cells = sheet.cells.putAll(newCells)))
 
     /**
@@ -100,7 +100,7 @@ object rangeSyntax:
           )
         else
           val cells = buffered.zipWithIndex.map { case (value, idx) =>
-            Cell(ARef.from0(startCol.index0 + idx, row.index0), value)
+            sheet.newCell(ARef.from0(startCol.index0 + idx, row.index0), value)
           }
           Right(sheet.copy(cells = sheet.cells.putAll(cells)))
 
@@ -134,6 +134,6 @@ object rangeSyntax:
           )
         else
           val cells = buffered.zipWithIndex.map { case (value, idx) =>
-            Cell(ARef.from0(col.index0, startRow.index0 + idx), value)
+            sheet.newCell(ARef.from0(col.index0, startRow.index0 + idx), value)
           }
           Right(sheet.copy(cells = sheet.cells.putAll(cells)))

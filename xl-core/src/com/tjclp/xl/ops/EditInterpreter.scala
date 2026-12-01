@@ -635,8 +635,10 @@ private[xl] object EditInterpreter:
             .flatMap { c =>
               val restore = c.styleId match
                 case Some(id) => Vector(Patch.SetStyle(c.ref, id))
+                // ClearStyle, not Put: a Put would let the new record take its row's or
+                // column's style (GH-1002); ClearStyle stores an empty record with no style
                 case None if SheetEdits.keepsRecordWhenCleared(existing, c) =>
-                  Vector(Patch.Put(c.ref, CellValue.Empty))
+                  Vector(Patch.ClearStyle(c.ref))
                 case None => Vector.empty
               Patch.Remove(c.ref) +: restore
             }

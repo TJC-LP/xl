@@ -455,7 +455,10 @@ final case class Sheet(
 
   /** Put CellValue at reference (always succeeds - CellValue is pre-validated) */
   def put(ref: ARef, value: CellValue): Sheet =
-    copy(cells = cells.updatedValue(ref, value))
+    // GH-1002: a new cell in a styled row or column takes that style
+    inheritedStyleId(ref) match
+      case Some(_) if !cells.contains(ref) => copy(cells = cells.updated(newCell(ref, value)))
+      case _ => copy(cells = cells.updatedValue(ref, value))
 
   /**
    * This sheet with `values(i)` at `refs(i)`, as a fold of [[put]] over the pairs in order (a later
@@ -463,7 +466,21 @@ final case class Sheet(
    * their style and hyperlink.
    */
   def withValues(refs: IArray[ARef], values: IArray[CellValue]): Sheet =
-    if refs.isEmpty then this else copy(cells = cells.withValues(refs, values))
+    if refs.isEmpty then this
+    else
+      val stored = cells.withValues(refs, values)
+      if !hasAxisStyles then copy(cells = stored)
+      else
+        // GH-1002: the references that had no cell take their row's or column's style
+        val n = math.min(refs.length, values.length)
+        val fresh = (0 until n).iterator
+          .map(refs(_))
+          .filter(ref => !cells.contains(ref) && inheritedStyleId(ref).isDefined)
+          .toSet
+        val restyled = fresh.iterator.flatMap(ref =>
+          stored.get(ref).map(_.copy(styleId = inheritedStyleId(ref)))
+        )
+        copy(cells = stored.putAll(restyled))
 
   /**
    * Put a single value at reference.
@@ -558,13 +575,11 @@ final case class Sheet(
   private def putSingle[A: CellWriter](ref: ARef, value: A): Sheet =
     import com.tjclp.xl.codec.given
     val (cellValue, styleOpt) = CellWriter[A].write(value)
-    val existingCell = cells.get(ref)
-    val updatedCell = existingCell match
-      case Some(existing) => existing.withValue(cellValue)
-      case None => Cell(ref, cellValue)
+    // GH-1002: a new cell starts from its row's or column's style
+    val updatedCell = cellWithValue(ref, cellValue)
     styleOpt match
       case Some(codecStyle) =>
-        val mergedStyle = existingCell.flatMap(_.styleId).flatMap(styleRegistry.get) match
+        val mergedStyle = updatedCell.styleId.flatMap(styleRegistry.get) match
           case Some(existingStyle) => Sheet.mergeStyles(existingStyle, codecStyle)
           case None => codecStyle
         val (newRegistry, styleId) = styleRegistry.register(mergedStyle)
@@ -630,13 +645,11 @@ final case class Sheet(
 
     updates.foreach { (ref, value) =>
       val (cellValue, styleOpt) = writer.write(value)
-      val existingCell = this.cells.get(ref)
-      val updatedCell = existingCell match
-        case Some(existing) => existing.withValue(cellValue)
-        case None => Cell(ref, cellValue)
+      // GH-1002: a new cell starts from its row's or column's style
+      val updatedCell = cellWithValue(ref, cellValue)
       builtCells += updatedCell
       styleOpt.foreach { codecStyle =>
-        val mergedStyle = existingCell.flatMap(_.styleId).flatMap(this.styleRegistry.get) match
+        val mergedStyle = updatedCell.styleId.flatMap(this.styleRegistry.get) match
           case Some(existingStyle) => Sheet.mergeStyles(existingStyle, codecStyle)
           case None => codecStyle
         val (newRegistry, styleId) = registry.register(mergedStyle)
@@ -662,13 +675,11 @@ final case class Sheet(
 
     updates.foreach { (ref, value) =>
       val (cellValue, styleOpt) = codec.write(value)
-      val existingCell = this.cells.get(ref)
-      val updatedCell = existingCell match
-        case Some(existing) => existing.withValue(cellValue)
-        case None => Cell(ref, cellValue)
+      // GH-1002: a new cell starts from its row's or column's style
+      val updatedCell = cellWithValue(ref, cellValue)
       builtCells += updatedCell
       styleOpt.foreach { codecStyle =>
-        val mergedStyle = existingCell.flatMap(_.styleId).flatMap(this.styleRegistry.get) match
+        val mergedStyle = updatedCell.styleId.flatMap(this.styleRegistry.get) match
           case Some(existingStyle) => Sheet.mergeStyles(existingStyle, codecStyle)
           case None => codecStyle
         val (newRegistry, styleId) = registry.register(mergedStyle)
@@ -1118,6 +1129,33 @@ final case class Sheet(
       )
     )
 
+  /**
+   * The style a cell newly created at `ref` takes (GH-1002): its row's default style, else its
+   * column's, else none — what Excel gives a value typed into a formatted row or column. A cell
+   * that already exists keeps its own style, and a cell read from a file is never restyled, so a
+   * read → write stays byte-identical.
+   */
+  def inheritedStyleId(ref: ARef): Option[StyleId] =
+    val fromRow =
+      if rowProperties.isEmpty then None else rowProperties.get(ref.row).flatMap(_.styleId)
+    fromRow.orElse(
+      if columnProperties.isEmpty then None
+      else columnProperties.get(ref.col).flatMap(_.styleId)
+    )
+
+  /** True when some row or column has a default style, so a new cell may inherit one. */
+  private[xl] def hasAxisStyles: Boolean =
+    rowProperties.valuesIterator.exists(_.styleId.isDefined) ||
+      columnProperties.valuesIterator.exists(_.styleId.isDefined)
+
+  /** A cell newly created at `ref` holding `value`, with its [[inheritedStyleId]] (GH-1002). */
+  private[xl] def newCell(ref: ARef, value: CellValue): Cell =
+    Cell(ref, value, inheritedStyleId(ref))
+
+  /** The existing cell at `ref` with `value`, else a [[newCell]]. */
+  private[xl] def cellWithValue(ref: ARef, value: CellValue): Cell =
+    cells.get(ref).fold(newCell(ref, value))(_.withValue(value))
+
   /** Get all non-empty cells */
   def nonEmptyCells: Iterable[Cell] =
     cells.iterator.filter(_.nonEmpty).toVector
@@ -1376,8 +1414,10 @@ object Sheet:
    */
   private[xl] def mergeStyles(existing: CellStyle, codec: CellStyle): CellStyle =
     import com.tjclp.xl.styles.numfmt.NumFmt
+    // withNumFmt, not copy: a style read from a file carries its numFmtId (0 for General), which
+    // the writer prefers over numFmt, so a copy kept writing General (GH-1002)
     if existing.numFmt == NumFmt.General && codec.numFmt != NumFmt.General then
-      existing.copy(numFmt = codec.numFmt)
+      existing.withNumFmt(codec.numFmt)
     else existing
 
   // ----- Shared parsing for the runtime twins (GH-465) -----

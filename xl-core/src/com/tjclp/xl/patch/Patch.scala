@@ -190,7 +190,7 @@ object Patch:
       val written = values.iterator.zipWithIndex.flatMap { case (row, rowIdx) =>
         row.iterator.zipWithIndex.map { case (value, colIdx) =>
           val ref = origin.shift(colIdx, rowIdx)
-          sheet.cells.get(ref).fold(Cell(ref, value))(_.withValue(value))
+          sheet.cellWithValue(ref, value) // GH-1002: a new cell takes its row/column style
         }
       }
       sheet.copy(cells = sheet.cells.putAll(written))

@@ -2,7 +2,7 @@ package com.tjclp.xl.formula
 
 import com.tjclp.xl.{*, given}
 import com.tjclp.xl.addressing.{Column, Row, SheetName}
-import com.tjclp.xl.cells.{CellError, CellValue}
+import com.tjclp.xl.cells.{Cell, CellError, CellValue}
 import com.tjclp.xl.sheets.{ColumnProperties, RowProperties, Sheet}
 import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.numfmt.NumFmt
@@ -340,8 +340,9 @@ class CellFormatInfoSpec extends FunSuite:
     val sheet = withRedRow
       .setColumnProperties(Column.from0(2), ColumnProperties(styleId = percentId))
       .setRowProperties(Row.from1(5), RowProperties(styleId = redId))
-      .put(ref"C9", CellValue.Number(BigDecimal(1)))
-      .put(ref"D5", CellValue.Text("label"))
+      // explicit Cells: a typed put would give them their column's / row's style (GH-1002)
+      .put(Cell(ref"C9", CellValue.Number(BigDecimal(1))))
+      .put(Cell(ref"D5", CellValue.Text("label")))
     assertEquals(sheet(ref"C9").styleId, None)
     assertEquals(sheet.evaluateFormula("=CELL(\"format\",C9)"), Right(CellValue.Text("G")))
     assertEquals(sheet.evaluateFormula("=CELL(\"format\",D5)"), Right(CellValue.Text("G")))
