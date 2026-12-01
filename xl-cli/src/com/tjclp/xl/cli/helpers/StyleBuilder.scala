@@ -244,9 +244,36 @@ object StyleBuilder:
    * digit placeholders, so a string written under it should be read as a date (GH-999).
    */
   def isDateFormatCode(code: String): Boolean =
-    val lower = code.toLowerCase
-    !"#0?".exists(lower.contains(_)) &&
+    val lower = formatTokens(code.toLowerCase)
+    !"#0?@".exists(lower.contains(_)) &&
     (List("yy", "mm", "dd", "hh", "ss", "am/pm").exists(lower.contains) || isDateTimeCode(lower))
+
+  /**
+   * The format tokens of `code` alone: quoted literals, escaped (`\x`), padded (`_x`) and repeated
+   * (`*x`) characters dropped, and a bracket kept only when it is an elapsed-time field (`[h]`), so
+   * the letters of `"Address: "` or a `[Red]` colour are not read as date fields.
+   */
+  private def formatTokens(lower: String): String =
+    val out = new StringBuilder
+    @annotation.tailrec
+    def go(i: Int): Unit =
+      if i < lower.length then
+        lower.charAt(i) match
+          case '"' =>
+            val close = lower.indexOf('"', i + 1)
+            go(if close < 0 then lower.length else close + 1)
+          case '\\' | '_' | '*' => go(i + 2)
+          case '[' =>
+            val close = lower.indexOf(']', i + 1)
+            val end = if close < 0 then lower.length else close
+            val inner = lower.substring(i + 1, end)
+            if inner.nonEmpty && inner.forall(c => "hms".contains(c)) then out.append(inner)
+            go(end + 1)
+          case c =>
+            out.append(c)
+            go(i + 1)
+    go(0)
+    out.toString
 
   /**
    * GH-999: `lower` is made only of date/time letters, `am/pm` / `a/p` markers and date separators,

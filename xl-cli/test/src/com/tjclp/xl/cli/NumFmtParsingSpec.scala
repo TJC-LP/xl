@@ -94,6 +94,26 @@ class NumFmtParsingSpec extends CatsEffectSuite:
     )
   }
 
+  test("GH-999: quoted literals, escapes and text sections are not date fields") {
+    List("\"Address: \"@", "\"Odd\"", "@", "\\d\\d", "[Red]\"Summary\"").foreach(c =>
+      assert(!StyleBuilder.isDateFormatCode(c), s"'$c' is not a date code")
+    )
+    List("[h]:mm:ss", "[Red]m/d", "\"Due \"m/d").foreach(c =>
+      assert(StyleBuilder.isDateFormatCode(c), s"'$c' is a date code")
+    )
+  }
+
+  test("GH-999: an ISO date put under a text code stays text") {
+    val json =
+      """[{"op":"put","ref":"A1","value":"2025-11-10","format":"\"Address: \"@"}]"""
+    BatchParser.parseBatchOperations(json).map { result =>
+      result.ops.headOption match
+        case Some(BatchParser.BatchOp.Put(_, value, _)) =>
+          assertEquals(value, CellValue.Text("2025-11-10"))
+        case other => fail(s"expected a Put op, got $other")
+    }
+  }
+
   test("GH-999: style and batch agree: m/d neither warns on style") {
     assertEquals(StyleBuilder.numFmtWarning("m/d"), None)
   }
