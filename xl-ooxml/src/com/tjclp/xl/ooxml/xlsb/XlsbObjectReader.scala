@@ -11,7 +11,6 @@ import cats.syntax.all.*
 import com.tjclp.xl.addressing.ARef
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.ooxml.{Relationship, Relationships, XmlSecurity, XmlUtil}
-import com.tjclp.xl.ooxml.drawing.{ChartPartAccess, DrawingReader}
 import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.styles.font.Font
 
@@ -122,12 +121,9 @@ private[xl] object XlsbObjectReader:
         .distinct
         .traverse { (actual, alias) =>
           if access.hasRelationships(actual) then Right((alias, None, true))
-          else
-            access.bytes(actual).flatMap(xml(actual, _)).map(e => (alias, Some(e.toString), false))
+          else access.bytes(actual).flatMap(xml(actual, _)).map(e => (alias, Some(e), false))
         }
       media = images.toMap
       chartXml = charts.collect { case (alias, Some(content), _) => alias -> content }.toMap
       dependent = charts.collect { case (alias, _, true) => alias }.toSet
-    yield DrawingReader
-      .fromElem(elem, normalized, media.get, ChartPartAccess(chartXml.get, dependent))
-      .drawings
+    yield XlsbChartProjection.drawings(elem, normalized, media, chartXml, dependent)
