@@ -25,7 +25,11 @@ class XlsbPreservationSpec extends CatsEffectSuite:
       yield
         assertEquals(saved, Right(()))
         assertEquals(Files.mismatch(source, dest), -1L)
-        assertEquals(book.sheets(0)(ref"B10").value, CellValue.Number(4995))
+        book.sheets(0)(ref"B10").value match
+          case CellValue.Formula(expression, cached, _) =>
+            assertEquals(expression, "SUM(B1:B9)")
+            assertEquals(cached, Some(CellValue.Number(4995)))
+          case other => fail(s"expected stored formula at B10, got $other")
         assert(XlsxWriter.writeToBytes(book).isLeft)
     }
   }

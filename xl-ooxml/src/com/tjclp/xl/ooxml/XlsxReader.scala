@@ -1316,7 +1316,7 @@ object XlsxReader:
       )
     )
 
-  private def buildStyleRegistry(
+  private[xl] def buildStyleRegistry(
     styles: WorkbookStyles
   ): (StyleRegistry, Map[Int, StyleId]) =
     // The registry starts from the source table, not StyleRegistry.default, so source style 0

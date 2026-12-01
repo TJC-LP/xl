@@ -7,7 +7,7 @@ import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
 import com.tjclp.xl.sheets.{CellStore, Sheet}
 import com.tjclp.xl.styles.StyleRegistry
 import com.tjclp.xl.styles.units.StyleId
-import com.tjclp.xl.workbooks.DefinedName
+import com.tjclp.xl.workbooks.{CalcMode, CalcPr, DefinedName}
 
 /** The workbook, SST and worksheet records needed for an XLSB values import. */
 private[xl] object XlsbParts:
@@ -15,7 +15,12 @@ private[xl] object XlsbParts:
   // BrtFileVersion contains a GUID followed by four counted strings (at least 32 bytes).
   private val beta2Version = Vector[Byte](4, 4, 0xb1.toByte, 15) ++ Vector.fill(16)(0.toByte)
 
-  final case class Tab(name: SheetName, relId: String, visibility: Option[String]):
+  final case class Tab(
+    name: SheetName,
+    relId: String,
+    visibility: Option[String],
+    sheetId: Int = 1
+  ):
     /** Module sheets have a tab declaration but no sheet-data relationship. */
     def isModuleSheet: Boolean = relId.isEmpty && visibility.contains("veryHidden")
   final case class Book(
@@ -23,7 +28,10 @@ private[xl] object XlsbParts:
     date1904: Boolean = false,
     tables: XlsbFormulaTables = XlsbFormulaTables(),
     definedNames: Vector[DefinedName] = Vector.empty,
-    legacyBeta2: Boolean = false
+    legacyBeta2: Boolean = false,
+    activeTab: Int = 0,
+    calcPr: Option[CalcPr] = None,
+    hasView: Boolean = false
   ):
     def context(
       tab: Tab,
@@ -41,6 +49,35 @@ private[xl] object XlsbParts:
                 .copy(legacyBeta2 = r.payloadSize == 20 && r.payloadBytes.toVector == beta2Version)
             )
           case 153 => r.int(0).map(flags => book.copy(date1904 = (flags & 1) != 0)) // BrtWbProp
+          case 158 if model && !book.hasView =>
+            r.int(24).map(active => book.copy(activeTab = active.max(0), hasView = true))
+          case 157 if model =>
+            for
+              id <- r.int(0)
+              modeId <- r.int(4)
+              mode <- Vector(CalcMode.Manual, CalcMode.Auto, CalcMode.AutoNoTable)
+                .lift(modeId)
+                .toRight(r.invalid("invalid calculation mode"))
+              count <- r.int(8)
+              delta <- r.double(12)
+              flags <- r.byte(24)
+              _ <- Either.cond(
+                count >= 0 && delta.isFinite,
+                (),
+                r.invalid("invalid iteration settings")
+              )
+            yield book.copy(calcPr =
+              Some(
+                CalcPr(
+                  (flags & 4) != 0,
+                  Some(count),
+                  Some(BigDecimal.decimal(delta)),
+                  Some(mode),
+                  Some((flags & 1) != 0),
+                  Some(id)
+                )
+              )
+            )
           case 156 => // BrtBundleSh
             for
               state <- r.int(0)
@@ -63,7 +100,7 @@ private[xl] object XlsbParts:
                 else r.string(relOff, 255)
               text <- r.string(relOff + 4 + 2 * id.length, 31)
               name <- SheetName(text).left.map(reason => XLError.InvalidSheetName(text, reason))
-            yield book.copy(tabs = book.tabs :+ Tab(name, id, visibility))
+            yield book.copy(tabs = book.tabs :+ Tab(name, id, visibility, tabId))
           case _ if model => book.tables.record(r).map(t => book.copy(tables = t))
           case _ => Right(book)
       }

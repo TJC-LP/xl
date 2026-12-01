@@ -4,13 +4,14 @@ import com.tjclp.xl.workbooks.DefinedName
 
 /** Reportable non-worksheet kind; the model still contains worksheets only (GH-788). */
 enum PreservedSheetKind derives CanEqual:
-  case Macro, InternationalMacro, Chart, Dialog
+  case Macro, InternationalMacro, Chart, Dialog, Module
 
   def slug: String = this match
     case Macro => "macro"
     case InternationalMacro => "international-macro"
     case Chart => "chart"
     case Dialog => "dialog"
+    case Module => "module"
 
   def isMacro: Boolean = this == Macro || this == InternationalMacro
 

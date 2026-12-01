@@ -1,6 +1,6 @@
 package com.tjclp.xl.io
 
-import java.io.ByteArrayInputStream
+import java.io.{ByteArrayInputStream, InputStream}
 import java.net.URI
 import java.nio.file.Path
 import java.util.zip.{ZipException, ZipFile}
@@ -12,6 +12,7 @@ import cats.syntax.all.*
 
 import com.tjclp.xl.addressing.SheetName
 import com.tjclp.xl.context.{SourceContext, SourceContent, XlsbSource}
+import com.tjclp.xl.cells.CellValue
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.io.streaming.ZipEntryGuard
 import com.tjclp.xl.ooxml.{
@@ -23,13 +24,50 @@ import com.tjclp.xl.ooxml.{
   XmlUtil
 }
 import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
-import com.tjclp.xl.ooxml.xlsb.XlsbParts
+import com.tjclp.xl.ooxml.xlsb.{
+  Biff12,
+  XlsbObjectReader,
+  XlsbFormula,
+  XlsbParts,
+  XlsbFormulaTables,
+  XlsbRichString,
+  XlsbSheetLayout,
+  XlsbStyles
+}
+import com.tjclp.xl.ooxml.{DocProps, PreservedSheetKind, SourceSheetIndex, ThemeParser, XlsxReader}
+import com.tjclp.xl.ooxml.style.WorkbookStyles
+import com.tjclp.xl.styles.color.ThemePalette
 import com.tjclp.xl.workbooks.{Workbook, WorkbookMetadata}
 
 /** ZIP I/O boundary for the experimental, in-memory BIFF12 values importer. */
 private[io] object XlsbImport:
   def read(path: Path, config: ReaderConfig): XLResult[Workbook] =
     withPackage(path, config)(_.readWorkbook(preserve = false).map(_.workbook))
+
+  private[io] final case class TabPart(
+    tab: XlsbParts.Tab,
+    path: Option[String],
+    kind: Option[PreservedSheetKind]
+  )
+  private[io] final case class Catalog(
+    main: String,
+    book: XlsbParts.Book,
+    root: Relationships,
+    rels: Relationships,
+    tabs: Vector[TabPart]
+  ):
+    val worksheets: Vector[(XlsbParts.Tab, String)] = tabs.collect {
+      case TabPart(t, Some(path), None) => t -> path
+    }
+    val positions = SourceSheetIndex(tabs.map(_.kind.isEmpty))
+  private[io] final case class ModelData(
+    styles: WorkbookStyles,
+    strings: Vector[CellValue],
+    externalTabs: Map[String, Vector[String]]
+  ):
+    val registry = XlsxReader.buildStyleRegistry(styles)._1
+    def rich(r: Biff12.Record, offset: Int, limit: Int): XLResult[CellValue] =
+      XlsbRichString.read(r, offset, styles.fonts, limit).map(_.value)
 
   private final case class Loaded(
     workbook: Workbook,
@@ -129,13 +167,22 @@ private[io] object XlsbImport:
             }
       }
 
-    def relationships(path: String): XLResult[Relationships] =
-      for
-        bytes <- part(path)
-        xml <- Try {
+    def openPart(path: String): XLResult[InputStream] =
+      Option(zip.getEntry(path))
+        .toRight(XLError.ParseError(path, "missing XLSB part"))
+        .map(entry => ZipEntryGuard.open(zip, entry, config))
+
+    def xmlPart(path: String): XLResult[scala.xml.Elem] =
+      part(path).flatMap(bytes =>
+        Try {
           val parser = XmlSecurity.secureSaxParserFactory().newSAXParser()
           scala.xml.XML.withSAXParser(parser).load(new ByteArrayInputStream(bytes))
         }.toEither.left.map(e => XLError.ParseError(path, e.toString))
+      )
+
+    def relationships(path: String): XLResult[Relationships] =
+      for
+        xml <- xmlPart(path)
         rels <- Relationships.fromXml(xml).left.map(XLError.ParseError(path, _))
         _ <- Either.cond(
           rels.relationships.distinctBy(_.id).size == rels.relationships.size,
@@ -159,7 +206,12 @@ private[io] object XlsbImport:
         XLError.ParseError(owner, s"invalid internal relationship target '${rel.target}'")
       )
 
-    private[XlsbImport] def readWorkbook(preserve: Boolean): XLResult[Loaded] =
+    def optionalPart[A](owner: String, rels: Relationships, kind: String)(
+      read: String => XLResult[A]
+    ): XLResult[Option[A]] =
+      rels.findByType(kind).traverse(rel => target(owner, rel).flatMap(read))
+
+    def catalog(model: Boolean): XLResult[Catalog] =
       for
         root <- relationships("_rels/.rels")
         main <- root
@@ -167,49 +219,178 @@ private[io] object XlsbImport:
           .toRight(XLError.InvalidWorkbook("missing workbook relationship"))
         path <- target("", main)
         bytes <- part(path)
-        book <- XlsbParts.workbook(path, bytes)
-        slash = path.lastIndexOf('/') + 1
-        rels <- relationships(path.take(slash) + "_rels/" + path.drop(slash) + ".rels")
-        strings <- rels.findByType(XmlUtil.relTypeSharedStrings).traverse { rel =>
-          target(path, rel)
-            .flatMap(p => part(p).flatMap(XlsbParts.strings(p, _, config.maxStringLength)))
-        }
+        book <- XlsbParts.workbook(path, bytes, model)
+        rels <- relationships(relsPath(path))
         byId = rels.relationships.iterator.map(r => r.id -> r).toMap
         tabs <- book.tabs.traverse { tab =>
-          for
-            rel <- byId
-              .get(tab.relId)
-              .toRight(XLError.ParseError(path, s"missing sheet relationship ${tab.relId}"))
-            _ <- Either.cond(
-              rel.`type` == XmlUtil.relTypeWorksheet || (preserve && SheetKinds.nonWorksheetRelTypes
-                .contains(rel.`type`)),
-              (),
-              XLError.InvalidWorkbook(s"unsupported XLSB sheet '${tab.name.value}' (${rel.`type`})")
-            )
-            sheetPath <- target(path, rel)
-          yield (tab, sheetPath, rel.`type` == XmlUtil.relTypeWorksheet)
+          if tab.isModuleSheet then Right(TabPart(tab, None, Some(PreservedSheetKind.Module)))
+          else
+            for
+              rel <- byId
+                .get(tab.relId)
+                .toRight(XLError.ParseError(path, s"missing sheet relationship ${tab.relId}"))
+              kind = SheetKinds.preservedKind(rel.`type`)
+              _ <- Either.cond(
+                rel.`type` == XmlUtil.relTypeWorksheet || kind.nonEmpty,
+                (),
+                XLError.InvalidWorkbook(
+                  s"unsupported sheet relationship ${rel.`type`} for ${tab.name.value}"
+                )
+              )
+              sheetPath <- target(path, rel)
+              _ <- Either.cond(
+                Option(zip.getEntry(sheetPath)).nonEmpty,
+                (),
+                XLError.ParseError(sheetPath, "missing sheet part")
+              )
+            yield TabPart(tab, Some(sheetPath), kind)
         }
+        paths = tabs.flatMap(_.path)
         _ <- Either.cond(
-          tabs.distinctBy(_._2).size == tabs.size,
+          paths.distinct.size == paths.size,
           (),
           XLError.InvalidWorkbook("duplicate XLSB worksheet target")
         )
-        worksheets = tabs.collect { case (tab, sheetPath, true) => tab -> sheetPath }
-        sheets <- worksheets.traverse { (tab, sheetPath) =>
-          part(sheetPath).flatMap(
-            XlsbParts.worksheet(sheetPath, _, tab.name, strings.getOrElse(Vector.empty), config)
+      yield Catalog(path, book, root, rels, tabs)
+
+    def modelData(c: Catalog): XLResult[ModelData] =
+      for
+        style <- optionalPart(c.main, c.rels, XmlUtil.relTypeStyles)(p =>
+          part(p).flatMap(XlsbStyles.read(p, _))
+        )
+        styles = style.getOrElse(WorkbookStyles.default)
+        strings <- optionalPart(c.main, c.rels, XmlUtil.relTypeSharedStrings) { p =>
+          part(p).flatMap(b =>
+            Biff12.fold(p, b, 159, 160, Vector.empty[CellValue]) { (items, r) =>
+              if r.kind == 19 then
+                XlsbRichString
+                  .read(r, 0, styles.fonts, config.maxStringLength)
+                  .map(v => items :+ v.value)
+              else Right(items)
+            }
           )
         }
-      yield
-        val states = worksheets.collect {
-          case (t, _) if t.visibility.nonEmpty => t.name -> t.visibility
-        }.toMap
-        val active = worksheets.indexWhere(_._1.visibility.isEmpty).max(0)
-        val workbook =
-          Workbook(sheets, WorkbookMetadata(sheetStates = states, date1904 = book.date1904), active)
-        Loaded(
-          workbook,
-          path,
-          worksheets.map((t, p) => t.name -> p).toMap,
-          tabs.collect { case (t, _, false) => t.name }.toSet
+        externals <- c.rels.findAllByType(XmlUtil.relTypeExternalLink).toVector.traverse { rel =>
+          for
+            p <- target(c.main, rel)
+            names <- part(p).flatMap(XlsbFormulaTables.externalTabNames(p, _))
+          yield rel.id -> names
+        }
+      yield ModelData(styles, strings.getOrElse(Vector.empty), externals.toMap)
+
+    private val access = XlsbObjectReader.Access(
+      part,
+      owner =>
+        if hasRels(owner) then relationships(relsPath(owner)) else Right(Relationships.empty),
+      hasRels,
+      target
+    )
+    private def hasRels(owner: String): Boolean = Option(zip.getEntry(relsPath(owner))).nonEmpty
+
+    private def readModel(c: Catalog): XLResult[Workbook] =
+      for
+        data <- modelData(c)
+        sheets <- c.worksheets.traverse { (tab, p) =>
+          for
+            bytes <- part(p)
+            cells <- XlsbParts.worksheetModel(
+              p,
+              bytes,
+              tab.name,
+              data.strings,
+              config,
+              c.book.context(tab, data.externalTabs),
+              data.registry,
+              (r, i) => data.rich(r, i, config.maxStringLength)
+            )
+            layout <- XlsbSheetLayout.read(p, bytes, cells)
+            sheet <- XlsbObjectReader.sheet(
+              p,
+              bytes,
+              layout,
+              access,
+              data.styles.fonts,
+              config.maxStringLength,
+              (frame, at) =>
+                XlsbFormula.decode(frame, at, c.book.context(tab, data.externalTabs)).map {
+                  case XlsbFormula.Decoded.Expression(text, _) => Some(text)
+                  case _ => None
+                }
+            )
+          yield sheet
+        }
+        names <- c.book.tables.definitions(c.book.tabs, data.externalTabs)
+        theme <- optionalPart(c.main, c.rels, XmlUtil.relTypeTheme)(p =>
+          xmlPart(p).flatMap(x => ThemeParser.parse(x.toString).left.map(XLError.ParseError(p, _)))
         )
+        core <- optionalPart("", c.root, XmlUtil.relTypeCoreProperties)(p =>
+          xmlPart(p).map(DocProps.parseCoreXml)
+        )
+        app <- optionalPart("", c.root, XmlUtil.relTypeExtendedProperties)(p =>
+          xmlPart(p).map(DocProps.parseAppXml)
+        )
+      yield
+        val props =
+          DocProps.merge(core.getOrElse(DocProps.Data.empty), app.getOrElse(DocProps.Data.empty))
+        val scoped = names.flatMap(n =>
+          n.localSheetId match
+            case None => Some(n)
+            case Some(i) => c.positions.toModel(i).map(model => n.copy(localSheetId = Some(model)))
+        )
+        val meta = WorkbookMetadata(
+          creator = props.creator,
+          created = props.created,
+          modified = props.modified,
+          lastModifiedBy = props.lastModifiedBy,
+          application = props.application,
+          appVersion = props.appVersion,
+          definedNames = scoped,
+          theme = theme.getOrElse(ThemePalette.office),
+          defaultFont = data.styles.normalFont,
+          sheetStates = c.worksheets.collect {
+            case (t, _) if t.visibility.nonEmpty => t.name -> t.visibility
+          }.toMap,
+          date1904 = c.book.date1904,
+          calcPr = c.book.calcPr
+        )
+        Workbook(
+          sheets,
+          meta,
+          c.positions.activeToModel(c.book.activeTab).min(sheets.size - 1).max(0)
+        )
+
+    private[XlsbImport] def readWorkbook(preserve: Boolean): XLResult[Loaded] =
+      for
+        c <- catalog(preserve)
+        workbook <-
+          if preserve then readModel(c)
+          else
+            for
+              strings <- optionalPart(c.main, c.rels, XmlUtil.relTypeSharedStrings)(p =>
+                part(p).flatMap(XlsbParts.strings(p, _, config.maxStringLength))
+              )
+              sheets <- c.worksheets.traverse { (t, p) =>
+                part(p).flatMap(
+                  XlsbParts.worksheet(p, _, t.name, strings.getOrElse(Vector.empty), config)
+                )
+              }
+            yield Workbook(
+              sheets,
+              WorkbookMetadata(
+                date1904 = c.book.date1904,
+                sheetStates = c.worksheets.collect {
+                  case (t, _) if t.visibility.nonEmpty => t.name -> t.visibility
+                }.toMap
+              ),
+              c.worksheets.indexWhere(_._1.visibility.isEmpty).max(0)
+            )
+      yield Loaded(
+        workbook,
+        c.main,
+        c.worksheets.map((t, p) => t.name -> p).toMap,
+        c.tabs.filter(_.kind.nonEmpty).map(_.tab.name).toSet
+      )
+
+  def relsPath(owner: String): String =
+    val slash = owner.lastIndexOf('/') + 1
+    owner.take(slash) + "_rels/" + owner.drop(slash) + ".rels"
