@@ -89,3 +89,25 @@ class BuiltInNumFmtIdSpec extends FunSuite:
       )
       Files.deleteIfExists(out)
   }
+
+  test("GH-995: a bare locale id and the same declared code stay two styles on a fresh write") {
+    // A bare 5 reads as the en-US "$" code, the code a file can declare to pin "$". Deduplicating
+    // them into one xf would move one group to the other's currency behaviour.
+    val code5 = NumFmt.excelBuiltInCodes.getOrElse(5, fail("no code for id 5"))
+    val bare = CellStyle.default.withNumFmtId(5, NumFmt.Custom(code5))
+    val declared = CellStyle.default.withNumFmt(NumFmt.Custom(code5))
+    assertNotEquals(bare.canonicalKey, declared.canonicalKey)
+    for (first, second) <- List(bare -> declared, declared -> bare) do
+      val sheet = Sheet("Data")
+        .put(ref"A1", CellValue.Number(BigDecimal("1234.5")))
+        .put(ref"A2", CellValue.Number(BigDecimal("1234.5")))
+        .withCellStyle(ref"A1", first)
+        .withCellStyle(ref"A2", second)
+      for config <- List(WriterConfig(), WriterConfig.saxStax) do
+        val out = Files.createTempFile("builtin-numfmt-merge", ".xlsx")
+        XlsxWriter.writeWith(Workbook(sheet), out, config).fold(e => fail(s"write: $e"), identity)
+        val styles = entry(out, "xl/styles.xml")
+        assert(styles.contains("numFmtId=\"164\""), s"declared code lost ($config): $styles")
+        assert(styles.contains("numFmtId=\"5\""), s"bare id 5 lost ($config): $styles")
+        Files.deleteIfExists(out)
+  }

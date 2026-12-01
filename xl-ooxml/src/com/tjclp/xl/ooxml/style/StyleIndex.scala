@@ -201,7 +201,8 @@ object StyleIndex:
     // format CODE): custom codes point at the rebuilt declaration; a raw id survives only when
     // it is a genuine built-in (< NumFmt.FirstCustomId, undeclared by definition). Without this,
     // non-contiguous source ids (194, 300, 407) ship undeclared and cells silently change
-    // display format. canonicalKey excludes numFmtId, so styleToIndex stays valid as-is.
+    // display format. canonicalKey excludes numFmtId (except a bare locale-dependent built-in,
+    // whose id this remap keeps), so styleToIndex stays valid as-is.
     val customIdByCode: Map[String, Int] = customNumFmts.collect { case (id, NumFmt.Custom(code)) =>
       code -> id
     }.toMap

@@ -61,7 +61,14 @@ final case class CellStyle(
     val fillKey = s"FL:${fill}"
     val borderKey =
       s"B:${border.left},${border.right},${border.top},${border.bottom}"
-    val numFmtKey = s"N:${numFmt}"
+    // GH-995: a bare locale-dependent built-in id (5 with no `<numFmt>`) reads as the same
+    // Custom code a file can declare to pin "$"; the id is what tells them apart in Excel (local
+    // currency vs a fixed "$"), so it joins the key and the two never merge into one xf.
+    val bareLocaleId = numFmt match
+      case NumFmt.Custom(code) =>
+        numFmtId.filter(id => NumFmt.isLocaleDependentId(id) && NumFmt.isBuiltInCode(id, code))
+      case _ => None
+    val numFmtKey = s"N:${numFmt}" + bareLocaleId.fold("")(id => s"@$id")
     val alignKey =
       s"A:${align.horizontal},${align.vertical},${align.wrapText},${align.indent},${align.textRotation}"
     s"$fontKey|$fillKey|$borderKey|$numFmtKey|$alignKey"

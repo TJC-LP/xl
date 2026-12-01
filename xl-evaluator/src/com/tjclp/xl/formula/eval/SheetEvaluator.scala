@@ -877,12 +877,15 @@ object SheetEvaluator:
           withFormula.cells.get(ref).flatMap(_.styleId).flatMap(withFormula.styleRegistry.get)
         // Excel parity: inherit only into a General-formatted target (formats are inferred
         // against the pre-put sheet so a self-reference can't observe the formula being written)
-        FormulaFormatting.inferFormatFromReferences(expr, sheet, workbook) match
-          case Some(fmt) if currentStyle.forall(_.numFmt == NumFmt.General) =>
+        FormulaFormatting.inferBuiltInFormatFromReferences(expr, sheet, workbook) match
+          case Some((fmt, builtInId)) if currentStyle.forall(_.numFmt == NumFmt.General) =>
             import com.tjclp.xl.sheets.styleSyntax.withCellStyle
+            val base = currentStyle.getOrElse(CellStyle.default)
+            // GH-995: a bare locale-dependent source id travels with its format, so the formula
+            // shows the reader's currency like its source instead of a declared "$"
             withFormula.withCellStyle(
               ref,
-              currentStyle.getOrElse(CellStyle.default).withNumFmt(fmt)
+              builtInId.fold(base.withNumFmt(fmt))(id => base.withNumFmtId(id, fmt))
             )
           case _ => withFormula
       }
