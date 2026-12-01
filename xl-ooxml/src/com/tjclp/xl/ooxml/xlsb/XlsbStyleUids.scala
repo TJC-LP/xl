@@ -23,24 +23,25 @@ private[xlsb] object XlsbStyleUids:
         r.kind match
           case 37 => Right(State(start = Some(r.frameOffset), found = s.found))
           case 3072 if s.start.nonEmpty && r.payloadSize == 16 =>
-            val a = ByteBuffer.wrap(r.payloadBytes).order(ByteOrder.LITTLE_ENDIAN)
-            val hi = ((a.getInt(0).toLong & 0xffffffffL) << 32) | ((a
-              .getShort(4)
-              .toLong & 65535) << 16) | (a.getShort(6).toLong & 65535)
-            val lo = a.order(ByteOrder.BIG_ENDIAN).getLong(8)
-            Right(
-              s.copy(uid =
-                s.start.map(n =>
-                  Uid(n, "{" + new UUID(hi, lo).toString.toUpperCase(java.util.Locale.ROOT) + "}")
-                )
-              )
-            )
+            text(r).map(v => s.copy(uid = s.start.map(n => Uid(n, v))))
           case 38 if s.uid.nonEmpty => Right(s.copy(closed = true))
           case kind if kind == owner && s.closed =>
             Right(State(found = s.found ++ s.uid.map(r.frameOffset -> _).toList))
           case _ => Right(State(found = s.found))
       }
       .map(_.found)
+
+  /** ACUID is also used to identify external connections. */
+  def text(r: Biff12.Record): XLResult[String] =
+    if r.payloadSize != 16 then Left(r.invalid("invalid revision UID length"))
+    else
+      val a = ByteBuffer.wrap(r.payloadBytes).order(ByteOrder.LITTLE_ENDIAN)
+      val hi =
+        ((a.getInt(0).toLong & 0xffffffffL) << 32) | ((a.getShort(4).toLong & 65535) << 16) | (a
+          .getShort(6)
+          .toLong & 65535)
+      val lo = a.order(ByteOrder.BIG_ENDIAN).getLong(8)
+      Right("{" + new UUID(hi, lo).toString.toUpperCase(java.util.Locale.ROOT) + "}")
 
   def attach(e: Elem, uid: Option[Uid]): Elem = uid.fold(e) { u =>
     e.copy(
@@ -49,9 +50,9 @@ private[xlsb] object XlsbStyleUids:
     )
   }
 
-  def prefix(e: Elem): XLResult[Array[Byte]] = prefix(e.attribute(ns, "uid").map(_.text))
+  def prefix(e: Elem): XLResult[Array[Byte]] = prefixValue(e.attribute(ns, "uid").map(_.text))
 
-  def prefix(id: Option[String]): XLResult[Array[Byte]] = id match
+  def prefixValue(value: Option[String]): XLResult[Array[Byte]] = value match
     case None => Right(Array.emptyByteArray)
     case Some(v) =>
       Try(UUID.fromString(v.stripPrefix("{").stripSuffix("}"))).toOption

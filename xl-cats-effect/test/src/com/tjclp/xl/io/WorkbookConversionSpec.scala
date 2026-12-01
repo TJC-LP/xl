@@ -532,3 +532,45 @@ class WorkbookConversionSpec extends CatsEffectSuite:
       }
     }
   }
+
+  test("plain external connections translate as data, including provider-specific query and UID") {
+    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx")).tupled.use { (src, bin, dst) =>
+      IO.blocking {
+        val old = zipParts(TestFixtures.copyToTemp("small-values.xlsx"))
+        val uri = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections"
+        val c =
+          <connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xr16="http://schemas.microsoft.com/office/spreadsheetml/2017/revision16"><connection id="17" name="BI" type="5" refreshedVersion="6" xr16:uid={
+            "{00000000-0000-0000-0000-00000000000F}"
+          } interval="30"><dbPr connection="DSN=Demo" command="SELECT 7" commandType="2"/></connection></connections>
+        val rel = new String(old("xl/_rels/workbook.xml.rels"), UTF_8).replace(
+          "</Relationships>",
+          s"""<Relationship Id="db" Type="$uri" Target="connections.xml"/></Relationships>"""
+        )
+        val ct = new String(old("[Content_Types].xml"), UTF_8).replace(
+          "</Types>",
+          """<Override PartName="/xl/connections.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml"/></Types>"""
+        )
+        write(
+          src,
+          old ++ Map(
+            "xl/connections.xml" -> ConversionPackage.xmlBytes(c),
+            "xl/_rels/workbook.xml.rels" -> rel.getBytes(UTF_8),
+            "[Content_Types].xml" -> ct.getBytes(UTF_8)
+          )
+        )
+        check(WorkbookFile.write(read(src), bin, WriterConfig.default));
+        assert(zipParts(bin).contains("xl/connections.bin"))
+        check(WorkbookFile.write(read(bin), dst, WriterConfig.default))
+        val end = scala.xml.XML.loadString(new String(zipParts(dst)("xl/connections.xml"), UTF_8))
+        val conn = (end \ "connection").head
+        assertEquals(conn \@ "id", "17"); assertEquals(conn \@ "interval", "30")
+        assertEquals((conn \ "dbPr").head \@ "command", "SELECT 7")
+        assertEquals(
+          conn
+            .attribute("http://schemas.microsoft.com/office/spreadsheetml/2017/revision16", "uid")
+            .map(_.text),
+          Some("{00000000-0000-0000-0000-00000000000F}")
+        )
+      }
+    }
+  }

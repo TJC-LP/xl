@@ -36,6 +36,7 @@ import com.tjclp.xl.ooxml.xlsb.{
   XlsbSheetHints,
   XlsbNamedStyles
 }
+import com.tjclp.xl.ooxml.xlsb.XlsbConnections
 import com.tjclp.xl.workbooks.Workbook
 
 /**
@@ -305,7 +306,28 @@ object WorkbookConversion:
       val donors = mutable.Map.empty[String, String]
       val legacy = mutable.Map.empty[String, String]
       val assets = mutable.ArrayBuffer.empty[(String, String, String)]
+      val connectionsType =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections"
+      val connectionParts = bookRels.findAllByType(connectionsType).toVector
+      if connectionParts.size > 1 then
+        break(Left(XLError.InvalidWorkbook("multiple connections parts")))
+      val connections = connectionParts.flatMap { rel =>
+        val path = dest(main, rel); consumed += path
+        val sidecars = rels(path)
+        if sidecars.relationships.nonEmpty then {
+          loss(path, "external connections with provider-specific relationships"); None
+        } else
+          val result =
+            if sourceBinary == binary then source.part(path)
+            else if sourceBinary then
+              XlsbConnections.fromBinary(path, take(source.part(path))).map(xmlBytes)
+            else XlsbConnections.binary(path, take(source.xmlPart(path)))
+          result match
+            case Right(data) => Some(data)
+            case Left(e) => loss(path, e.message); None
+      }
       val knownBook = Set(
+        connectionsType,
         XmlUtil.relTypeDialogsheet,
         XmlUtil.relTypeMacrosheet,
         SheetKinds.relTypeIntlMacrosheet,
@@ -734,6 +756,14 @@ object WorkbookConversion:
             t.dialog
           )
         )
+      }
+      connections.foreach { bytes =>
+        val path = s"xl/connections.$destExt"
+        val ct =
+          if binary then "application/vnd.ms-excel.connections"
+          else "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml"
+        out.add(path, bytes, ct)
+        take(out.attach(destMain, connectionsType, path))
       }
       val referenceIds = externals.map { (n, b, er) =>
         val part = s"xl/externalLinks/externalLink$n.$destExt"
