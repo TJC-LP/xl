@@ -152,14 +152,18 @@ object OoxmlComments extends XmlReadable[OoxmlComments]:
       textElem <- getChild(elem, "text")
       text <- parseCommentText(textElem)
     yield
-      val known = Set("ref", "authorId", "shapeId")
-      val attrs = elem.attributes.asAttrMap.filterNot { case (k, _) => known.contains(k) }
+      val known = Set("ref", "authorId", "shapeId", "guid")
+      val revision = "http://schemas.microsoft.com/office/spreadsheetml/2014/revision"
+      val attrs = elem.attributes.asAttrMap.filterNot { case (k, _) =>
+        known.contains(k) || (k.endsWith(":uid") && Option(elem.scope.getURI(k.dropRight(4)))
+          .contains(revision))
+      }
       val others = elem.child.collect {
         case el: Elem if el.label != "text" => el
       }.toVector
 
       // Parse xr:uid (namespaced attribute) - try both xr:uid and plain guid for backwards compat
-      val guid = getNamespacedAttrOpt(elem, "xr:uid").orElse(getAttrOpt(elem, "guid"))
+      val guid = elem.attribute(revision, "uid").map(_.text).orElse(getAttrOpt(elem, "guid"))
 
       OoxmlComment(
         ref = ref,
@@ -190,7 +194,7 @@ object OoxmlComments extends XmlReadable[OoxmlComments]:
 
     if runElems.isEmpty then
       // Plain text comment (no rich formatting) - create single run
-      val text = decodeXstring(textElem.text.trim)
+      val text = decodeXstring((textElem \ "t").headOption.fold(textElem.text.trim)(_.text))
       if text.isEmpty then Left("Comment <text> element is empty")
       else Right(RichText.plain(text))
     else

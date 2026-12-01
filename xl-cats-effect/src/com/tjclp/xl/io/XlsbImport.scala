@@ -168,6 +168,8 @@ private[io] object XlsbImport:
       else Right(())
 
   private[io] final class Package(val zip: ZipFile, config: ReaderConfig):
+    def stringLimit: Int = config.maxStringLength
+
     def manifest = zip
       .entries()
       .asScala

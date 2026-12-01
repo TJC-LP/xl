@@ -77,7 +77,8 @@ object XlsbWriter:
     wb: Workbook,
     stream: Option[StreamParts] = None,
     externalBooks: Vector[(String, Vector[String])] = Vector.empty,
-    runFonts: Option[XlsbRunFonts.Prepared] = None
+    runFonts: Option[XlsbRunFonts.Prepared] = None,
+    storedNotes: Map[Int, com.tjclp.xl.ooxml.OoxmlComments] = Map.empty
   ): XLResult[Vector[(String, Array[Byte])]] =
     for
       _ <- validateBook(wb)
@@ -103,7 +104,7 @@ object XlsbWriter:
             .map(bytes => s"xl/tables/table$id.bin" -> bytes)
         }
       }
-      comments = XlsxWriter.buildCommentsData(wb)
+      comments = XlsxWriter.buildCommentsData(wb) ++ storedNotes
       basicStyles = XlsbWriteStyles.from(wb, comments)
       dxfs = wb.sheets
         .flatMap(s =>
@@ -128,8 +129,7 @@ object XlsbWriter:
       styles = basicStyles.copy(rawFonts = rich.ids, extraFonts = rich.fontCount - index.fonts.size)
       commentParts <- comments.toVector.sortBy(_._1).traverse { (i, notes) =>
         XlsbComments.write(notes, styles).map { data =>
-          Vector(
-            s"xl/comments${i + 1}.bin" -> data,
+          Vector(s"xl/comments${i + 1}.bin" -> data) ++ Option.when(notes.comments.nonEmpty)(
             s"xl/drawings/vmlDrawing${i + 1}.vml" ->
               VmlDrawing.generateForComments(notes, i).getBytes(StandardCharsets.UTF_8)
           )
@@ -174,19 +174,20 @@ object XlsbWriter:
             Some("External")
           )
         }
-        val noteRels = comments
-          .get(index)
-          .toList
-          .flatMap(_ =>
-            Vector(
-              Relationship("rIdComments1", XmlUtil.relTypeComments, s"../comments${index + 1}.bin"),
-              Relationship(
-                "rIdVml1",
-                XmlUtil.relTypeVmlDrawing,
-                s"../drawings/vmlDrawing${index + 1}.vml"
+        val noteRels = comments.get(index).toList.flatMap { notes =>
+          List(
+            Relationship("rIdComments1", XmlUtil.relTypeComments, s"../comments${index + 1}.bin")
+          ) ++
+            Option
+              .when(notes.comments.nonEmpty)(
+                Relationship(
+                  "rIdVml1",
+                  XmlUtil.relTypeVmlDrawing,
+                  s"../drawings/vmlDrawing${index + 1}.vml"
+                )
               )
-            )
-          )
+              .toList
+        }
         val tableRels = tables.getOrElse(index, Seq.empty).map { (_, id) =>
           Relationship(s"rIdTable$id", XmlUtil.relTypeTable, s"../tables/table$id.bin")
         }

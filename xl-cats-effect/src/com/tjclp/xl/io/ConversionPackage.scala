@@ -29,6 +29,8 @@ private[io] final class ConversionPackage(
   private val reserved = mutable.Set.from(initial.map(_._1))
   private val transferred = mutable.LinkedHashMap.empty[String, String]
 
+  def hasPart(path: String): Boolean = entries.contains(path)
+
   def wasTransferred(path: String): Boolean =
     transferred.contains(path) || transferredRels.contains(path)
   def reserve(name: String): Unit = { reserved += name; () }
