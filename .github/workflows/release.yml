@@ -71,6 +71,10 @@ jobs:
         env:
           PUBLISH_VERSION: ${{ steps.version.outputs.version }}
 
+      - name: Verify native XLSB editing, streaming and encryption
+        shell: bash
+        run: bash scripts/verify-xlsb-native.sh "out/xl-cli/nativeImage.dest/native-executable${{ matrix.extension }}"
+
       # GH-349: run the built binary against a valid and an intentionally-malformed
       # workbook. native-image only WARNS when a registered resource bundle cannot be
       # resolved at build time, so without this gate a silently-ineffective Xerces
