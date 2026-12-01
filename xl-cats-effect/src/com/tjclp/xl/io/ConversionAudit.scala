@@ -9,6 +9,7 @@ private[io] object ConversionAudit:
   private val bookXml = Set(
     "fileVersion",
     "fileSharing",
+    "pivotCaches",
     "workbookPr",
     "workbookProtection",
     "smartTagPr",
@@ -42,7 +43,7 @@ private[io] object ConversionAudit:
   )
   private val bookProtection = Set(534, 677, 548, 676)
   private val bookRecords = Set(128, 131, 132, 135, 136, 143, 144, 153, 155, 156, 157, 158, 353,
-    354, 355, 357, 358, 362, 39)
+    354, 355, 357, 358, 362, 384, 385, 386, 387, 39)
   private val sheetRecords = (0 to 18).toSet ++ (461 to 471) ++ Set(49, 60, 62, 64, 129, 130, 133,
     134, 137, 138, 145, 146, 147, 148, 151, 152, 161, 162, 176, 177, 178, 390, 391, 426, 427, 428,
     476, 477, 478, 479, 480, 485, 494, 550, 551, 564, 573, 574, 660, 661, 662)

@@ -327,6 +327,7 @@ object WorkbookConversion:
             case Left(e) => loss(path, e.message); None
       }
       val knownBook = Set(
+        ConversionPivots.cacheType,
         connectionsType,
         XmlUtil.relTypeDialogsheet,
         XmlUtil.relTypeMacrosheet,
@@ -343,6 +344,7 @@ object WorkbookConversion:
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/printerSettings"
       val knownSheet = Set(
         printer,
+        ConversionPivots.tableType,
         XmlUtil.relTypeComments,
         XmlUtil.relTypeTable,
         XmlUtil.relTypeHyperlink,
@@ -765,6 +767,24 @@ object WorkbookConversion:
         out.add(path, bytes, ct)
         take(out.attach(destMain, connectionsType, path))
       }
+      val pivotFormats = styleMap.fold(Map.empty[Int, Int])(_.numFmtForSource)
+      val sheetOwners = fresh.sheets.zipWithIndex.flatMap { (s, i) =>
+        ordinary.get(s.name.value).map(_ -> s"xl/worksheets/sheet${i + 1}.$destExt")
+      }
+      consumed ++= take(
+        ConversionPivots.project(
+          source,
+          out,
+          main,
+          destMain,
+          sourceBinary,
+          binary,
+          sheetOwners,
+          connections.nonEmpty,
+          pivotFormats,
+          loss
+        )
+      )
       val referenceIds = externals.map { (n, b, er) =>
         val part = s"xl/externalLinks/externalLink$n.$destExt"
         val typ =
