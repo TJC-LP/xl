@@ -209,38 +209,31 @@ object WriteCommands:
     calculation.flatMap { result =>
       // GH-869: put/putf widen a never-sized column a formatted number would overflow, as Excel's
       // entry does — measured after the refresh, so a formula counts by the value it displays
-      val recalculated = result.fold(wb0)(_.workbook)
-      val (wider, widened) =
+      val (finalWb, widened) =
+        val recalculated = result.fold(wb0)(_.workbook)
         if widen then ColumnAutoFit.widenForWrites(recalculated, modifiedRefs0.map(sheetName -> _))
         else (recalculated, Vector.empty)
       val widenedLine = ColumnAutoFit.widenedNote(widened)
-      // a CELL("width") cache must follow the new width (unless --no-recalc)
-      val refreshed =
-        if result.isEmpty then IO.pure(wider)
-        else refreshWidthReaders(wider, widened, outputPath, clock.getOrElse(Clock.system))
-      refreshed
-        .flatMap(finalWb => writeWorkbook(finalWb, outputPath, config, stream).map(finalWb -> _))
-        .flatMap { (finalWb, report) =>
-          val note = result match
-            case None => noRecalcSuffix(policy)
-            case Some(r)
-                if r.errors.isEmpty && r.converged && r.evaluated.values.forall(_.isEmpty) =>
-              ""
-            case Some(r) => "\n" + formatRecalcSummary(r)
-          advisoriesAfterWrite(outputPath)(advisories(finalWb))
-            .map(_ ++ downgradeWarning(report))
-            .flatMap { extra =>
-              strictGate(
-                policy,
-                s"$message$widenedLine$note\n${Format.saveSuffix(outputPath, stream)}",
-                result,
-                Vector.empty,
-                warn,
-                offGrid,
-                extra
-              )
-            }
-        }
+      writeWorkbook(finalWb, outputPath, config, stream).flatMap { report =>
+        val note = result match
+          case None => noRecalcSuffix(policy)
+          case Some(r) if r.errors.isEmpty && r.converged && r.evaluated.values.forall(_.isEmpty) =>
+            ""
+          case Some(r) => "\n" + formatRecalcSummary(r)
+        advisoriesAfterWrite(outputPath)(advisories(finalWb))
+          .map(_ ++ downgradeWarning(report))
+          .flatMap { extra =>
+            strictGate(
+              policy,
+              s"$message$widenedLine$note\n${Format.saveSuffix(outputPath, stream)}",
+              result,
+              Vector.empty,
+              warn,
+              offGrid,
+              extra
+            )
+          }
+      }
     }
 
   /** Note appended to a write's message when `--no-recalc` suppressed its dependent refresh. */
@@ -1561,26 +1554,6 @@ object WriteCommands:
     (result, cone.groupMap(_.sheet)(_.ref))
 
   /**
-   * GH-869 review: refresh the `CELL` readers of a widened column (`ColumnAutoFit.widthReaders`)
-   * the way a write's own refresh runs — honoring `<calcPr>` (an iterative book's cycles converge
-   * rather than block the readers), writing back only the cone's caches, under the memory guard. A
-   * no-op when nothing was widened or no formula calls `CELL`.
-   */
-  private def refreshWidthReaders(
-    wb: Workbook,
-    widened: Vector[(SheetName, Column, Double)],
-    outputPath: Path,
-    clock: Clock
-  ): IO[Workbook] =
-    val seeds = ColumnAutoFit.widthReaders(wb, widened)
-    if seeds.isEmpty then IO.pure(wb)
-    else
-      MemoryGuard.blocking(outputPath, "recalc") {
-        val (result, cone) = recalcWithCone(wb, seeds, clock)
-        applyConeCaches(wb, result.workbook, cone)
-      }
-
-  /**
    * Carry the recalculated caches of the cone — and only those — back onto the edited workbook.
    *
    * A cell outside the cone keeps the value it had, byte for byte: whatever engine authored its
@@ -1957,37 +1930,29 @@ object WriteCommands:
                   val written0 = BatchParser
                     .putTargets(refreshedWb, sheetOpt, result.scoped)
                     .flatMap((name, r) => r.cells.map(name -> _))
-                  val (widerWb, widened) = ColumnAutoFit.widenForWrites(refreshedWb, written0)
+                  val (finalWb, widened) = ColumnAutoFit.widenForWrites(refreshedWb, written0)
                   val widenedLine = ColumnAutoFit.widenedNote(widened)
-                  // a CELL("width") cache must follow the new width (unless --no-recalc)
-                  val refreshed =
-                    if policy.noRecalc then IO.pure(widerWb)
-                    else refreshWidthReaders(widerWb, widened, outputPath, clock)
-                  refreshed
-                    .flatMap(finalWb =>
-                      writeWorkbook(finalWb, outputPath, config, stream).map(finalWb -> _)
-                    )
-                    .flatMap { (finalWb, written) =>
-                      val ops = result.ops
-                      val summary = BatchParser.formatScopedSummary(result.scoped)
-                      val recalcLine = refreshLine.fold("")(line => s"$line\n")
-                      val rendered =
-                        s"Applied ${ops.size} operations:\n$summary$widenedLine\n$recalcLine${Format.saveSuffix(outputPath, stream)}"
-                      // GH-714: the batch's plain putf cells, checked once on the final workbook;
-                      // the written areas are expanded lazily, only as far as the check's budget
-                      advisoriesAfterWrite(outputPath) {
-                        val areas = BatchParser.putfTargets(finalWb, sheetOpt, result.scoped)
-                        val targets =
-                          areas.view.flatMap((name, r) => r.cellsRowMajor.map(name -> _))
-                        val known =
-                          BatchParser.putfKnownCandidates(finalWb, sheetOpt, result.scoped)
-                        intersectionAdvisory(targets, known, clock)(finalWb)
-                      }.map(
-                        _ ++ spillsKeptWarning(kept).toList.toVector ++ downgradeWarning(written)
-                      ).flatMap { extra =>
-                        strictGate(policy, rendered, recalcOpt, Vector.empty, warn, offGrid, extra)
-                      }
+                  writeWorkbook(finalWb, outputPath, config, stream).flatMap { written =>
+                    val ops = result.ops
+                    val summary = BatchParser.formatScopedSummary(result.scoped)
+                    val recalcLine = refreshLine.fold("")(line => s"$line\n")
+                    val rendered =
+                      s"Applied ${ops.size} operations:\n$summary$widenedLine\n$recalcLine${Format.saveSuffix(outputPath, stream)}"
+                    // GH-714: the batch's plain putf cells, checked once on the final workbook;
+                    // the written areas are expanded lazily, only as far as the check's budget
+                    advisoriesAfterWrite(outputPath) {
+                      val areas = BatchParser.putfTargets(finalWb, sheetOpt, result.scoped)
+                      val targets =
+                        areas.view.flatMap((name, r) => r.cellsRowMajor.map(name -> _))
+                      val known =
+                        BatchParser.putfKnownCandidates(finalWb, sheetOpt, result.scoped)
+                      intersectionAdvisory(targets, known, clock)(finalWb)
+                    }.map(
+                      _ ++ spillsKeptWarning(kept).toList.toVector ++ downgradeWarning(written)
+                    ).flatMap { extra =>
+                      strictGate(policy, rendered, recalcOpt, Vector.empty, warn, offGrid, extra)
                     }
+                  }
               }
             }
         }

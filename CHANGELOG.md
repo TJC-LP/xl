@@ -36,8 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   width comes from the sheet's `defaultColWidth`, else its `baseColWidth` (Excel for Mac writes
   10), else Excel's 64 px, and the overflow is judged in Excel's digit units whatever font xl
   measures with, so a short date that Excel shows in full is not widened. The write's summary
-  names each widened column, and a `CELL("width")` formula is recalculated after the widening, so
-  it reads the new width. `--stream` writes are unchanged. **Behaviour change:** a
+  names each widened column. `--stream` writes are unchanged. A `CELL("width")` reading a widened
+  column keeps its cached old width until recalculated (#1001). **Behaviour change:** a
   put/putf/batch write of an overflowing formatted number now also writes a `<col width>` for its
   column (without `customWidth`, as it was not set by hand), and the summary gains a
   `Widened column(s) …` line.
