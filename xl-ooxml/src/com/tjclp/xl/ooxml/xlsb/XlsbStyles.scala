@@ -69,7 +69,7 @@ private[xl] object XlsbStyles:
   private def asRgb(rgba: Int): Color.Rgb =
     Color.Rgb((rgba & 0xff00ff00) | ((rgba & 0xff) << 16) | ((rgba >>> 16) & 0xff))
 
-  private def color(
+  private[xlsb] def color(
     r: Biff12.Record,
     offset: Int,
     palette: Vector[Color.Rgb]
