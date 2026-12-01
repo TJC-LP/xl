@@ -41,7 +41,8 @@ private[io] object XlsbStreamSheet:
     context: XlsbFormula.Context,
     epoch: Boolean,
     config: ReaderConfig,
-    mergePlan: XlsbStreamLayouts.MergePlan
+    mergePlan: XlsbStreamLayouts.MergePlan,
+    metrics: XlsbStreamDescent.Metrics = XlsbStreamDescent.none
   ): Result =
     def fail(s: String): Nothing = throw XLException(XLError.ParseError(path, s))
     val shell = Sheet(
@@ -107,7 +108,16 @@ private[io] object XlsbStreamSheet:
     def remainingBefore(r: Int): Unit =
       while pending.headOption.exists(_ < r) do
         val next = pending.headOption.getOrElse(fail("missing pending row"))
-        pending.remove(next); emitRow(next, Array.emptyByteArray)
+        pending.remove(next)
+        val default = shell.rowProperties.get(Row.from0(next)).flatMap(_.styleId).fold(0)(_.value)
+        val ids = byRow
+          .getOrElse(next, Vector.empty)
+          .map(_._2 match
+            case CellPatch.SetStyle(id) => xf(id)
+            case CellPatch.SetStyleAndValue(id, _) => xf(id)
+            case _ => default)
+        metrics.forRow(ids, styles).foreach(n => out.write(XlsbStreamDescent.envelope(n)))
+        emitRow(next, Array.emptyByteArray)
     final case class Old(r: Biff12.Record, col: Int, prefix: Int, metadata: Vector[(Int, Int, Int)])
     def emitRow(index: Int, raw: Array[Byte]): Unit =
       val originals = mutable.ArrayBuffer.empty[Old]
@@ -251,10 +261,12 @@ private[io] object XlsbStreamSheet:
     val source = new XlsbRawRecords(path, in, config)
     val columns = new XlsbStreamLayouts.Columns(shell, identityStyles, patch.metadata)
     val merges = new XlsbStreamLayouts.Merges(mergePlan)
+    val descent = new XlsbStreamDescent.Prefix
     source.foreach { f =>
       if ended then fail("bytes after worksheet end")
       if f.start == 0 && (!f.semantic || f.kind != 129) then fail("missing worksheet start")
-      if !grid && columns.consume(f, out) then ()
+      if descent.consume(f, grid, dest) then ()
+      else if !grid && columns.consume(f, out) then ()
       else if !grid && merges.consume(f, out) then ()
       else if !f.semantic then f.copy(dest)
       else
@@ -269,6 +281,7 @@ private[io] object XlsbStreamSheet:
             val coordinate = f.prefix(4); val next = number(coordinate, 0)
             if next <= row || next < 0 || next > Row.MaxIndex0 then fail("out-of-order row")
             remainingBefore(next)
+            descent.flush(out)
             row = next; active = Option.when(touched(row))(new ByteArrayOutputStream())
             pending.remove(row)
             f.writeHeader(dest); dest.write(coordinate); f.rest(dest)
