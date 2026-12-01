@@ -27,13 +27,35 @@ private[xl] object XlsbFormulaGroups:
   def plan(sheet: Sheet, context: XlsbFormula.Context): XLResult[Vector[Group]] =
     if !sheet.cells.hasTag(CellStore.FormulaTags) then Right(Vector.empty)
     else
-      sheet.cells.iterator
-        .collect { case cell @ Cell(_, f: CellValue.Formula, _, _) =>
-          forCell(cell.ref, f, context)
-        }
-        .toVector
-        .sequence
-        .map(_.flatten)
+      // Excel can put dataTable only on the anchor. Other OOXML producers repeat the same
+      // declaration on each result cell. BIFF12 has one BrtTable and ordinary result cells.
+      val formulas = sheet.cells.iterator.collect { case Cell(at, f: CellValue.Formula, _, _) =>
+        at -> f
+      }.toVector
+      val tables = formulas
+        .collect { case (at, CellValue.Formula(_, _, d: FormulaKind.DataTable)) => at -> d }
+        .groupBy(_._2.ref.start)
+      val force = mutable.Set.empty[ARef]
+      val invalid = tables.exists { (anchor, members) =>
+        if members.exists(_._2.ca) then force += anchor
+        members.find(_._1 == anchor) match
+          case None => true
+          case Some((_, master)) =>
+            members.exists { (at, kind) =>
+              !master.ref.contains(at) || kind.copy(ca = false) != master.copy(ca = false)
+            }
+      }
+      if invalid then
+        Left(XLError.InvalidWorkbook("inconsistent repeated XLSB data-table declarations"))
+      else
+        formulas
+          .traverse { (ref, f) =>
+            f.kind match
+              case d: FormulaKind.DataTable if ref == d.ref.start && force(ref) =>
+                dataTable(ref, d.copy(ca = true)).map(Some(_))
+              case _ => forCell(ref, f, context)
+          }
+          .map(_.flatten)
 
   def forCell(
     at: ARef,
@@ -42,6 +64,7 @@ private[xl] object XlsbFormulaGroups:
   ): XLResult[Option[Group]] =
     f.kind match
       case a: FormulaKind.ArrayFormula => array(at, f, a, context).map(Some(_))
+      case d: FormulaKind.DataTable if d.ref.contains(at) && at != d.ref.start => Right(None)
       case d: FormulaKind.DataTable => dataTable(at, d).map(Some(_))
       case _ => Right(None)
 

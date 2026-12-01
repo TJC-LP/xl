@@ -458,6 +458,9 @@ object XlsbWriter:
                 .indexOf(c.value, styles.baseFont(xf))
                 .toRight(XLError.InvalidWorkbook(s"missing shared string at ${c.toA1}"))
                 .map(i => out.record(7, Biff12Out.encode { p => p.bytes(header); p.int(i) }))
+            case CellValue.Formula(_, cache, d: com.tjclp.xl.cells.FormulaKind.DataTable)
+                if c.ref != d.ref.start =>
+              literalRecord(cache.getOrElse(CellValue.Empty), header, date1904).map(out.bytes)
             case f: CellValue.Formula =>
               XlsbCalculation
                 .formulaRecord(f, c.ref, header, formulaContext, date1904)

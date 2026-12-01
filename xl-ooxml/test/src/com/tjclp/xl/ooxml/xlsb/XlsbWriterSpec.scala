@@ -410,3 +410,24 @@ class XlsbWriterSpec extends FunSuite:
     val dv = checked(XlsbValidations.read("sheet", bytes, decode))
     assertEquals(dv, sheet.dataValidations)
   }
+
+  test("collapse repeated OOXML what-if table declarations into one BrtTable with member values") {
+    import com.tjclp.xl.cells.FormulaKind
+    import com.tjclp.xl.macros.ref
+    val dt: FormulaKind.DataTable =
+      FormulaKind.DataTable(ref"D4:E5", true, false, Some(ref"A1"), Some(ref"B1"))
+    val cells = dt.ref.cellsRowMajor.map(r =>
+      Cell(
+        r,
+        CellValue.Formula("TABLE(A1,B1)", Some(CellValue.Number(11)), dt.copy(ca = r == ref"E5"))
+      )
+    )
+    val bytes = checked(XlsbWriter.parts(Workbook(Sheet(name, CellStore.from(cells))))).toMap
+      .apply("xl/worksheets/sheet1.bin")
+    val ids = checked(Biff12.fold("sheet", bytes, 129, 130, Vector.empty[Int]) { (acc, r) =>
+      if r.kind == 428 then assertEquals(checked(r.byte(32)) & 16, 16)
+      Right(acc :+ r.kind)
+    })
+    assertEquals(ids.count(_ == 428), 1)
+    assertEquals(ids.count(_ == 5), 4)
+  }
