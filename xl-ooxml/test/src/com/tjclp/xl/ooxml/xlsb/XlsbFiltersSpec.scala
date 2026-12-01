@@ -159,3 +159,51 @@ class XlsbFiltersSpec extends FunSuite:
     assert(updated.toVector.containsSlice(extra.toVector))
     assertEquals(expect(XlsbFilters.read("sheet", updated)).state, next)
   }
+
+  test(
+    "Office 2010 string lists and icons keep both the modern filter and legacy fallback in XLSB and XLSX"
+  ) {
+    val text = "long" * 80
+    val fallback: FilterCriteria.Custom = FilterCriteria.Custom(
+      Vector(CustomFilter(FilterCompareOp.Equal, FilterOperand.Text("legacy")))
+    )
+    val cases = Vector(
+      FilterCriteria.Alternate(FilterCriteria.Values(Vector(text)), Some(fallback)),
+      FilterCriteria
+        .Alternate(FilterCriteria.IconFilter(FilterIconSet.ThreeStars, 2), Some(fallback)),
+      FilterCriteria.Alternate(
+        FilterCriteria.Custom(
+          Vector(CustomFilter(FilterCompareOp.NotEqual, FilterOperand.Text(text)))
+        ),
+        None
+      )
+    )
+    cases.zipWithIndex.foreach { (k, i) =>
+      val filter = Some(AutoFilterState.Filtered(range, Vector(FilterColumn(i, k))))
+      val raw = expect(XlsbFilters.write(filter));
+      val back = expect(XlsbFilters.read("sheet", worksheet(raw)))
+      assertEquals(back.state, filter); assert(!back.opaqueColumns)
+      val frames = expect(
+        Biff12.foldFrames("filter", raw, Vector.empty[Int])((ids, r) => Right(ids :+ r.kind))
+      )
+      val modern = Vector(1177, 1181, 1180)(i)
+      assert(frames.contains(modern), frames)
+      val wb = Workbook(blank.copy(autoFilter = filter))
+      val xml = expect(XlsxWriter.writeToBytes(wb))
+      assertEquals(expect(XlsxReader.readFromBytes(xml)).sheets(0).autoFilter, filter)
+    }
+  }
+
+  test(
+    "filter strings preserve XML control escapes, literal escape spellings and supplementary Unicode"
+  ) {
+    val vals = Vector(" x ", "ab" + 0.toChar + "cd", "_x0041_", "🍎")
+    val state =
+      Some(AutoFilterState.Filtered(range, Vector(FilterColumn(0, FilterCriteria.Values(vals)))))
+    val xml = expect(XlsxWriter.writeToBytes(Workbook(blank.copy(autoFilter = state))))
+    assertEquals(expect(XlsxReader.readFromBytes(xml)).sheets(0).autoFilter, state)
+    assertEquals(
+      expect(XlsbFilters.read("s", worksheet(expect(XlsbFilters.write(state))))).state,
+      state
+    )
+  }

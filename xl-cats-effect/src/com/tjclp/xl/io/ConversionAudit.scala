@@ -92,6 +92,7 @@ private[io] object ConversionAudit:
         val unknown = mutable.LinkedHashSet.empty[String]
         var inFilter = false
         var hasCriteria = false
+        var inColumn = false
         Biff12
           .foldWithContext(path, bytes, ()) { (_, r, blocks) =>
             if !sheet && blocks.isEmpty && (r.kind == 548 || r.kind == 676) then
@@ -103,7 +104,15 @@ private[io] object ConversionAudit:
               r.kind match
                 case 161 if sheet && blocks.isEmpty => inFilter = true
                 case 162 if sheet && blocks.isEmpty => inFilter = false
+                case 163 if inFilter && blocks.isEmpty => inColumn = true; hasCriteria = true
+                case 164 if inFilter && blocks.isEmpty => inColumn = false
                 case k if inFilter && blocks.isEmpty && XlsbFilters.columnRecordKinds(k) =>
+                  hasCriteria = true
+                // The predicate reader validates both selectors and both alternatives before
+                // it considers a versioned column representable.
+                case k
+                    if inColumn && (XlsbFilters.modernRecordKinds(k) ||
+                      blocks == List(37) && XlsbFilters.columnRecordKinds(k)) =>
                   hasCriteria = true
                 case 1024 | 1045 if blocks == List(37) && sheet => ()
                 case 2071 if blocks == List(37) && !sheet => ()
