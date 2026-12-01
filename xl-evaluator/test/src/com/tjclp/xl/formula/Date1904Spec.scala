@@ -6,6 +6,7 @@ import com.tjclp.xl.{*, given}
 import com.tjclp.xl.addressing.SheetName
 import com.tjclp.xl.cells.{CellValue, DateSystem}
 import com.tjclp.xl.sheets.Sheet
+import com.tjclp.xl.styles.numfmt.NumFmt
 import com.tjclp.xl.workbooks.{Workbook, WorkbookMetadata}
 import munit.FunSuite
 
@@ -95,6 +96,21 @@ class Date1904Spec extends FunSuite:
     assertEquals(eval1904("=TEXT(C2,\"h:mm\")", timed), Right(CellValue.Text("14:24")))
     assertEquals(eval1904("=TEXT(C3,\"h:mm\")", timed), Right(CellValue.Text("10:01")))
     assertEquals(eval1904("=TEXT(C2,\"0.0\")", timed), Right(CellValue.Text("45656.6")))
+  }
+
+  test("TEXT General prints a date cell's 1904 serial") {
+    assertEquals(eval1904("=TEXT(B2,\"General\")"), Right(CellValue.Text("45656")))
+    assertEquals(eval1904("=TEXT(B1,\"General\")"), Right(CellValue.Text("45291")))
+  }
+
+  test("the workbook display strategy shows serials in the book's system") {
+    val fmt = NumFmt.Custom("yyyy-mm-dd")
+    val cached = Some(CellValue.Number(BigDecimal(45657)))
+    val in1904 = EvaluatingFormulaDisplay.forWorkbook(book(sheet, date1904 = true))
+    assertEquals(in1904.formatCached("=B1+366", cached, fmt, sheet), "2029-01-01")
+    assertEquals(in1904.format("=DATE(2028,1,1)+0", sheet), "45291")
+    val sheetOnly = EvaluatingFormulaDisplay.withClock(Clock.system)
+    assertEquals(sheetOnly.formatCached("=B1+366", cached, fmt, sheet), "2024-12-31")
   }
 
   test("dates outside the 1904 system are #NUM!") {

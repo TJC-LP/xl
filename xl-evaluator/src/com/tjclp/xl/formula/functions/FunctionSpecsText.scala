@@ -346,7 +346,12 @@ trait FunctionSpecsText extends FunctionSpecsBase:
           // digits, the 20-character plain/E switch) — the rule `&` applies — not the
           // column-width cell-display General that formatValue renders for a General numFmt.
           // #672: the General keyword inside a custom code takes the same text rule.
-          if NumFmtFormatter.isGeneralCode(formatStr) then NumFmtFormatter.generalText(cv)
+          if NumFmtFormatter.isGeneralCode(formatStr) then
+            cv match
+              // a date's serial in the book's own system (#970)
+              case CellValue.DateTime(dt) =>
+                NumFmtFormatter.generalText(summon[DateSystem].serialNumber(dt))
+              case other => NumFmtFormatter.generalText(other)
           else
             NumFmtFormatter.formatValue(
               cv,

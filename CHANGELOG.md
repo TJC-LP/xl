@@ -40,8 +40,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gain a `using DateSystem` parameter defaulting to the 1900 system, and the `TExpr.decode*`
   decoders are now `DateAwareDecoder` values that read in the book's system when handed to
   `TExpr.ref`; calling one directly still reads in the 1900 system, so existing callers compile
-  unchanged. `NumFmtFormatter.formatValue` gains an overload taking the `DateSystem`. Display
-  formatting and typed codec reads still assume the 1900 system (docs/LIMITATIONS.md).
+  unchanged. `TEXT(date,"General")` prints the 1904 serial. xl's own display reads a 1904 book's
+  date-formatted serials as 1904 dates: the CLI's `view`, `cell`, `search` and the HTML/SVG/raster
+  renders (in memory and under `--stream`), so a recalculated `=B2+1` no longer shows four years
+  early. API: `NumFmtFormatter.formatValue`, `RenderUtils.renderedContent`, `ResolvedCell.apply`,
+  `HtmlRenderer.toHtml` and `SvgRenderer.toSvg` gain overloads taking the `DateSystem`, and
+  `EvaluatingFormulaDisplay.forWorkbook(wb)` displays (and evaluates) in the book's system. The
+  Sheet-only display paths (`sheet.toHtml`, the `excel` interpolator's default strategy) and typed
+  codec reads still assume the 1900 system (docs/LIMITATIONS.md).
 
 - **`put`, `putf` and `batch` widen a column a formatted number would overflow** (#869). A
   currency, percent or date written into a column too narrow for it opened in Excel as `#####`
