@@ -164,6 +164,12 @@ private[io] object XlsbImport:
       .build()
 
     def part(path: String): XLResult[Array[Byte]] =
+      Try(readPart(path)).toEither.left.map {
+        case e: ZipEntryGuard.LimitExceeded => e.error
+        case e => XLError.IOError(Option(e.getMessage).getOrElse(e.toString))
+      }.flatten
+
+    private def readPart(path: String): XLResult[Array[Byte]] =
       Option(zip.getEntry(path)).toRight(XLError.ParseError(path, "missing XLSB part")).flatMap {
         entry =>
           val size = entry.getSize
