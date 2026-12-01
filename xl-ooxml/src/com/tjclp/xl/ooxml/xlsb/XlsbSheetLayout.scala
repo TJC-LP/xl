@@ -102,7 +102,10 @@ private[xl] object XlsbSheetLayout:
     p.int(r.colStart.index0)
     p.int(r.colEnd.index0)
 
-  private def columnRecords(sheet: Sheet, styleIds: Map[Int, Int]): XLResult[Vector[Array[Byte]]] =
+  private[xl] def columnRecords(
+    sheet: Sheet,
+    styleIds: Map[Int, Int]
+  ): XLResult[Vector[Array[Byte]]] =
     val groups = sheet.columnProperties.toVector
       .sortBy(_._1.index0)
       .foldLeft(Vector.empty[(Int, Int, ColumnProperties)]) { case (acc, (c, p)) =>
