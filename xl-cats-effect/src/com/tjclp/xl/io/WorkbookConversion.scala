@@ -472,19 +472,27 @@ object WorkbookConversion:
         metadata = grids.metadata
           .copy(definedNames = names, sheetStates = grids.metadata.sheetStates ++ chartStates)
       )
+      val noteParts = fresh.sheets.zipWithIndex.flatMap { (s, i) =>
+        tabs.get(s.name.value).flatMap { owner =>
+          rels(owner).findByType(XmlUtil.relTypeComments).map(r => i -> dest(owner, r))
+        }
+      }
+      val storedNotes = take(ConversionNotes.read(source, catalog, noteParts, loss))
       val raw =
         if binary then
-          val rich = take(com.tjclp.xl.ooxml.xlsb.XlsbRunFonts.of(fresh))
+          val rich = take(com.tjclp.xl.ooxml.xlsb.XlsbRunFonts.of(fresh, storedNotes))
           rich.losses.foreach((at, why) => loss(at, why))
           take(
             XlsbWriter.parts(
               fresh,
               externalBooks = externals.map { (n, b, _) => s"rIdExternal$n" -> b.tabs },
-              runFonts = Some(rich)
+              runFonts = Some(rich),
+              storedNotes = storedNotes
             )
           )
         else ConversionPackage.unzip(take(XlsxWriter.writeToBytes(fresh, config)))
       val out = take(ConversionPackage.from(raw))
+      if !binary then take(ConversionNotes.writeXml(out, storedNotes))
       val styleMap =
         if sourceBinary == binary then None
         else
