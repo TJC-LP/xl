@@ -299,6 +299,36 @@ private[io] final class ConversionPackage(
           cleaned.copy(child = cleaned.child.patch(last + 1, Seq(element), 0))
       }
 
+  def reclassifySheet(
+    main: String,
+    from: String,
+    to: String,
+    typeName: String,
+    relType: String,
+    binary: Boolean,
+    dialog: Boolean
+  ): XLResult[Unit] =
+    for
+      raw <- entries.get(from).toRight(XLError.InvalidWorkbook(s"missing generated sheet $from"))
+      changed <-
+        if binary then ConversionGridTabs.asBinary(raw, from, dialog, false)
+        else xml(from).map(e => xmlBytes(ConversionGridTabs.specialXml(e, dialog)))
+      saved <- relations(from)
+      adjusted = saved.relationships.map { r =>
+        if r.targetMode.contains("External") then r
+        else
+          val resolved = Path
+            .of(parent(from))
+            .resolve(r.target)
+            .normalize()
+            .toString
+            .replace('\\', '/')
+            .stripPrefix("/")
+          r.copy(target = relative(to, resolved))
+      }
+      _ <- replaceSheet(main, from, to, typeName, relType, changed, Relationships(adjusted))
+    yield ()
+
   def replaceSheet(
     main: String,
     placeholder: String,

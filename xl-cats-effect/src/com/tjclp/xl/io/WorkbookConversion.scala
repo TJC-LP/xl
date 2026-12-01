@@ -19,6 +19,7 @@ import com.tjclp.xl.ooxml.{
   DocProps,
   OoxmlWorkbook,
   PreservedSheetKind,
+  SheetKinds,
   Relationship,
   Relationships,
   WriterConfig,
@@ -167,7 +168,7 @@ object WorkbookConversion:
       val bookXml = Option.unless(sourceBinary)(take(source.xmlPart(main)))
       def id(n: Node) = n.attribute(XmlUtil.nsRelationships, "id").fold("")(_.text)
       val catalog = Option.when(sourceBinary)(take(source.catalog(model = true)))
-      val tabs = catalog
+      val ordinary = catalog
         .map(_.worksheets.map((t, p) => t.name.value -> p))
         .getOrElse {
           (bookXml.toList
@@ -193,6 +194,37 @@ object WorkbookConversion:
             .toVector
         )
         .toMap
+      val preservedGrid = catalog
+        .map(
+          _.tabs.flatMap(t =>
+            for
+              k <- t.kind if k.isMacro || k == PreservedSheetKind.Dialog
+              path <- t.path
+              rel <- bookRels.findById(t.tab.relId)
+            yield ConversionGridTabs.Tab(t.tab.name.value, t.tab.relId, path, k, rel.`type`)
+          )
+        )
+        .getOrElse {
+          bookXml.toList
+            .flatMap(_ \ "sheets" \ "sheet")
+            .flatMap(e =>
+              for
+                rel <- bookRels.findById(id(e))
+                k <- SheetKinds.preservedKind(rel.`type`)
+                if k.isMacro || k == PreservedSheetKind.Dialog
+              yield ConversionGridTabs.Tab(e \@ "name", rel.id, dest(main, rel), k, rel.`type`)
+            )
+            .toVector
+        }
+      val nonGrid = preservedGrid.filter { t =>
+        if t.kind.isMacro && !macroDestination then
+          loss(t.path, "Excel 4.0 macro sheets require an .xlsm or .xlsb destination")
+          false
+        else true
+      }
+      val extraSheets =
+        take(ConversionGridTabs.project(source, manifest, main, bookRels, sourceBinary, nonGrid))
+      val tabs = ordinary ++ nonGrid.map(t => t.name -> t.path)
       val chartPaths = catalog
         .map(_.tabs.collect {
           case t if t.kind.contains(PreservedSheetKind.Chart) && t.path.isDefined =>
@@ -253,6 +285,9 @@ object WorkbookConversion:
       val legacy = mutable.Map.empty[String, String]
       val assets = mutable.ArrayBuffer.empty[(String, String, String)]
       val knownBook = Set(
+        XmlUtil.relTypeDialogsheet,
+        XmlUtil.relTypeMacrosheet,
+        SheetKinds.relTypeIntlMacrosheet,
         XmlUtil.relTypeChartsheet,
         XmlUtil.relTypeWorksheet,
         XmlUtil.relTypeStyles,
@@ -304,7 +339,7 @@ object WorkbookConversion:
       }
       val grids = wb.copy(
         sourceContext = None,
-        sheets = wb.sheets.map { s =>
+        sheets = (wb.sheets ++ nonGrid.flatMap(t => extraSheets.get(t.name))).map { s =>
           val stripped =
             if donors.contains(s.name.value) then s.copy(drawings = Vector.empty) else s
           val withCells = s.cells.iterator.foldLeft(stripped.cells) { (cells, c) =>
@@ -383,7 +418,7 @@ object WorkbookConversion:
             .flatMap(s => destIndices.get(s.name.value))
             .getOrElse(0)
         )
-      val chartStates = chartPaths.keysIterator
+      val chartStates = (chartPaths.keysIterator ++ nonGrid.iterator.map(_.name))
         .flatMap(n => states.get(n).filter(_.nonEmpty).map(SheetName.unsafe(n) -> _))
         .toMap
       val fresh = grids.copy(
@@ -538,6 +573,22 @@ object WorkbookConversion:
             XmlUtil.relTypeChartsheet,
             payload,
             Relationships(chartRels)
+          )
+        )
+      }
+      nonGrid.foreach { t =>
+        val i = destIndices(t.name) + 1
+        val placeholder = s"xl/worksheets/sheet$i.$destExt"
+        val moved = s"xl/${t.directory}/sheet$i.$destExt"
+        take(
+          out.reclassifySheet(
+            destMain,
+            placeholder,
+            moved,
+            t.contentType(binary),
+            t.relType,
+            binary,
+            t.dialog
           )
         )
       }

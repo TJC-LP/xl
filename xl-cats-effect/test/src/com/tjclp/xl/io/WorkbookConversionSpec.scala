@@ -300,3 +300,90 @@ class WorkbookConversionSpec extends CatsEffectSuite:
       }
     }
   }
+
+  test("XLM grid contents and dialog VML objects survive a macro-capable round trip") {
+    import com.tjclp.xl.addressing.SheetName
+    import com.tjclp.xl.cells.{Cell, CellValue}
+    import com.tjclp.xl.macros.ref
+    import com.tjclp.xl.ooxml.{XlsxWriter, XmlUtil}
+    import com.tjclp.xl.sheets.Sheet
+    import com.tjclp.xl.workbooks.Workbook
+    (tmp(".xlsm"), tmp(".xlsb"), tmp(".xlsm"), tmp(".xlsx")).tupled.use {
+      (src, bin, again, plain) =>
+        IO.blocking {
+          val grid = Sheet(SheetName.unsafe("Inputs")).put(Cell(ref"A1", CellValue.Number(8)))
+          val xlm = Sheet(SheetName.unsafe("MacroData")).put(Cell(ref"B3", CellValue.Number(12)))
+          val dialog = Sheet(SheetName.unsafe("Dialog"))
+          check(XlsxWriter.write(Workbook(Vector(grid, xlm, dialog)), src))
+          val old = zipParts(src)
+          val macroPath = "xl/macrosheets/custom.xml"; val dialogPath = "xl/dialogsheets/custom.xml"
+          val oldRels =
+            scala.xml.XML.loadString(new String(old("xl/_rels/workbook.xml.rels"), UTF_8))
+          val rs = check(
+            com.tjclp.xl.ooxml.Relationships
+              .fromXml(oldRels)
+              .left
+              .map(com.tjclp.xl.error.XLError.InvalidWorkbook.apply)
+          )
+          val converted = rs.relationships.map { r =>
+            r.target match
+              case "worksheets/sheet2.xml" =>
+                r.copy(`type` = XmlUtil.relTypeMacrosheet, target = "macrosheets/custom.xml")
+              case "worksheets/sheet3.xml" =>
+                r.copy(`type` = XmlUtil.relTypeDialogsheet, target = "dialogsheets/custom.xml")
+              case _ => r
+          }
+          val root = scala.xml.XML.loadString(new String(old("xl/worksheets/sheet2.xml"), UTF_8))
+          val macroSheet = ConversionGridTabs.specialXml(root, false)
+          val d =
+            <dialogsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><legacyDrawing r:id="buttonShapes"/></dialogsheet>
+          val vml =
+            "<xml xmlns:v='urn:schemas-microsoft-com:vml'><v:shape id='Button'/></xml>".getBytes(
+              UTF_8
+            )
+          val parts =
+            old.removed("xl/worksheets/sheet2.xml").removed("xl/worksheets/sheet3.xml") ++ Map(
+              macroPath -> ConversionPackage.xmlBytes(macroSheet),
+              dialogPath -> ConversionPackage.xmlBytes(d),
+              "xl/drawings/button.vml" -> vml,
+              "xl/_rels/workbook.xml.rels" -> ConversionPackage.xmlBytes(
+                com.tjclp.xl.ooxml.Relationships(converted).toXml
+              ),
+              "xl/dialogsheets/_rels/custom.xml.rels" -> s"""<Relationships xmlns="${XmlUtil.nsPackageRels}"><Relationship Id="buttonShapes" Type="${XmlUtil.relTypeVmlDrawing}" Target="../drawings/button.vml"/></Relationships>"""
+                .getBytes(UTF_8),
+              "[Content_Types].xml" -> new String(old("[Content_Types].xml"), UTF_8)
+                .replace("/xl/worksheets/sheet2.xml", "/" + macroPath)
+                .replace("/xl/worksheets/sheet3.xml", "/" + dialogPath)
+                .replace(
+                  "</Types>",
+                  """<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/></Types>"""
+                )
+                .getBytes(UTF_8)
+            )
+          write(src, parts)
+          check(WorkbookFile.write(read(src), bin, WriterConfig.default))
+          val b = zipParts(bin)
+          assert(b.contains("xl/macrosheets/sheet2.bin"));
+          assert(b.contains("xl/dialogsheets/sheet3.bin"))
+          assert(b("xl/drawings/button.vml").sameElements(vml))
+          assert(
+            WorkbookFile
+              .write(read(bin), plain, WriterConfig.default)
+              .left
+              .exists(_.message.contains("macro sheets require"))
+          )
+          check(WorkbookFile.write(read(bin), again, WriterConfig.default))
+          val unpacked = zipParts(again)
+          val m = scala.xml.XML.loadString(new String(unpacked("xl/macrosheets/sheet2.xml"), UTF_8))
+          assertEquals(m.label, "macrosheet")
+          assertEquals(
+            (m \\ "c").find(n => (n \@ "r") == "B3").map(n => (n \ "v").text),
+            Some("12.0")
+          )
+          val ds =
+            scala.xml.XML.loadString(new String(unpacked("xl/dialogsheets/sheet3.xml"), UTF_8))
+          assertEquals(ds.label, "dialogsheet"); assert((ds \ "sheetData").isEmpty);
+          assert((ds \ "legacyDrawing").nonEmpty)
+        }
+    }
+  }
