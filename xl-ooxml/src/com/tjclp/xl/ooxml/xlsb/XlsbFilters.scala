@@ -27,6 +27,7 @@ private[xl] object XlsbFilters:
    * The standard column/predicate records are meaningful only inside the active worksheet
    * AutoFilter.
    */
+  val modernRecordKinds: Set[Int] = XlsbFilterAlternates.kinds
   val columnRecordKinds: Set[Int] = (163 to 175).toSet
 
   def read(
@@ -62,15 +63,22 @@ private[xl] object XlsbFilters:
               val contiguous = c.records.foldLeft(c.start)((pos, f) =>
                 if pos == f.frameOffset then f.endOffset else -1
               ) == r.frameOffset
-              if !contiguous then Right(s.copy(col = None, opaque = s.opaque :+ c.id))
-              else
-                criterion(c.records, dxfs).map(k =>
-                  s.copy(
-                    col = None,
-                    columns = s.columns ++ k.map(FilterColumn(c.id, _, c.hidden, c.button)).toList,
-                    opaque = if k.isEmpty then s.opaque :+ c.id else s.opaque
+              val decoded =
+                if contiguous && !c.records.exists(XlsbFilterAlternates.isModern) then
+                  criterion(c.records, dxfs)
+                else
+                  XlsbFilterAlternates.decode(
+                    path,
+                    java.util.Arrays.copyOfRange(bytes, c.start, r.frameOffset),
+                    dxfs
                   )
+              decoded.map(k =>
+                s.copy(
+                  col = None,
+                  columns = s.columns ++ k.map(FilterColumn(c.id, _, c.hidden, c.button)).toList,
+                  opaque = if k.isEmpty then s.opaque :+ c.id else s.opaque
                 )
+              )
             }
           case 162 if s.active && s.col.isEmpty => Right(s.copy(active = false))
           case 161 | 162 | 163 | 164 if s.active => Left(r.invalid("invalid AutoFilter nesting"))
@@ -102,9 +110,10 @@ private[xl] object XlsbFilters:
         Either.cond(v.isFinite, BigDecimal.decimal(v), r.invalid("non-finite filter value"))
       )
 
-  private def criterion(
+  private[xlsb] def criterion(
     frames: Vector[Biff12.Record],
-    dxfs: Vector[Option[Dxf]]
+    dxfs: Vector[Option[Dxf]],
+    modern: Boolean = false
   ): XLResult[Option[FilterCriteria]] =
     frames match
       case Vector() => Right(Some(FilterCriteria.All))
@@ -132,7 +141,7 @@ private[xl] object XlsbFilters:
             r.invalid("invalid color filter")
           )
         yield Some(FilterCriteria.ColorFilter(id, fill == 1, dxfs.lift(id).flatten))
-      case Vector(r) if r.kind == 169 =>
+      case Vector(r) if r.kind == (if modern then 1181 else 169) =>
         for
           kind <- r.int(0); id <- r.int(4)
           icon <- (if kind == -1 then Some(FilterIconSet.NoIcons)
@@ -141,16 +150,19 @@ private[xl] object XlsbFilters:
         yield Some(FilterCriteria.IconFilter(icon, id))
       case start +: middle :+ end
           if start.kind == 165 && end.kind == 166 && middle
-            .forall(r => r.kind == 167 || r.kind == 175) =>
+            .forall(r => r.kind == (if modern then 1177 else 167) || r.kind == 175) =>
         for
           blank <- start.int(0)
           _ <- Either.cond(blank == 0 || blank == 1, (), start.invalid("invalid filter blank flag"))
-          values <- middle.filter(_.kind == 167).traverse(_.string(0, 32767))
+          values <- middle
+            .filter(_.kind == (if modern then 1177 else 167))
+            .traverse(_.string(0, 32767))
           dates <- middle.filter(_.kind == 175).traverse(date)
         yield Some(FilterCriteria.Values(values, blank != 0, dates))
       case start +: middle :+ end
-          if start.kind == 172 && end.kind == 173 && middle.size <= 2 && middle.forall(
-            _.kind == 174
+          if start.kind == (if modern then 1178
+                            else 172) && end.kind == 173 && middle.size <= 2 && middle.forall(
+            _.kind == (if modern then 1180 else 174)
           ) =>
         for
           combined <- start.int(0)
@@ -250,18 +262,29 @@ private[xl] object XlsbFilters:
     out.record(162)
   }
 
-  private def writeCriterion(k: FilterCriteria, ids: Map[Dxf, Int]): XLResult[Array[Byte]] =
+  private[xlsb] def writeCriterion(
+    k: FilterCriteria,
+    ids: Map[Dxf, Int],
+    modern: Boolean = false
+  ): XLResult[Array[Byte]] =
     def valid(b: Boolean, msg: String)(write: Biff12Out => Unit): XLResult[Array[Byte]] =
       Either.cond(b, Biff12Out.encode(write), XLError.InvalidWorkbook(msg))
     k match
+      case v if !modern && FilterCriteria.requiresOffice2010(v) =>
+        XlsbFilterAlternates.write(v, None, ids)
+      case FilterCriteria.Alternate(primary, fallback) =>
+        XlsbFilterAlternates.write(primary, fallback, ids)
       case FilterCriteria.All => Right(Array.emptyByteArray)
       case FilterCriteria.Values(values, blank, dates) =>
         valid(
-          values.forall(_.length <= 32767) && dates.forall(validDate),
+          values.forall(s => s.nonEmpty && s.length <= (if modern then 32767 else 255)) && dates
+            .forall(validDate),
           "invalid values filter"
         ) { out =>
           out.record(165, Biff12Out.encode { p => p.int(if blank then 1 else 0); p.int(0) })
-          values.foreach(s => out.record(167, Biff12Out.encode(_.wideString(s))))
+          values.foreach(s =>
+            out.record(if modern then 1177 else 167, Biff12Out.encode(_.wideString(s)))
+          )
           dates.foreach(d =>
             out.record(
               175,
@@ -276,15 +299,15 @@ private[xl] object XlsbFilters:
       case FilterCriteria.Custom(filters, and) =>
         valid(
           filters.nonEmpty && filters.size <= 2 && filters.forall(_.value match
-            case FilterOperand.Text(s) => s.length <= 32767;
+            case FilterOperand.Text(s) => s.length <= (if modern then 32767 else 255);
             case FilterOperand.Number(n) => n.toDouble.isFinite;
             case _ => true),
           "invalid custom filter"
         ) { out =>
-          out.record(172, Biff12Out.encode(_.int(if and then 0 else 1)))
+          out.record(if modern then 1178 else 172, Biff12Out.encode(_.int(if and then 0 else 1)))
           filters.foreach(f =>
             out.record(
-              174,
+              if modern then 1180 else 174,
               Biff12Out.encode { p =>
                 val typ = f.value match
                   case FilterOperand.Number(_) => 4;
@@ -345,7 +368,7 @@ private[xl] object XlsbFilters:
       case FilterCriteria.IconFilter(set, id) =>
         valid(id >= -1 && id <= 4, "invalid icon filter") { out =>
           out.record(
-            169,
+            if modern then 1181 else 169,
             Biff12Out.encode { p =>
               p.int(if set == FilterIconSet.NoIcons then -1 else set.ordinal); p.int(id)
             }
