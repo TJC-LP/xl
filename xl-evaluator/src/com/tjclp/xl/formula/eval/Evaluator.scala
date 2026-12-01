@@ -1709,8 +1709,9 @@ private[formula] object EvalResult:
    * collapses to its top-left value (Excel non-array entry), Empty when empty.
    */
   def toCellValue(result: Any): CellValue = result match
+    case CellValue.Number(n) => number(n)
     case cv: CellValue => cv // IFERROR and similar functions return CellValue directly
-    case bd: BigDecimal => CellValue.Number(bd)
+    case bd: BigDecimal => number(bd)
     case s: String => CellValue.Text(s)
     case b: Boolean => CellValue.Bool(b)
     case i: Int => CellValue.Number(BigDecimal(i))
@@ -1718,6 +1719,16 @@ private[formula] object EvalResult:
     case ldt: java.time.LocalDateTime => CellValue.DateTime(ldt)
     case ar: ArrayResult => if ar.isEmpty then CellValue.Empty else ar(0, 0)
     case other => CellValue.Text(other.toString)
+
+  /**
+   * #997: a numeric result as Excel's double holds it ([[ArrayArithmetic.inDoubleRange]]): past the
+   * largest double `#NUM!`, below the smallest normal one `0`. Every function's result lands here,
+   * so none can cache a value Excel refuses to open (`3E-600`) or cannot hold (`1E+400`).
+   */
+  private def number(n: BigDecimal): CellValue =
+    ArrayArithmetic.inDoubleRange(n) match
+      case Right(held) => CellValue.Number(held)
+      case Left(_) => CellValue.Error(CellError.Num)
 
 /**
  * The evaluation boundary every [[Evaluator]] factory returns (#681 item 5): the outermost frame of

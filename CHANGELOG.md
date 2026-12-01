@@ -25,6 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Formula results follow Excel's double range** (#997). xl kept an arithmetic result as an exact
+  decimal, so `=A1*A2` over `1E-300` and `3E-300` cached `3E-600`, which Excel refuses to open,
+  and `=A3*A3` over `1E+200` cached `1E+400`. Every `+ - * / ^` result, and every formula's
+  numeric result, is now held to Excel's double: a magnitude above the largest double is `#NUM!`,
+  a nonzero one below the smallest normal double (2.2251E-308) is `0`, as in Excel. Results in
+  between keep their exact digits. Typed values (`put A1 1E-600`) are unchanged.
+
 - **`put`, `putf` and `batch` widen a column a formatted number would overflow** (#869). A
   currency, percent or date written into a column too narrow for it opened in Excel as `#####`
   until the column was autofitted. Typing the same value into Excel widens the column, so xl now
