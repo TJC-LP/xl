@@ -9,7 +9,7 @@ import com.tjclp.xl.addressing.{ARef, CellRange, Column, SheetName}
 import com.tjclp.xl.cells.{Cell, CellValue, Comment}
 import com.tjclp.xl.cf.{CfRule, ConditionalFormat}
 import com.tjclp.xl.cli.helpers.ValueParser
-import com.tjclp.xl.sheets.{DataValidation, FreezePane, SqrefShift}
+import com.tjclp.xl.sheets.{DataValidation, FreezePane, SheetEdits, SqrefShift}
 import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.units.StyleId
 
@@ -337,8 +337,10 @@ object DiffCommands:
           sheetA,
           sheetB,
           Property.Width,
-          sheetA.defaultColumnWidth,
-          sheetB.defaultColumnWidth,
+          // an unsized column on each side is drawn at its own sheet's default (baseColWidth
+          // included), the width the writer now stamps on a styled or hidden <col> (GH-1004)
+          Some(SheetEdits.unsizedColumnFileWidth(sheetA)),
+          Some(SheetEdits.unsizedColumnFileWidth(sheetB)),
           StockColumnWidth,
           (first, last) => s"${Column.from0(first).toLetter}:${Column.from0(last).toLetter}"
         ),
@@ -529,8 +531,12 @@ object DiffCommands:
       ),
       change(
         Property.DefaultColumnWidth,
-        PropValue.Size(effectiveSize(None, sheetA.defaultColumnWidth, StockColumnWidth)),
-        PropValue.Size(effectiveSize(None, sheetB.defaultColumnWidth, StockColumnWidth))
+        PropValue.Size(
+          effectiveSize(None, Some(SheetEdits.unsizedColumnFileWidth(sheetA)), StockColumnWidth)
+        ),
+        PropValue.Size(
+          effectiveSize(None, Some(SheetEdits.unsizedColumnFileWidth(sheetB)), StockColumnWidth)
+        )
       ),
       change(
         Property.FreezePanes,
