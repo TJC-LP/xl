@@ -353,7 +353,9 @@ object StyleBuilder:
     else if replace then sheet.withRangeStyle(range, style)
     else
       range.cells.foldLeft(sheet) { (s, ref) =>
-        s.withCellStyle(ref, restyle(ownStyle(s, s.cells.get(ref).flatMap(_.styleId))))
+        // an empty position merges into what it shows: its row or column default (GH-1000)
+        val shown = s.cells.get(ref).fold(inherited(s, ref))(c => ownStyle(s, c.styleId))
+        s.withCellStyle(ref, restyle(shown))
       }
 
   private def ownStyle(sheet: Sheet, id: Option[com.tjclp.xl.styles.units.StyleId]): CellStyle =

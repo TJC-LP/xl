@@ -208,6 +208,22 @@ class StyleWholeRowColumnSpec extends CatsEffectSuite:
     }
   }
 
+  test("GH-1000: styling an empty cell in a styled column merges into the column's look") {
+    // C:C is italic and C5 has no record: `style C5 --bold` must give bold AND italic, as Excel
+    // merges into what the position shows, not into the default style
+    val styled = base.withColumnStyle(Column.from0(2), italic)
+    runStyle(styled, "C5").map { case (sheet, _) =>
+      assertEquals(fontOf(styleAt(sheet, ref"C5")), Some((true, true)))
+    }
+  }
+
+  test("GH-1000: styling an empty cell in a styled row merges into the row's look") {
+    val styled = base.withRowStyle(Row.from1(7), italic)
+    runStyle(styled, "D7").map { case (sheet, _) =>
+      assertEquals(fontOf(styleAt(sheet, ref"D7")), Some((true, true)))
+    }
+  }
+
   test("GH-1000: a partial range still styles every cell in it") {
     runStyle(base, "A1:B2").map { case (sheet, xml) =>
       assertEquals(cellCount(xml), 6, "A1, B1, A2, B2 plus C2 and B5")
