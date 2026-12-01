@@ -32,6 +32,20 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ---
 
+
+## Excel binary workbooks
+
+The CLI detects XLSB from the workbook part in the ZIP package. A destination ending in `.xlsb` selects binary output. For a password-protected XLSB, set `XL_INPUT_PASSWORD` in the environment of the CLI process. Binary workbook mutations retain the input password by default. Set `XL_OUTPUT_PASSWORD` to protect a new binary workbook or select a different output password. The CLI reads these values from its environment so passwords stay out of command arguments.
+
+```sh
+xl -f model.xlsb sheets
+xl -f model.xlsb -s Inputs --stream view A1:D20
+xl -f model.xlsb -s Inputs -o edited.xlsb put B2 125
+```
+
+For library use, `ExcelIO.read` and `ExcelIO.write` handle unencrypted binary workbooks. The `xl-office-crypto` module provides `OfficeCrypto.readXlsb` and `OfficeCrypto.writeXlsb` with explicit character-array passwords. `OfficeCrypto.decryptedPackage` exposes a scoped plaintext path for streaming.
+
+
 ## Quick Reference
 
 ```bash
