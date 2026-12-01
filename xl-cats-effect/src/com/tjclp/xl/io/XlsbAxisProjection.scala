@@ -226,26 +226,28 @@ private[io] object XlsbAxisProjection:
         }.toSet
         oldBook <- pkg.part(c.main)
         names <- steps.foldM(oldBook) { (b, step) =>
-          XlsbAxisNames(
-            c.main,
-            b,
-            c.book,
-            step.edit,
-            scope =>
-              c.book.tables
-                .context(c.book.tabs, scope, data.externalTabs)
-                .copy(
-                  tables = step.tables,
-                  currentSheet = c.book.tabs.lift(scope).map(_.name.value)
-                ),
-            external
-          ).flatMap(next =>
-            Either.cond(
-              !step.direct || Arrays.equals(b, next),
-              next,
+          def context(scope: Int) = c.book.tables
+            .context(c.book.tabs, scope, data.externalTabs)
+            .copy(tables = step.tables, currentSheet = c.book.tabs.lift(scope).map(_.name.value))
+          val owner = c.book.tabs match
+            case Vector(only) => Some(only.name.value)
+            case _ => None
+          for
+            adjusted <- com.tjclp.xl.ooxml.xlsb.XlsbFutureHeaders(
+              c.main,
+              b,
+              owner,
+              step.edit,
+              context(-1),
+              external
+            )
+            next <- XlsbAxisNames(c.main, adjusted, c.book, step.edit, context, external)
+            _ <- Either.cond(
+              !step.direct || Arrays.equals(adjusted, next),
+              (),
               coordinated(step.edit.sheet, "a defined name")
             )
-          )
+          yield next
         }
         decodedBook <- XlsbParts.workbook(c.main, names, model = true)
         named <- decodedBook.tables
@@ -388,7 +390,7 @@ private[io] object XlsbAxisProjection:
           XlsbAxisPivotParts(binary.baseline, steps.map(_.edit), data.tables),
           XlsbAxisTableParts(
             steps.map(s => com.tjclp.xl.ooxml.xlsb.XlsbAxisTableFormulas.Step(s.edit, s.tables)),
-            c.worksheets.map((tab, path) => path -> data.context(c, tab)).toMap,
+            c.tabs.flatMap(slot => slot.path.map(_ -> data.context(c, slot.tab))).toMap,
             external
           )
         )

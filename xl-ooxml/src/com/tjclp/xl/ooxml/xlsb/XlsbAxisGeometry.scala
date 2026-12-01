@@ -116,7 +116,9 @@ private[xlsb] object XlsbAxisGeometry:
         r.kind match
           case 35 | 37 =>
             val end = groupEnd(i, r.kind + 1)
-            if r.kind == 35 && rs.lift(i + 1).exists(x => x.kind == 1103 || x.kind == 1104) then
+            if !table && r.kind == 35 && ok(Biff12.readExtension(r)).includesExcel &&
+              rs.lift(i + 1).exists(x => x.kind == 1103 || x.kind == 1104)
+            then
               val checkpoint = cuts.size
               var keep = false
               (i + 1 until end).foreach { j =>

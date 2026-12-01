@@ -168,7 +168,7 @@ private[io] object XlsbImport:
         )
       else Right(())
 
-  private[io] final class Package(val zip: ZipFile, config: ReaderConfig):
+  private[io] final class Package(val zip: ZipFile, val config: ReaderConfig):
     def stringLimit: Int = config.maxStringLength
     private lazy val names: Map[String, java.util.zip.ZipEntry] = zip
       .entries()
