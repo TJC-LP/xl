@@ -21,6 +21,26 @@ import com.tjclp.xl.styles.numfmt.NumFmt
 private[xl] object XlsbStyles:
   import XlsbStyleRecords.*
 
+  final case class Extended(
+    bytes: Array[Byte],
+    styleIds: Vector[Int],
+    fontIds: Map[Font, Int],
+    fontCount: Int
+  )
+
+  /**
+   * Append new XF/component records while retaining the source's existing IDs and unmodeled
+   * records. An edit with a source XF clones that XF and overlays its changed modeled fields.
+   * `styleIds` parallels edits. `fontIds` contains indices for the explicitly requested runFonts.
+   */
+  def extend(
+    path: String,
+    source: Array[Byte],
+    edits: Vector[(Option[Int], CellStyle)],
+    runFonts: Vector[Font] = Vector.empty
+  ): XLResult[Extended] =
+    XlsbStyleExtension(path, source, edits, runFonts)
+
   def write(index: StyleIndex): XLResult[Array[Byte]] = XlsbStyleWriter.write(index)
 
   def read(path: String, bytes: Array[Byte]): XLResult[WorkbookStyles] =
