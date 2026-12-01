@@ -306,6 +306,7 @@ class WorkbookConversionSpec extends CatsEffectSuite:
     import com.tjclp.xl.cells.{Cell, CellValue}
     import com.tjclp.xl.macros.ref
     import com.tjclp.xl.ooxml.{XlsxWriter, XmlUtil}
+    import com.tjclp.xl.ooxml.xlsb.XlsbFontMetrics
     import com.tjclp.xl.sheets.Sheet
     import com.tjclp.xl.workbooks.Workbook
     (tmp(".xlsm"), tmp(".xlsb"), tmp(".xlsm"), tmp(".xlsx")).tupled.use {
@@ -334,7 +335,11 @@ class WorkbookConversionSpec extends CatsEffectSuite:
               case _ => r
           }
           val root = scala.xml.XML.loadString(new String(old("xl/worksheets/sheet2.xml"), UTF_8))
-          val macroSheet = ConversionGridTabs.specialXml(root, false)
+          val normalMetric = XlsbFontMetrics.Sheet(Some(5), Map(0 -> BigDecimal(8)))
+          val macroMetric = XlsbFontMetrics.Sheet(Some(5), Map(2 -> BigDecimal(11)))
+          val normal = scala.xml.XML.loadString(new String(old("xl/worksheets/sheet1.xml"), UTF_8))
+          val macroSheet =
+            ConversionGridTabs.specialXml(XlsbFontMetrics.sheetXml(root, macroMetric), false)
           val d =
             <dialogsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><legacyDrawing r:id="buttonShapes"/></dialogsheet>
           val vml =
@@ -343,6 +348,9 @@ class WorkbookConversionSpec extends CatsEffectSuite:
             )
           val parts =
             old.removed("xl/worksheets/sheet2.xml").removed("xl/worksheets/sheet3.xml") ++ Map(
+              "xl/worksheets/sheet1.xml" -> ConversionPackage.xmlBytes(
+                XlsbFontMetrics.sheetXml(normal, normalMetric)
+              ),
               macroPath -> ConversionPackage.xmlBytes(macroSheet),
               dialogPath -> ConversionPackage.xmlBytes(d),
               "xl/drawings/button.vml" -> vml,
@@ -366,6 +374,15 @@ class WorkbookConversionSpec extends CatsEffectSuite:
           assert(b.contains("xl/macrosheets/sheet2.bin"));
           assert(b.contains("xl/dialogsheets/sheet3.bin"))
           assert(b("xl/drawings/button.vml").sameElements(vml))
+          assertEquals(
+            check(XlsbFontMetrics.fromBinary("macro", b("xl/macrosheets/sheet2.bin"))),
+            macroMetric
+          )
+          assertEquals(
+            check(XlsbFontMetrics.fromBinary("sheet", b("xl/worksheets/sheet1.bin"))),
+            normalMetric
+          )
+          assert(check(XlsbFontMetrics.knownBinary("styles.bin", b("xl/styles.bin"))))
           assert(
             WorkbookFile
               .write(read(bin), plain, WriterConfig.default)
@@ -376,6 +393,7 @@ class WorkbookConversionSpec extends CatsEffectSuite:
           val unpacked = zipParts(again)
           val m = scala.xml.XML.loadString(new String(unpacked("xl/macrosheets/sheet2.xml"), UTF_8))
           assertEquals(m.label, "macrosheet")
+          assertEquals(check(XlsbFontMetrics.fromXml("macro", m)), macroMetric)
           assertEquals(
             (m \\ "c").find(n => (n \@ "r") == "B3").map(n => (n \ "v").text),
             Some("12.0")
