@@ -24,7 +24,10 @@ import com.tjclp.xl.styles.font.Font
 import java.nio.charset.StandardCharsets
 import com.tjclp.xl.ooxml.xlsb.{XlsbDirectory, XlsbParts, XlsbTabs}
 import com.tjclp.xl.ooxml.SheetRef
-import com.tjclp.xl.sheets.Sheet
+import com.tjclp.xl.sheets.{AutoFilterState, FilterCriteria, Sheet}
+import com.tjclp.xl.styles.Dxf
+import com.tjclp.xl.ooxml.worksheet.CfCodec
+import com.tjclp.xl.ooxml.xlsb.{XlsbDxfs, XlsbRuleOverlay, XlsbAnnotationParts}
 import com.tjclp.xl.ooxml.{ContentTypes, PreservedSheetKind}
 import com.tjclp.xl.ooxml.xlsb.{Biff12, XlsbStringCompaction}
 import com.tjclp.xl.workbooks.Workbook
@@ -58,8 +61,8 @@ private[io] object XlsbPackageEdits:
     }
 
   private def changes(path: String, before: Sheet, after: Sheet): XLResult[Delta] =
-    if before.copy(cells = after.cells, styleRegistry = after.styleRegistry) != after then
-      Left(unsupported(s"worksheet properties on ${after.name.value}"))
+    if before.tables != after.tables || before.drawings != after.drawings then
+      Left(unsupported(s"editing tables or drawings on ${after.name.value}"))
     else
       val deleted = before.cells.refs
         .filterNot(after.cells.contains)
@@ -75,17 +78,20 @@ private[io] object XlsbPackageEdits:
         .map(cell => cell.ref -> Some(cell))
         .toMap
       val edits = deleted ++ edited
-      if edits.exists((ref, c) =>
-          before.cells.get(ref).flatMap(_.hyperlink) != c.flatMap(_.hyperlink)
-        )
-      then Left(unsupported("editing hyperlink relationships"))
-      else Right(Delta(path, before, after, edits))
+      Right(Delta(path, before, after, edits))
 
   private final case class Styles(
     table: WorkbookStyles,
     mapping: Map[(String, ARef), Int],
-    parts: Map[String, Array[Byte]]
-  )
+    parts: Map[String, Array[Byte]],
+    dxfs: Vector[Option[Dxf]] = Vector.empty,
+    dxfIds: Map[Dxf, Int] = Map.empty
+  ):
+    def layout(sheet: Sheet): Map[Int, Int] =
+      sheet.styleRegistry.styles.zipWithIndex.flatMap { (style, i) =>
+        if table.cellStyles.lift(i).contains(style) then Some(i -> i)
+        else table.cellStyles.zipWithIndex.find(_._1 == style).map(x => i -> x._2)
+      }.toMap
 
   private def planStyles(
     pkg: XlsbImport.Package,
@@ -121,17 +127,40 @@ private[io] object XlsbPackageEdits:
             .flatten
         )
         .distinct
+      moreFonts = (fonts ++ deltas.flatMap(
+        _.after.comments.valuesIterator.flatMap(_.text.runs.flatMap(_.font))
+      )).distinct
+      rowAndColStyles = deltas
+        .flatMap(d =>
+          (d.after.rowProperties.valuesIterator
+            .flatMap(_.styleId) ++ d.after.columnProperties.valuesIterator.flatMap(_.styleId))
+            .flatMap(id => d.after.styleRegistry.styles.lift(id.value))
+        )
+        .distinct
+        .filterNot(table.cellStyles.contains)
+      ruleStyles = deltas
+        .flatMap(d =>
+          CfCodec.collectDxfs(d.after.conditionalFormats) ++ d.after.autoFilter.toList.flatMap {
+            case AutoFilterState.Filtered(_, columns) =>
+              columns.flatMap(_.criterion match
+                case FilterCriteria.ColorFilter(_, _, opt) => opt
+                case _ => None)
+            case _ => Nil
+          }
+        )
+        .distinct
       plan <-
-        if newStyles.isEmpty && fonts.forall(table.fonts.contains) then
-          Right(Styles(table, direct, Map.empty))
+        if newStyles.isEmpty && rowAndColStyles.isEmpty && moreFonts.forall(table.fonts.contains)
+        then Right(Styles(table, direct, Map.empty))
         else
           source.toRight(unsupported("adding the first workbook style part")).flatMap { (p, b, _) =>
             for
               ext <- XlsbStyles.extend(
                 p,
                 b,
-                newStyles.map((_, _, base, style) => base -> style),
-                fonts
+                newStyles.map((_, _, base, style) => base -> style) ++ rowAndColStyles
+                  .map(s => None -> s),
+                moreFonts
               )
               updated <- XlsbStyles.read(p, ext.bytes)
             yield Styles(
@@ -140,15 +169,33 @@ private[io] object XlsbPackageEdits:
               Map(p -> ext.bytes)
             )
           }
-    yield plan
+      withRules <- source match
+        case Some((path, originalBytes, _)) =>
+          val from = plan.parts.getOrElse(path, originalBytes)
+          for
+            originalDxfs <- XlsbDxfs.read(path, originalBytes)
+            extension <- XlsbRuleOverlay.extendDxfs(path, from, ruleStyles)
+          yield plan.copy(
+            parts =
+              if java.util.Arrays.equals(originalBytes, extension._1) then plan.parts
+              else plan.parts.updated(path, extension._1),
+            dxfs = originalDxfs,
+            dxfIds = extension._2
+          )
+        case None if ruleStyles.nonEmpty =>
+          Left(unsupported("adding the first differential styles part"))
+        case None => Right(plan)
+    yield withRules
 
   private def sheetParts(
     pkg: XlsbImport.Package,
     d: Delta,
     styles: Styles,
     context: XlsbFormula.Context,
-    date1904: Boolean
-  ): XLResult[(Map[String, Array[Byte]], Int)] =
+    date1904: Boolean,
+    sheetIndex: Int,
+    reserved: Set[String]
+  ): XLResult[(Map[String, Array[Byte]], Int, XlsbAnnotationParts.Plan)] =
     for
       source <-
         if Option(pkg.zip.getEntry(d.path)).isDefined then pkg.part(d.path)
@@ -174,6 +221,20 @@ private[io] object XlsbPackageEdits:
           )
         }
       )
+      features <- XlsbFeatureEdits(
+        pkg,
+        d.path,
+        sheet.bytes,
+        d.before,
+        d.after,
+        sheetIndex,
+        styles.layout(d.after),
+        styles.table.fonts,
+        context,
+        styles.dxfs,
+        styles.dxfIds,
+        reserved
+      )
       rels = XlsbImport.relsPath(d.path)
       indexParts <-
         if Option(pkg.zip.getEntry(rels)).isEmpty then Right(List.empty)
@@ -183,10 +244,17 @@ private[io] object XlsbPackageEdits:
             .flatMap(_.findAllByType(indexRel).toList.traverse { r =>
               for
                 p <- pkg.target(d.path, r); oldIndex <- pkg.part(p);
-                bytes <- sheet.index(p, oldIndex)
+                bytes <-
+                  if java.util.Arrays.equals(features.sheet, sheet.bytes) then
+                    sheet.index(p, oldIndex)
+                  else XlsbCellTable.index(d.path, features.sheet)
               yield p -> bytes
             })
-    yield (indexParts.toMap.updated(d.path, sheet.bytes), sheet.removedSharedRefs)
+    yield (
+      (features.parts ++ indexParts.toMap).updated(d.path, features.sheet),
+      sheet.removedSharedRefs,
+      features.plan
+    )
 
   private def sharedStringChanges(
     pkg: XlsbImport.Package,
@@ -336,20 +404,22 @@ private[io] object XlsbPackageEdits:
             .collect { case (p, Some(t)) => p -> t }
             .toMap
           styles <- planStyles(pkg, catalog, deltas)
-          patched <- deltas.traverse(d =>
-            byPath
-              .get(d.path)
-              .toRight(XLError.InvalidWorkbook("missing source tab"))
-              .flatMap(tab =>
+          patched <- deltas.foldM(
+            Vector.empty[(Map[String, Array[Byte]], Int, XlsbAnnotationParts.Plan)]
+          ) { (done, d) =>
+            byPath.get(d.path).toRight(XLError.InvalidWorkbook("missing source tab")).flatMap {
+              tab =>
                 sheetParts(
                   pkg,
                   d,
                   styles,
                   outputBook.context(tab, external),
-                  workbook.metadata.date1904
-                )
-              )
-          )
+                  workbook.metadata.date1904,
+                  directory.worksheets.indexWhere(_.path == d.path),
+                  done.iterator.flatMap(_._1.keysIterator).toSet
+                ).map(done :+ _)
+            }
+          }
           recalc <- XlsbRecordEdits.recalculate(binary.workbookPart, renamed)
           removedRefs <- directory.deleted.flatTraverse(
             _.path.toList.toVector.traverse(p =>
@@ -397,11 +467,35 @@ private[io] object XlsbPackageEdits:
             directory,
             topology || deltas.exists(_.formulaChanged)
           )
+          annotated = patched
+            .map(_._3)
+            .filter(p => p.overrides.nonEmpty || p.defaults.nonEmpty || p.removed.nonEmpty)
+          types <-
+            if annotated.isEmpty then Right(Map.empty[String, Array[Byte]])
+            else
+              for
+                xml <- graph.parts
+                  .get("[Content_Types].xml")
+                  .fold(pkg.xmlPart("[Content_Types].xml"))(b =>
+                    com.tjclp.xl.ooxml.XmlSecurity
+                      .parseSafe(new String(b, StandardCharsets.UTF_8), "[Content_Types].xml")
+                  )
+                originalTypes <- ContentTypes
+                  .fromXml(xml)
+                  .left
+                  .map(XLError.ParseError("[Content_Types].xml", _))
+              yield Map(
+                "[Content_Types].xml" -> XmlUtil
+                  .compact(annotated.foldLeft(originalTypes)((t, p) => p.contentTypes(t)).toXml)
+                  .getBytes(StandardCharsets.UTF_8)
+              )
         yield (
-          (sheetBytes ++ sst.getOrElse(Map.empty) ++ styles.parts ++ graph.parts ++ chartParts
+          (sheetBytes ++ sst.getOrElse(
+            Map.empty
+          ) ++ styles.parts ++ graph.parts ++ types ++ chartParts
             .filterNot((p, _) => graph.removed(p)))
             .updated(binary.workbookPart, recalc),
-          graph.removed
+          graph.removed ++ annotated.flatMap(_.removed)
         )
       }
       planned.map { (replacements, removed) =>
