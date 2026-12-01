@@ -390,11 +390,30 @@ object WorkbookConversion:
         sourceNames,
         preservedGrid.iterator.filter(t => t.kind.isMacro && !macroDestination).map(_.name).toSet
       )
+      def portableRuby(
+        at: String,
+        t: com.tjclp.xl.richtext.RichText
+      ): com.tjclp.xl.richtext.RichText =
+        t.phonetics.fold(t) { p =>
+          val (portable, issues) =
+            if binary then p.forBinary
+            else com.tjclp.xl.ooxml.PhoneticXml.forXml(p, t.toPlainText.length)
+          issues.foreach(why => loss(at, why))
+          if issues.nonEmpty then t.withPhonetics(portable) else t
+        }
       val grids = wb.copy(
         sourceContext = None,
         sheets = (wb.sheets ++ nonGrid.flatMap(t => extraSheets.get(t.name))).map { s =>
-          val stripped =
+          val gridded =
             if donors.contains(s.name.value) then s.copy(drawings = Vector.empty) else s
+          val stripped =
+            if gridded.comments.valuesIterator.exists(_.text.phonetics.isDefined) then
+              gridded.copy(comments =
+                gridded.comments.map((r, c) =>
+                  r -> c.copy(text = portableRuby(s.name.value + "!" + r.toA1 + " note", c.text))
+                )
+              )
+            else gridded
           val withCells = s.cells.iterator.foldLeft(stripped.cells) { (cells, c) =>
             val location = s.name.value + "!" + c.toA1
             def numeric(value: CellValue, cache: Boolean = false): CellValue = value match
@@ -423,6 +442,9 @@ object WorkbookConversion:
                 val replacement = cache.getOrElse(CellValue.Error(CellError.Ref))
                 loss(s.name.value + "!" + c.toA1, "formula refers to an omitted macro tab")
                 cells.updated(c.copy(value = replacement))
+              case CellValue.RichText(rt) if rt.phonetics.isDefined =>
+                val t = portableRuby(s.name.value + "!" + c.toA1, rt)
+                if t eq rt then cells else cells.updated(c.copy(value = CellValue.RichText(t)))
               case CellValue.Formula(_, cache, d: FormulaKind.DataTable)
                   if binary && (d.ref.rowStart.index0 == 0 || d.ref.colStart.index0 == 0) =>
                 loss(
@@ -527,7 +549,37 @@ object WorkbookConversion:
           rels(owner).findByType(XmlUtil.relTypeComments).map(r => i -> dest(owner, r))
         }
       }
-      val storedNotes = take(ConversionNotes.read(source, catalog, noteParts, loss))
+      val originalNotes = take(ConversionNotes.read(source, catalog, noteParts, loss))
+      val rubyNotes =
+        originalNotes.valuesIterator.exists(_.comments.exists(_.text.phonetics.isDefined))
+      val noteFonts =
+        if sourceBinary || !rubyNotes then None
+        else
+          bookRels.findByType(XmlUtil.relTypeStyles).map { rel =>
+            val path = dest(main, rel)
+            take(
+              com.tjclp.xl.ooxml.style.WorkbookStyles
+                .fromXml(take(source.xmlPart(path)))
+                .left
+                .map(XLError.ParseError(path, _))
+            )
+          }
+      val storedNotes =
+        if !rubyNotes then originalNotes
+        else
+          originalNotes.map { (index, notes) =>
+            val sheetName = fresh.sheets.lift(index).fold(index.toString)(_.name.value)
+            index -> notes.copy(comments =
+              notes.comments.map(n =>
+                n.copy(text =
+                  portableRuby(
+                    sheetName + "!" + n.ref.toA1 + " note",
+                    noteFonts.fold(n.text)(st => com.tjclp.xl.ooxml.PhoneticXml.resolve(n.text, st))
+                  )
+                )
+              )
+            )
+          }
       val hasQueryFormulas = connectionPlans.exists { (_, plan) =>
         plan.toOption.exists(xml => (xml \\ "parameter").exists(e => e.attribute("cell").isDefined))
       }
@@ -547,7 +599,6 @@ object WorkbookConversion:
           )
         else ConversionPackage.unzip(take(XlsxWriter.writeToBytes(fresh, config)))
       val out = take(ConversionPackage.from(raw))
-      if !binary then take(ConversionNotes.writeXml(out, storedNotes))
       val styleMap =
         if sourceBinary == binary then None
         else
@@ -603,6 +654,15 @@ object WorkbookConversion:
           take(out.addDrawing(owner, rid, binary))
         }
       }
+      if !binary then
+        val notesForXml = if styleMap.isEmpty && rubyNotes then
+          val ids = com.tjclp.xl.ooxml.PhoneticXml
+            .bind(fresh, com.tjclp.xl.ooxml.style.StyleIndex.fromWorkbook(fresh)._1)
+          storedNotes.map((i, notes) =>
+            i -> notes.copy(comments = notes.comments.map(n => n.copy(text = ids.text(n.text))))
+          )
+        else storedNotes
+        take(ConversionNotes.writeXml(out, notesForXml, styleMap.map(_.fontForSource)))
       def copyCode(src: String, dst: String, sheet: Boolean): Unit =
         val name =
           if sourceBinary then

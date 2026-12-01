@@ -528,6 +528,7 @@ object DirectSaxEmitter:
       writer.endElement() // r
     }
 
+    com.tjclp.xl.ooxml.PhoneticXml.elements(richText).foreach(writer.writeElem)
     writer.endElement() // is
 
   /**

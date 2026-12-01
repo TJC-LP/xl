@@ -69,7 +69,9 @@ class XlsbRichStringSpec extends FunSuite:
     val result = expect(decode(payload, fonts))(0)
     val inherited = TextRun("x", Some(fonts(0)))
     assertEquals(
-      result.value,
+      result.value match
+        case CellValue.RichText(t) => CellValue.RichText(t.withoutPhonetics)
+        case v => v,
       CellValue.RichText(RichText(Vector(TextRun("😀"), TextRun("A", Some(fonts(1))), inherited)))
     )
     assertEquals(result.phonetics, Some(extra))
@@ -104,7 +106,9 @@ class XlsbRichStringSpec extends FunSuite:
     }
     val fonts = Vector(Font.default, Font.default.withBold())
     val d = expect(decode(p, fonts))(0)
-    assertEquals(d.value, CellValue.Text("豊田"))
+    assert(d.value match
+      case CellValue.RichText(t) => t.toPlainText == "豊田" && t.phonetics.exists(_.reading == "トヨタ")
+      case _ => false)
     assertEquals(d.phonetics.flatMap(_.sharedFormat), Some(1 -> 53))
     assertEquals(d.phonetics.map(_.runs.map(_.start)), Some(Vector(0, 2)))
     assertEquals(expect(XlsbRichString.write(d.value, fonts, 0, d.phonetics)).toVector, p.toVector)

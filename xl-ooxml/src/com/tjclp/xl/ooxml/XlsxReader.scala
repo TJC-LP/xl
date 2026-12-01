@@ -871,7 +871,16 @@ object XlsxReader:
             startsWithNewline(secondRun.text) =>
         // Exact match for XL-generated format - strip it
         val cleanedSecondRun = secondRun.copy(text = dropLeadingNewline(secondRun.text))
-        com.tjclp.xl.richtext.RichText(Vector(cleanedSecondRun) ++ tail)
+        val size = firstRun.text.length + secondRun.text.length - cleanedSecondRun.text.length
+        if text.phonetics.exists(
+            _.effectiveRuns(text.toPlainText.length).exists(_.baseStart < size)
+          )
+        then text
+        else
+          text.copy(
+            runs = Vector(cleanedSecondRun) ++ tail,
+            phonetics = text.phonetics.map(_.shifted(-size))
+          )
       case _ =>
         // Different format or no prefix - preserve as-is (might be real Excel file)
         text
@@ -1208,6 +1217,8 @@ object XlsxReader:
     cellMetadata: CellMetadataIndex
   ): XLResult[Sheet] =
     val (preRegisteredRegistry, styleMapping) = buildStyleRegistry(styles)
+    val phoneticDefault =
+      ooxmlSheet.preservedKnown.get("phoneticPr").flatMap(e => PhoneticXml.style(e).toOption)
 
     // One builder pass in parse order (#891): linear when the worksheet lists its cells row-major,
     // as Excel writes them; otherwise the builder sorts once. A repeated ref keeps the last cell.
@@ -1219,6 +1230,8 @@ object XlsxReader:
       // SST resolution already done in OoxmlWorksheet.fromXml. GH-714: an array record whose `cm`
       // resolves to XLDAPR dynamic-array properties is a dynamic array.
       val value = ooxmlCell.value match
+        case CellValue.RichText(t) if t.phonetics.isDefined =>
+          CellValue.RichText(PhoneticXml.inherit(t, phoneticDefault, styles))
         case f @ CellValue.Formula(_, _, arr: FormulaKind.ArrayFormula)
             if ooxmlCell.cellMetadata.isDefined =>
           FormulaKindCodec
@@ -1312,7 +1325,12 @@ object XlsxReader:
         cells = cellsWithHyperlinks,
         mergedRanges = ooxmlSheet.mergedRanges,
         styleRegistry = preRegisteredRegistry,
-        comments = comments,
+        comments = comments.view
+          .mapValues(c =>
+            if c.text.phonetics.isEmpty then c
+            else c.copy(text = PhoneticXml.resolve(c.text, styles))
+          )
+          .toMap,
         tables = tables,
         columnProperties = columnProperties,
         rowProperties = rowProperties,

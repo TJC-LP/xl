@@ -148,6 +148,7 @@ case class OoxmlCell(
       writer.endElement() // r
     }
 
+    com.tjclp.xl.ooxml.PhoneticXml.elements(richText).foreach(writer.writeElem)
     writer.endElement() // is
 
   private def writeFontRPrSax(writer: SaxWriter, font: com.tjclp.xl.styles.Font): Unit =
@@ -289,7 +290,7 @@ case class OoxmlCell(
           )
         }
 
-        Seq(elem("is")(runElems*))
+        Seq(elem("is")((runElems ++ com.tjclp.xl.ooxml.PhoneticXml.elements(richText))*))
       case CellValue.Number(num) =>
         Seq(elem("v")(Text(XmlUtil.plainNumber(num))))
       case CellValue.Bool(b) =>

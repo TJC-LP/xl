@@ -34,7 +34,8 @@ final case class OoxmlStyles(
   rootAttributes: Option[MetaData] = None,
   rootScope: NamespaceBinding = defaultStylesScope,
   preservedDxfs: Option[Elem] = None, // Differential formats for conditional formatting
-  preserved: PreservedStyleParts = PreservedStyleParts.empty
+  preserved: PreservedStyleParts = PreservedStyleParts.empty,
+  @scala.annotation.experimental @scala.annotation.unroll phoneticFonts: Map[Int, Elem] = Map.empty
 ) extends XmlWritable,
       SaxSerializable:
 
@@ -107,7 +108,7 @@ final case class OoxmlStyles(
 
     // Fonts
     val fontsElem = elem("fonts", "count" -> index.fonts.size.toString)(
-      index.fonts.map(fontToXml)*
+      index.fonts.zipWithIndex.map((f, i) => phoneticFonts.getOrElse(i, fontToXml(f)))*
     )
 
     /**
@@ -241,7 +242,9 @@ final case class OoxmlStyles(
       // Fonts
       writer.startElement("fonts")
       writer.writeAttribute("count", index.fonts.size.toString)
-      index.fonts.foreach(writeFontSax(writer, _))
+      index.fonts.zipWithIndex.foreach((f, i) =>
+        phoneticFonts.get(i).fold(writeFontSax(writer, f))(writer.writeElem)
+      )
       writer.endElement()
 
       // Fills (include defaults)

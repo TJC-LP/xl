@@ -56,8 +56,22 @@ private[io] object ConversionNotes:
       }
     yield notes.toMap
 
-  def writeXml(out: ConversionPackage, notes: Map[Int, OoxmlComments]): XLResult[Unit] =
-    notes.toVector.sortBy(_._1).traverse_ { (i, raw) =>
+  def writeXml(
+    out: ConversionPackage,
+    notes: Map[Int, OoxmlComments],
+    sourceFontIds: Option[Map[Int, Int]] = None
+  ): XLResult[Unit] =
+    notes.toVector.sortBy(_._1).traverse_ { (i, original) =>
+      val raw = sourceFontIds.fold(original)(m =>
+        original.copy(comments = original.comments.map { n =>
+          val t = n.text
+          n.copy(text =
+            t.copy(phonetics =
+              t.phonetics.map(_.mapStyles(s => s.copy(fontId = m.getOrElse(s.fontId, s.fontId))))
+            )
+          )
+        })
+      )
       val owner = s"xl/worksheets/sheet${i + 1}.xml"
       for
         rels <- out.relations(owner)

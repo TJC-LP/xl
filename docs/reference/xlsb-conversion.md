@@ -35,3 +35,9 @@ Each reported loss includes its source part or cell and the affected feature. Th
 Rich text in cells, shared strings and notes uses the workbook’s indexed font table. Conversion retains run boundaries and native formatting, including theme colors and tints, underline styles, superscript and subscript, font family, charset and scheme. Source-backed cell and note edits and streamed rows use the same font indexing rules.
 
 Strict conversion identifies an unsupported run property and its cell or note location. AllowLoss records that property in the conversion report and retains its supported siblings.
+
+## Phonetic guides
+
+A cell's `RichText.phonetics` holds its pronunciation, base-text ranges and phonetic display settings. Offsets count UTF-16 code units. `RichText.toPlainText` returns the visible cell text. For example, `RichText.plain("日本").withPhonetics(PhoneticText.ruby(0, 2, "ニホン"))` attaches a reading across both base characters.
+
+BIFF12 permits a reading for the whole string without individual ranges. XL writes that as a whole-string `rPh` range in SpreadsheetML. Strings with phonetic settings and no reading retain their `phoneticPr`. A reading without local settings inherits its worksheet default when the workbook is loaded. The one-pass row stream returns each string’s declared settings as it encounters the cell data. When native runs have different display settings, strict conversion identifies the affected cell. AllowLoss retains its readings and ranges and selects a single style for the XML string. A native read and save preserves the separate run settings. Strict conversion also identifies reading text preceding the first mapped segment when XML has no base range for it. When converting to XLSB, AllowLoss reports empty XML ruby segments and keeps the segments that contain reading characters.

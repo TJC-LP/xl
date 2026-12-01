@@ -77,7 +77,74 @@ private[xl] object XlsbRichString:
             TextRun(text.substring(begin, end), Some(font), raw)
           }
           CellValue.RichText(RichText(prefix ++ runs))
-      Decoded(value, phonetics)
+      val annotated = phonetics.fold(value) { ph =>
+        val rt = value match
+          case CellValue.RichText(t) => t
+          case _ => RichText.plain(text)
+        CellValue.RichText(rt.withPhonetics(domain(ph, fonts, properties)))
+      }
+      Decoded(annotated, phonetics)
+
+  private def domain(
+    ph: Phonetics,
+    fonts: Vector[Font],
+    properties: Vector[Option[String]]
+  ): com.tjclp.xl.richtext.PhoneticText =
+    import com.tjclp.xl.richtext.{
+      PhoneticStyle,
+      PhoneticType,
+      PhoneticAlignment,
+      PhoneticText,
+      PhoneticRun as Ruby
+    }
+    def style(id: Int, flags: Int) = PhoneticStyle(
+      id,
+      PhoneticType.fromOrdinal(flags & 3),
+      PhoneticAlignment.fromOrdinal((flags >>> 2) & 3),
+      fonts.lift(id),
+      properties.lift(id).flatten,
+      flags & 0xfff0
+    )
+    val formats = ph.runs.map(r => style(r.fontId, r.flags))
+    val common = ph.sharedFormat
+      .map(style)
+      .orElse(formats.distinct match
+        case Vector(one) => Some(one)
+        case _ => None)
+    PhoneticText(
+      ph.text,
+      ph.runs
+        .zip(formats)
+        .map((r, s) =>
+          Ruby(r.start, r.baseStart, r.baseLength, Option.unless(common.contains(s))(s))
+        ),
+      common
+    )
+
+  private def native(
+    ph: com.tjclp.xl.richtext.PhoneticText,
+    base: String,
+    fontIds: Map[Font, Int],
+    raw: Map[String, Int]
+  ): XLResult[Phonetics] =
+    import com.tjclp.xl.richtext.PhoneticStyle
+    def id(s: PhoneticStyle): Int =
+      s.rawFontProperties.flatMap(raw.get).orElse(s.font.flatMap(fontIds.get)).getOrElse(s.fontId)
+    ph.validate(base)
+      .flatMap(_ =>
+        ph.forBinary._2.headOption
+          .toLeft(())
+          .left
+          .map(why => XLError.UnsupportedCapability("encode XLSB", "phonetic text", why))
+      )
+      .map { _ =>
+        val rs = ph.runs.map { r =>
+          val s = r.style.orElse(ph.style).getOrElse(PhoneticStyle())
+          PhoneticRun(r.readingStart, r.baseStart, r.baseLength, id(s), s.flags)
+        }
+        val common = ph.style.filter(_ => rs.isEmpty).map(s => id(s) -> s.flags)
+        Phonetics(ph.reading, rs, common)
+      }
 
   private def readPhonetics(
     r: Biff12.Record,
@@ -105,6 +172,11 @@ private[xl] object XlsbRichString:
       settings <-
         if shared then (r.u16(formatAt), r.u16(formatAt + 2)).mapN((id, flags) => Some(id -> flags))
         else Right(None)
+      _ <- Either.cond(
+        settings.forall((font, _) => font < fonts),
+        (),
+        r.invalid("missing phonetic font")
+      )
       runs <- (0 until count).toVector.traverse { i =>
         val at = startOfRuns + (if shared then 6 else 10) * i
         for
@@ -117,6 +189,11 @@ private[xl] object XlsbRichString:
           _ <- Either.cond(validRun(ph, text, base, fonts), (), r.invalid("invalid phonetic run"))
         yield ph
       }
+      _ <- Either.cond(
+        runs.zip(runs.drop(1)).forall((a, b) => a.start < b.start && a.baseStart < b.baseStart),
+        (),
+        r.invalid("phonetic ranges out of order")
+      )
     yield Phonetics(text, runs, settings)
 
   private def validRun(p: PhoneticRun, phonetic: String, base: String, fontCount: Int): Boolean =
@@ -166,8 +243,15 @@ private[xl] object XlsbRichString:
         XLError.StyleError(s"XLSB string exceeds $max UTF-16 code units")
       )
       spans <- runSpans(runs, fontIds, baseFontId, fontCount, rawFontIds)
+      saved <- phonetics match
+        case Some(raw) => Right(Some(raw))
+        case None =>
+          value match
+            case CellValue.RichText(rt) =>
+              rt.phonetics.traverse(native(_, text, fontIds, rawFontIds))
+            case _ => Right(None)
       _ <- Either.cond(
-        phonetics.forall(ph =>
+        saved.forall(ph =>
           ph.text.length <= max && ph.runs.size <= max && ph.runs.forall(
             validRun(_, ph.text, text, fontCount)
           ) && ph.sharedFormat.forall { (font, flags) =>
@@ -180,7 +264,7 @@ private[xl] object XlsbRichString:
         XLError.StyleError("invalid phonetic runs")
       )
     yield Biff12Out.encode { out =>
-      out.byte((if spans.nonEmpty then 1 else 0) | (if phonetics.isDefined then 2 else 0))
+      out.byte((if spans.nonEmpty then 1 else 0) | (if saved.isDefined then 2 else 0))
       out.wideString(text)
       if spans.nonEmpty then
         out.int(spans.size)
@@ -188,7 +272,7 @@ private[xl] object XlsbRichString:
           out.short(at)
           out.short(id)
         }
-      phonetics.foreach { ph =>
+      saved.foreach { ph =>
         out.wideString(ph.text)
         out.int(ph.runs.size)
         ph.runs.foreach { p =>

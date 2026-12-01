@@ -374,19 +374,21 @@ object WorksheetReader extends XmlReadable[OoxmlWorksheet]:
           case Some(isElem: Elem) =>
             val rElems = getChildren(isElem, "r")
 
-            if rElems.nonEmpty then
-              // Rich text: parse runs with formatting
-              parseTextRuns(rElems).map(CellValue.RichText.apply)
-            else
-              // Simple text: extract from <t> (preserving whitespace, decoding _xHHHH_ — GH-288).
-              // GH-460: an <is/> with neither <t> nor <r> is an inline string that is present but
-              // empty — the empty string, exactly like <is><t></t></is> and like the streaming
-              // reader reads it; only the childless cell above is blank.
-              (isElem \ "t").headOption
-                .collect { case e: Elem => e }
-                .map(e => decodeXstring(getTextPreservingWhitespace(e))) match
-                case Some(text) => Right(CellValue.Text(text))
-                case None => Right(CellValue.Text(""))
+            val base: Either[String, CellValue] =
+              if rElems.nonEmpty then
+                // Rich text: parse runs with formatting
+                parseTextRuns(rElems).map(CellValue.RichText.apply)
+              else
+                // Simple text: extract from <t> (preserving whitespace, decoding _xHHHH_ — GH-288).
+                // GH-460: an <is/> with neither <t> nor <r> is an inline string that is present but
+                // empty — the empty string, exactly like <is><t></t></is> and like the streaming
+                // reader reads it; only the childless cell above is blank.
+                (isElem \ "t").headOption
+                  .collect { case e: Elem => e }
+                  .map(e => decodeXstring(getTextPreservingWhitespace(e))) match
+                  case Some(text) => Right(CellValue.Text(text))
+                  case None => Right(CellValue.Text(""))
+            base.flatMap(com.tjclp.xl.ooxml.PhoneticXml.attach(isElem, _))
           case _ => Left(s"$cellType <is> is not an Elem")
 
       case "s" =>

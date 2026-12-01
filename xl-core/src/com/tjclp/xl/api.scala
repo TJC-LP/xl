@@ -47,7 +47,15 @@ object api:
   val Hyperlink: cells.Hyperlink.type = cells.Hyperlink
 
   // Rich text types
-  export richtext.{TextRun, RichText}
+  export richtext.{
+    TextRun,
+    RichText,
+    PhoneticText,
+    PhoneticRun,
+    PhoneticStyle,
+    PhoneticType,
+    PhoneticAlignment
+  }
 
   // A sheet's cell store (#891): a plain final class, exported as an explicit type + val pair so
   // `CellStore.of`/`CellStore.empty`/`CellStore.newBuilder` resolve outside the package.
