@@ -25,6 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A new cell takes its row's or column's style** (#1002). Typing into a cell of a styled row
+  or column gives it that row's style (or else the column's) in Excel, but `Sheet.put` and the
+  `put`/`putf`/`batch` verbs (in memory and under `--stream`) wrote the new record with no style,
+  so it showed General in a currency column. A new cell now inherits the row style, else the
+  column style; an explicit style or detected format merges over it, and existing cells keep their
+  own. To write an unstyled record into a styled row or column, put a `Cell` with `styleId = None`.
+  Merging a number format into a style read from a file also stops writing it as General.
 - **Formulas in 1904-date-system workbooks work in the book's own system** (#970). In a book with
   `<workbookPr date1904="1"/>` the evaluator read the file's stored serials as 1900 serials while
   date cells, dates xl computed (`=B1+365`, `DATE`) and date text were 1900 serials too, so a

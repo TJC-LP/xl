@@ -7,7 +7,7 @@ import java.nio.file.{Files, Path}
 import cats.effect.{IO, unsafe}
 import com.tjclp.xl.{Workbook, Sheet}
 import com.tjclp.xl.addressing.{ARef, CellRange}
-import com.tjclp.xl.cells.{CellValue, Comment}
+import com.tjclp.xl.cells.{Cell, CellValue, Comment}
 import com.tjclp.xl.cli.commands.CellCommands
 import com.tjclp.xl.io.ExcelIO
 import com.tjclp.xl.ops.ClearWhat
@@ -562,9 +562,10 @@ class ClearCommandSpec extends FunSuite:
     Sheet("Summary")
       .withColumnStyle(b4.col, bandStyle)
       .withRowStyle(d6.row, bandStyle)
-      .put(b4, CellValue.Number(5))
-      .put(d6, CellValue.Number(7))
-      .put(f8, CellValue.Number(9))
+      // explicit records with no style: a plain put would inherit the band's style (#1002)
+      .put(Cell(b4, CellValue.Number(5)))
+      .put(Cell(d6, CellValue.Number(7)))
+      .put(Cell(f8, CellValue.Number(9)))
 
   private def sheetXml: String =
     val zf = new java.util.zip.ZipFile(outputPath.toFile)

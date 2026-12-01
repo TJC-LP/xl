@@ -489,7 +489,7 @@ class SheetEditsSpec extends FunSuite:
       .setColumnProperties(Column.from0(2), ColumnProperties(styleId = pct))
       .put(a1("A1"), num(1))
       .put(Cell(a1("A2"), num(2), hyperlink = Some(Hyperlink("https://example.com"))))
-      .put(a1("C1"), num(3))
+      .put(Cell(a1("C1"), num(3))) // an explicit Cell: a typed put would take C's style (GH-1002)
     val out = s.clearRange(rng("A1:C2"), ClearWhat.contents)
     // A record with no style stops A2 and C1 taking their row's or column's Percent format
     assertEquals(out.cells.get(a1("A2")), Some(Cell(a1("A2"), CellValue.Empty)))
