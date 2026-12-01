@@ -3182,7 +3182,15 @@ EXAMPLES:
               // writer reads workbook.xml first and reports its own IO_READ without the hint)
               missingInputGuard(filePath)(
                 streamAutoSelect(excel, filePath, sheetNameOpt, cmd, mode, warn) *>
-                  executeStreamingWrite(filePath, sheetNameOpt, outputOpt, cmd, io, warn)
+                  executeStreamingWrite(
+                    filePath,
+                    sheetNameOpt,
+                    outputOpt,
+                    cmd,
+                    io,
+                    warn,
+                    readerConfig
+                  )
               ).map(Payload.text)
           case _ =>
             // --stream accepted but with no O(1) path for this verb: the workbook is loaded in
@@ -3325,7 +3333,8 @@ EXAMPLES:
     outputOpt: Option[Path],
     cmd: CliCommand,
     io: CliIO,
-    warn: Warning => IO[Unit] = Diagnostics.warn(_, CliIO.system)
+    warn: Warning => IO[Unit],
+    config: ReaderConfig
   ): IO[String] = cmd match
     case CliCommand.Style(
           rangeStr,
@@ -3374,7 +3383,8 @@ EXAMPLES:
             borderBottom,
             borderLeft,
             borderColor,
-            replace
+            replace,
+            config
           )
 
     case CliCommand.Put(refStr, values, csvSplit, detect) =>
@@ -3396,7 +3406,8 @@ EXAMPLES:
               sheetNameOpt,
               refStr,
               values,
-              detect
+              detect,
+              config
             )
 
     case CliCommand.PutFormula(refStr, formulas, array) =>
@@ -3419,7 +3430,8 @@ EXAMPLES:
               sheetNameOpt,
               refStr,
               formulas,
-              warn
+              warn,
+              config
             )
 
     // `--dry-run` never reaches here: `execute` answers it before any dispatch
@@ -3428,7 +3440,15 @@ EXAMPLES:
         case None =>
           IO.raiseError(outputRequired("--output is required for batch command"))
         case Some(outputPath) =>
-          StreamingWriteCommands.batch(filePath, outputPath, sheetNameOpt, source, io.stdin, warn)
+          StreamingWriteCommands.batch(
+            filePath,
+            outputPath,
+            sheetNameOpt,
+            source,
+            io.stdin,
+            warn,
+            config
+          )
 
     case _ =>
       IO.raiseError(
