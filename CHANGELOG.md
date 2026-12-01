@@ -25,6 +25,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Excel's built-in date, time and currency formats display as Excel shows them** (#995). A
+  style naming built-in number format id 15-20 by id alone displayed folded to `m/d/yy` or
+  `h:mm:ss`, and ids 5, 6 and 8 to plain Currency (no whole-dollar rounding, no red or
+  parenthesized negatives); id 13 lost its two-digit fraction. Those ids now read as their en-US
+  Excel code (`d-mmm-yy`, `h:mm AM/PM`, `"$"#,##0_);[Red]\("$"#,##0\)`, …) and are written back
+  under the same built-in id with no `<numFmt>` declaration. The ids xl writes for its named
+  formats (7, 14, 21, 22) read as before. `NumFmt.excelBuiltInCodes` and `NumFmt.isBuiltInCode`
+  expose the table.
+
 - **`put`, `putf` and `batch` widen a column a formatted number would overflow** (#869). A
   currency, percent or date written into a column too narrow for it opened in Excel as `#####`
   until the column was autofitted. Typing the same value into Excel widens the column, so xl now

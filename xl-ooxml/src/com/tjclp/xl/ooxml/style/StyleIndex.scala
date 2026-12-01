@@ -43,6 +43,14 @@ final case class StyleIndex(
   def xfIdAt(index: Int): Int = xfIds.lift(index).getOrElse(0)
 
 object StyleIndex:
+
+  /**
+   * GH-995: a custom format whose code is the built-in code of the style's own id (`d-mmm-yy` read
+   * from id 15) keeps that id and needs no `<numFmt>` declaration, as Excel writes it.
+   */
+  private def keepsBuiltInId(style: CellStyle, code: String): Boolean =
+    style.numFmtId.exists(id => NumFmt.isBuiltInCode(id, code))
+
   /** Empty StyleIndex with only default style (useful for testing) */
   val empty: StyleIndex = StyleIndex(
     fonts = Vector.empty,
@@ -174,7 +182,8 @@ object StyleIndex:
       val seen = mutable.LinkedHashSet.empty[String]
       unified.foreach { style =>
         style.numFmt match
-          case NumFmt.Custom(code) => seen += code
+          // GH-995: a code-only built-in (d-mmm-yy under id 15) keeps its id, undeclared
+          case NumFmt.Custom(code) if !keepsBuiltInId(style, code) => seen += code
           case _ => ()
       }
       seen.toVector.zipWithIndex.map { case (code, idx) =>
@@ -194,6 +203,7 @@ object StyleIndex:
     }.toMap
     val remappedStyles = unified.map { style =>
       style.numFmt match
+        case NumFmt.Custom(code) if keepsBuiltInId(style, code) => style
         case NumFmt.Custom(code) =>
           val rebuiltId = customIdByCode.get(code)
           if style.numFmtId == rebuiltId then style else style.copy(numFmtId = rebuiltId)
@@ -396,7 +406,8 @@ object StyleIndex:
                       bordersBuilder += style.border
 
                     style.numFmt match
-                      case NumFmt.Custom(code) if !numFmtCodeSet.contains(code) =>
+                      case NumFmt.Custom(code)
+                          if !numFmtCodeSet.contains(code) && !keepsBuiltInId(style, code) =>
                         numFmtCodeSet += code
                         numFmtsBuilder += ((nextNumFmtId, NumFmt.Custom(code)))
                         nextNumFmtId += 1
