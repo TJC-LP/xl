@@ -443,7 +443,12 @@ object StructuralEditor:
     val updatedContext =
       wb.sourceContext.map { ctx =>
         val marked = wb.sheets.indices.foldLeft(ctx)((c, i) => c.markSheetModified(i))
-        if namesChanged then marked.markMetadataModified else marked
+        (if namesChanged then marked.markMetadataModified else marked).recordAxisStep(
+          target,
+          isRow,
+          at,
+          delta
+        )
       }
     val updatedMetadata =
       if namesChanged then wb.metadata.copy(definedNames = updatedNames) else wb.metadata

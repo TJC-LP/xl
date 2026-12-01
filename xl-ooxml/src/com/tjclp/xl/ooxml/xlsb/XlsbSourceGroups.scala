@@ -25,7 +25,7 @@ private[xl] object XlsbSourceGroups:
   )
 
   private def isFormula(k: Int) = k >= 8 && k <= 11
-  private def formulaStart(r: Biff12.Record): XLResult[Int] = r.kind match
+  private[xlsb] def formulaStart(r: Biff12.Record): XLResult[Int] = r.kind match
     case 8 =>
       r.int(8)
         .flatMap(n =>

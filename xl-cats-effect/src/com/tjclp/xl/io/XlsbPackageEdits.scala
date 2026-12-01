@@ -56,18 +56,27 @@ private[io] object XlsbPackageEdits:
     path: String,
     before: Sheet,
     after: Sheet,
-    edits: Map[ARef, Option[Cell]]
+    edits: Map[ARef, Option[Cell]],
+    grid: Option[XlsbAxisProjection.Grid] = None
   ):
+    def cellBefore: Sheet = grid.fold(before)(_.model)
     val ordered = edits.toVector.sortBy((ref, _) => (ref.row.index0, ref.col.index0))
     def formulaChanged: Boolean = edits.exists { (ref, cell) =>
-      val old = before.cells.get(ref).map(_.value)
+      val old = cellBefore.cells.get(ref).map(_.value)
       val next = cell.map(_.value)
       old != next && !XlsbEditedCell.cacheOnly(old, next) && (old.toList ++ next.toList).exists(
         _.isInstanceOf[CellValue.Formula]
       )
     }
 
-  private def changes(path: String, before: Sheet, after: Sheet): XLResult[Delta] =
+  private def changes(
+    path: String,
+    original: Sheet,
+    target: Sheet,
+    grid: Option[XlsbAxisProjection.Grid]
+  ): XLResult[Delta] =
+    val before = grid.fold(original)(_.model)
+    val after = grid.fold(target)(_.retained(target))
     val deleted = before.cells.refs
       .filterNot(after.cells.contains)
       .map(ref => ref -> Option.empty[Cell])
@@ -82,7 +91,7 @@ private[io] object XlsbPackageEdits:
       .map(cell => cell.ref -> Some(cell))
       .toMap
     val edits = deleted ++ edited
-    Right(Delta(path, before, after, edits))
+    Right(Delta(path, original, after, edits, grid))
 
   private final case class Styles(
     table: WorkbookStyles,
@@ -116,7 +125,12 @@ private[io] object XlsbPackageEdits:
             .lift(xf)
             .toRight(XLError.InvalidWorkbook(s"unknown style $xf at ${ref.toA1}"))
             .map { style =>
-              ((d.path, ref), xf, d.before.cells.get(ref).flatMap(_.styleId).map(_.value), style)
+              (
+                (d.path, ref),
+                xf,
+                d.cellBefore.cells.get(ref).flatMap(_.styleId).map(_.value),
+                style
+              )
             }
         }
       }
@@ -316,7 +330,8 @@ private[io] object XlsbPackageEdits:
   ): XLResult[(Map[String, Array[Byte]], Int, XlsbAnnotationParts.Plan)] =
     for
       source <-
-        if Option(pkg.zip.getEntry(d.path)).isDefined then pkg.part(d.path)
+        if d.grid.isDefined then Right(d.grid.fold(Array.emptyByteArray)(_.bytes))
+        else if Option(pkg.zip.getEntry(d.path)).isDefined then pkg.part(d.path)
         else
           newSheetDescent.fold[XLResult[Array[Byte]]](Right(XlsbTabs.blankWorksheet))(i =>
             XlsbFontMetrics.sheetBinary(
@@ -325,11 +340,11 @@ private[io] object XlsbPackageEdits:
               XlsbFontMetrics.Sheet(Some(BigDecimal(i)), Map.empty)
             )
           )
-      groups <- XlsbSourceGroups.prepare(d.path, source, d.before, d.after, d.edits, context)
+      groups <- XlsbSourceGroups.prepare(d.path, source, d.cellBefore, d.after, d.edits, context)
       sheet <- XlsbCellTable.edit(
         d.path,
         groups.bytes,
-        d.before,
+        d.cellBefore,
         groups.after,
         groups.writes,
         { (cell, header, r) =>
@@ -342,7 +357,7 @@ private[io] object XlsbPackageEdits:
             case None =>
               XlsbEditedCell.encode(
                 cell,
-                d.before.cells.get(cell.ref),
+                d.cellBefore.cells.get(cell.ref),
                 r,
                 header,
                 xf,
@@ -358,7 +373,7 @@ private[io] object XlsbPackageEdits:
         pkg,
         d.path,
         sheet.bytes,
-        d.before,
+        d.before.copy(rowProperties = d.cellBefore.rowProperties),
         d.after,
         sheetIndex,
         styles.layout(d.after),
@@ -381,13 +396,14 @@ private[io] object XlsbPackageEdits:
               for
                 p <- pkg.target(d.path, r); oldIndex <- pkg.part(p);
                 bytes <-
-                  if groups.rewritten then XlsbCellTable.index(d.path, features.sheet)
+                  if d.grid.nonEmpty || groups.rewritten then
+                    XlsbCellTable.index(d.path, features.sheet)
                   else sheet.indexAfterFeatures(d.path, p, oldIndex, features.sheet)
               yield p -> bytes
             })
     yield (
       (features.parts ++ indexParts.toMap).updated(d.path, features.sheet),
-      sheet.removedSharedRefs,
+      sheet.removedSharedRefs + d.grid.fold(0)(_.removed),
       features.plan
     )
 
@@ -461,6 +477,16 @@ private[io] object XlsbPackageEdits:
             unsupported("re-signing a modified package")
           )
           catalog <- pkg.catalog(model = true)
+          axis <- XlsbAxisProjection.prepare(
+            pkg,
+            catalog,
+            binary,
+            ReaderConfig(
+              maxCompressionRatio = binary.maxCompressionRatio,
+              maxUncompressedSize = binary.maxUncompressedSize,
+              maxEntryCount = binary.maxEntryCount
+            )
+          )
           external <- pkg.modelData(catalog).map(_.externalTabs)
           sourceTabs = catalog.tabs.map(t =>
             XlsbDirectory.SourceTab(
@@ -495,7 +521,7 @@ private[io] object XlsbPackageEdits:
           modelPos = directory.worksheets.zipWithIndex
             .flatMap((w, i) => w.source.map(sourceTabs(_).ref.name -> i))
             .toMap
-          expectedNames = original.metadata.definedNames.flatMap { n =>
+          expectedNames = axis.fold(original.metadata.definedNames)(_.definedNames).flatMap { n =>
             n.localSheetId match
               case None => Some(n)
               case Some(i) =>
@@ -505,7 +531,12 @@ private[io] object XlsbPackageEdits:
                   .map(j => n.copy(localSheetId = Some(j)))
           }
           _ <- Either.cond(
-            expectedNames == workbook.metadata.definedNames,
+            expectedNames == workbook.metadata.definedNames || (axis.nonEmpty && XlsbAxisProjection
+              .sameNames(
+                expectedNames,
+                workbook.metadata.definedNames,
+                catalog.tabs.map(_.tab.name.value)
+              )),
             (),
             unsupported("editing source defined names")
           )
@@ -520,10 +551,11 @@ private[io] object XlsbPackageEdits:
               .flatMap(sourceTabs.lift)
               .flatMap(t => originalByName.get(t.ref.name))
               .map(s => Workbook.remapChartSheetNames(s.copy(name = after.name), renamedNames))
-            if base.contains(after) then Right(Vector.empty)
-            else changes(slot.path, base.getOrElse(Sheet(after.name)), after).map(Vector(_))
+            val grid = axis.flatMap(_.grids.get(slot.path))
+            if base.contains(after) && grid.isEmpty then Right(Vector.empty)
+            else changes(slot.path, base.getOrElse(Sheet(after.name)), after, grid).map(Vector(_))
           }
-          book <- pkg.part(binary.workbookPart)
+          book <- axis.fold(pkg.part(binary.workbookPart))(a => Right(a.book))
           linked <-
             if topology || deltas.exists(_.formulaChanged) then
               XlsbTabs.rewrite(
@@ -619,7 +651,8 @@ private[io] object XlsbPackageEdits:
             }
           }
           recalc <-
-            if topology || deltas.exists(d => d.edits.nonEmpty || d.before.tables != d.after.tables)
+            if axis.nonEmpty || topology || deltas
+                .exists(d => d.edits.nonEmpty || d.before.tables != d.after.tables)
             then XlsbRecordEdits.recalculate(binary.workbookPart, renamed)
             else Right(renamed)
           editedProtection <- com.tjclp.xl.ooxml.xlsb.XlsbProtectionEdits.book(
@@ -644,7 +677,9 @@ private[io] object XlsbPackageEdits:
             )
           )
           removed = patched.map(_._2).sum + removedRefs.sum
-          sheetBytes = patched.iterator.flatMap(_._1).toMap
+          sheetBytes = axis.fold(Map.empty[String, Array[Byte]])(_.extraParts) ++ patched.iterator
+            .flatMap(_._1)
+            .toMap
           sst <- catalog.rels
             .findByType(XmlUtil.relTypeSharedStrings)
             .filter(_ => removed != 0 || directory.deleted.nonEmpty)
@@ -678,7 +713,7 @@ private[io] object XlsbPackageEdits:
             pkg,
             catalog,
             directory,
-            topology || deltas.exists(_.formulaChanged),
+            axis.nonEmpty || topology || deltas.exists(_.formulaChanged),
             styles.newStylePath
           )
           annotated = patched

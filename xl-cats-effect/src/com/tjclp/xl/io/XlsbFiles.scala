@@ -56,7 +56,8 @@ private[io] object XlsbFiles:
             case SourceContent.InMemory(bytes) => Files.write(temp, SourceContent.rawArray(bytes))
           if SourceFingerprint.fromPath(temp) != ctx.fingerprint then
             Left(XLError.IOError("XLSB source changed after it was read"))
-          else if workbook.copy(sourceContext = None) == binary.baseline then Right(())
+          else if binary.axisSteps.isEmpty && workbook.copy(sourceContext = None) == binary.baseline
+          then Right(())
           else XlsbPackageEdits(temp, ctx, binary, workbook)
         }
       case None if workbook.sourceContext.isDefined =>
