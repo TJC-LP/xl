@@ -18,7 +18,8 @@ private[xl] object XlsbBookExtensions:
     path: Option[String] = None,
     chartTracking: Option[Boolean] = None,
     calcFeatures: Vector[String] = Vector.empty,
-    web: Option[XlsbWebPublishing.Settings] = None
+    web: Option[XlsbWebPublishing.Settings] = None,
+    image: Option[XlsbImageOptions.Settings] = None
   )
 
   private def children(n: Node) = n.child.collect { case e: Elem => e }.toVector
@@ -48,7 +49,9 @@ private[xl] object XlsbBookExtensions:
       )
     case "webPublishing" => XlsbWebPublishing.fromXml(e).isDefined
     case "extLst" =>
-      children(e).nonEmpty && children(e).forall(ext => tracking(ext) || calculation(ext))
+      children(e).nonEmpty && children(e).forall(ext =>
+        tracking(ext) || calculation(ext) || XlsbImageOptions.fromXml(ext).nonEmpty
+      )
     case _ => false
 
   def fromXml(root: Elem): XLResult[Values] =
@@ -59,6 +62,8 @@ private[xl] object XlsbBookExtensions:
       .filter(choice)
       .flatMap(children)
       .map(_ \@ "url")
+    val images =
+      children(root).filter(_.label == "extLst").flatMap(children).flatMap(XlsbImageOptions.fromXml)
     val flags = children(root)
       .filter(_.label == "extLst")
       .flatMap(children)
@@ -67,15 +72,20 @@ private[xl] object XlsbBookExtensions:
       .map(e => e.attribute("chartTrackingRefBase").fold("false")(_.text))
     val groups = children(root).filter(_.label == "extLst").flatMap(children).filter(calculation)
     val features = groups.flatMap(children).flatMap(children).map(_ \@ "name")
-    if locations.size > 1 || flags.size > 1 || groups.size > 1 || web.size > 1 then
-      Left(XLError.InvalidWorkbook("duplicate workbook extension"))
+    if locations.size > 1 || flags.size > 1 || groups.size > 1 || web.size > 1 || images.size > 1
+    then Left(XLError.InvalidWorkbook("duplicate workbook extension"))
     else
       flags.headOption match
         case Some("1" | "true") =>
-          Right(Values(locations.headOption, Some(true), features, web.headOption))
+          Right(
+            Values(locations.headOption, Some(true), features, web.headOption, images.headOption)
+          )
         case Some("0" | "false") =>
-          Right(Values(locations.headOption, Some(false), features, web.headOption))
-        case None => Right(Values(locations.headOption, None, features, web.headOption))
+          Right(
+            Values(locations.headOption, Some(false), features, web.headOption, images.headOption)
+          )
+        case None =>
+          Right(Values(locations.headOption, None, features, web.headOption, images.headOption))
         case _ => Left(XLError.InvalidWorkbook("invalid chartTrackingRefBase flag"))
 
   def fromBinary(path: String, bytes: Array[Byte]): XLResult[Values] =
@@ -85,6 +95,8 @@ private[xl] object XlsbBookExtensions:
         r.kind match
           case 553 if blocks.isEmpty =>
             XlsbWebPublishing.read(r).map(s => v.copy(web = Some(s)) -> pending)
+          case 1117 if blocks == List(35) =>
+            XlsbImageOptions.read(r).map(s => v.copy(image = Some(s)) -> pending)
           case 2071 if blocks == List(37) =>
             r.string(0, 32767).map(s => v.copy(path = Some(s)) -> pending)
           case 2091 if blocks == List(35) =>
@@ -143,7 +155,7 @@ private[xl] object XlsbBookExtensions:
         v.calcFeatures.map(name => <xcalcf:feature name={name}/>)
       }</xcalcf:calcFeatures></ext>
     }
-    val extensions = tracker ++ features.toList
+    val extensions = v.image.toList.map(XlsbImageOptions.xml) ++ tracker ++ features.toList
     val withWeb = v.web.fold(withPath) { settings =>
       val at = withPath.child.indexWhere(n =>
         Set("fileRecoveryPr", "webPublishObjects", "extLst").contains(n.label)
@@ -187,6 +199,8 @@ private[xl] object XlsbBookExtensions:
             }
             XlsbRecordEdits.Replacement(afterProperties, afterProperties, frame)
           }
+          val images =
+            v.image.map(s => XlsbRecordEdits.Replacement(end, end, XlsbImageOptions.frame(s)))
           val tracking = v.chartTracking.toList.toVector.map { on =>
             val frame = Biff12Out.encode { out =>
               out.record(35, Array[Byte](3, 15, 0, 0));
@@ -217,6 +231,6 @@ private[xl] object XlsbBookExtensions:
           )
           XlsbRecordEdits.replace(
             bytes,
-            (location ++ web ++ tracking ++ calculation).sortBy(_.from)
+            (location ++ web ++ images ++ tracking ++ calculation).sortBy(_.from)
           )
         }

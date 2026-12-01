@@ -89,3 +89,23 @@ class XlsbBookExtensionsSpec extends FunSuite:
         .isLeft
     )
   }
+
+  test(
+    "2010 workbook image options retain the original high-fidelity DPI and unsigned accuracy version"
+  ) {
+    val ext =
+      <ext uri="{79F54976-1DA5-4618-B147-4CDE4B953A38}"><x14:workbookPr xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" defaultImageDpi="32767" discardImageEditData="1" accuracyVersion="4294967295"/></ext>
+    val value = XlsbImageOptions.fromXml(ext).getOrElse(fail("missing image options"))
+    val source = Biff12Out.encode { o => o.record(131); o.record(144); o.record(132) }
+    val state = XlsbBookExtensions.Values(chartTracking = Some(false), image = Some(value))
+    val bin =
+      XlsbBookExtensions.toBinary("book.bin", source, state).fold(e => fail(e.message), identity)
+    assertEquals(XlsbBookExtensions.fromBinary("book.bin", bin), Right(state))
+    val wire = Biff12.foldFrames("book.bin", bin, Vector.empty[Int]) { (ks, r) =>
+      Right(ks :+ r.kind)
+    }
+    assertEquals(wire, Right(Vector(131, 144, 35, 1117, 36, 35, 2091, 36, 132)))
+    val root = XlsbBookExtensions.toXml(<workbook><sheets/></workbook>, state)
+    assertEquals(XlsbBookExtensions.fromXml(root), Right(state))
+    assert(XlsbBookExtensions.recognizedXml(<extLst>{ext}</extLst>))
+  }

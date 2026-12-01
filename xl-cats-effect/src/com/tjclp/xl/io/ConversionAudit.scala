@@ -96,7 +96,7 @@ private[io] object ConversionAudit:
               r.kind match
                 case 1024 | 1045 if blocks == List(37) && sheet => ()
                 case 2071 if blocks == List(37) && !sheet => ()
-                case 2091 | 5095 | 5096 | 5097 if blocks == List(35) && !sheet => ()
+                case 1117 | 2091 | 5095 | 5096 | 5097 if blocks == List(35) && !sheet => ()
                 // MS-XLSB 2.4.769 requires non-Excel consumers to ignore the runtime revision pointer.
                 case 3073 if blocks.nonEmpty && !sheet => ()
                 case 3072 if blocks.nonEmpty => () // optional revision UID
