@@ -17,7 +17,7 @@ private[xlsb] object XlsbStyleWriter:
   private def valid(condition: Boolean, reason: => String): XLResult[Unit] =
     Either.cond(condition, (), XLError.StyleError(reason))
 
-  def write(index: StyleIndex): XLResult[Array[Byte]] =
+  def write(index: StyleIndex, dxfs: Vector[com.tjclp.xl.styles.Dxf]): XLResult[Array[Byte]] =
     val fonts = if index.fonts.isEmpty then Vector(Font.default) else index.fonts
     val fills = (Vector(Fill.None, OoxmlStyles.defaultGray125) ++ index.fills).distinct
     val borders = (Vector(Border.none) ++ index.borders).distinct
@@ -45,6 +45,7 @@ private[xlsb] object XlsbStyleWriter:
         index.numFmts.distinctBy(_._1).size == index.numFmts.size,
         "duplicate number format ID"
       )
+      dxfRecords <- dxfs.traverse(XlsbDxfs.write)
       fmts <- index.numFmts.traverse((id, fmt) => formatRecord(id, fmt))
       fontRecords <- fonts.traverse(fontRecord)
       fillRecords <- fills.traverse(fillRecord)
@@ -66,7 +67,7 @@ private[xlsb] object XlsbStyleWriter:
         p.wideString("Normal")
       }
       section(out, 619, 48, Vector(normal))
-      section(out, 505, 507, Vector.empty) // BrtBeginDXFs
+      section(out, 505, 507, dxfRecords) // BrtBeginDXFs
       out.record(
         508,
         Biff12Out.encode { p =>
