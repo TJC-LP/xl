@@ -56,6 +56,7 @@ private[xl] object XlsbStyles:
       )
       palette <- sections(IndexedColors).traverse(r => r.int(0).map(asRgb))
       fontTable <- sections(Fonts).traverse(font(_, palette))
+      richRunProperties <- sections(Fonts).traverse(XlsbRunFonts.properties)
       fonts = if sections.contents.contains(Fonts) then fontTable else Vector(Font.default)
       fillTable <- sections(Fills).traverse(fill(_, palette))
       fills = if sections.contents.contains(Fills) then fillTable else Vector(Fill.default)
@@ -86,7 +87,9 @@ private[xl] object XlsbStyles:
       borders = borders,
       customNumFmts = numFmts,
       xfIds = entries.map(_._1),
-      normalFont = masters.headOption.filter(_ == 0).flatMap(fonts.lift)
+      normalFont = masters.headOption.filter(_ == 0).flatMap(fonts.lift),
+      richRunProperties =
+        if richRunProperties.exists(_.isDefined) then richRunProperties else Vector.empty
     )
 
   private def asRgb(rgba: Int): Color.Rgb =

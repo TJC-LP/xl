@@ -46,8 +46,11 @@ private[xlsb] object XlsbComments:
         val explicit = first.copy(font = first.font.orElse(styles.index.fonts.headOption))
         CellValue.RichText(RichText(explicit +: runs.drop(1)))
       }
-      text.traverse(XlsbRichString.write(_, styles.fontIds, 0, styles.index.fonts.size, None)).map {
-        rich =>
+      text
+        .traverse(
+          XlsbRichString.write(_, styles.fontIds, 0, styles.fontCount, None, styles.rawFonts)
+        )
+        .map { rich =>
           Biff12Out.encode { out =>
             out.record(
               635,
@@ -64,4 +67,4 @@ private[xlsb] object XlsbComments:
             rich.foreach(out.record(637, _))
             out.record(636)
           }
-      }
+        }

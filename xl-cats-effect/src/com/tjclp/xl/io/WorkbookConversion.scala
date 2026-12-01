@@ -445,10 +445,13 @@ object WorkbookConversion:
       )
       val raw =
         if binary then
+          val rich = take(com.tjclp.xl.ooxml.xlsb.XlsbRunFonts.of(fresh))
+          rich.losses.foreach((at, why) => loss(at, why))
           take(
             XlsbWriter.parts(
               fresh,
-              externalBooks = externals.map { (n, b, _) => s"rIdExternal$n" -> b.tabs }
+              externalBooks = externals.map { (n, b, _) => s"rIdExternal$n" -> b.tabs },
+              runFonts = Some(rich)
             )
           )
         else ConversionPackage.unzip(take(XlsxWriter.writeToBytes(fresh, config)))

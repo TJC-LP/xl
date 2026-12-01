@@ -104,7 +104,7 @@ private[io] object XlsbReads:
           case (Some(table), _) => Resource.pure(i => table.flatMap(t => t(i).map(t.toCellValue)))
           case (_, Some(p)) =>
             XlsbSharedStringIndex
-              .load(p, input(p), data.styles.fonts, config, spillDir)
+              .load(p, input(p), data.styles.fonts, config, spillDir, data.styles.richRunProperties)
               .map(t => i => t.get(i))
           case _ => Resource.pure(_ => None)
         Stream.resource(lookup).flatMap { strings =>
@@ -117,7 +117,8 @@ private[io] object XlsbReads:
             data.styles.cellStyles.size,
             config,
             range,
-            data.dynamic
+            data.dynamic,
+            data.styles.richRunProperties
           )
         }
       }
@@ -150,7 +151,13 @@ private[io] object XlsbReads:
                     pkg
                       .part(p)
                       .flatMap(
-                        XlsbSheetObjects.readComments(p, _, styles.fonts, config.maxStringLength)
+                        XlsbSheetObjects.readComments(
+                          p,
+                          _,
+                          styles.fonts,
+                          config.maxStringLength,
+                          styles.richRunProperties
+                        )
                       )
                       .map(_.get(ref))
                   )

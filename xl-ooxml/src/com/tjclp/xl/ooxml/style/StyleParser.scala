@@ -41,7 +41,10 @@ final case class WorkbookStyles(
   dxfs: Vector[Elem] = Vector.empty,
   normalFont: Option[Font] = None,
   xfIds: Vector[Int] = Vector.empty,
-  preserved: PreservedStyleParts = PreservedStyleParts.empty
+  preserved: PreservedStyleParts = PreservedStyleParts.empty,
+  @scala.annotation.experimental @scala.annotation.unroll richRunProperties: Vector[
+    Option[String]
+  ] = Vector.empty
 ):
   def styleAt(index: Int): Option[CellStyle] = cellStyles.lift(index)
 
@@ -359,7 +362,7 @@ object WorkbookStyles:
       case "0" | "false" | "FALSE" => Some(false)
       case _ => None
 
-  private def parseColor(colorElem: Elem): Option[Color] =
+  private[ooxml] def parseColor(colorElem: Elem): Option[Color] =
     // Try RGB first
     colorElem
       .attribute("rgb")

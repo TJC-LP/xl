@@ -130,7 +130,7 @@ case class OoxmlCell(
         XmlSecurity
           .parseSafe(xmlString, "worksheet richtext rPr")
           .toOption
-          .map(XmlUtil.stripNamespaces)
+          .map(XmlUtil.richRunNamespaces)
       }
 
       preservedRpr match
@@ -171,7 +171,10 @@ case class OoxmlCell(
         writer.endElement()
       case Color.Theme(slot, tint) =>
         writer.startElement("color")
-        writer.writeAttribute("theme", slot.ordinal.toString)
+        writer.writeAttribute(
+          "theme",
+          com.tjclp.xl.ooxml.style.ColorHelpers.themeSlotToIndex(slot).toString
+        )
         writer.writeAttribute("tint", tint.toString)
         writer.endElement()
     }
@@ -227,7 +230,7 @@ case class OoxmlCell(
             // Parse preserved XML string back to Elem with XXE protection
             XmlSecurity.parseSafe(xmlString, "worksheet richtext rPr").toOption.map { elem =>
               // Strip redundant xmlns recursively from entire tree (namespace already on parent)
-              XmlUtil.stripNamespaces(elem)
+              XmlUtil.richRunNamespaces(elem)
             }
           }.toList match
             case preserved if preserved.nonEmpty => preserved
@@ -251,7 +254,9 @@ case class OoxmlCell(
                   case Color.Theme(slot, tint) =>
                     fontProps += elem(
                       "color",
-                      "theme" -> slot.ordinal.toString,
+                      "theme" -> com.tjclp.xl.ooxml.style.ColorHelpers
+                        .themeSlotToIndex(slot)
+                        .toString,
                       "tint" -> tint.toString
                     )()
                 }

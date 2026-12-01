@@ -25,6 +25,14 @@ private[xl] object XlsbRichString:
   private val max = 32767
 
   def read(r: Biff12.Record, offset: Int, fonts: Vector[Font], limit: Int): XLResult[Decoded] =
+    read(r, offset, fonts, limit, Vector.empty)
+  def read(
+    r: Biff12.Record,
+    offset: Int,
+    fonts: Vector[Font],
+    limit: Int,
+    properties: Vector[Option[String]]
+  ): XLResult[Decoded] =
     val bound = if limit <= 0 then max else math.min(limit, max)
     for
       flags <- r.byte(offset)
@@ -48,7 +56,7 @@ private[xl] object XlsbRichString:
             (),
             r.invalid(s"rich run starts outside string at $at")
           )
-        yield at -> font
+        yield at -> (font, properties.lift(id).flatten)
       }
       _ <- Either.cond(
         boundaries.zip(boundaries.drop(1)).forall((a, b) => a._1 < b._1),
@@ -64,9 +72,9 @@ private[xl] object XlsbRichString:
         case None => CellValue.Text(text)
         case Some((first, _)) =>
           val prefix = if first > 0 then Vector(TextRun(text.take(first))) else Vector.empty
-          val runs = boundaries.zipWithIndex.map { case ((begin, font), i) =>
+          val runs = boundaries.zipWithIndex.map { case ((begin, (font, raw)), i) =>
             val end = boundaries.lift(i + 1).fold(text.length)(_._1)
-            TextRun(text.substring(begin, end), Some(font))
+            TextRun(text.substring(begin, end), Some(font), raw)
           }
           CellValue.RichText(RichText(prefix ++ runs))
       Decoded(value, phonetics)
@@ -126,7 +134,7 @@ private[xl] object XlsbRichString:
     baseFontId: Int = 0,
     phonetics: Option[Phonetics] = None
   ): XLResult[Array[Byte]] =
-    write(value, fonts.zipWithIndex.toMap, baseFontId, fonts.size, phonetics)
+    write(value, fonts.zipWithIndex.reverseIterator.toMap, baseFontId, fonts.size, phonetics)
 
   def write(
     value: CellValue,
@@ -134,6 +142,16 @@ private[xl] object XlsbRichString:
     baseFontId: Int,
     fontCount: Int,
     phonetics: Option[Phonetics]
+  ): XLResult[Array[Byte]] =
+    write(value, fontIds, baseFontId, fontCount, phonetics, Map.empty)
+
+  def write(
+    value: CellValue,
+    fontIds: Map[Font, Int],
+    baseFontId: Int,
+    fontCount: Int,
+    phonetics: Option[Phonetics],
+    rawFontIds: Map[String, Int]
   ): XLResult[Array[Byte]] =
     val parsed = value match
       case CellValue.Text(s) => Right(Vector(TextRun(s)))
@@ -147,7 +165,7 @@ private[xl] object XlsbRichString:
         (),
         XLError.StyleError(s"XLSB string exceeds $max UTF-16 code units")
       )
-      spans <- runSpans(runs, fontIds, baseFontId, fontCount)
+      spans <- runSpans(runs, fontIds, baseFontId, fontCount, rawFontIds)
       _ <- Either.cond(
         phonetics.forall(ph =>
           ph.text.length <= max && ph.runs.size <= max && ph.runs.forall(
@@ -192,31 +210,33 @@ private[xl] object XlsbRichString:
     runs: Vector[TextRun],
     fontIds: Map[Font, Int],
     baseFontId: Int,
-    fontCount: Int
+    fontCount: Int,
+    rawFontIds: Map[String, Int]
   ): XLResult[Vector[(Int, Int)]] =
     final case class State(pos: Int, spans: Vector[(Int, Int)])
     runs
       .foldM(State(0, Vector.empty)) { (state, run) =>
-        if run.rawRPrXml.nonEmpty then
-          Left(
-            XLError.StyleError("raw OOXML run properties require conversion before XLSB encoding")
-          )
-        else if run.text.isEmpty then Right(state)
+        if run.text.isEmpty then Right(state)
         else
-          val id = run.font match
-            case Some(font) =>
-              fontIds
-                .get(font)
-                .toRight(
-                  XLError.StyleError(s"rich text font missing from styles table: ${font.name}")
-                )
-                .map(Some(_))
-            case None => Right(Option.when(state.spans.nonEmpty)(baseFontId))
+          val id = run.rawRPrXml match
+            case Some(xml) =>
+              rawFontIds.get(xml).fold(XlsbRunFonts.resolve(xml, fontIds))(Right(_)).map(Some(_))
+            case None =>
+              run.font match
+                case Some(font) =>
+                  fontIds
+                    .get(font)
+                    .toRight(
+                      XLError.StyleError(s"rich text font missing from styles table: ${font.name}")
+                    )
+                    .map(Some(_))
+                case None => Right(Option.when(state.pos > 0)(baseFontId))
           id.flatMap { next =>
             Either.cond(
               next.forall(i => i >= 0 && i < fontCount && i <= 65535), {
-                val changed = next.filterNot(id => state.spans.lastOption.exists(_._2 == id))
-                State(state.pos + run.text.length, state.spans ++ changed.map(state.pos -> _))
+                // Equal fonts may belong to distinct source runs; MS-XLSB requires only that
+                // their UTF-16 offsets increase.
+                State(state.pos + run.text.length, state.spans ++ next.map(state.pos -> _))
               },
               XLError.StyleError("invalid rich text font index")
             )

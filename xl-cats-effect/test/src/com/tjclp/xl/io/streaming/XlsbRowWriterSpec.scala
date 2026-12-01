@@ -329,3 +329,37 @@ class XlsbRowWriterSpec extends CatsEffectSuite:
         )
     }
   }
+
+  test(
+    "streaming rich strings keep their discovered native font indices when typed and raw fonts interleave"
+  ) {
+    files { (path, spill) =>
+      import com.tjclp.xl.richtext.{RichText, TextRun}
+      import com.tjclp.xl.styles.font.Font
+      val raw = """<rPr><rFont val="Arial"/><family val="2"/><vertAlign val="subscript"/></rPr>"""
+      val rt = RichText(
+        Vector(
+          TextRun("a", Some(Font.default.withBold())),
+          TextRun("b", None, Some(raw)),
+          TextRun("c", Some(Font.default.withItalic(true)))
+        )
+      )
+      val rows = Stream.emit[IO, RowData](RowData(1, Map(0 -> CellValue.RichText(rt))))
+      for
+        _ <- XlsbRowWriter.write(
+          path,
+          Vector(Input("Data", 1, rows, None)),
+          Vector.empty,
+          WriterConfig.default,
+          Some(spill)
+        )
+        model <- excel.read(path)
+      yield model.sheets(0)(com.tjclp.xl.addressing.ARef.from0(0, 0)).value match
+        case CellValue.RichText(t) =>
+          assertEquals(t.runs.map(_.text), Vector("a", "b", "c"))
+          assert(t.runs(0).font.exists(_.bold));
+          assert(t.runs(1).rawRPrXml.exists(_.contains("subscript")));
+          assert(t.runs(2).font.exists(_.italic))
+        case v => fail(s"expected rich text, got $v")
+    }
+  }

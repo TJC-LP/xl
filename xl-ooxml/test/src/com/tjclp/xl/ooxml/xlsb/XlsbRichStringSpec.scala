@@ -109,3 +109,17 @@ class XlsbRichStringSpec extends FunSuite:
     assertEquals(d.phonetics.map(_.runs.map(_.start)), Some(Vector(0, 2)))
     assertEquals(expect(XlsbRichString.write(d.value, fonts, 0, d.phonetics)).toVector, p.toVector)
   }
+
+  test("adjacent inherited and equal-font runs retain their UTF-16 boundaries") {
+    val runs = Vector(
+      TextRun("A"),
+      TextRun("🌱"),
+      TextRun("B", Some(Font.default)),
+      TextRun("C", Some(Font.default))
+    )
+    val bytes =
+      expect(XlsbRichString.write(CellValue.RichText(RichText(runs)), Vector(Font.default)))
+    expect(decode(bytes, Vector(Font.default)))(0).value match
+      case CellValue.RichText(t) => assertEquals(t.runs.map(_.text), runs.map(_.text))
+      case other => fail(s"lost rich run boundaries: $other")
+  }

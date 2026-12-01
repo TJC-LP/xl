@@ -35,7 +35,8 @@ private[xl] final class XlsbSharedStringIndex private (
   payload: RandomAccessFile,
   val size: Int,
   fonts: Vector[Font],
-  limit: Int
+  limit: Int,
+  runProperties: Vector[Option[String]]
 ):
   private final case class Cached(key: Int, value: CellValue)
   private val cache = new AtomicReferenceArray[Cached](64)
@@ -77,7 +78,7 @@ private[xl] final class XlsbSharedStringIndex private (
                 0,
                 bytes.length
               )
-              XlsbRichString.read(r, 0, fonts, limit).map { decoded =>
+              XlsbRichString.read(r, 0, fonts, limit, runProperties).map { decoded =>
                 if bytes.length <= 16384 then cache.set(i & 63, Cached(i, decoded.value))
                 Some(decoded.value)
               }
@@ -95,7 +96,8 @@ private[xl] object XlsbSharedStringIndex:
     input: Resource[F, InputStream],
     fonts: Vector[Font],
     config: ReaderConfig,
-    spillDir: Option[Path] = None
+    spillDir: Option[Path] = None,
+    runProperties: Vector[Option[String]] = Vector.empty
   ): Resource[F, XlsbSharedStringIndex] =
     def temp(suffix: String) = Resource.make(
       Async[F].blocking(
@@ -121,7 +123,15 @@ private[xl] object XlsbSharedStringIndex:
       })
       positions <- open(ix)
       records <- open(data)
-    yield new XlsbSharedStringIndex(path, positions, records, n, fonts, config.maxStringLength))
+    yield new XlsbSharedStringIndex(
+      path,
+      positions,
+      records,
+      n,
+      fonts,
+      config.maxStringLength,
+      runProperties
+    ))
       .handleErrorWith { (e: Throwable) =>
         Resource.eval(Async[F].raiseError(XLException(error(e))))
       }
