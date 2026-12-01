@@ -43,6 +43,18 @@ final case class StyleIndex(
   def xfIdAt(index: Int): Int = xfIds.lift(index).getOrElse(0)
 
 object StyleIndex:
+
+  /**
+   * GH-995: a custom format whose code is the built-in code of the style's own id (`d-mmm-yy` read
+   * from id 15) keeps that id and needs no `<numFmt>` declaration, as Excel writes it.
+   *
+   * A locale-dependent id a file DECLARED (`"$"` under 44) reaches here with no id (StyleParser
+   * drops it), so its code stays declared at 164+; a bare one (5 with no `<numFmt>`) keeps its id
+   * and stays undeclared, shown in the reader's currency as Excel does.
+   */
+  private def keepsBuiltInId(style: CellStyle, code: String): Boolean =
+    style.numFmtId.exists(id => NumFmt.isBuiltInCode(id, code))
+
   /** Empty StyleIndex with only default style (useful for testing) */
   val empty: StyleIndex = StyleIndex(
     fonts = Vector.empty,
@@ -174,7 +186,8 @@ object StyleIndex:
       val seen = mutable.LinkedHashSet.empty[String]
       unified.foreach { style =>
         style.numFmt match
-          case NumFmt.Custom(code) => seen += code
+          // GH-995: a code-only built-in (d-mmm-yy under id 15) keeps its id, undeclared
+          case NumFmt.Custom(code) if !keepsBuiltInId(style, code) => seen += code
           case _ => ()
       }
       seen.toVector.zipWithIndex.map { case (code, idx) =>
@@ -188,12 +201,14 @@ object StyleIndex:
     // format CODE): custom codes point at the rebuilt declaration; a raw id survives only when
     // it is a genuine built-in (< NumFmt.FirstCustomId, undeclared by definition). Without this,
     // non-contiguous source ids (194, 300, 407) ship undeclared and cells silently change
-    // display format. canonicalKey excludes numFmtId, so styleToIndex stays valid as-is.
+    // display format. canonicalKey excludes numFmtId (except a bare locale-dependent built-in,
+    // whose id this remap keeps), so styleToIndex stays valid as-is.
     val customIdByCode: Map[String, Int] = customNumFmts.collect { case (id, NumFmt.Custom(code)) =>
       code -> id
     }.toMap
     val remappedStyles = unified.map { style =>
       style.numFmt match
+        case NumFmt.Custom(code) if keepsBuiltInId(style, code) => style
         case NumFmt.Custom(code) =>
           val rebuiltId = customIdByCode.get(code)
           if style.numFmtId == rebuiltId then style else style.copy(numFmtId = rebuiltId)
@@ -396,7 +411,8 @@ object StyleIndex:
                       bordersBuilder += style.border
 
                     style.numFmt match
-                      case NumFmt.Custom(code) if !numFmtCodeSet.contains(code) =>
+                      case NumFmt.Custom(code)
+                          if !numFmtCodeSet.contains(code) && !keepsBuiltInId(style, code) =>
                         numFmtCodeSet += code
                         numFmtsBuilder += ((nextNumFmtId, NumFmt.Custom(code)))
                         nextNumFmtId += 1
