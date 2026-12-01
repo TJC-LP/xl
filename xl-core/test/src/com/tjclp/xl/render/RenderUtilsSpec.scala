@@ -181,8 +181,12 @@ class RenderUtilsSpec extends ScalaCheckSuite:
 
   /** GH-989: a General number replaced by a narrower General rendering, not by `#` marks. */
   private def shrunkGeneral(kind: RenderedKind, style: Option[CellStyle], marker: String) =
-    kind == RenderedKind.Numeric && numFmtOf(style) == NumFmt.General &&
-      scala.util.Try(BigDecimal(marker)).isSuccess
+    // General as the renderer reads it: the case, or a custom code that spells General
+    val general = numFmtOf(style) match
+      case NumFmt.General => true
+      case NumFmt.Custom(code) => NumFmtFormatter.isGeneralCode(code)
+      case _ => false
+    kind == RenderedKind.Numeric && general && scala.util.Try(BigDecimal(marker)).isSuccess
 
   private def hashOrShrunk(kind: RenderedKind, style: Option[CellStyle], marker: String) =
     marker.nonEmpty && (marker.forall(_ == '#') || shrunkGeneral(kind, style, marker))
@@ -194,6 +198,13 @@ class RenderUtilsSpec extends ScalaCheckSuite:
         case Some(marker) => hashable(kind) && hashOrShrunk(kind, style, marker)
         case None => true
     }
+  }
+
+  test("GH-989: a custom code spelling General shrinks like General") {
+    val v = CellValue.Number(BigDecimal("-485.0255052715546"))
+    val general = CellStyle.default.withNumFmt(NumFmt.Custom("General"))
+    val width = measureTextWidth("-485.03", None)
+    assertEquals(hashOverflowText(v, Some(general), width), hashOverflowText(v, None, width))
   }
 
   test("GH-989: a General number too wide for its column rounds to fit instead of hashing") {
