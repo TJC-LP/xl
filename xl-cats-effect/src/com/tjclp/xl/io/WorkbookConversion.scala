@@ -555,9 +555,7 @@ object WorkbookConversion:
       val metricParts = fresh.sheets.zipWithIndex.flatMap { (s, i) =>
         tabs.get(s.name.value).map(p => p -> s"xl/worksheets/sheet${i + 1}.$destExt")
       }
-      val macroGrids = bookRels.relationships.exists(r =>
-        com.tjclp.xl.ooxml.SheetKinds.preservedKind(r.`type`).exists(_.isMacro)
-      )
+      val dialogs = nonGrid.filter(_.dialog).map(_.path).toSet
       take(
         ConversionFontMetrics(
           source,
@@ -566,7 +564,7 @@ object WorkbookConversion:
           binary,
           bookRels.findByType(XmlUtil.relTypeStyles).map(dest(main, _)),
           metricParts,
-          macroGrids,
+          dialogs,
           loss
         )
       )
