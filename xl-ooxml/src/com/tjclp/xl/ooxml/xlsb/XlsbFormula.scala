@@ -33,8 +33,16 @@ object XlsbFormula:
     names: Map[Int, String] = Map.empty,
     externalNames: Map[(Int, Int), String] = Map.empty,
     tables: Map[Int, Table] = Map.empty,
-    currentSheet: Option[String] = None
+    currentSheet: Option[String] = None,
+    externalBooks: Map[Int, Int] = Map.empty
   ):
+    private[xlsb] lazy val bookXtis: Map[Int, Int] =
+      sheets.flatMap((i, s) =>
+        Option
+          .when(s.startsWith("["))(s.drop(1).takeWhile(_ != ']').toIntOption.filter(_ > 0))
+          .flatten
+          .map(i -> _)
+      ) ++ externalBooks
     private[xlsb] lazy val tableByName: Map[String, (Int, Table)] =
       val aliases = tables.toVector.flatMap { (i, t) =>
         Vector(t.name, t.displayName)
@@ -234,7 +242,29 @@ object XlsbFormula:
             val a = tokens.u16()
             val b = tokens.u16()
             if (flags & 0x1000) != 0 then push(Expr("#REF!"))
-            else if (flags & 0x2000) != 0 then opaque(s"external table reference in XTI $ixti")
+            else if (flags & 0x2000) != 0 then
+              val book = context.bookXtis.getOrElse(
+                ixti,
+                opaque(s"unresolved external table workbook in XTI $ixti")
+              )
+              val hasColumns = extra.u8(); val rows = extra.u16() & 31; val table = extra.string()
+              if table.isEmpty || table.length > 255 then bad("invalid external table name")
+              val columns = hasColumns match
+                case 0 => Vector.empty
+                case 1 =>
+                  extra.u16(); val count = extra.u8()
+                  if count != 1 && count != 2 then bad("invalid external table column count")
+                  Vector.tabulate(count) { i =>
+                    val notLast = extra.u8(); val reserved = extra.u16()
+                    if notLast != (if i + 1 < count then 1 else 0) || reserved != 2 then
+                      bad("invalid external table column")
+                    val name = extra.string();
+                    if name.isEmpty then bad("empty external table column"); name
+                  }
+                case _ => bad("invalid external table column flag")
+              val reference =
+                XlsbStructuredReference.renderNames(table, rows, columns).fold(bad, identity)
+              push(Expr(s"[$book]!$reference"))
             else
               val table = context.tables.getOrElse(
                 id,

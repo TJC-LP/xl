@@ -98,7 +98,13 @@ private[xl] final case class XlsbFormulaTables(
     val externalNames = xtis.zipWithIndex.flatMap { (x, i) =>
       placeholders.getOrElse(x.supplier, Vector.empty).zipWithIndex.map((s, j) => (i, j + 1) -> s)
     }.toMap
-    XlsbFormula.Context(sheetIndex, nameIndex, externalNames)
+    val externalBooks = xtis.zipWithIndex.flatMap { (x, i) =>
+      suppliers.lift(x.supplier).flatMap {
+        case Supplier.External(rid) => externalNumbers.get(rid).map(n => i -> (n + 1))
+        case _ => None
+      }
+    }.toMap
+    XlsbFormula.Context(sheetIndex, nameIndex, externalNames, externalBooks = externalBooks)
 
   def definitions(
     tabs: Vector[XlsbParts.Tab],
