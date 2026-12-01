@@ -189,3 +189,16 @@ class AxisStyleInheritanceSpec extends FunSuite:
       assertEquals(s.cells.get(ref"C7").flatMap(_.styleId), None)
       assertEquals(styleAt(s, ref"C8"), Some(currency))
   }
+
+  test("GH-1002: a full copy keeps an unstyled source unstyled; a values-only copy inherits") {
+    given com.tjclp.xl.ops.FormulaSupport = com.tjclp.xl.ops.FormulaSupport.textOnly
+    val src = base.put(com.tjclp.xl.cells.Cell(ref"A1", CellValue.Number(BigDecimal(5))))
+    val from = CellRange(ref"A1", ref"A1")
+    val to = CellRange(ref"C7", ref"C7")
+    def copy(valuesOnly: Boolean): Sheet =
+      SheetEdits
+        .copyRangeReporting(src, src, from, to, valuesOnly)
+        .fold(e => fail(e.toString), _._1)
+    assertEquals(copy(valuesOnly = false).cells.get(ref"C7").flatMap(_.styleId), None)
+    assertEquals(styleAt(copy(valuesOnly = true), ref"C7"), Some(currency))
+  }
