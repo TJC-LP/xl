@@ -34,6 +34,7 @@ private[io] object ConversionPivots:
     binary: Boolean,
     sheets: Vector[(String, String)],
     hasConnections: Boolean,
+    date1904: Boolean,
     numFmtIds: Map[Int, Int],
     loss: (String, String) => Unit
   ): XLResult[Set[String]] = boundary:
@@ -111,7 +112,7 @@ private[io] object ConversionPivots:
         then bad("unsupported pivot cache relationships")
         val definition =
           if sourceBinary then
-            check(XlsbPivotCacheDefinition.fromBinary(path, check(source.part(path))))
+            check(XlsbPivotCacheDefinition.fromBinary(path, check(source.part(path)), date1904))
           else check(source.xmlPart(path))
         if !hasConnections && (definition \ "cacheSource").exists(e => (e \@ "type") == "external")
         then bad("source pivot cache data connection was omitted")
@@ -130,7 +131,7 @@ private[io] object ConversionPivots:
           if binary then check(XlsbPivotCacheRecords.binary(p, xml, cols)) else xmlBytes(xml)
         }
         val b =
-          if binary then check(XlsbPivotCacheDefinition.binary(path, formats(definition)))
+          if binary then check(XlsbPivotCacheDefinition.binary(path, formats(definition), date1904))
           else xmlBytes(formats(definition))
         Right(b -> rows)
       cache() match

@@ -825,6 +825,7 @@ object WorkbookConversion:
           binary,
           sheetOwners,
           connections.nonEmpty,
+          fresh.metadata.date1904,
           pivotFormats,
           loss
         )
