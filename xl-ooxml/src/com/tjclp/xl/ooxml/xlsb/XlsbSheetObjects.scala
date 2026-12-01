@@ -130,7 +130,10 @@ private[xl] object XlsbSheetObjects:
                 XlsxReader.stripAuthorPrefix(item.text.getOrElse(RichText.plain("")), item.author)
               s.copy(
                 pending = None,
-                comments = s.comments.updated(item.ref, Comment(text, Some(item.author)))
+                comments = s.comments.updated(
+                  item.ref,
+                  Comment(text, Option.when(item.author.trim.nonEmpty)(item.author))
+                )
               )
             }
           case 635 | 629 if s.pending.isDefined => Left(r.invalid("unfinished comment"))

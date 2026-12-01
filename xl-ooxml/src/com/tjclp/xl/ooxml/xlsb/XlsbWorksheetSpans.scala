@@ -41,7 +41,31 @@ private[xlsb] object XlsbWorksheetSpans:
     161, 530, 495, 422, 177, 537, 461, 573, 494, 477, 476, 478, 479, 392, 394, 625, 605, 648, 594,
     550, 551, 552, 562, 638, 643, 554, 660, 130).zipWithIndex.toMap
 
-  final class SheetRecords(val records: Vector[Biff12.Record], val tail: Int):
+  final class SheetRecords(val records: Vector[Biff12.Record], val tail: Int, source: Array[Byte]):
+    private lazy val previousEnd = records.iterator
+      .zip(records.iterator.drop(1))
+      .map((a, b) => b.frameOffset -> a.endOffset)
+      .toMap
+
+    /** Keep an immediately preceding ACUID with its following owner when inserting or deleting. */
+    def startIncludingUid(r: Biff12.Record): Int =
+      val at = r.frameOffset
+      if at < 2 || source(at - 2) != 38 || source(at - 1) != 0 then at
+      else
+        val prev = previousEnd.getOrElse(at, at)
+        val gap = java.util.Arrays.copyOfRange(source, prev, at)
+        Biff12
+          .foldFrames("worksheet extension", gap, Vector.empty[Biff12.Record])((v, x) =>
+            Right((v :+ x).takeRight(3))
+          )
+          .toOption
+          .flatMap {
+            case Vector(a, b, c) if a.kind == 37 && b.kind == 3072 && c.kind == 38 =>
+              Some(prev + a.frameOffset)
+            case _ => None
+          }
+          .getOrElse(at)
+
     def all(id: Int): Vector[Biff12.Record] = records.filter(_.kind == id)
     def first(id: Int): Option[Biff12.Record] = records.find(_.kind == id)
     def after(r: Biff12.Record, id: Int): Option[Biff12.Record] =
@@ -50,7 +74,7 @@ private[xlsb] object XlsbWorksheetSpans:
       val rank = order.getOrElse(id, Int.MaxValue)
       val pos = records
         .find(r => r.kind != 130 && order.get(r.kind).exists(_ > rank))
-        .fold(tail)(_.frameOffset)
+        .fold(tail)(startIncludingUid)
       Patch(pos, pos, bytes, rank)
     def range(id: Int, end: Int): Option[(Int, Int)] =
       for
@@ -74,5 +98,5 @@ private[xlsb] object XlsbWorksheetSpans:
           .dropRight(1)
           .lastOption
           .toRight(XLError.ParseError(path, "empty worksheet"))
-          .map(last => new SheetRecords(records, last.endOffset))
+          .map(last => new SheetRecords(records, last.endOffset, bytes))
       }
