@@ -55,12 +55,32 @@ object SourceContent:
  * The source workbook part and the model as decoded before any edits. Sheets and their immutable
  * cell stores are shared with the model returned to the caller. The baseline has no source context.
  */
+final case class XlsbAxisStep(
+  part: String,
+  rows: Boolean,
+  first: Int,
+  delta: Int,
+  direct: Boolean = false
+)
+
+/**
+ * Only binary-backed sheet stores carry this provenance. The epoch orders local edits around
+ * workbook-wide edits; ordinary cell writes share the same immutable trace.
+ */
+private[xl] final case class XlsbGridTrace(
+  fingerprint: SourceFingerprint,
+  part: String,
+  epoch: Int = 0,
+  pending: Vector[(Int, XlsbAxisStep)] = Vector.empty
+)
+
 final case class XlsbSource(
   workbookPart: String,
   baseline: Workbook,
   maxCompressionRatio: Int,
   maxUncompressedSize: Long,
-  maxEntryCount: Int
+  maxEntryCount: Int,
+  axisSteps: Vector[XlsbAxisStep] = Vector.empty
 )
 
 /**
@@ -129,6 +149,30 @@ final case class SourceContext(
   def xlsb: Option[XlsbSource] = content match
     case SourceContent.Xlsb(_, source) => Some(source)
     case _ => None
+
+  /**
+   * Record a coordinated grid operation against the stable original part, including across
+   * worksheet rename/reorder. Fresh sheets have no binary source records to relocate.
+   */
+  private[xl] def recordAxisStep(
+    sheet: SheetName,
+    rows: Boolean,
+    at: Int,
+    delta: Int
+  ): SourceContext =
+    content match
+      case SourceContent.Xlsb(archive, src) if delta != 0 =>
+        sheetPathMapping
+          .get(sheet)
+          .fold(this)(p =>
+            copy(content =
+              SourceContent.Xlsb(
+                archive,
+                src.copy(axisSteps = src.axisSteps :+ XlsbAxisStep(p, rows, at, delta))
+              )
+            )
+          )
+      case _ => this
 
   /** True when no workbook modifications have been recorded. */
   def isClean: Boolean = modificationTracker.isClean

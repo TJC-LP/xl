@@ -48,7 +48,29 @@ private[io] object XlsbFiles:
 
   def write(workbook: Workbook, path: Path): XLResult[Unit] =
     (for ctx <- workbook.sourceContext; binary <- ctx.xlsb yield (ctx, binary)) match
-      case Some((ctx, binary)) =>
+      case Some((ctx, source)) =>
+        // Source sheets can be edited independently, copied, discarded, renamed or replaced.
+        // Only the final model's matching source stores contribute standalone grid operations.
+        val pending = workbook.sheets
+          .flatMap { sheet =>
+            sheet.cells.gridTrace
+              .filter(t =>
+                t.fingerprint == ctx.fingerprint && ctx.sheetPathMapping
+                  .get(sheet.name)
+                  .contains(t.part)
+              )
+              .toList
+              .flatMap(_.pending)
+          }
+          .groupMap(_._1)(_._2)
+        val binary =
+          if pending.isEmpty then source
+          else
+            source.copy(axisSteps =
+              (0 to source.axisSteps.size).toVector.flatMap(i =>
+                pending.getOrElse(i, Vector.empty) ++ source.axisSteps.lift(i).toList
+              )
+            )
         atomicWrite(path) { temp =>
           ctx.content.physical match
             case SourceContent.OnDisk(original) =>
@@ -56,7 +78,8 @@ private[io] object XlsbFiles:
             case SourceContent.InMemory(bytes) => Files.write(temp, SourceContent.rawArray(bytes))
           if SourceFingerprint.fromPath(temp) != ctx.fingerprint then
             Left(XLError.IOError("XLSB source changed after it was read"))
-          else if workbook.copy(sourceContext = None) == binary.baseline then Right(())
+          else if binary.axisSteps.isEmpty && workbook.copy(sourceContext = None) == binary.baseline
+          then Right(())
           else XlsbPackageEdits(temp, ctx, binary, workbook)
         }
       case None if workbook.sourceContext.isDefined =>

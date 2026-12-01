@@ -2,6 +2,7 @@ package com.tjclp.xl.ooxml.xlsb
 
 import scala.xml.{Elem, NamespaceBinding, Null, PrefixedAttribute, Text, TopScope}
 import scala.util.boundary, boundary.break
+import com.tjclp.xl.addressing.Row
 import com.tjclp.xl.error.{XLError, XLResult}
 
 /**
@@ -130,10 +131,20 @@ private[xl] object XlsbFontMetrics:
         .getOrElse(break(Left(XLError.ParseError(path, "invalid dyDescent"))))
     }
     val default = (root \ "sheetFormatPr").headOption.flatMap(attr)
-    val rows = (root \ "sheetData" \ "row").zipWithIndex.flatMap { (n, i) =>
-      attr(n).map(value => (n \@ "r").toIntOption.getOrElse(i + 1) - 1 -> value)
-    }.toMap
-    Right(Sheet(default, rows))
+    val rows = Map.newBuilder[Int, BigDecimal]
+    var next = 0
+    (root \ "sheetData" \ "row").foreach { n =>
+      val index = n.attribute("r").fold(next) { a =>
+        a.text.toIntOption
+          .filter(v => v >= 1 && v <= Row.MaxIndex0 + 1)
+          .getOrElse(break(Left(XLError.ParseError(path, "invalid XML row number")))) - 1
+      }
+      if index < next || index > Row.MaxIndex0 then
+        break(Left(XLError.ParseError(path, "out of order or out of range XML row")))
+      next = index + 1
+      attr(n).foreach(value => rows += index -> value)
+    }
+    Right(Sheet(default, rows.result()))
 
   private def bind(e: Elem, prefix: String, uri: String): Elem =
     if Option(e.scope.getURI(prefix)).contains(uri) then e
@@ -266,28 +277,40 @@ private[xl] object XlsbFontMetrics:
       )
     )
     val changes = Vector.newBuilder[XlsbRecordEdits.Replacement]
-    var afterView = 0; var format = Option.empty[Int]; var rows = Set.empty[Int]
+    val pending = s.rows.toVector.sortBy(_._1).iterator.buffered
+    var afterView = 0
+    var format = Option.empty[Int]
+    var heightTwips = 300
+    def insertEarlierRows(until: Int, at: Int): Unit =
+      while pending.headOption.exists(_._1 < until) do
+        val (row, descent) = pending.next()
+        val header = get(XlsbSheetLayout.emptyRowHeader(row, heightTwips))
+        changes += XlsbRecordEdits.Replacement(
+          at,
+          at,
+          Biff12Out.encode { out =>
+            out.bytes(frame(1024, descent))
+            out.record(0, header)
+          }
+        )
     get(Biff12.fold(path, b, 129, 130, ()) { (_, r) =>
       r.kind match
         case 129 | 147 | 148 | 134 => afterView = r.endOffset
-        case 485 => format = Some(r.frameOffset)
+        case 485 =>
+          format = Some(r.frameOffset)
+          heightTwips = get(r.byte(6)) | (get(r.byte(7)) << 8)
         case 0 =>
-          val i = get(r.int(0)); rows += i
-          val v = s.rows.getOrElse(i, default)
-          changes += XlsbRecordEdits.Replacement(r.frameOffset, r.frameOffset, frame(1024, v))
+          val row = get(r.int(0))
+          insertEarlierRows(row, r.frameOffset)
+          val descent =
+            if pending.headOption.exists(_._1 == row) then pending.next()._2 else default
+          changes += XlsbRecordEdits.Replacement(r.frameOffset, r.frameOffset, frame(1024, descent))
+        case 146 => insertEarlierRows(Row.MaxIndex0 + 1, r.frameOffset)
         case _ => ()
       Right(())
     })
-    if !s.rows.keySet.subsetOf(rows) then
-      break(
-        Left(
-          XLError.UnsupportedCapability(
-            "convert font metrics",
-            path,
-            "a source descent belongs to a row absent in the generated worksheet"
-          )
-        )
-      )
+    if pending.hasNext then
+      break(Left(XLError.ParseError(path, "row descent outside the cell table")))
     val at = format.getOrElse(afterView)
     val base =
       if format.nonEmpty then Array.emptyByteArray

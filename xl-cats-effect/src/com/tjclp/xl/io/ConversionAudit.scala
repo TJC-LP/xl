@@ -82,7 +82,8 @@ private[io] object ConversionAudit:
     else
       source.part(path).flatMap { bytes =>
         val known =
-          if sheet then sheetRecords ++ Set(535, 537, 678) else bookRecords ++ bookProtection + 154
+          if sheet then sheetRecords ++ Set(535, 537, 678)
+          else bookRecords ++ bookProtection ++ Set(154, 553)
         val unknown = mutable.LinkedHashSet.empty[String]
         Biff12
           .foldWithContext(path, bytes, ()) { (_, r, blocks) =>
@@ -95,7 +96,7 @@ private[io] object ConversionAudit:
               r.kind match
                 case 1024 | 1045 if blocks == List(37) && sheet => ()
                 case 2071 if blocks == List(37) && !sheet => ()
-                case 2091 | 5095 | 5096 | 5097 if blocks == List(35) && !sheet => ()
+                case 1117 | 2091 | 5095 | 5096 | 5097 if blocks == List(35) && !sheet => ()
                 // MS-XLSB 2.4.769 requires non-Excel consumers to ignore the runtime revision pointer.
                 case 3073 if blocks.nonEmpty && !sheet => ()
                 case 3072 if blocks.nonEmpty => () // optional revision UID

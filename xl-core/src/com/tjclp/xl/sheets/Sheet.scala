@@ -462,7 +462,7 @@ final case class Sheet(
     }
 
     copy(
-      cells = newCells.putAll(headerStamps.iterator.map(_._2)),
+      cells = newCells.putAll(headerStamps.iterator.map(_._2)).recordAxis(rowAxis, at, by),
       comments = newComments,
       rowProperties = newRowProps,
       columnProperties = newColProps,
@@ -1208,7 +1208,7 @@ final case class Sheet(
 
   /** Clear all cells */
   def clearCells: Sheet =
-    copy(cells = CellStore.empty)
+    copy(cells = CellStore.empty.withGridTrace(cells.gridTrace))
 
   /** Clear all merged ranges */
   def clearMerged: Sheet =

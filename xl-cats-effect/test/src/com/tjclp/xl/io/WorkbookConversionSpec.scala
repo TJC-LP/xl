@@ -500,3 +500,35 @@ class WorkbookConversionSpec extends CatsEffectSuite:
       }
     }
   }
+
+  test("the original Excel 2007 Beta 2 workbook preserves web publishing in both directions") {
+    (tmp(".xlsx"), tmp(".xlsb")).tupled.use { (xml, binary) =>
+      IO.blocking {
+        val source = TestFixtures.copyToTemp("poi-beta2.xlsb")
+        def convert(from: Path, to: Path) =
+          check(
+            WorkbookConversion.writeSync(
+              read(from),
+              to,
+              WorkbookConversion.Policy.Strict,
+              WriterConfig.default
+            )
+          )
+        assertEquals(convert(source, xml).losses.size, 0)
+        val workbook = check(
+          com.tjclp.xl.ooxml.XmlSecurity
+            .parseSafe(new String(zipParts(xml)("xl/workbook.xml"), UTF_8), "book")
+        )
+        val settings = workbook \ "webPublishing"
+        assertEquals(settings.map(_ \@ "targetScreenSize").toList, List("800x600"))
+        assertEquals(settings.map(_ \@ "codePage").toList, List("1252"))
+        assertEquals(convert(xml, binary).losses.size, 0)
+        def originalSettings(path: Path) =
+          check(
+            com.tjclp.xl.ooxml.xlsb.XlsbBookExtensions
+              .fromBinary("xl/workbook.bin", zipParts(path)("xl/workbook.bin"))
+          ).web
+        assertEquals(originalSettings(binary), originalSettings(source))
+      }
+    }
+  }

@@ -24,7 +24,8 @@ private[xl] object XlsbObjectParts:
     paths: Set[String],
     incoming: Map[String, Set[String]],
     tableIds: Map[String, Long],
-    pivotCacheDefinitions: Vector[String] = Vector.empty
+    pivotCacheDefinitions: Vector[String] = Vector.empty,
+    axisSteps: Map[String, Vector[com.tjclp.xl.context.XlsbAxisStep]] = Map.empty
   ):
     def exclusive(part: String, owner: String): Boolean = incoming.get(part).contains(Set(owner))
     def reserve(plan: Plan): Catalog = copy(paths = paths ++ plan.parts.keySet -- plan.removed)
@@ -254,7 +255,15 @@ private[xl] object XlsbObjectParts:
           case Some(o) if t == o.spec => Right(plan -> (ids :+ o.rel.id))
           case Some(o) =>
             XlsbTableOverlay
-              .patch(o.path, o.bytes, o.spec, t, o.id, context)
+              .patch(
+                o.path,
+                o.bytes,
+                o.spec,
+                t,
+                o.id,
+                context,
+                catalog.axisSteps.getOrElse(path, Vector.empty)
+              )
               .map(b => plan.copy(parts = plan.parts.updated(o.path, b)) -> (ids :+ o.rel.id))
           case None =>
             val ordinal = allNames.sorted.indexOf(key(t))

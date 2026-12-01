@@ -368,7 +368,7 @@ private[ooxml] object ChartCaches:
     case _ => false
 
   /** numCache pt rendering; None skips the pt (it still counts in ptCount). TRAP-5: plainNumber. */
-  private def numText(value: CellValue): Option[String] = value match
+  private[ooxml] def numText(value: CellValue): Option[String] = value match
     case CellValue.Number(n) => Some(XmlUtil.plainNumber(n))
     case CellValue.Bool(b) => Some(if b then "1" else "0")
     case CellValue.DateTime(dt) => Some(XmlUtil.plainNumber(CellValue.dateTimeToExcelSerial(dt)))
@@ -380,7 +380,7 @@ private[ooxml] object ChartCaches:
     case _ => None
 
   /** strCache pt rendering; None skips the pt. */
-  private def strText(value: CellValue): Option[String] = value match
+  private[ooxml] def strText(value: CellValue): Option[String] = value match
     case CellValue.Text(t) => Some(t)
     case CellValue.RichText(rt) => Some(rt.toPlainText)
     case CellValue.Number(n) => Some(XmlUtil.plainNumber(n))
