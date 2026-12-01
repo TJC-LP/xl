@@ -45,61 +45,39 @@ private[xl] final class XlsbCalculation(
     streamHasFormulas || wb.sheets.exists(_.cells.hasTag(CellStore.FormulaTags))
 
   private val reserved = scala.collection.mutable.LinkedHashMap.empty[String, String]
-  private val declared = names.map(_._2.name.toUpperCase(Locale.ROOT)).toSet
+  private val declared = names
+    .groupMap(_._2.localSheetId)(_._2.name.toUpperCase(Locale.ROOT))
+    .view
+    .mapValues(_.toSet)
+    .toMap
 
-  private def register(symbol: String): Unit =
+  private def register(symbol: String, scope: Option[Int]): Unit =
     val key = symbol.toUpperCase(Locale.ROOT)
-    if !declared(key) then reserved.getOrElseUpdate(key, symbol)
+    if !declared.get(None).exists(_(key)) && !declared.get(scope).exists(_(key)) then
+      reserved.getOrElseUpdate(key, symbol)
 
   /** Returns true when a caller encoding rows lazily must refresh its context. */
-  def discover(expression: String): Boolean =
+  def discover(expression: String, scope: Option[Int] = None): Boolean =
     val before = reserved.size
-    FormulaStorage.binarySymbols(expression).foreach(register)
+    XlsbCalculation.symbols(expression).foreach(n => register(n, scope))
     reserved.size != before
 
-  streamedSymbols.foreach(register)
-  names.foreach((_, n) => discover(n.formula))
-  wb.sheets.foreach { sheet =>
+  streamedSymbols.foreach(n => register(n, None))
+  names.foreach((_, n) => discover(n.formula, n.localSheetId))
+  wb.sheets.zipWithIndex.foreach { (sheet, index) =>
+    def scan(text: String): Boolean = discover(text, Some(index))
     if sheet.cells.hasTag(CellStore.FormulaTags) then
       sheet.cells.iterator.foreach(_.value match
-        case f: CellValue.Formula => discover(f.expression); ()
+        case f: CellValue.Formula => scan(f.expression); ()
         case _ => ())
-    sheet.tables.toVector.sortBy(_._1).foreach { (_, table) =>
-      table.columns.foreach(_.totalsRowFunction.foreach {
-        case com.tjclp.xl.tables.TotalsRowFunction.Custom(text) => discover(text); ()
-        case _ => ()
-      })
-    }
-    def bound(v: com.tjclp.xl.cf.Cfvo): Unit = v match
-      case com.tjclp.xl.cf.Cfvo.Formula(f) => discover(f); ()
-      case _ => ()
-    sheet.conditionalFormats.foreach {
-      case c: com.tjclp.xl.cf.ConditionalFormat.Rules =>
-        c.rules.foreach {
-          case e: com.tjclp.xl.cf.CfRule.Expression => discover(e.formula); ()
-          case v: com.tjclp.xl.cf.CfRule.CellIs =>
-            discover(v.formula1); v.formula2.foreach(discover)
-          case scale: com.tjclp.xl.cf.CfRule.ColorScale =>
-            bound(scale.min.cfvo); scale.mid.foreach(p => bound(p.cfvo)); bound(scale.max.cfvo)
-          case bar: com.tjclp.xl.cf.CfRule.DataBar => bound(bar.min); bound(bar.max)
-          case _ => ()
-        }
-      case _ => ()
-    }
-    sheet.dataValidations.foreach {
-      case d: com.tjclp.xl.sheets.DataValidation.Rules =>
-        d.kind match
-          case com.tjclp.xl.sheets.DvKind.Custom(s) => discover(s)
-          case com.tjclp.xl.sheets.DvKind.List(s) => discover(s)
-          case com.tjclp.xl.sheets.DvKind.Bounded(_, _, f1, f2) =>
-            discover(f1); f2.foreach(discover)
-          case _ => ()
-      case _ => ()
-    }
+    XlsbCalculation.visitFeatureFormulas(sheet)(text => { scan(text); () })
+
   }
   def symbolCount: Int = reserved.size
 
   def generatedNames: Vector[String] = reserved.valuesIterator.toVector
+  private def localSymbols = generatedNames.filterNot(XlsbCalculation.isAddin)
+  private def addinSymbols = generatedNames.filter(XlsbCalculation.isAddin)
 
   def context(scope: Option[Int]): XlsbFormula.Context =
     // A sheet-scoped name shadows the workbook name at the same spelling.
@@ -108,10 +86,13 @@ private[xl] final class XlsbCalculation(
     )
     val resolved =
       visible.iterator.map((i, n) => n.name.toLowerCase(Locale.ROOT) -> (i, n.name)).toMap
-    val extras = generatedNames.zipWithIndex.map((s, i) => (names.size + i + 1) -> s)
+    val extras = localSymbols.zipWithIndex.map((s, i) => (names.size + i + 1) -> s)
     XlsbFormula.Context(
       qualified,
-      resolved.valuesIterator.toMap ++ extras,
+      resolved.valuesIterator.toMap ++ extras.filterNot((_, n) =>
+        resolved.contains(n.toLowerCase(Locale.ROOT))
+      ),
+      addinSymbols.zipWithIndex.map((n, i) => (qualified.size, i + 1) -> n).toMap,
       tables = tableSymbols,
       currentSheet = scope.flatMap(sheets.get)
     )
@@ -130,21 +111,25 @@ private[xl] final class XlsbCalculation(
         out.record(353) // BrtBeginExternals
         out.record(357) // BrtSupSelf
         externalBooks.foreach { (rid, _) => out.record(355, Biff12Out.encode(_.wideString(rid))) }
+        if addinSymbols.nonEmpty then
+          out.record(667)
+          addinSymbols.foreach(n => out.record(361, Biff12Out.encode(_.wideString(n))))
         out.record(
           362,
           Biff12Out.encode { p =>
-            p.int(sheets.size + extXtis.size)
+            p.int(sheets.size + extXtis.size + (if addinSymbols.nonEmpty then 1 else 0))
             wb.sheets.indices.foreach { i =>
               p.int(0) // BrtSupSelf is the first supporting book
               p.int(i)
               p.int(i)
             }
             extXtis.foreach((book, tab, _) => { p.int(book); p.int(tab); p.int(tab) })
+            if addinSymbols.nonEmpty then { p.int(1 + externalBooks.size); p.int(-2); p.int(-2) }
           }
         )
         out.record(354)
       definitions.foreach(out.record(39, _))
-      generatedNames.foreach(name => out.record(39, XlsbCalculation.symbolRecord(name)))
+      localSymbols.foreach(name => out.record(39, XlsbCalculation.symbolRecord(name)))
       calc.foreach(out.record(157, _))
     }
 
@@ -181,7 +166,10 @@ private[xl] final class XlsbCalculation(
         if n.formula == DefinedName.printTitlesFormula(sheet.name, rows)
       yield s"${com.tjclp.xl.addressing.SheetName.quoteForFormula(sheet.name.value)}!$$A$$${rows._1}:$$XFD$$${rows._2}")
         .getOrElse(n.formula)
-      XlsbFormula.encode(formula, ARef.from0(0, 0), context(n.localSheetId)).map { expression =>
+      val encoded =
+        if formula.isEmpty then Right(new Array[Byte](8))
+        else XlsbFormula.encode(formula, ARef.from0(0, 0), context(n.localSheetId))
+      encoded.map { expression =>
         Biff12Out.encode { out =>
           val flags = (if n.hidden then 1 else 0) | (if builtin then 32 else 0) |
             (if n.publishToServer then 0x8000 else 0) | (if n.workbookParameter then 0x10000 else 0)
@@ -218,6 +206,49 @@ private[xl] final class XlsbCalculation(
     }
 
 private[xl] object XlsbCalculation:
+  def isAddin(name: String): Boolean = name.regionMatches(true, 0, "_xll.", 0, 5)
+
+  def visitFeatureFormulas(sheet: com.tjclp.xl.sheets.Sheet)(scan: String => Unit): Unit =
+    sheet.tables.toVector.sortBy(_._1).foreach { (_, table) =>
+      table.columns.foreach(_.totalsRowFunction.foreach {
+        case com.tjclp.xl.tables.TotalsRowFunction.Custom(text) => scan(text); ()
+        case _ => ()
+      })
+    }
+    def bound(v: com.tjclp.xl.cf.Cfvo): Unit = v match
+      case com.tjclp.xl.cf.Cfvo.Formula(f) => scan(f); ()
+      case _ => ()
+    sheet.conditionalFormats.foreach {
+      case c: com.tjclp.xl.cf.ConditionalFormat.Rules =>
+        c.rules.foreach {
+          case e: com.tjclp.xl.cf.CfRule.Expression => scan(e.formula); ()
+          case v: com.tjclp.xl.cf.CfRule.CellIs =>
+            scan(v.formula1); v.formula2.foreach(scan)
+          case scale: com.tjclp.xl.cf.CfRule.ColorScale =>
+            bound(scale.min.cfvo); scale.mid.foreach(p => bound(p.cfvo)); bound(scale.max.cfvo)
+          case bar: com.tjclp.xl.cf.CfRule.DataBar => bound(bar.min); bound(bar.max)
+          case _ => ()
+        }
+      case _ => ()
+    }
+    sheet.dataValidations.foreach {
+      case d: com.tjclp.xl.sheets.DataValidation.Rules =>
+        d.kind match
+          case com.tjclp.xl.sheets.DvKind.Custom(s) => scan(s)
+          case com.tjclp.xl.sheets.DvKind.List(s) => scan(s)
+          case com.tjclp.xl.sheets.DvKind.Bounded(_, _, f1, f2) =>
+            scan(f1); f2.foreach(scan)
+          case _ => ()
+      case _ => ()
+    }
+
+  /** A callable that has no Ftab opcode uses PtgName followed by PtgFuncVar(User). */
+  def symbols(expression: String): Vector[String] =
+    FormulaStorage.binarySymbols(
+      expression,
+      token => !XlsbFunctions.byName.contains(token.toUpperCase(Locale.ROOT))
+    )
+
   /**
    * A future function carries the Excel-mandated #NAME? expression and hidden macro flags.
    * LET/LAMBDA lexical operands are hidden names and are independent of the evaluator's registry.
@@ -225,10 +256,12 @@ private[xl] object XlsbCalculation:
   private[xlsb] def symbolRecord(name: String): Array[Byte] =
     val function = name.regionMatches(true, 0, "_xlfn.", 0, 6)
     Biff12Out.encode { p =>
-      p.int(if function then 0x2000b else 1)
+      val parameter = name.regionMatches(true, 0, "_xlpm.", 0, 6)
+      p.int(if function then 0x2000b else if parameter then 1 else 0)
       p.byte(0); p.int(-1); p.wideString(name)
-      p.int(2); p.byte(0x1c); p.byte(0x1d); p.int(0)
-      p.int(-1)
+      if function || parameter then { p.int(2); p.byte(0x1c); p.byte(0x1d) }
+      else p.int(0) // Excel records a zero-length expression for unresolved/user-provided calls.
+      p.int(0); p.int(-1)
       if function then (0 until 4).foreach(_ => p.int(-1))
     }
 

@@ -297,7 +297,7 @@ private[xl] object XlsbRowWriter:
           value match
             case f: CellValue.Formula =>
               hasFormulas = true
-              calc.discover(f.expression)
+              calc.discover(f.expression, Some(sheetIndex))
               if symbols != calc.symbolCount then
                 context = calc.context(Some(sheetIndex))
                 symbols = calc.symbolCount

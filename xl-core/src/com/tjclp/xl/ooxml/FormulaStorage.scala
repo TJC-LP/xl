@@ -354,7 +354,10 @@ object FormulaStorage:
    * quote-aware scanner that handles XML storage recognizes calls and lexical binders. Preserve
    * first use and spelling. Name identity itself is case-insensitive.
    */
-  private[xl] def binarySymbols(expr: String): Vector[String] =
+  private[xl] def binarySymbols(
+    expr: String,
+    namedCall: String => Boolean = _ => false
+  ): Vector[String] =
     if !expr.exists(c => c == '(' || c == '#' || c == '@') then Vector.empty
     else
       val symbols = scala.collection.mutable.LinkedHashMap.empty[String, String]
@@ -365,10 +368,10 @@ object FormulaStorage:
         token =>
           collect(
             token,
-            startsWithIgnoreCase(token, XlfnPrefix) && isIn(
+            namedCall(token) || (startsWithIgnoreCase(token, XlfnPrefix) && isIn(
               FutureFunctions,
               bareFunctionName(token)
-            )
+            ))
           ),
         (token, _) => collect(token, startsWithIgnoreCase(token, XlpmPrefix))
       )
