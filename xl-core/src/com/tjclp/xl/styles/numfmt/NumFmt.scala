@@ -80,6 +80,15 @@ object NumFmt:
   private val codeOnlyBuiltInIds: Set[Int] = Set(5, 6, 8, 13, 15, 16, 17, 18, 19, 20)
 
   /**
+   * Built-in ids Excel resolves in the reader's locale when no `<numFmt>` declares them: the
+   * currency and accounting ids 5-8 and 41-44 and the short dates 14 and 22. A file that declares
+   * one of these ids pins its code (`"$"`), so the declaration must survive a write (GH-995).
+   */
+  def isLocaleDependentId(id: Int): Boolean = localeDependentIds.contains(id)
+
+  private val localeDependentIds: Set[Int] = Set(5, 6, 7, 8, 14, 22, 41, 42, 43, 44)
+
+  /**
    * True when `code` is the built-in code of `id`, so a style can name the id instead of declaring
    * a custom `<numFmt>` (GH-995).
    */

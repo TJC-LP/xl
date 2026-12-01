@@ -48,14 +48,12 @@ object StyleIndex:
    * GH-995: a custom format whose code is the built-in code of the style's own id (`d-mmm-yy` read
    * from id 15) keeps that id and needs no `<numFmt>` declaration, as Excel writes it.
    *
-   * Not for the locale-dependent ids (the currency and accounting ids 5-8 and 41-44, the short date
-   * 14 and 22): Excel shows an undeclared one in the reader's locale (£ or € for `"$"`), so a code
-   * that names its symbol or field order stays declared at 164+, as it was before GH-995.
+   * A locale-dependent id a file DECLARED (`"$"` under 44) reaches here with no id (StyleParser
+   * drops it), so its code stays declared at 164+; a bare one (5 with no `<numFmt>`) keeps its id
+   * and stays undeclared, shown in the reader's currency as Excel does.
    */
   private def keepsBuiltInId(style: CellStyle, code: String): Boolean =
-    style.numFmtId.exists(id => !localeDependentIds.contains(id) && NumFmt.isBuiltInCode(id, code))
-
-  private val localeDependentIds: Set[Int] = Set(5, 6, 7, 8, 14, 22, 41, 42, 43, 44)
+    style.numFmtId.exists(id => NumFmt.isBuiltInCode(id, code))
 
   /** Empty StyleIndex with only default style (useful for testing) */
   val empty: StyleIndex = StyleIndex(

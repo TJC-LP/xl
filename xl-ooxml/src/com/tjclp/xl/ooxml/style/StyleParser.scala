@@ -290,9 +290,17 @@ object WorkbookStyles:
       fill = fill,
       border = border,
       numFmt = numFmt,
-      numFmtId = numFmtIdOpt,
+      numFmtId = numFmtIdOpt.filterNot(declaresLocaleCode(_, numFmts)),
       align = align
     )
+
+  /**
+   * GH-995: `id` is a locale-dependent built-in (`$` currency 5-8 and 41-44, short dates 14 and 22)
+   * that the file declares with a `<numFmt>`. The declaration pins the code in every locale, so the
+   * style carries no id and the writer declares the code again; a bare id stays bare.
+   */
+  private def declaresLocaleCode(id: Int, numFmts: Map[Int, NumFmt]): Boolean =
+    NumFmt.isLocaleDependentId(id) && numFmts.contains(id)
 
   private def parseAlignment(xfElem: Elem): Option[Align] =
     (xfElem \ "alignment").headOption match

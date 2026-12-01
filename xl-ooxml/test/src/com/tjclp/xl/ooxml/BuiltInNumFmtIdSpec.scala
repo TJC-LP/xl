@@ -7,6 +7,7 @@ import java.util.zip.ZipFile
 import com.tjclp.xl.api.*
 import com.tjclp.xl.cells.CellValue
 import com.tjclp.xl.macros.ref
+import com.tjclp.xl.ooxml.style.WorkbookStyles
 import com.tjclp.xl.sheets.styleSyntax.*
 import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.numfmt.NumFmt
@@ -51,18 +52,40 @@ class BuiltInNumFmtIdSpec extends FunSuite:
     Files.deleteIfExists(out)
   }
 
-  test("GH-995: a locale-dependent currency id keeps its \"$\" code declared, on both backends") {
-    // undeclared, Excel would show ids 5-8 and 41-44 in the reader's currency (£, €)
-    val code = NumFmt.excelBuiltInCodes.getOrElse(44, fail("no code for id 44"))
-    val style = CellStyle.default.withNumFmtId(44, NumFmt.Custom(code))
+  test("GH-995: a declared locale currency code stays declared; a bare locale id stays bare") {
+    // Excel shows an undeclared 5-8 / 41-44 in the reader's currency (£, €); a file that declares
+    // the code pins "$". Both must survive a fresh write as they were read.
+    val code44 = NumFmt.excelBuiltInCodes.getOrElse(44, fail("no code for id 44"))
+    val stylesXml = scala.xml.XML.loadString(
+      s"""<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+         |<numFmts count="1"><numFmt numFmtId="44" formatCode="${scala.xml.Utility.escape(
+          code44
+        )}"/></numFmts>
+         |<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
+         |<fills count="1"><fill><patternFill patternType="none"/></fill></fills>
+         |<borders count="1"><border/></borders>
+         |<cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="44"/><xf numFmtId="5"/></cellXfs>
+         |</styleSheet>""".stripMargin
+    )
+    val read = WorkbookStyles.fromXml(stylesXml).fold(e => fail(e), identity)
+    val declared = read.styleAt(1).getOrElse(fail("no xf 1"))
+    val bare = read.styleAt(2).getOrElse(fail("no xf 2"))
+    assertEquals(declared.numFmtId, None, "a declared locale code carries no built-in id")
+    assertEquals(bare.numFmtId, Some(5), "a bare locale id keeps its id")
     val sheet = Sheet("Data")
       .put(ref"A1", CellValue.Number(BigDecimal("1234.5")))
-      .withCellStyle(ref"A1", style)
+      .put(ref"A2", CellValue.Number(BigDecimal("1234.5")))
+      .withCellStyle(ref"A1", declared)
+      .withCellStyle(ref"A2", bare)
     for config <- List(WriterConfig(), WriterConfig.saxStax) do
-      val out = Files.createTempFile("builtin-numfmt-44", ".xlsx")
+      val out = Files.createTempFile("builtin-numfmt-locale", ".xlsx")
       XlsxWriter.writeWith(Workbook(sheet), out, config).fold(e => fail(s"write: $e"), identity)
       val styles = entry(out, "xl/styles.xml")
-      assert(styles.contains("numFmtId=\"164\""), s"\"$$\" code not declared ($config): $styles")
-      assert(!styles.contains("numFmtId=\"44\""), s"bare locale id 44 written ($config): $styles")
+      assert(styles.contains("numFmtId=\"164\""), s"declared \"$$\" code lost ($config): $styles")
+      assert(styles.contains("numFmtId=\"5\""), s"bare id 5 lost ($config): $styles")
+      assert(
+        !styles.contains(scala.xml.Utility.escape(NumFmt.excelBuiltInCodes.getOrElse(5, "?"))),
+        s"bare id 5 must not be declared as \"$$\" ($config): $styles"
+      )
       Files.deleteIfExists(out)
   }
