@@ -19,3 +19,9 @@ sheet.cellProtectionAt(ref"B2")
 `ProtectionPassword` can carry a legacy 16-bit verifier and an ISO verifier. For a newly written XLSB protection group, choose one form. The native format requires an empty legacy slot when an ISO verifier is present and permits up to 10,000,000 iterations. `LegacyProtectionHash.fromHex` accepts existing verifier values. `fromAsciiPassword` derives one for a known ASCII password, and `fromPasswordBytes` accepts an explicitly encoded legacy password. For ISO protection, `ProtectionHash.fromStored` takes the algorithm, hash bytes, salt bytes and iteration count. `ProtectionHash.derive` derives the verifier for a chosen password and salt. Reading a workbook leaves the stored verifier data intact without running hash iterations.
 
 A preserving save keeps unedited workbook and sheet protection attributes, individual XF flags and verifier metadata. Workbook file encryption is handled by the encrypted I/O APIs.
+
+## Read-only recommendation and write reservation
+
+`book.withFileSharing(FileSharing(readOnlyRecommended = true))` asks Excel to recommend opening the file read-only. Set `userName` and `reservation` to store the write-reservation owner and verifier, and use `book.withoutFileSharing` to remove them. These settings are independent of workbook structure locks and file encryption.
+
+XLSB write reservations accept owner names of up to 54 UTF-16 code units, and a strong verifier can have at most 10,000,000 iterations. When a strong verifier is present its companion legacy hash field must be zero.

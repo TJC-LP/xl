@@ -107,3 +107,26 @@ class XlsbProtectionEditsSpec extends FunSuite:
     val next = records(changed).find(_.kind == 535).getOrElse(fail("missing updated record"))
     assertEquals(next.payloadBytes.drop(2).toVector, prior.payloadBytes.drop(2).toVector)
   }
+
+  test("a changed worksheet suffix retains opaque records in the source binary index") {
+    val grid = Biff12Out.encode(p => { p.record(129); p.record(145); p.record(146); p.record(130) })
+    val sheet = new XlsbRecordEdits.Worksheet(grid, 0, Vector.empty, grid.length, false)
+    val index = Biff12Out.encode(p => {
+      p.record(42, Array.fill[Byte](24)(0)); p.record(277); p.record(777, Array[Byte](1, 2, 3))
+    })
+    val suffix = Biff12Out.encode(p => {
+      p.record(129); p.record(145); p.record(146); p.record(535, Array.fill[Byte](66)(0));
+      p.record(130)
+    })
+    assertEquals(
+      ok(sheet.indexAfterFeatures("sheet", "index", index, suffix)).toVector,
+      index.toVector
+    )
+    val prefix = Biff12Out.encode(p => {
+      p.record(129); p.record(147, Array[Byte](0)); p.record(145); p.record(146); p.record(130)
+    })
+    assertEquals(
+      ok(sheet.indexAfterFeatures("sheet", "index", index, prefix)).toVector,
+      ok(XlsbCellTable.index("sheet", prefix)).toVector
+    )
+  }

@@ -158,6 +158,7 @@ object api:
   export styles.{CellStyle, StyleRegistry, Dxf, DxfFont}
   export protection.{
     CellProtection,
+    FileSharing,
     LegacyProtectionHash,
     ProtectionHash,
     ProtectionPassword,

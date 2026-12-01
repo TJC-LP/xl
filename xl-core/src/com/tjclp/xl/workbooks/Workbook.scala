@@ -545,6 +545,17 @@ final case class Workbook(
       sourceContext = sourceContext.map(_.markMetadataModified)
     )
 
+  def withFileSharing(value: com.tjclp.xl.protection.FileSharing): Workbook =
+    copy(
+      metadata = metadata.copy(fileSharing = Some(value)),
+      sourceContext = sourceContext.map(_.markMetadataModified)
+    )
+  def withoutFileSharing: Workbook =
+    copy(
+      metadata = metadata.copy(fileSharing = None),
+      sourceContext = sourceContext.map(_.markMetadataModified)
+    )
+
   def withProtection(value: com.tjclp.xl.protection.WorkbookProtection): Workbook =
     copy(
       metadata = metadata.copy(protection = Some(value)),

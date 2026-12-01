@@ -86,6 +86,9 @@ object XlsbWriter:
         externalBooks
       )
       calculationRecords <- calculation.workbookRecords
+      sharing <- wb.metadata.fileSharing
+        .traverse(XlsbFileSharing.records)
+        .map(_.getOrElse(Array.emptyByteArray))
       protection <- com.tjclp.xl.ooxml.ProtectionXml
         .bookElement(None, wb.metadata.protection)
         .traverse(XlsbProtection.binary(_, XlsbProtection.Owner.Book))
@@ -220,7 +223,7 @@ object XlsbWriter:
       Vector(
         "[Content_Types].xml" -> xml(types.toXml),
         "_rels/.rels" -> xml(rootRels.toXml),
-        workbookPath -> workbookPart(wb, calculationRecords, protection),
+        workbookPath -> workbookPart(wb, calculationRecords, protection, sharing),
         "xl/styles.bin" -> styleBytes,
         DefaultTheme.path -> DefaultTheme
           .forPalette(wb.metadata.theme)
@@ -264,10 +267,12 @@ object XlsbWriter:
   private def workbookPart(
     wb: Workbook,
     calculationRecords: Array[Byte],
-    protection: Array[Byte]
+    protection: Array[Byte],
+    sharing: Array[Byte]
   ): Array[Byte] =
     Biff12Out.encode { book =>
       book.record(131) // BrtBeginBook
+      book.bytes(sharing)
       book.record(
         153,
         Biff12Out.encode { p =>

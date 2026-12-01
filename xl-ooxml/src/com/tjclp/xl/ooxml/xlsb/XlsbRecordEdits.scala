@@ -40,7 +40,30 @@ private[xl] object XlsbRecordEdits:
      */
     def index(path: String, original: Array[Byte]): XLResult[Array[Byte]] =
       if occupancyChanged then XlsbCellTable.index(path, bytes)
+      else if changes.forall(r => r.bytes.length == r.until - r.from) then Right(original)
       else relocateIndex(path, original)
+
+    /**
+     * Suffix features such as protection, merges and conditional formatting do not move the indexed
+     * cell records. Retain vendor index frames when the indexed prefix still matches.
+     */
+    def indexAfterFeatures(
+      sheetPath: String,
+      indexPath: String,
+      original: Array[Byte],
+      withFeatures: Array[Byte]
+    ): XLResult[Array[Byte]] =
+      val changedAt = java.util.Arrays.mismatch(bytes, withFeatures)
+      if changedAt < 0 then index(indexPath, original)
+      else
+        Biff12
+          .fold(sheetPath, bytes, 129, 130, Option.empty[Int]) { (end, r) =>
+            Right(if r.kind == 146 then Some(r.endOffset) else end)
+          }
+          .flatMap { end =>
+            if end.exists(_ <= changedAt) then index(indexPath, original)
+            else XlsbCellTable.index(sheetPath, withFeatures)
+          }
 
     private def relocateIndex(path: String, original: Array[Byte]): XLResult[Array[Byte]] =
       val output = original.clone()

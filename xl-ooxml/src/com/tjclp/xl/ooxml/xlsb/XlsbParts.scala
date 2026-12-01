@@ -32,7 +32,8 @@ private[xl] object XlsbParts:
     activeTab: Int = 0,
     calcPr: Option[CalcPr] = None,
     hasView: Boolean = false,
-    protection: Option[com.tjclp.xl.protection.WorkbookProtection] = None
+    protection: Option[com.tjclp.xl.protection.WorkbookProtection] = None,
+    fileSharing: Option[com.tjclp.xl.protection.FileSharing] = None
   ):
     def context(
       tab: Tab,
@@ -50,6 +51,8 @@ private[xl] object XlsbParts:
                 .copy(legacyBeta2 = r.payloadSize == 20 && r.payloadBytes.toVector == beta2Version)
             )
           case 153 => r.int(0).map(flags => book.copy(date1904 = (flags & 1) != 0)) // BrtWbProp
+          case 548 | 676 if model =>
+            XlsbFileSharing.read(book.fileSharing, r).map(s => book.copy(fileSharing = Some(s)))
           case 534 | 677 if model =>
             XlsbProtection.read(r, XlsbProtection.Owner.Book).flatMap { attrs =>
               val merged = book.protection

@@ -556,6 +556,9 @@ object XlsxReader:
         .foldLeft(manifest)(_.markParsed(_))
 
       // Assemble workbook with optional SourceContext
+      sharing <- ooxmlWb.otherElements.find(_.label == "fileSharing") match
+        case None => Right(None)
+        case Some(e) => ProtectionXml.fileSharing(e).map(Some(_))
       bookProtection <- ooxmlWb.otherElements.find(_.label == "workbookProtection") match
         case None => Right(None)
         case Some(e) => ProtectionXml.book(e).map(Some(_))
@@ -571,6 +574,7 @@ object XlsxReader:
         date1904 = ooxmlWb.date1904,
         calcPr = ooxmlWb.calcPrSettings,
         protection = bookProtection,
+        fileSharing = sharing,
         activeSheetIndex = activeSheetIndex,
         docProps = docProps,
         // GH-425: a stock Calibri-11 Normal is the modeled default — populate only the
@@ -1639,7 +1643,8 @@ object XlsxReader:
     chartSnapshots: Map[SheetName, Vector[com.tjclp.xl.context.ChartSnapshot]],
     sheetPathMapping: Map[SheetName, String],
     preservedSheetNames: Set[SheetName],
-    protection: Option[com.tjclp.xl.protection.WorkbookProtection]
+    protection: Option[com.tjclp.xl.protection.WorkbookProtection],
+    fileSharing: Option[com.tjclp.xl.protection.FileSharing]
   ): XLResult[Workbook] =
     if sheets.isEmpty then Left(XLError.InvalidWorkbook("Workbook must have at least one sheet"))
     else
@@ -1686,7 +1691,8 @@ object XlsxReader:
           date1904 = date1904,
           calcPr = calcPr,
           defaultFont = defaultFont,
-          protection = protection
+          protection = protection,
+          fileSharing = fileSharing
         )
       sourceContextEither.map(ctx =>
         Workbook(
@@ -1699,6 +1705,7 @@ object XlsxReader:
             _.copy(
               definedNamesAsRead = Some(remainingNames),
               protectionAsRead = Some(protection),
+              fileSharingAsRead = Some(fileSharing),
               preservedSheetNames = preservedSheetNames
             )
           )

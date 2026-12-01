@@ -443,6 +443,7 @@ private[io] object XlsbImport:
           }.toMap,
           date1904 = c.book.date1904,
           protection = c.book.protection,
+          fileSharing = c.book.fileSharing,
           calcPr = c.book.calcPr
         )
         Workbook(

@@ -42,7 +42,8 @@ final case class WorkbookMetadata(
   date1904: Boolean = false,
   calcPr: Option[CalcPr] = None,
   defaultFont: Option[Font] = None,
-  protection: Option[com.tjclp.xl.protection.WorkbookProtection] = None
+  protection: Option[com.tjclp.xl.protection.WorkbookProtection] = None,
+  fileSharing: Option[com.tjclp.xl.protection.FileSharing] = None
 ):
 
   /**

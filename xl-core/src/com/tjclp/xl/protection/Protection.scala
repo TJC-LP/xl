@@ -142,3 +142,10 @@ object SheetProtection:
 
 /** Per-cell XF permissions. Excel enforces them while the worksheet is protected. */
 final case class CellProtection(locked: Boolean = true, hidden: Boolean = false) derives CanEqual
+
+/** Read-only recommendation and write-reservation verifier stored in the workbook. */
+final case class FileSharing(
+  readOnlyRecommended: Boolean = false,
+  userName: Option[String] = None,
+  reservation: ProtectionPassword = ProtectionPassword()
+) derives CanEqual

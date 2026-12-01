@@ -391,13 +391,19 @@ object OoxmlWorkbook extends XmlReadable[OoxmlWorkbook]:
           .withActiveTab(p.layoutActiveTab(layout, wb.activeSheetIndex, wb.sheets.size))
           .copy(
             workbookPr = reconcileDate1904(p.workbookPr, wb.metadata.date1904),
-            otherElements =
-              p.otherElements.filterNot(_.label == "workbookProtection") ++ ProtectionXml
-                .bookElement(
-                  p.otherElements.find(_.label == "workbookProtection"),
-                  wb.metadata.protection
-                )
-                .toList,
+            otherElements = p.otherElements.filterNot(e =>
+              e.label == "workbookProtection" || e.label == "fileSharing"
+            ) ++ ProtectionXml
+              .fileSharingElement(
+                p.otherElements.find(_.label == "fileSharing"),
+                wb.metadata.fileSharing
+              )
+              .toList ++ ProtectionXml
+              .bookElement(
+                p.otherElements.find(_.label == "workbookProtection"),
+                wb.metadata.protection
+              )
+              .toList,
             definedNames = reconcileDefinedNames(
               p.definedNames,
               layout.namesToOutput(wb.effectiveDefinedNames, parseDefinedNames(p.definedNames))
@@ -421,7 +427,9 @@ object OoxmlWorkbook extends XmlReadable[OoxmlWorkbook]:
         OoxmlWorkbook(
           sheetRefs,
           workbookPr = workbookPr,
-          otherElements = ProtectionXml.bookElement(None, wb.metadata.protection).toList,
+          otherElements = ProtectionXml
+            .fileSharingElement(None, wb.metadata.fileSharing)
+            .toList ++ ProtectionXml.bookElement(None, wb.metadata.protection).toList,
           // GH-294: fresh workbooks always ship bookViews/activeTab (Excel always writes bookViews)
           bookViews = buildBookViews(None, clampActiveTab(wb.activeSheetIndex, wb.sheets.size)),
           definedNames = buildDefinedNames(wb.effectiveDefinedNames),

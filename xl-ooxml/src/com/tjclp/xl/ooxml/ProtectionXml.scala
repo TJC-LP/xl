@@ -42,7 +42,11 @@ private[xl] object ProtectionXml:
       case _ => Left(XLError.ParseError(e.label, s"invalid boolean attribute $k"))
     }
 
-  private def password(e: Elem, prefix: String): XLResult[ProtectionPassword] =
+  private def password(
+    e: Elem,
+    prefix: String,
+    legacyKey: String = "password"
+  ): XLResult[ProtectionPassword] =
     def get(k: String) = attr(e, field(prefix, k))
     def bytes(k: String): XLResult[Vector[Byte]] =
       get(k).toRight(XLError.ParseError(e.label, s"missing verifier $k")).flatMap { s =>
@@ -50,7 +54,7 @@ private[xl] object ProtectionXml:
           .map(_ => XLError.ParseError(e.label, s"invalid verifier $k"))
       }
     for
-      legacy <- get("password").traverse(LegacyProtectionHash.fromHex)
+      legacy <- get(legacyKey).traverse(LegacyProtectionHash.fromHex)
       iso <-
         if Vector("algorithmName", "hashValue", "saltValue", "spinCount")
             .forall(k => get(k).isEmpty)
@@ -67,6 +71,11 @@ private[xl] object ProtectionXml:
             v <- ProtectionHash.fromStored(alg, hash, salt, n)
           yield Some(v)
     yield ProtectionPassword(legacy, iso)
+
+  def fileSharing(e: Elem): XLResult[FileSharing] = for
+    rec <- flag(e, "readOnlyRecommended", false)
+    verifier <- password(e, "", "reservationPassword")
+  yield FileSharing(rec, attr(e, "userName"), verifier)
 
   def book(e: Elem): XLResult[WorkbookProtection] = for
     structure <- flag(e, "lockStructure", false); windows <- flag(e, "lockWindows", false);
@@ -92,6 +101,17 @@ private[xl] object ProtectionXml:
           "spinCount" -> h.spinCount.toString
         ).map((k, v) => field(prefix, k) -> v)
     }
+
+  def attrs(s: FileSharing): Map[String, String] =
+    attributes("", s.reservation).map {
+      case ("password", value) => "reservationPassword" -> value
+      case a => a
+    } ++ s.userName.map("userName" -> _) ++ Option.when(s.readOnlyRecommended)(
+      "readOnlyRecommended" -> "1"
+    )
+
+  def fileSharingElement(old: Option[Elem], next: Option[FileSharing]): Option[Elem] =
+    overlay(old, next, "fileSharing", fileSharing, attrs)
 
   def attrs(s: WorkbookProtection): Map[String, String] =
     Vector(

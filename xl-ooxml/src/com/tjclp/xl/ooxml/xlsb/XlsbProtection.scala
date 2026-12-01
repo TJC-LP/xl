@@ -111,37 +111,22 @@ private[xl] object XlsbProtection:
           val payloadOffset = if o == Owner.Book then offset + 2 else offset + fs.size * 4
           ps.zipWithIndex
             .foldM((payloadOffset, Map.empty[String, String])) { case ((at, all), (p, i)) =>
-              def blob(off: Int) = r.int(off).flatMap { len =>
-                Either
-                  .cond(
-                    len >= 0 && len.toLong <= r.payloadSize - off - 4,
-                    (),
-                    r.invalid("invalid password verifier byte count")
-                  )
-                  .map { _ =>
-                    val start = off + 4
-                    val data = r.payloadBytes.slice(start, start + len)
-                    (start + len, Base64.getEncoder.encodeToString(data))
-                  }
-              }
               for
                 spin <- r.int(i * 4)
-                (next, h) <- blob(at)
-                (str, salt) <- blob(next)
-                length <- r.int(str)
-                alg <- if length == -1 then Right("") else r.string(str, 32767)
+                data <- XlsbIsoPassword.read(r, at)
               yield
+                val alg = data.algorithm.getOrElse("")
                 val values = Option
-                  .when(h.nonEmpty || salt.nonEmpty || alg.nonEmpty)(
+                  .when(data.hash.nonEmpty || data.salt.nonEmpty || alg.nonEmpty)(
                     Map(
-                      field(p, "spinCount") -> java.lang.Integer.toUnsignedString(spin),
-                      field(p, "hashValue") -> h,
-                      field(p, "saltValue") -> salt,
+                      field(p, "spinCount") -> Integer.toUnsignedString(spin),
+                      field(p, "hashValue") -> Base64.getEncoder.encodeToString(data.hash.toArray),
+                      field(p, "saltValue") -> Base64.getEncoder.encodeToString(data.salt.toArray),
                       field(p, "algorithmName") -> alg
                     )
                   )
                   .getOrElse(Map.empty)
-                (str + 4 + 2 * alg.length, all ++ values)
+                (data.end, all ++ values)
             }
             .map(_._2)
     yield f.map((k, v) => k -> (if v then "1" else "0")) ++ hash
