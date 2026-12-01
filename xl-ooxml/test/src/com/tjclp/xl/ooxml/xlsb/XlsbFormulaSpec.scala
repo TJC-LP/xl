@@ -1,0 +1,115 @@
+package com.tjclp.xl.ooxml.xlsb
+
+import java.util.HexFormat
+import munit.FunSuite
+import com.tjclp.xl.addressing.ARef
+import com.tjclp.xl.error.XLResult
+
+class XlsbFormulaSpec extends FunSuite:
+  import XlsbFormula.{Context, Decoded}
+  private val b10 = ARef.from1(2, 10)
+  private def bytes(hex: String): Array[Byte] = HexFormat.of().parseHex(hex)
+  private def value[A](result: XLResult[A]): A = result.fold(e => fail(e.message), identity)
+  private def text(
+    bytes: Array[Byte],
+    at: ARef = b10,
+    ctx: Context = Context(),
+    shared: Boolean = false
+  ): String =
+    value(XlsbFormula.decode(bytes, at, ctx, shared)) match
+      case Decoded.Expression(s, raw) => assertEquals(raw, bytes.toVector); s
+      case other => fail(other.toString)
+  private def roundtrip(s: String, ctx: Context = Context()): String =
+    text(value(XlsbFormula.encode(s, b10, ctx)), b10, ctx)
+
+  test("Excel-authored Apache POI sample.xlsb Sheet1!B10 SUM is byte-reproducible") {
+    val stored = bytes("1100000025000000000800000001c001c01910000000000000")
+    assertEquals(text(stored), "SUM(B1:B9)")
+    assertEquals(value(XlsbFormula.encode("SUM(B1:B9)", b10)).toVector, stored.toVector)
+  }
+
+  test("Excel arithmetic and name function bytes from Apache POI testVarious.xlsb") {
+    val ref = ARef.from1(2, 13)
+    val mul = bytes("0b000000440c00000002c01e02000500000000")
+    assertEquals(text(mul, ref), "C13*2")
+    assertEquals(value(XlsbFormula.encode("=C13*2", ref)).toVector, mul.toVector)
+    val sin = bytes("08000000430100000041100000000000")
+    assertEquals(text(sin, ref, Context(names = Map(1 -> "Angle"))), "COS(Angle)")
+    value(XlsbFormula.decode(sin, ref)) match
+      case Decoded.Opaque(_, raw) => assertEquals(raw, sin.toVector)
+      case other => fail(other.toString)
+  }
+
+  test("shared formula dependent retains its real master row and column from rgcb") {
+    val stored =
+      bytes("0500000001010000000400000000000000") // LibreOffice corpus shared_formula.xlsb A3
+    value(XlsbFormula.decode(stored, ARef.from1(1, 3))) match
+      case Decoded.SharedAnchor(ref, original) =>
+        assertEquals(ref, ARef.from1(1, 2))
+        assertEquals(original, stored.toVector)
+      case other => fail(other.toString)
+  }
+
+  test("shared references keep relative column and signed row offsets with wrap at grid edges") {
+    val master = ARef.from1(2, 2)
+    val raw = value(XlsbFormula.encode("A1+$B1+A$1+$B$1", master, shared = true))
+    assertEquals(raw.slice(4, 11).toVector, bytes("4cffffffffffff").toVector)
+    assertEquals(text(raw, ARef.from1(4, 4), shared = true), "C3+$B3+C$1+$B$1")
+    assertEquals(text(raw, ARef.from1(1, 1), shared = true), "XFD1048576+$B1048576+XFD$1+$B$1")
+  }
+
+  test("cross-sheet and workbook-name indices are resolved explicitly") {
+    val ctx = Context(sheets = Map(11 -> "Données Q1"), names = Map(3 -> "Margin"))
+    assertEquals(
+      roundtrip("SUM('Données Q1'!$A4:B$5)*Margin", ctx),
+      "SUM('Données Q1'!$A4:B$5)*Margin"
+    )
+    assert(XlsbFormula.encode("Other!A1", b10, ctx).isLeft)
+    assert(XlsbFormula.encode("UnboundName+2", b10, ctx).isLeft)
+  }
+
+  test("author literals, mixed anchors, omitted arguments, fixed/variable and branching calls") {
+    val formulas = Seq(
+      "1-(2-3)",
+      "ABS(-$C3)^2&\"é\"\"x\"",
+      "A1<=1.5",
+      "TRUE<>FALSE",
+      "PI()*100%",
+      "IF(A1>0,IFERROR(A1/#DIV/0!,0),CHOOSE(2,1,2))",
+      "ROUND(A1,2)",
+      "SUM(A1,2,B3)",
+      "INDEX(B1:D10,2,)",
+      "COUNTIFS(B1:B2,1,C1:C2,2)",
+      "SUM({1,-2.5;TRUE,#N/A})",
+      "CONCATENATE(\"\",\"hi\")"
+    )
+    formulas.foreach(s => assertEquals(roundtrip(s), s))
+  }
+
+  test("modern named functions round-trip through the special 255 function id") {
+    val ctx = Context(names = Map(17 -> "_xlfn.XLOOKUP"))
+    assertEquals(
+      roundtrip("_xlfn.XLOOKUP(A1,B1:B10,C1:C10)", ctx),
+      "_xlfn.XLOOKUP(A1,B1:B10,C1:C10)"
+    )
+  }
+
+  test("malformed frames and stacks fail, unknown tokens preserve the exact bytes") {
+    Seq(
+      "",
+      "01000000",
+      "010000001e00000000",
+      "010000000300000000",
+      "010000001601000000",
+      "040000001e01001e00000000"
+    )
+      .foreach(raw => assert(XlsbFormula.decode(bytes(raw), b10).isLeft))
+    val ext = bytes("02000000181900000000")
+    value(XlsbFormula.decode(ext, b10)) match
+      case Decoded.Opaque(_, raw) => assertEquals(raw, ext.toVector)
+      case other => fail(other.toString)
+    assert(XlsbFormula.encode("(((((" + "(" * 200 + "1" + ")" * 205, b10).isLeft)
+    assert(XlsbFormula.encode("1e99999999", b10).isLeft)
+    assert(XlsbFormula.encode("1+2 trailing", b10).isLeft)
+    assert(XlsbFormula.encode("COUNTIFS(A1,1,B1)", b10).isLeft)
+  }
