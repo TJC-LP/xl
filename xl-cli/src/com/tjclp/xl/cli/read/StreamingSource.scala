@@ -10,7 +10,7 @@ import org.xml.sax.SAXParseException
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
 import com.tjclp.xl.cli.contract.{CliError, CliException, ErrorCode, Location, Warning}
 import com.tjclp.xl.error.{XLError, XLException}
-import com.tjclp.xl.io.{ExcelIO, RowData}
+import com.tjclp.xl.io.{ExcelIO, RowData, WorkbookFile}
 import com.tjclp.xl.ooxml.SharedStrings
 import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
 import com.tjclp.xl.ooxml.metadata.LightMetadata
@@ -36,7 +36,8 @@ final class StreamingSource private (
   excel: ExcelIO[IO],
   metadata: IO[LightMetadata],
   sharedStrings: IO[Option[SharedStrings]],
-  styles: IO[WorkbookStyles]
+  styles: IO[WorkbookStyles],
+  binary: IO[Boolean]
 ) extends SheetSource:
 
   val capabilities: Set[Capability] = Capability.streaming
@@ -57,17 +58,26 @@ final class StreamingSource private (
         case _ => scanBounds(sheet)
     }
 
+  private def recordsFor(sheet: SheetName, window: Option[CellRange]): Stream[IO, RowData] =
+    Stream.eval(binary).flatMap {
+      case true =>
+        window.fold(excel.readSheetStream(path, sheet.value))(r =>
+          excel.readSheetStreamRange(path, sheet.value, r)
+        )
+      case false =>
+        Stream
+          .eval(sharedStrings)
+          .flatMap(table =>
+            window.fold(excel.readSheetStream(path, sheet.value, table))(r =>
+              excel.readSheetStreamRange(path, sheet.value, r, table)
+            )
+          )
+    }
+
   def rows(sheet: SheetName, window: CellRange): Stream[IO, Vector[CellRecord]] =
     Stream
-      .eval((sharedStrings, styles).tupled)
-      .flatMap { (table, st) =>
-        StreamingSource.dense(
-          excel.readSheetStreamRange(path, sheet.value, window, table),
-          sheet,
-          window,
-          st
-        )
-      }
+      .eval(styles)
+      .flatMap(st => StreamingSource.dense(recordsFor(sheet, Some(window)), sheet, window, st))
       .handleErrorWith(e => Stream.raiseError[IO](located(sheet)(e)))
 
   def hiddenLines(sheet: SheetName, window: CellRange): IO[(Set[Int], Set[Int])] =
@@ -88,31 +98,36 @@ final class StreamingSource private (
 
   def occupied(sheet: SheetName): Stream[IO, CellRecord] =
     Stream
-      .eval((sharedStrings, styles).tupled)
-      .flatMap { (table, st) =>
-        excel.readSheetStream(path, sheet.value, table).flatMap { row =>
-          Stream.emits(StreamingSource.records(row, sheet, st))
-        }
-      }
+      .eval(styles)
+      .flatMap(st =>
+        recordsFor(sheet, None)
+          .flatMap(row => Stream.emits(StreamingSource.records(row, sheet, st)))
+      )
       .handleErrorWith(e => Stream.raiseError[IO](located(sheet)(e)))
 
   def detail(sheet: SheetName, ref: ARef, withStyle: Boolean): IO[CellDetail] =
-    (sharedStrings, styles).tupled.flatMap { (table, st) =>
-      excel.streamCellDetails(path, sheet.value, ref, table, st).adaptError(located(sheet)).map {
-        details =>
-          val style = if withStyle then details.style else None
-          CellDetail(
-            CellRecord.of(sheet, ref, details.value, style, hidden = None, mergedInto = None),
-            details.comment,
-            hyperlink = None,
-            // No graph without the workbook: the reader's token list is not the precedent set (a
-            // range token plus its endpoints is neither the cells it covers nor exact), so say so
-            // instead
-            dependencies = None,
-            dependents = None
+    binary
+      .flatMap {
+        case true => excel.streamCellDetails(path, sheet.value, ref)
+        case false =>
+          (sharedStrings, styles).tupled.flatMap((table, st) =>
+            excel.streamCellDetails(path, sheet.value, ref, table, st)
           )
       }
-    }
+      .adaptError(located(sheet))
+      .map { details =>
+        val style = if withStyle then details.style else None
+        CellDetail(
+          CellRecord.of(sheet, ref, details.value, style, hidden = None, mergedInto = None),
+          details.comment,
+          hyperlink = None,
+          // No graph without the workbook: the reader's token list is not the precedent set (a
+          // range token plus its endpoints is neither the cells it covers nor exact), so say so
+          // instead
+          dependencies = None,
+          dependents = None
+        )
+      }
 
   def render(
     sheet: SheetName,
@@ -141,23 +156,19 @@ final class StreamingSource private (
 
   /** The bounding box of every non-empty streamed cell; `None` when the sheet has none. */
   private def scanBounds(sheet: SheetName): IO[Option[CellRange]] =
-    sharedStrings.flatMap { table =>
-      excel
-        .readSheetStream(path, sheet.value, table)
-        .compile
-        .fold(Option.empty[(Int, Int, Int, Int)]) { (acc, row) =>
-          if row.cells.isEmpty then acc
-          else
-            val r = row.rowIndex - 1 // rowIndex is 1-based
-            val cMin = row.cells.keys.foldLeft(Int.MaxValue)(_ min _)
-            val cMax = row.cells.keys.foldLeft(Int.MinValue)(_ max _)
-            Some(acc.fold((r, r, cMin, cMax)) { case (r1, r2, c1, c2) =>
-              (r1 min r, r2 max r, c1 min cMin, c2 max cMax)
-            })
-        }
-        .map(_.map { case (r1, r2, c1, c2) => CellRange(ARef.from0(c1, r1), ARef.from0(c2, r2)) })
-        .adaptError(located(sheet))
-    }
+    recordsFor(sheet, None).compile
+      .fold(Option.empty[(Int, Int, Int, Int)]) { (acc, row) =>
+        if row.cells.isEmpty then acc
+        else
+          val r = row.rowIndex - 1 // rowIndex is 1-based
+          val cMin = row.cells.keys.foldLeft(Int.MaxValue)(_ min _)
+          val cMax = row.cells.keys.foldLeft(Int.MinValue)(_ max _)
+          Some(acc.fold((r, r, cMin, cMax)) { case (r1, r2, c1, c2) =>
+            (r1 min r, r2 max r, c1 min cMin, c2 max cMax)
+          })
+      }
+      .map(_.map { case (r1, r2, c1, c2) => CellRange(ARef.from0(c1, r1), ARef.from0(c2, r2)) })
+      .adaptError(located(sheet))
 
 object StreamingSource:
 
@@ -173,8 +184,9 @@ object StreamingSource:
     (
       memoizedRead(metadata(path, excel)),
       memoizedRead(sharedStrings(path, excel, config)),
-      memoizedRead(excel.loadStyles(path))
-    ).mapN(new StreamingSource(path, excel, _, _, _))
+      memoizedRead(excel.loadStyles(path)),
+      memoizedRead(IO.blocking(WorkbookFile.binary(path, config)))
+    ).mapN(new StreamingSource(path, excel, _, _, _, _))
 
   /**
    * Cache failures as values in the memo's worker, then raise them in the consuming fiber. A fast
