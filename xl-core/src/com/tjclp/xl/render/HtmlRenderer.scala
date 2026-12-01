@@ -189,10 +189,13 @@ object HtmlRenderer:
                   (if mergeRowspan > 1 then s""" rowspan="$mergeRowspan"""" else "")
               // Cell width: its column, or the sum of its merge's columns
               val cellWidthPx = (0 until mergeColspan).map(i => widthAt(colIdx + i)).sum
-              // A CF-painted cell the sheet does not hold is drawn as an empty one
+              // A position the sheet holds no record for is drawn with its row's or column's
+              // style (GH-1003); a CF-painted one is drawn as an empty cell
               val paint = paints.at(ref)
 
-              cellOpt.orElse(paint.map(_ => Cell.empty(ref))) match
+              cellOpt
+                .orElse(sheet.axisStyledEmpty(ref))
+                .orElse(paint.map(_ => Cell.empty(ref))) match
                 case None =>
                   if includeStyles then
                     Some(

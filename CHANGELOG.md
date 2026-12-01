@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Renders and `cell` show a row's or column's style at an empty position** (#1003). Excel draws
+  an empty cell in a formatted row or column with that row's format (else the column's), but the
+  HTML, SVG, PNG and PDF renders and `cell` read styles only from cell records, so a yellow row
+  rendered white. A position with no cell record now takes the row style, else the column style;
+  a record keeps its own style, even none. New `Sheet.effectiveStyleId(ref)` answers the same
+  question for library code. `cell --stream` still reports only the record's own style.
 - **A new cell takes its row's or column's style** (#1002). Typing into a cell of a styled row
   or column gives it that row's style (or else the column's) in Excel, but `Sheet.put` and the
   `put`/`putf`/`batch` verbs (in memory and under `--stream`) wrote the new record with no style,

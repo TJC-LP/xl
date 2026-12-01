@@ -1143,6 +1143,24 @@ final case class Sheet(
       else columnProperties.get(ref.col).flatMap(_.styleId)
     )
 
+  /**
+   * The style Excel shows at `ref`: the cell record's own style when there is a record (even one
+   * with no `s`, which is General), else the row's default style, else the column's (GH-1003).
+   */
+  def effectiveStyleId(ref: ARef): Option[StyleId] =
+    cells.get(ref).fold(inheritedStyleId(ref))(_.styleId)
+
+  /**
+   * An empty, record-less position drawn with its row's or column's style, for renderers and
+   * readers: None when the position has a record, or inherits nothing but the default style.
+   */
+  private[xl] def axisStyledEmpty(ref: ARef): Option[Cell] =
+    if cells.contains(ref) then None
+    else
+      inheritedStyleId(ref)
+        .filter(id => styleRegistry.get(id).exists(_ != CellStyle.default))
+        .map(id => Cell(ref, CellValue.Empty, Some(id)))
+
   /** True when some row or column has a default style, so a new cell may inherit one. */
   private[xl] def hasAxisStyles: Boolean =
     rowProperties.valuesIterator.exists(_.styleId.isDefined) ||
