@@ -106,3 +106,37 @@ class XlsbNamedStylesSpec extends FunSuite:
     assertEquals(border \@ "diagonalDown", "1")
     assertEquals(border \ "diagonal" \@ "style", "thin")
   }
+
+  test(
+    "undeclared XLSB XF format 65535 reports General fallback; a declared code keeps its format"
+  ) {
+    val source = native.clone()
+    val frames = ok(
+      Biff12.foldFrames("styles", source, Vector.empty[Biff12.Record])((acc, r) => Right(acc :+ r))
+    )
+    val xf = frames.reverseIterator.find(_.kind == 47).getOrElse(fail("missing XF"))
+    source(xf.payloadOffset + 2) = (-1).toByte; source(xf.payloadOffset + 3) = (-1).toByte
+    val missing = ok(XlsbNamedStyles.transcode("styles", source, true, plain))
+    assertEquals(missing.numFmtForSource(65535), 0)
+    assert(missing.losses.exists(_.contains("65535 was replaced with General")))
+    val definitions = Biff12Out.encode { o =>
+      o.record(615, Biff12Out.encode(_.int(1)))
+      o.record(44, Biff12Out.encode(p => { p.short(65535); p.wideString("0.00000") }))
+      o.record(616)
+    }
+    val insertion = frames.find(_.kind == 278).getOrElse(fail("missing stylesheet")).endOffset
+    val declared = ok(
+      XlsbNamedStyles.transcode(
+        "styles",
+        source.take(insertion) ++ definitions ++ source.drop(insertion),
+        true,
+        plain
+      )
+    )
+    assert(!declared.losses.exists(_.contains("65535"))); val id = declared.numFmtForSource(65535)
+    assert(
+      (xml(declared.bytes) \ "numFmts" \ "numFmt").exists(e =>
+        (e \@ "numFmtId") == id.toString && (e \@ "formatCode") == "0.00000"
+      )
+    )
+  }

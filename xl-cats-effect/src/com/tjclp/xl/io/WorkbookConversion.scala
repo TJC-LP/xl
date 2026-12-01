@@ -36,7 +36,7 @@ import com.tjclp.xl.ooxml.xlsb.{
   XlsbSheetHints,
   XlsbNamedStyles
 }
-import com.tjclp.xl.ooxml.xlsb.XlsbConnections
+import com.tjclp.xl.ooxml.xlsb.{XlsbConnections, XlsbCalculation, XlsbFormula}
 import com.tjclp.xl.workbooks.Workbook
 
 /**
@@ -311,19 +311,22 @@ object WorkbookConversion:
       val connectionParts = bookRels.findAllByType(connectionsType).toVector
       if connectionParts.size > 1 then
         break(Left(XLError.InvalidWorkbook("multiple connections parts")))
-      val connections = connectionParts.flatMap { rel =>
+      val connectionPlans = connectionParts.flatMap { rel =>
         val path = dest(main, rel); consumed += path
         val sidecars = rels(path)
         if sidecars.relationships.nonEmpty then {
           loss(path, "external connections with provider-specific relationships"); None
         } else
-          val result =
-            if sourceBinary == binary then source.part(path)
+          val plan: XLResult[Either[Array[Byte], Elem]] =
+            if sourceBinary == binary then source.part(path).map(Left(_))
             else if sourceBinary then
-              XlsbConnections.fromBinary(path, take(source.part(path))).map(xmlBytes)
-            else XlsbConnections.binary(path, take(source.xmlPart(path)))
-          result match
-            case Right(data) => Some(data)
+              val ctx = catalog.fold(XlsbFormula.Context())(c =>
+                c.book.tables.context(c.book.tabs, -1, take(source.externalTabs(c)))
+              )
+              XlsbConnections.fromBinary(path, take(source.part(path)), ctx).map(Right(_))
+            else source.xmlPart(path).map(Right(_))
+          plan match
+            case Right(p) => Some(path -> p)
             case Left(e) => loss(path, e.message); None
       }
       val knownBook = Set(
@@ -502,6 +505,10 @@ object WorkbookConversion:
         }
       }
       val storedNotes = take(ConversionNotes.read(source, catalog, noteParts, loss))
+      val hasQueryFormulas = connectionPlans.exists { (_, plan) =>
+        plan.toOption.exists(xml => (xml \\ "parameter").exists(e => e.attribute("cell").isDefined))
+      }
+      val externalBooks = externals.map { (n, b, _) => s"rIdExternal$n" -> b.tabs }
       val raw =
         if binary then
           val rich = take(com.tjclp.xl.ooxml.xlsb.XlsbRunFonts.of(fresh, storedNotes))
@@ -509,7 +516,8 @@ object WorkbookConversion:
           take(
             XlsbWriter.parts(
               fresh,
-              externalBooks = externals.map { (n, b, _) => s"rIdExternal$n" -> b.tabs },
+              externalBooks = externalBooks,
+              packageHasFormulas = hasQueryFormulas,
               runFonts = Some(rich),
               storedNotes = storedNotes
             )
@@ -758,6 +766,19 @@ object WorkbookConversion:
             t.dialog
           )
         )
+      }
+      val connections = connectionPlans.flatMap { (path, plan) =>
+        plan match
+          case Left(raw) => Some(raw)
+          case Right(e) if !binary => Some(xmlBytes(e))
+          case Right(e) =>
+            val ctx =
+              if hasQueryFormulas then
+                new XlsbCalculation(fresh, externalBooks = externalBooks).context(None)
+              else XlsbFormula.Context()
+            XlsbConnections.binary(path, e, ctx) match
+              case Right(data) => Some(data)
+              case Left(err) => loss(path, err.message); None
       }
       connections.foreach { bytes =>
         val path = s"xl/connections.$destExt"

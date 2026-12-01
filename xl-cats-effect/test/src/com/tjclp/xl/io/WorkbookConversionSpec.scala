@@ -541,7 +541,7 @@ class WorkbookConversionSpec extends CatsEffectSuite:
         val c =
           <connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xr16="http://schemas.microsoft.com/office/spreadsheetml/2017/revision16"><connection id="17" name="BI" type="5" refreshedVersion="6" xr16:uid={
             "{00000000-0000-0000-0000-00000000000F}"
-          } interval="30"><dbPr connection="DSN=Demo" command="SELECT 7" commandType="2"/></connection></connections>
+          } interval="30"><dbPr connection="DSN=Demo" command="SELECT 7" commandType="2"/><parameters count="1"><parameter name="Period" parameterType="cell" cell="Values!$A$1" refreshOnChange="1"/></parameters></connection></connections>
         val rel = new String(old("xl/_rels/workbook.xml.rels"), UTF_8).replace(
           "</Relationships>",
           s"""<Relationship Id="db" Type="$uri" Target="connections.xml"/></Relationships>"""
@@ -565,6 +565,8 @@ class WorkbookConversionSpec extends CatsEffectSuite:
         val conn = (end \ "connection").head
         assertEquals(conn \@ "id", "17"); assertEquals(conn \@ "interval", "30")
         assertEquals((conn \ "dbPr").head \@ "command", "SELECT 7")
+        assertEquals((conn \\ "parameter").head \@ "cell", "Values!$A$1")
+        assertEquals((conn \\ "parameter").head \@ "refreshOnChange", "1")
         assertEquals(
           conn
             .attribute("http://schemas.microsoft.com/office/spreadsheetml/2017/revision16", "uid")

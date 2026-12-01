@@ -78,13 +78,14 @@ object XlsbWriter:
     stream: Option[StreamParts] = None,
     externalBooks: Vector[(String, Vector[String])] = Vector.empty,
     runFonts: Option[XlsbRunFonts.Prepared] = None,
-    storedNotes: Map[Int, com.tjclp.xl.ooxml.OoxmlComments] = Map.empty
+    storedNotes: Map[Int, com.tjclp.xl.ooxml.OoxmlComments] = Map.empty,
+    packageHasFormulas: Boolean = false
   ): XLResult[Vector[(String, Array[Byte])]] =
     for
       _ <- validateBook(wb)
       calculation = new XlsbCalculation(
         wb,
-        stream.exists(_.hasFormulas),
+        stream.exists(_.hasFormulas) || packageHasFormulas,
         stream.fold(Vector.empty[String])(_.generatedNames),
         externalBooks
       )
