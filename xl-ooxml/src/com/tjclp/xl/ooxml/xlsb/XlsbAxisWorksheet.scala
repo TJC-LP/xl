@@ -243,16 +243,6 @@ private[xl] object XlsbAxisWorksheet:
                   fields
               patch(r, r.kind, payload)
         case 146 if inside => finish(r.frameOffset); header = None; inside = false
-        case k if local && Set(530, 392, 394, 536).contains(k) =>
-          break(
-            Left(
-              XLError.UnsupportedCapability(
-                "save XLSB grid edit",
-                s"unmodeled geometry record $k",
-                "Its row/column addresses require translation."
-              )
-            )
-          )
         case _ => ()
       Right(())
     })
@@ -265,9 +255,6 @@ private[xl] object XlsbAxisWorksheet:
     val sorted = cuts.toVector.sortBy(c => (c.from, c.until))
     if sorted.zip(sorted.drop(1)).exists((a, b) => a.until > b.from) then
       bad("overlapping axis record replacements")
-    Right(
-      Result(
-        if sorted.isEmpty then resolved else XlsbRecordEdits.replace(resolved, sorted),
-        removedStrings
-      )
-    )
+    val grid = if sorted.isEmpty then resolved else XlsbRecordEdits.replace(resolved, sorted)
+    if local then XlsbAxisGeometry(path, grid, edit).map(Result(_, removedStrings))
+    else Right(Result(grid, removedStrings))
