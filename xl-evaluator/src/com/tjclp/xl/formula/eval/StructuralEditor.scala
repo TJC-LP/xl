@@ -416,7 +416,7 @@ object StructuralEditor:
           s.shiftChartRefs(editedName, isRow, at, delta)
       // 2. Rewrite formula references on every sheet (local refs only on the edited sheet;
       //    sheet-qualified refs to the edited sheet on all sheets).
-      rewriteFormulas(
+      val rewritten = rewriteFormulas(
         shifted,
         shiftLocal = s.name == target,
         editedName,
@@ -426,6 +426,13 @@ object StructuralEditor:
         stale = r => withdrawn(QualifiedRef(s.name, r)),
         policy
       )
+      // The low-level shift above was part of this coordinated operation. Keep only the
+      // independently requested sheet edits, in their order relative to workbook operations.
+      s.cells.gridTrace match
+        case Some(t) =>
+          val epoch = wb.sourceContext.flatMap(_.xlsb).fold(t.epoch)(_.axisSteps.size + 1)
+          rewritten.copy(cells = rewritten.cells.withGridTrace(Some(t.copy(epoch = epoch))))
+        case None => rewritten
     }
     // GH-473: general defined names (workbook- AND sheet-scoped) are the same rewrite plane as
     // print areas / DV / tables (GH-429): a refersTo reference targeting the edited sheet shifts

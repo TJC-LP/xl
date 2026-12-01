@@ -28,13 +28,16 @@ private[io] object XlsbAxisProjection:
     bytes: Array[Byte],
     model: Sheet,
     removed: Int,
-    opaque: Map[ARef, (FormulaKind.OpaqueBinary, CellValue.Formula)]
+    sourceFormulas: Map[ARef, (CellValue.Formula, CellValue)]
   ):
     def retained(target: Sheet): Sheet =
-      opaque.foldLeft(target) { case (s, (ref, (old, native))) =>
+      sourceFormulas.foldLeft(target) { case (s, (ref, (old, native))) =>
         s.cells.valueAt(ref) match
-          case CellValue.Formula(_, cache, kind) if kind == old =>
-            s.copy(cells = s.cells.updatedValue(ref, native.copy(cachedValue = cache)))
+          case CellValue.Formula(text, cache, kind) if text == old.expression && kind == old.kind =>
+            val value = native match
+              case f: CellValue.Formula => f.copy(cachedValue = cache)
+              case scalar => scalar
+            s.copy(cells = s.cells.updatedValue(ref, value))
           case _ => s
       }
   final case class Plan(
@@ -80,7 +83,68 @@ private[io] object XlsbAxisProjection:
       x.copy(formula = y.formula) == y && normalized(x.formula) == normalized(y.formula)
     }
 
-  private final case class Step(edit: XlsbFormulaGridEdit.Edit, tables: Map[Int, XlsbFormula.Table])
+  private final case class Step(
+    edit: XlsbFormulaGridEdit.Edit,
+    tables: Map[Int, XlsbFormula.Table],
+    direct: Boolean
+  )
+
+  private def coordinated(sheet: String, dependent: String): XLError =
+    XLError.UnsupportedCapability(
+      "save sheet-level XLSB grid edit",
+      dependent,
+      s"Use a workbook-wide StructuralEditor operation for '$sheet' to move $dependent with its source."
+    )
+
+  /**
+   * The public sheet shift moves the cell but leaves its expression alone. A checked edit
+   * interleaved with such a shift will start from that visible expression. Only replace it with the
+   * native result when the caller still has that same expression at save time.
+   */
+  private def visibleFormula(
+    original: CellValue.Formula,
+    at: ARef,
+    owner: String,
+    steps: Vector[Step],
+    context: XlsbFormula.Context,
+    external: Set[Int]
+  ): CellValue.Formula =
+    if steps.forall(_.direct) || original.kind.isInstanceOf[FormulaKind.OpaqueBinary] then original
+    else
+      steps
+        .foldLeft(Option((at, original.expression))) { (state, step) =>
+          state.flatMap { (from, text) =>
+            val edit = step.edit
+            val local = owner.equalsIgnoreCase(edit.sheet)
+            val destination = if local then point(edit, from) else Some(from)
+            destination.flatMap { to =>
+              if step.direct then Some((to, text))
+              else
+                val ctx = context.copy(tables = step.tables)
+                for
+                  bytes <- XlsbFormula.encode(text, from, ctx).toOption
+                  next <- XlsbFormulaGridEdit
+                    .rewrite(
+                      bytes,
+                      from,
+                      to,
+                      owner,
+                      edit,
+                      ctx,
+                      shared = false,
+                      unaffectedXtis = external
+                    )
+                    .toOption
+                  decoded <- XlsbFormula.decode(next, to, ctx).toOption
+                  result <- decoded match
+                    case XlsbFormula.Decoded.Expression(value, _) => Some(value)
+                    case _ => None
+                yield (to, result)
+            }
+          }
+        }
+        .fold(original)((_, text) => original.copy(expression = text))
+
   private def point(e: XlsbFormulaGridEdit.Edit, ref: ARef): Option[ARef] = e.axis match
     case XlsbFormulaGridEdit.Axis.Rows =>
       GridAxisShift
@@ -144,7 +208,7 @@ private[io] object XlsbAxisProjection:
                   raw.delta
                 )
                 (
-                  steps :+ Step(edit, tables),
+                  steps :+ Step(edit, tables, raw.direct),
                   tables.flatMap { (i, t) => table(t, edit).map(i -> _) }
                 )
               }
@@ -173,6 +237,12 @@ private[io] object XlsbAxisProjection:
                   currentSheet = c.book.tabs.lift(scope).map(_.name.value)
                 ),
             external
+          ).flatMap(next =>
+            Either.cond(
+              !step.direct || Arrays.equals(b, next),
+              next,
+              coordinated(step.edit.sheet, "a defined name")
+            )
           )
         }
         decodedBook <- XlsbParts.workbook(c.main, names, model = true)
@@ -187,8 +257,30 @@ private[io] object XlsbAxisProjection:
                 old <- pkg.part(path)
                 moved <- steps.foldM((old, 0)) { case ((bytes, n), step) =>
                   val ctx = data.context(c, tab).copy(tables = step.tables)
-                  XlsbAxisWorksheet(path, bytes, tab.name, step.edit, ctx, external)
-                    .map(res => (res.bytes, n + res.removedSharedStrings))
+                  val other = step.direct && !tab.name.value.equalsIgnoreCase(step.edit.sheet)
+                  val chartMoves = other && sourceSheets
+                    .get(tab.name)
+                    .exists(s =>
+                      s.drawings.nonEmpty && s
+                        .shiftChartRefs(
+                          step.edit.sheet,
+                          step.edit.axis == XlsbFormulaGridEdit.Axis.Rows,
+                          step.edit.first,
+                          step.edit.delta
+                        )
+                        .drawings != s.drawings
+                    )
+                  if chartMoves then
+                    Left(coordinated(step.edit.sheet, s"a chart on '${tab.name.value}'"))
+                  else
+                    XlsbAxisWorksheet(path, bytes, tab.name, step.edit, ctx, external)
+                      .flatMap(res =>
+                        Either.cond(
+                          !other || Arrays.equals(bytes, res.bytes),
+                          (res.bytes, n + res.removedSharedStrings),
+                          coordinated(step.edit.sheet, s"formulas on '${tab.name.value}'")
+                        )
+                      )
                 }
                 (bytes, removed) = moved
                 result <- sourceSheets.get(tab.name) match
@@ -221,8 +313,10 @@ private[io] object XlsbAxisProjection:
                             .map(i => Row.from0(i) -> p)
                         }
                         var store = cells.cells
-                        val opaque =
-                          Map.newBuilder[ARef, (FormulaKind.OpaqueBinary, CellValue.Formula)]
+                        val direct = steps.exists(step =>
+                          step.direct && step.edit.sheet.equalsIgnoreCase(tab.name.value)
+                        )
+                        val sourceFormulas = Map.newBuilder[ARef, (CellValue.Formula, CellValue)]
                         s.cells.iterator.foreach { cell =>
                           dest(cell.ref).foreach { r =>
                             cell.hyperlink.foreach(link =>
@@ -230,12 +324,22 @@ private[io] object XlsbAxisProjection:
                                 .get(r)
                                 .foreach(n => store = store.updated(n.copy(hyperlink = Some(link))))
                             )
-                            (cell.value, store.valueAt(r)) match
-                              case (
-                                    CellValue.Formula(_, _, k: FormulaKind.OpaqueBinary),
-                                    v: CellValue.Formula
-                                  ) =>
-                                opaque += r -> (k, v)
+                            cell.value match
+                              case f: CellValue.Formula
+                                  if direct || f.kind.isInstanceOf[FormulaKind.OpaqueBinary] =>
+                                val value = store.valueAt(r)
+                                val visible =
+                                  if direct then
+                                    visibleFormula(
+                                      f,
+                                      cell.ref,
+                                      tab.name.value,
+                                      steps,
+                                      data.context(c, tab),
+                                      external
+                                    )
+                                  else f
+                                if value != visible then sourceFormulas += r -> (visible, value)
                               case _ => ()
                           }
                         }
@@ -246,7 +350,7 @@ private[io] object XlsbAxisProjection:
                               bytes,
                               s.copy(cells = store, rowProperties = properties),
                               removed,
-                              opaque.result()
+                              sourceFormulas.result()
                             )
                           ),
                           None

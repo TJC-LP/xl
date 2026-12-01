@@ -101,7 +101,15 @@ private[io] object XlsbImport:
             fingerprint,
             sheetPathMapping = loaded.sheetPaths
           )
-          loaded.workbook.copy(sourceContext =
+          val baseline = loaded.workbook.copy(sheets = loaded.workbook.sheets.map { sheet =>
+            loaded.sheetPaths.get(sheet.name).fold(sheet) { part =>
+              sheet.copy(cells =
+                sheet.cells
+                  .withGridTrace(Some(com.tjclp.xl.context.XlsbGridTrace(fingerprint, part)))
+              )
+            }
+          })
+          baseline.copy(sourceContext =
             Some(
               ctx.copy(
                 preservedSheetNames = loaded.preservedTabs,
@@ -110,7 +118,7 @@ private[io] object XlsbImport:
                     ctx.content.physical,
                     XlsbSource(
                       loaded.workbookPart,
-                      loaded.workbook,
+                      baseline,
                       config.maxCompressionRatio,
                       config.maxUncompressedSize,
                       config.maxEntryCount

@@ -4,6 +4,7 @@ import scala.util.hashing.MurmurHash3
 
 import com.tjclp.xl.addressing.{ARef, CellRange}
 import com.tjclp.xl.cells.{Cell, CellValue, Hyperlink}
+import com.tjclp.xl.context.{XlsbAxisStep, XlsbGridTrace}
 import com.tjclp.xl.sheets.store.{
   Band,
   BandedRow,
@@ -61,9 +62,26 @@ import com.tjclp.xl.styles.units.StyleId
 @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
 final class CellStore private (
   private[xl] val root: Entry,
-  private[xl] val height: Int
+  private[xl] val height: Int,
+  private[xl] val gridTrace: Option[XlsbGridTrace] = None
 ) extends Serializable:
   import CellStore.*
+
+  /** The optional source trace has no bearing on cell contents, equality, hashing or trie shape. */
+  private[xl] def withGridTrace(trace: Option[XlsbGridTrace]): CellStore =
+    if gridTrace eq trace then this else new CellStore(root, height, trace)
+
+  private[sheets] def recordAxis(rows: Boolean, first: Int, delta: Int): CellStore =
+    gridTrace match
+      case Some(t) if delta != 0 =>
+        withGridTrace(
+          Some(
+            t.copy(pending =
+              t.pending :+ (t.epoch -> XlsbAxisStep(t.part, rows, first, delta, direct = true))
+            )
+          )
+        )
+      case _ => this
 
   // ----- reads -----
 
@@ -189,7 +207,7 @@ final class CellStore private (
     val h = math.max(height, Trie.heightFor(key))
     val grown = Trie.grow(root, height, h)
     val next = Trie.modify(grown, 5 * (h - 1), key, f)
-    if next eq grown then this else CellStore.normalized(next, h)
+    if next eq grown then this else CellStore.normalized(next, h, gridTrace)
 
   /** True when the store carries a formula requiring preservation of its source BIFF12 bytes. */
   def hasOpaqueBinaryFormulas: Boolean = hasTag(CellStore.tagBit(Meta.FormulaOpaqueBinary))
@@ -249,13 +267,13 @@ final class CellStore private (
 
   private def unionWith(incoming: CellStore, valuesOnly: Boolean): CellStore =
     if incoming.isEmpty then this
-    else if isEmpty then incoming
+    else if isEmpty then incoming.withGridTrace(gridTrace)
     else
       val h = math.max(height, incoming.height)
       val a = Trie.grow(root, height, h)
       val b = Trie.grow(incoming.root, incoming.height, h)
       val merged = Trie.union(a, b, 5 * (h - 1), valuesOnly)
-      if merged eq a then this else new CellStore(merged, h)
+      if merged eq a then this else new CellStore(merged, h, gridTrace)
 
   /**
    * This store with `f` applied to the value of every cell whose value tag is in `tagMask`; styles
@@ -302,7 +320,7 @@ final class CellStore private (
         sortedLeaves(i) = leaves(order(i))
         i += 1
       val (r, h) = Trie.build(sortedKeys, sortedLeaves, k)
-      new CellStore(r, h)
+      new CellStore(r, h, gridTrace)
 
   /**
    * This store with its columns moved as a column insert or delete moves them, by the rule of
@@ -338,7 +356,7 @@ final class CellStore private (
       val next =
         if rowFrom >= 0 || rowTo < 0 then span(root, Trie.key(rowFrom), Trie.key(rowTo))
         else span(span(root, 0L, Trie.key(rowTo)), Trie.key(rowFrom), Trie.UnsignedMask)
-      if next eq root then this else CellStore.normalized(next, height)
+      if next eq root then this else CellStore.normalized(next, height, gridTrace)
 
   /** The trie height (0 for the empty store); exposed for the canonical-shape laws. */
   private[xl] def debugHeight: Int = height
@@ -456,9 +474,9 @@ object CellStore:
     override def knownSize: Int = store.size
     override def isEmpty: Boolean = store.isEmpty
 
-  private def normalized(root: Entry, height: Int): CellStore =
+  private def normalized(root: Entry, height: Int, trace: Option[XlsbGridTrace]): CellStore =
     val (r, h) = Trie.shrink(root, height)
-    if r.count == 0 then empty else new CellStore(r, h)
+    if r.count == 0 then empty.withGridTrace(trace) else new CellStore(r, h, trace)
 
   private def label(row: Int, col: Int): String =
     if row >= 0 && row <= 1048575 && col >= 0 && col <= 16383 then ARef.from0(col, row).toA1

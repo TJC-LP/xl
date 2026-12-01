@@ -55,7 +55,24 @@ object SourceContent:
  * The source workbook part and the model as decoded before any edits. Sheets and their immutable
  * cell stores are shared with the model returned to the caller. The baseline has no source context.
  */
-final case class XlsbAxisStep(part: String, rows: Boolean, first: Int, delta: Int)
+final case class XlsbAxisStep(
+  part: String,
+  rows: Boolean,
+  first: Int,
+  delta: Int,
+  direct: Boolean = false
+)
+
+/**
+ * Only binary-backed sheet stores carry this provenance. The epoch orders local edits around
+ * workbook-wide edits; ordinary cell writes share the same immutable trace.
+ */
+private[xl] final case class XlsbGridTrace(
+  fingerprint: SourceFingerprint,
+  part: String,
+  epoch: Int = 0,
+  pending: Vector[(Int, XlsbAxisStep)] = Vector.empty
+)
 
 final case class XlsbSource(
   workbookPart: String,

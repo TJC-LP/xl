@@ -6,6 +6,7 @@ import java.util.zip.ZipFile
 import scala.util.Using
 import scala.jdk.CollectionConverters.*
 import munit.FunSuite
+import com.tjclp.xl.syntax.given
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
 import com.tjclp.xl.cells.{Cell, CellValue, FormulaKind}
 import com.tjclp.xl.error.XLResult
@@ -235,5 +236,73 @@ class XlsbAxisEditSpec extends FunSuite:
       assertEquals(dataRef(finalBook, 0, 3, 3), CellValue.Text("replace one member"))
       assertEquals(dataRef(finalBook, 0, 3, 4), form("B4+$B$1", 5))
       assertEquals(dataRef(finalBook, 0, 8, 8), CellValue.Number(123))
+    }
+  }
+
+  test(
+    "standalone sheet operations preserve native local formulas through overwrites and append puts"
+  ) {
+    temp { (src, out) =>
+      val original = sheet(data, cell(1, 2, CellValue.Number(4)), cell(2, 2, form("A2", 4)))
+      Excel.write(Workbook(Vector(original)), src.toString)
+      val w = Excel.read(src.toString)
+      val moved = w
+        .sheets(0)
+        .insertRows(1, 2)
+        .put(a(1, 4), CellValue.Number(14))
+        .put("A7" -> "appended", "C7" -> false)
+      val target = w.put(moved)
+      Excel.write(target, out.toString)
+      val result = Excel.read(out.toString)
+      assertEquals(dataRef(result, 0, 2, 4), form("A4", 4))
+      assertEquals(dataRef(result, 0, 1, 4), CellValue.Number(14))
+      assertEquals(dataRef(result, 0, 1, 7), CellValue.Text("appended"))
+      assertEquals(w.sheets(0).cells, original.cells)
+      assertEquals(w.sheets(0).cells.hashCode, original.cells.hashCode)
+      val restored = target.put(w.sheets(0))
+      Excel.write(restored, out.toString)
+      assert(java.util.Arrays.equals(Files.readAllBytes(src), Files.readAllBytes(out)))
+    }
+  }
+
+  test(
+    "standalone shift of an empty source sheet diagnoses dependent external sheet formulas atomically"
+  ) {
+    temp { (src, out) =>
+      Excel.write(
+        Workbook(Vector(sheet(data), sheet(summary, cell(1, 1, form("Data!A4", 0))))),
+        src.toString
+      )
+      val w = Excel.read(src.toString)
+      val change = w.put(w.sheets(0).insertRows(0, 1))
+      val error = Excel.writeXlsb(change, out.toString).swap.toOption.map(_.message).getOrElse("")
+      assert(error.contains("Summary") && error.contains("StructuralEditor"), error)
+      assert(!Files.exists(out))
+      // An unrelated insert changes no exterior reference.
+      Excel.write(w.put(w.sheets(0).insertRows(20, 1)), out.toString)
+      assertEquals(dataRef(Excel.read(out.toString), 1, 1, 1), form("Data!A4", 0))
+    }
+  }
+
+  test(
+    "checked and independent source sheet shifts retain chronological order around a regular write"
+  ) {
+    temp { (src, out) =>
+      Excel.write(
+        Workbook(Vector(sheet(data, cell(1, 2, CellValue.Number(9)), cell(2, 2, form("A2", 9))))),
+        src.toString
+      )
+      val w = Excel.read(src.toString)
+      val first = w.put(w.sheets(0).insertRows(0, 1))
+      val checked = ok(
+        StructuralEditor.deleteRowsChecked(first, data, 0, 1, StructuralCachePolicy.CarryForward)
+      )
+      val last =
+        checked.put(checked.sheets(0).insertColumns(0, 1).put(a(3, 6), CellValue.Bool(true)))
+      Excel.write(last, out.toString)
+      val r = Excel.read(out.toString)
+      assertEquals(dataRef(r, 0, 2, 2), CellValue.Number(9))
+      val expr = dataRef(r, 0, 3, 2)
+      assertEquals(expr, form("B2", 9))
     }
   }
