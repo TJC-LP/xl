@@ -304,20 +304,57 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
         .map(_.reverse)
     }
 
-  /** GH-499: validate each original pair before filtering aligned blank rows. */
+  /**
+   * GH-499: validate each original pair before filtering unused rows. The Boolean: the first row's
+   * amount is blank or 0 (XIRR only, #991).
+   *
+   * #985/#991, desktop Excel (16.115, Mac): XIRR skips a row whose amount is blank or 0, whatever
+   * its date (a blank date included); XNPV reads every row, so a blank pair after the first is
+   * `#NUM!`, a blank first date `#VALUE!`, and a date that is text `#VALUE!` (XIRR reads date text,
+   * #956). XNPV reads a date of `=""` as 0.
+   */
   private def datedValues(
     function: String,
     valuesArg: ArgSpec.ValuesArg,
     datesArg: ArgSpec.ValuesArg,
     ctx: EvalContext
   ): Either[EvalError, (List[BigDecimal], List[Long], Boolean)] =
-    // The Boolean: the first (value, date) pair is blank in both ranges, which the result drops
-    // but XIRR's date-order rule reads (#963). Excel: differing counts are #NUM!, a value or date it cannot read #VALUE!
+    // Excel: differing counts are #NUM!, a value or date it cannot read #VALUE!
     def mismatched(message: String): EvalError =
       EvalError.ErrorValue(CellError.Num, Some(s"$function: $message"))
     def invalid(message: String): EvalError =
       EvalError.ErrorValue(CellError.Value, Some(s"$function: $message"))
     val date1904 = ctx.workbook.exists(_.metadata.date1904)
+    val isXnpv = function == "XNPV"
+
+    def amountOf(cell: Cell, at: FlowAt): Either[EvalError, BigDecimal] =
+      cell.value match
+        case CellValue.Error(error) => Left(EvalError.ErrorValue(error, Some(function)))
+        case _ =>
+          TExpr.decodeNumeric(cell).left.map(_ => invalid(s"invalid cash flow at ${at.label}"))
+
+    def dateOf(cell: Cell, at: FlowAt): Either[EvalError, Long] =
+      cell.value match
+        case CellValue.Error(error) => Left(EvalError.ErrorValue(error, Some(function)))
+        case other =>
+          // #956: date text, typed or a formula's text, is the date it spells, as in Excel (XIRR);
+          // numeric text stays refused (docs/LIMITATIONS.md). Not in a 1904 book: its serials mix
+          // two systems (the file's, and the 1900 ones xl computes), so no reading of the text
+          // agrees with both, and the text stays #VALUE! as before rather than a wrong rate.
+          // #985: XNPV refuses date text, except the empty text, which it reads as 0
+          val text = ScalarCoercion.cellText(other)
+          val fromText =
+            if isXnpv then text.filter(_.isEmpty).map(_ => BigDecimal(0))
+            else if date1904 then None
+            else text.flatMap(DateText.serial)
+          fromText match
+            case Some(serial) => Right(wholeDays(serial))
+            case None =>
+              TExpr
+                .decodeAsDate(cell)
+                .left
+                .map(_ => invalid(s"invalid date at ${at.label}"))
+                .map(decoded => dateSerial(other, decoded))
 
     for
       values <- flowCells(valuesArg, ctx)
@@ -325,62 +362,45 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
       pairs <-
         if values.size != dates.size then
           Left(mismatched("values and dates must have the same length"))
+        // an entirely blank dates range stays the empty-range #NUM! (#670h)
+        else if isXnpv && dates.headOption.exists { case (d, _) => d.value == CellValue.Empty } &&
+          dates.exists { case (d, _) => d.value != CellValue.Empty }
+        then Left(invalid("the first date is blank"))
         else
           values
             .zip(dates)
             .foldLeft[Either[EvalError, List[(BigDecimal, Long)]]](Right(Nil)) {
               case (result, ((valueCell, valueAt), (dateCell, dateAt))) =>
                 result.flatMap { acc =>
-                  if valueCell.value == CellValue.Empty && dateCell.value == CellValue.Empty then
-                    Right(acc)
-                  else if valueCell.value == CellValue.Empty || dateCell.value == CellValue.Empty
-                  then
-                    Left(
-                      mismatched(
-                        "values and dates must have the same length and aligned positions " +
-                          s"(${valueAt.label}, ${dateAt.label})"
-                      )
+                  val valueBlank = valueCell.value == CellValue.Empty
+                  val dateBlank = dateCell.value == CellValue.Empty
+                  def misaligned =
+                    mismatched(
+                      "values and dates must have the same length and aligned positions " +
+                        s"(${valueAt.label}, ${dateAt.label})"
                     )
+                  if isXnpv && (valueBlank || dateBlank) then Left(misaligned)
+                  else if valueBlank && dateBlank then Right(acc)
+                  // XIRR: a blank amount is an unused row, its date still read
+                  else if valueBlank then dateOf(dateCell, dateAt).map(_ => acc)
+                  // XIRR: a blank date is unused only on a zero amount
+                  else if dateBlank then
+                    amountOf(valueCell, valueAt)
+                      .flatMap(value => if value.signum == 0 then Right(acc) else Left(misaligned))
                   else
                     for
-                      value <- valueCell.value match
-                        case CellValue.Error(error) =>
-                          Left(EvalError.ErrorValue(error, Some(function)))
-                        case _ =>
-                          TExpr
-                            .decodeNumeric(valueCell)
-                            .left
-                            .map(_ => invalid(s"invalid cash flow at ${valueAt.label}"))
-                      date <- dateCell.value match
-                        case CellValue.Error(error) =>
-                          Left(EvalError.ErrorValue(error, Some(function)))
-                        case other =>
-                          // #956: date text, typed or a formula's text, is the date it spells, as
-                          // in Excel; numeric text stays refused (docs/LIMITATIONS.md). Not in a
-                          // 1904 book: its serials mix two systems (the file's, and the 1900 ones
-                          // xl computes), so no reading of the text agrees with both, and the text
-                          // stays #VALUE! as before rather than a wrong rate
-                          val fromText =
-                            if date1904 then None
-                            else ScalarCoercion.cellText(other).flatMap(DateText.serial)
-                          fromText match
-                            case Some(serial) => Right(wholeDays(serial))
-                            case None =>
-                              TExpr
-                                .decodeAsDate(dateCell)
-                                .left
-                                .map(_ => invalid(s"invalid date at ${dateAt.label}"))
-                                .map(decoded => dateSerial(other, decoded))
+                      value <- amountOf(valueCell, valueAt)
+                      date <- dateOf(dateCell, dateAt)
                     yield (value, date) :: acc
                 }
             }
             .map(_.reverse)
-      leadsBlank = values.headOption.zip(dates.headOption).exists { case ((v, _), (d, _)) =>
-        v.value == CellValue.Empty && d.value == CellValue.Empty
+      firstUnused = !isXnpv && values.headOption.exists { case (cell, at) =>
+        cell.value == CellValue.Empty || amountOf(cell, at).exists(_.signum == 0)
       }
     yield
       val (amounts, serials) = pairs.unzip
-      (amounts, serials, leadsBlank)
+      (amounts, serials, firstUnused)
 
   /**
    * #963: the serial day number of a dates-range cell that [[TExpr.decodeAsDate]] accepted. Excel
@@ -398,19 +418,24 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
    * #963: whether a flow with a non-zero amount is dated before the first row's date, which Excel's
    * XIRR refuses with `#NUM!`. Desktop Excel (16.115, Mac) ignores a zero amount's date (unused
    * rows of a cash-flow block often carry 0 on a 0 or placeholder date; its XNPV does not), and
-   * makes no such check when the first row's amount is 0 or the first row is blank: there it
-   * returns a rate of about 3e-9, a quirk xl does not copy (#991). xl then solves the flows as
-   * before.
+   * makes no such check when the first row's amount is 0 or blank ([[firstAmountUnusedRate]]).
    */
   private def precedesFirstDate(
     values: List[BigDecimal],
-    dates: List[Long],
-    leadsBlank: Boolean
+    dates: List[Long]
   ): Boolean =
-    !leadsBlank && values.zip(dates).headOption.exists { case (firstValue, first) =>
+    values.zip(dates).headOption.exists { case (firstValue, first) =>
       firstValue.signum != 0 &&
       values.zip(dates).exists((value, date) => date < first && value.signum != 0)
     }
+
+  /**
+   * #991: what desktop Excel (16.115, Mac) returns from XIRR when the first row's amount is blank
+   * or 0 and the flows are otherwise valid, whatever they are: a rate of 2.98E-09, not the rate the
+   * remaining flows solve to. A quirk copied as observed; seen on Mac only, with the default guess
+   * and with 0.2 and 0.05.
+   */
+  private val firstAmountUnusedRate: BigDecimal = BigDecimal("2.98023223876953E-09")
 
   /** Excel truncates a date serial to whole days; the decoder has refused negative serials. */
   private def wholeDays(serial: BigDecimal): Long =
@@ -590,7 +615,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
       val (valuesRange, datesRange, guessOpt) = args
       for
         flows <- datedValues("XIRR", valuesRange, datesRange, ctx)
-        (values, dates, leadsBlank) = flows
+        (values, dates, firstUnused) = flows
         result <- {
           if values.isEmpty || dates.isEmpty then
             Left(
@@ -693,7 +718,8 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
 
             // #963: the guess is read before the date order, so its error wins (desktop Excel)
             guessEither.flatMap { guess0 =>
-              if precedesFirstDate(values, dates, leadsBlank) then
+              if firstUnused then Right(firstAmountUnusedRate)
+              else if precedesFirstDate(values, dates) then
                 // #NUM! when a non-zero flow precedes the first date (see precedesFirstDate);
                 // later dates may otherwise come in any order
                 Left(

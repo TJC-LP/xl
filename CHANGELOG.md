@@ -25,6 +25,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`XNPV` refuses date text, and `XIRR` and `XNPV` read blank and zero-amount rows as desktop
+  Excel does** (#985, #991). Checked against Excel 16.115 on a Mac (Windows Excel not yet checked).
+  `XNPV` is `#VALUE!` when a date is text (the empty text `=""` counts as 0), when the first date is
+  blank in a range that has other dates, and `#NUM!` for a blank amount or date later in the
+  range; `XIRR` still reads date text, skips a row whose amount is 0 or blank whatever its date
+  (a blank date included), and returns Excel's 2.98E-09 when the first amount is 0 or blank, a quirk
+  copied as observed (also with a guess of 0.2 or 0.05). **Behaviour change:**
+  `=XNPV(0.1,{-1000;1100},{"2/27/1900";"3/2/1900"})` was 98.8517 and is `#VALUE!`; XNPV over
+  amounts `-1000, blank, blank, 1100` on dates `43831, blank, blank, 44197` was -0.26109 and is
+  `#NUM!`; `XIRR` over `0, -1000, 0, 1100` on dates `43000, 43831, 43831, 44197` was 0.0997136 and
+  is 2.98E-09, and over `-1000, blank, 0, 1100` on dates `43831, 43000, 43831, 44197` was `#NUM!`
+  and is 0.0997136.
 - **`put`, `putf` and `batch` widen a column a formatted number would overflow** (#869). A
   currency, percent or date written into a column too narrow for it opened in Excel as `#####`
   until the column was autofitted. Typing the same value into Excel widens the column, so xl now

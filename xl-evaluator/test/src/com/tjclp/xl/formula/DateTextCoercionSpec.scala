@@ -211,15 +211,18 @@ class DateTextCoercionSpec extends FunSuite:
   )
 
   dateTextCells.foreach { case (label, cell) =>
-    test(s"#956: XIRR and XNPV read date text in the dates range ($label)") {
+    test(s"#956/#985: XIRR reads date text in the dates range, XNPV refuses it ($label)") {
       val withText = flows(cell)
       val withDate = flows(CellValue.DateTime(LocalDate.of(2028, 12, 31).atStartOfDay()))
       val rate = numberOf(withText, "=XIRR(A1:A2,B1:B2)")
       assertEqualsDouble(rate.toDouble, 0.1, 1e-9)
       assertEquals(rate, numberOf(withDate, "=XIRR(A1:A2,B1:B2)"))
-      val npv = numberOf(withText, "=XNPV(0.1,A1:A2,B1:B2)")
-      assertEqualsDouble(npv.toDouble, 0.0, 1e-9)
-      assertEquals(npv, numberOf(withDate, "=XNPV(0.1,A1:A2,B1:B2)"))
+      // #985: XNPV does not read date text (desktop Excel 16.115, Mac: #VALUE!)
+      assertEquals(
+        withText.evaluateFormula("=XNPV(0.1,A1:A2,B1:B2)"),
+        Right(CellValue.Error(CellError.Value))
+      )
+      assertEqualsDouble(numberOf(withDate, "=XNPV(0.1,A1:A2,B1:B2)").toDouble, 0.0, 1e-9)
     }
   }
 
