@@ -61,24 +61,21 @@ private[io] object XlsbPackageEdits:
     }
 
   private def changes(path: String, before: Sheet, after: Sheet): XLResult[Delta] =
-    if before.tables != after.tables || before.drawings != after.drawings then
-      Left(unsupported(s"editing tables or drawings on ${after.name.value}"))
-    else
-      val deleted = before.cells.refs
-        .filterNot(after.cells.contains)
-        .map(ref => ref -> Option.empty[Cell])
-        .toMap
-      val edited = after.cells.iterator
-        .filter { cell =>
-          before.cells.get(cell.ref) != Some(cell) ||
-          cell.styleId.exists(id =>
-            before.styleRegistry.styles.lift(id.value) != after.styleRegistry.styles.lift(id.value)
-          )
-        }
-        .map(cell => cell.ref -> Some(cell))
-        .toMap
-      val edits = deleted ++ edited
-      Right(Delta(path, before, after, edits))
+    val deleted = before.cells.refs
+      .filterNot(after.cells.contains)
+      .map(ref => ref -> Option.empty[Cell])
+      .toMap
+    val edited = after.cells.iterator
+      .filter { cell =>
+        before.cells.get(cell.ref) != Some(cell) ||
+        cell.styleId.exists(id =>
+          before.styleRegistry.styles.lift(id.value) != after.styleRegistry.styles.lift(id.value)
+        )
+      }
+      .map(cell => cell.ref -> Some(cell))
+      .toMap
+    val edits = deleted ++ edited
+    Right(Delta(path, before, after, edits))
 
   private final case class Styles(
     table: WorkbookStyles,
@@ -194,7 +191,9 @@ private[io] object XlsbPackageEdits:
     context: XlsbFormula.Context,
     date1904: Boolean,
     sheetIndex: Int,
-    reserved: Set[String]
+    reserved: Set[String],
+    workbook: Workbook,
+    objects: Option[XlsbFeatureEdits.Objects]
   ): XLResult[(Map[String, Array[Byte]], Int, XlsbAnnotationParts.Plan)] =
     for
       source <-
@@ -233,7 +232,9 @@ private[io] object XlsbPackageEdits:
         context,
         styles.dxfs,
         styles.dxfIds,
-        reserved
+        reserved,
+        workbook,
+        objects
       )
       rels = XlsbImport.relsPath(d.path)
       indexParts <-
@@ -404,6 +405,17 @@ private[io] object XlsbPackageEdits:
             .collect { case (p, Some(t)) => p -> t }
             .toMap
           styles <- planStyles(pkg, catalog, deltas)
+          objectCatalog <-
+            if deltas.exists(d =>
+                d.before.tables != d.after.tables || d.before.drawings != d.after.drawings
+              )
+            then
+              com.tjclp.xl.ooxml.xlsb.XlsbObjectParts
+                .catalog(pkg.manifest.entries.keySet, XlsbFeatureEdits.access(pkg))
+                .map(c =>
+                  Some(XlsbFeatureEdits.Objects(c, catalog.book.tables.names.map(_.formula)))
+                )
+            else Right(None)
           patched <- deltas.foldM(
             Vector.empty[(Map[String, Array[Byte]], Int, XlsbAnnotationParts.Plan)]
           ) { (done, d) =>
@@ -416,11 +428,16 @@ private[io] object XlsbPackageEdits:
                   outputBook.context(tab, external),
                   workbook.metadata.date1904,
                   directory.worksheets.indexWhere(_.path == d.path),
-                  done.iterator.flatMap(_._1.keysIterator).toSet
+                  done.iterator.flatMap(_._1.keysIterator).toSet,
+                  workbook,
+                  objectCatalog
                 ).map(done :+ _)
             }
           }
-          recalc <- XlsbRecordEdits.recalculate(binary.workbookPart, renamed)
+          recalc <-
+            if topology || deltas.exists(d => d.edits.nonEmpty || d.before.tables != d.after.tables)
+            then XlsbRecordEdits.recalculate(binary.workbookPart, renamed)
+            else Right(renamed)
           removedRefs <- directory.deleted.flatTraverse(
             _.path.toList.toVector.traverse(p =>
               pkg
@@ -493,7 +510,9 @@ private[io] object XlsbPackageEdits:
           (sheetBytes ++ sst.getOrElse(
             Map.empty
           ) ++ styles.parts ++ graph.parts ++ types ++ chartParts
-            .filterNot((p, _) => graph.removed(p)))
+            .filterNot((p, _) =>
+              graph.removed(p) || sheetBytes.contains(p) || annotated.exists(_.removed(p))
+            ))
             .updated(binary.workbookPart, recalc),
           graph.removed ++ annotated.flatMap(_.removed)
         )

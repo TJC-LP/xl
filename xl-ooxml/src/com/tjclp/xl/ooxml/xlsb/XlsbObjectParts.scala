@@ -23,7 +23,8 @@ private[xl] object XlsbObjectParts:
   final case class Catalog(
     paths: Set[String],
     incoming: Map[String, Set[String]],
-    tableIds: Map[String, Long]
+    tableIds: Map[String, Long],
+    pivotCacheDefinitions: Vector[String] = Vector.empty
   ):
     def exclusive(part: String, owner: String): Boolean = incoming.get(part).contains(Set(owner))
     def reserve(plan: Plan): Catalog = copy(paths = paths ++ plan.parts.keySet -- plan.removed)
@@ -81,7 +82,12 @@ private[xl] object XlsbObjectParts:
         (),
         XLError.InvalidWorkbook("duplicate workbook table IDs")
       )
-    yield Catalog(paths, all.groupMap(_._3)(_._1).view.mapValues(_.toSet).toMap, tables.toMap)
+    yield Catalog(
+      paths,
+      all.groupMap(_._3)(_._1).view.mapValues(_.toSet).toMap,
+      tables.toMap,
+      all.collect { case (_, t, p) if t.endsWith("/pivotCacheDefinition") => p }.distinct.sorted
+    )
 
   def patch(
     path: String,
@@ -93,7 +99,17 @@ private[xl] object XlsbObjectParts:
     access: XlsbObjectReader.Access,
     catalog: Catalog,
     context: XlsbFormula.Context,
-    checkTableRemoval: (Long, String) => XLResult[Unit]
+    checkTableRemoval: (Long, String) => XLResult[Unit],
+    checkTableColumns: (Long, TableSpec, TableSpec) => XLResult[Unit] = (_, before, after) =>
+      Either.cond(
+        before.columns.map(_.id) == after.columns.map(_.id),
+        (),
+        XLError.UnsupportedCapability(
+          "change table columns",
+          before.name,
+          "a structured-reference check is required"
+        )
+      )
   ): XLResult[Plan] =
     val initial = XlsbAnnotationParts.Plan(bytes, rels, Map.empty, Set.empty, Map.empty, Map.empty)
     for
@@ -109,7 +125,8 @@ private[xl] object XlsbObjectParts:
             access,
             catalog,
             context,
-            checkTableRemoval
+            checkTableRemoval,
+            checkTableColumns
           )
       result <-
         if before.drawings == after.drawings then Right(tables)
@@ -158,7 +175,8 @@ private[xl] object XlsbObjectParts:
     access: XlsbObjectReader.Access,
     catalog: Catalog,
     context: XlsbFormula.Context,
-    removal: (Long, String) => XLResult[Unit]
+    removal: (Long, String) => XLResult[Unit],
+    schema: (Long, TableSpec, TableSpec) => XLResult[Unit]
   ): XLResult[Plan] =
     val src = initial.sheet
     val oldModel = before.tables.values.map(t => key(t) -> t).toMap
@@ -208,6 +226,11 @@ private[xl] object XlsbObjectParts:
         XLError.InvalidWorkbook("ambiguous table identity")
       )
       deleted = old.filterNot(o => used.contains(o.path))
+      _ <- pairs.traverse_ {
+        case (t, Some(o)) if o.spec.columns.map(_.id) != t.columns.map(_.id) =>
+          schema(o.id, o.spec, t)
+        case _ => Right(())
+      }
       _ <- deleted.traverse_(o => removal(o.id, o.spec.name))
       shared = (deleted ++ pairs.collect { case (t, Some(o)) if o.spec != t => o }).find(o =>
         !catalog.exclusive(o.path, path)
@@ -246,7 +269,22 @@ private[xl] object XlsbObjectParts:
               ) -> (ids :+ rel.id)
             }
       }
-      (plan, ids) = built
+      (withTables, ids) = built
+      pivotChanges = pairs.collect {
+        case (t, Some(o)) if o.spec != t => XlsbPivotTableSources.Change(o.spec, Some(t))
+      } ++ deleted.map(o => XlsbPivotTableSources.Change(o.spec, None))
+      cacheParts <-
+        if pivotChanges.isEmpty then Right(Vector.empty[(String, Array[Byte])])
+        else
+          catalog.pivotCacheDefinitions
+            .traverse { p =>
+              access
+                .bytes(p)
+                .flatMap(b => XlsbPivotTableSources.patch(p, b, after.name.value, pivotChanges))
+                .map(_.map(p -> _))
+            }
+            .map(_.flatten)
+      plan = withTables.copy(parts = withTables.parts ++ cacheParts)
       // Keep existing relationship order and bytes for table edits that do not add/remove parts.
       result <-
         if deleted.isEmpty && pairs.forall(_._2.nonEmpty) then Right(plan)
