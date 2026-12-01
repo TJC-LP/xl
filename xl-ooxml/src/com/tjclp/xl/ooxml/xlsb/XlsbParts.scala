@@ -1,7 +1,7 @@
 package com.tjclp.xl.ooxml.xlsb
 
 import com.tjclp.xl.addressing.{ARef, Column, Row, SheetName}
-import com.tjclp.xl.cells.{Cell, CellError, CellValue}
+import com.tjclp.xl.cells.{ArrayMode, Cell, CellError, CellValue}
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
 import com.tjclp.xl.sheets.{CellStore, Sheet}
@@ -205,7 +205,8 @@ private[xl] object XlsbParts:
     config: ReaderConfig,
     context: XlsbFormula.Context,
     registry: StyleRegistry,
-    rich: (Biff12.Record, Int) => XLResult[CellValue]
+    rich: (Biff12.Record, Int) => XLResult[CellValue],
+    dynamicMetadata: Map[Int, ArrayMode.Dynamic] = Map.empty
   ): XLResult[Sheet] =
     readSheet(
       path,
@@ -215,7 +216,8 @@ private[xl] object XlsbParts:
       config,
       r => rich(r, 8),
       registry,
-      Some(new XlsbSheetFormulas.Groups(context))
+      Some(new XlsbSheetFormulas.Groups(context)),
+      dynamicMetadata
     )
 
   private def readSheet(
@@ -226,7 +228,8 @@ private[xl] object XlsbParts:
     config: ReaderConfig,
     rich: Biff12.Record => XLResult[CellValue],
     registry: StyleRegistry,
-    groups: Option[XlsbSheetFormulas.Groups]
+    groups: Option[XlsbSheetFormulas.Groups],
+    dynamicMetadata: Map[Int, ArrayMode.Dynamic] = Map.empty
   ): XLResult[Sheet] =
     val cells = CellStore.newBuilder
     // A negative row means the sheetData block has no current BrtRowHdr.
@@ -234,7 +237,8 @@ private[xl] object XlsbParts:
       inside: Boolean = false,
       finished: Boolean = false,
       row: Int = -1,
-      count: Long = 0
+      count: Long = 0,
+      metadataIndex: Int = 0
     )
     Biff12
       .fold(path, bytes, 129, 130, Rows()) { (state, r) =>
@@ -247,10 +251,12 @@ private[xl] object XlsbParts:
               .flatMap(row =>
                 Either.cond(
                   row >= 0 && row <= Row.MaxIndex0,
-                  state.copy(row = row),
+                  state.copy(row = row, metadataIndex = 0),
                   r.invalid(s"invalid row $row")
                 )
               )
+          case 49 if state.inside && groups.isDefined =>
+            r.int(0).map(index => state.copy(metadataIndex = index))
           case 426 | 427 | 428 if state.inside =>
             groups.fold[XLResult[Rows]](Right(state))(_.group(r).map(_ => state))
           case k if (k >= 1 && k <= 11) || k == 62 =>
@@ -286,10 +292,12 @@ private[xl] object XlsbParts:
               )
               typed <- groups
                 .filter(_ => k >= 8 && k <= 11)
-                .fold[XLResult[Cell]](Right(cell))(_.cell(r, cell))
+                .fold[XLResult[Cell]](Right(cell))(
+                  _.cell(r, cell, dynamicMetadata.getOrElse(state.metadataIndex, ArrayMode.Legacy))
+                )
             yield
               cells += typed
-              state.copy(count = state.count + 1)
+              state.copy(count = state.count + 1, metadataIndex = 0)
           case k if state.inside && k >= 12 && k <= 18 =>
             Left(r.invalid("unsupported short cell record"))
           case _ => Right(state)

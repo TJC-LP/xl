@@ -2,7 +2,7 @@ package com.tjclp.xl.ooxml.xlsb
 
 import cats.syntax.all.*
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
-import com.tjclp.xl.cells.{Cell, CellValue, FormulaKind}
+import com.tjclp.xl.cells.{ArrayMode, Cell, CellValue, FormulaKind}
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.sheets.CellStore
 
@@ -11,9 +11,10 @@ import com.tjclp.xl.sheets.CellStore
  * until sheet end also handles formula members that are physically earlier than the master.
  */
 private[xl] object XlsbSheetFormulas:
-  private enum Group(val range: CellRange):
+  enum Group(val range: CellRange):
     case Shared(r: CellRange, formula: Array[Byte]) extends Group(r)
-    case ArrayGroup(r: CellRange, formula: Array[Byte], always: Boolean) extends Group(r)
+    case ArrayGroup(r: CellRange, formula: Array[Byte], always: Boolean, mode: ArrayMode)
+        extends Group(r)
     case Table(r: CellRange, kind: FormulaKind.DataTable) extends Group(r)
 
   def parseCell(
@@ -46,13 +47,112 @@ private[xl] object XlsbSheetFormulas:
         "#NAME?" -> FormulaKind.OpaqueBinary("nested PtgExp", bytes, master)
     cell.copy(value = CellValue.Formula(text, Some(cell.value), actual))
 
+  def readGroup(r: Biff12.Record, mode: ArrayMode = ArrayMode.Legacy): XLResult[Group] =
+    def address(row: Int, col: Int): XLResult[ARef] =
+      Either.cond(
+        row >= 0 && row <= Row.MaxIndex0 && col >= 0 && col <= Column.MaxIndex0,
+        ARef.from0(col, row),
+        r.invalid("off-grid group address")
+      )
+    def input(offset: Int, present: Boolean): XLResult[Option[ARef]] =
+      if !present then Right(None)
+      else
+        for
+          row <- r.int(offset)
+          col <- r.int(offset + 4)
+          ref <- address(row, col)
+        yield Some(ref)
+    for
+      firstRow <- r.int(0)
+      lastRow <- r.int(4)
+      firstCol <- r.int(8)
+      lastCol <- r.int(12)
+      start <- address(firstRow, firstCol)
+      end <- address(lastRow, lastCol)
+      _ <- Either.cond(
+        firstRow <= lastRow && firstCol <= lastCol,
+        (),
+        r.invalid("inverted formula range")
+      )
+      range = CellRange(start, end)
+      group <- r.kind match
+        case 426 =>
+          r.byte(16)
+            .map(flags => Group.ArrayGroup(range, r.payloadBytes.drop(17), (flags & 1) != 0, mode))
+        case 427 => Right(Group.Shared(range, r.payloadBytes.drop(16)))
+        case _ =>
+          for
+            flags <- r.byte(32)
+            two = (flags & 2) != 0
+            r1 <- input(16, (flags & 4) == 0)
+            r2 <- input(24, two && (flags & 8) == 0)
+          yield Group.Table(
+            range,
+            FormulaKind.DataTable(
+              range,
+              two,
+              (flags & 1) != 0,
+              r1,
+              r2,
+              (flags & 4) != 0,
+              (flags & 8) != 0,
+              (flags & 16) != 0
+            )
+          )
+    yield group
+
+  def member(
+    cell: Cell,
+    anchor: ARef,
+    ca: Boolean,
+    bytes: Vector[Byte],
+    group: Option[Group],
+    context: XlsbFormula.Context
+  ): XLResult[Cell] =
+    def missing(reason: String) = Right(
+      typed(
+        cell,
+        XlsbFormula.Decoded.Opaque(reason, bytes),
+        FormulaKind.Normal(ca = ca),
+        Some(anchor)
+      )
+    )
+    group match
+      case None => missing(s"missing shared/array master ${anchor.toA1}")
+      case Some(g) if !g.range.contains(cell.ref) =>
+        missing(s"cell outside the group at ${anchor.toA1}")
+      case Some(Group.Shared(_, raw)) =>
+        XlsbFormula
+          .decode(raw, cell.ref, context, shared = true)
+          .map(f => typed(cell, f, FormulaKind.Normal(ca = ca), Some(anchor)))
+      case Some(Group.ArrayGroup(range, raw, always, mode)) if cell.ref == anchor =>
+        XlsbFormula
+          .decode(raw, anchor, context)
+          .map(f =>
+            typed(
+              cell,
+              f,
+              FormulaKind.ArrayFormula(range, aca = always, ca = ca, mode = mode),
+              Some(anchor)
+            )
+          )
+      case Some(Group.Table(_, dt)) if cell.ref == anchor =>
+        Right(
+          cell.copy(value =
+            CellValue.Formula(FormulaKind.displayExpression(dt), Some(cell.value), dt)
+          )
+        )
+      case Some(_) => Right(cell)
+
   final class Groups(context: XlsbFormula.Context):
     private val groups = scala.collection.mutable.Map.empty[ARef, Group]
     private val pending = Vector.newBuilder[(Cell, ARef, Boolean, Vector[Byte])]
     private var lastFormula: Option[ARef] = None
+    private var arrayMode: ArrayMode = ArrayMode.Legacy
 
-    def cell(r: Biff12.Record, cell: Cell): XLResult[Cell] =
+    def cell(r: Biff12.Record, cell: Cell, mode: ArrayMode = ArrayMode.Legacy): XLResult[Cell] =
       parseCell(r, cell, context).map { (formula, ca) =>
+        arrayMode = mode
         lastFormula = formula match
           case XlsbFormula.Decoded.SharedAnchor(anchor, _) if anchor == cell.ref => Some(anchor)
           case _ => None
@@ -64,107 +164,18 @@ private[xl] object XlsbSheetFormulas:
       }
 
     def group(r: Biff12.Record): XLResult[Unit] =
-      def address(row: Int, col: Int): XLResult[ARef] =
+      readGroup(r, arrayMode).flatMap { g =>
+        val anchor = g.range.start
         Either.cond(
-          row >= 0 && row <= Row.MaxIndex0 && col >= 0 && col <= Column.MaxIndex0,
-          ARef.from0(col, row),
-          r.invalid("off-grid group address")
-        )
-      def input(offset: Int, present: Boolean): XLResult[Option[ARef]] =
-        if !present then Right(None)
-        else
-          for
-            row <- r.int(offset)
-            col <- r.int(offset + 4)
-            ref <- address(row, col)
-          yield Some(ref)
-      for
-        firstRow <- r.int(0)
-        lastRow <- r.int(4)
-        firstCol <- r.int(8)
-        lastCol <- r.int(12)
-        start <- address(firstRow, firstCol)
-        end <- address(lastRow, lastCol)
-        _ <- Either.cond(
-          firstRow <= lastRow && firstCol <= lastCol,
-          (),
-          r.invalid("inverted formula range")
-        )
-        _ <- Either.cond(
-          (r.kind == 428 || lastFormula.contains(start)) && !groups.contains(start),
-          (),
+          (r.kind == 428 || lastFormula.contains(anchor)) && !groups.contains(anchor),
+          groups.update(anchor, g),
           r.invalid("group without its master formula cell")
         )
-        range = CellRange(start, end)
-        group <- r.kind match
-          case 426 =>
-            r.byte(16)
-              .map(flags => Group.ArrayGroup(range, r.payloadBytes.drop(17), (flags & 1) != 0))
-          case 427 => Right(Group.Shared(range, r.payloadBytes.drop(16)))
-          case _ =>
-            for
-              flags <- r.byte(32)
-              two = (flags & 2) != 0
-              r1 <- input(16, (flags & 4) == 0)
-              r2 <- input(24, two && (flags & 8) == 0)
-            yield Group.Table(
-              range,
-              FormulaKind.DataTable(
-                range,
-                two,
-                (flags & 1) != 0,
-                r1,
-                r2,
-                (flags & 4) != 0,
-                (flags & 8) != 0,
-                (flags & 16) != 0
-              )
-            )
-      yield groups.update(start, group)
+      }
 
     def resolve(store: CellStore): XLResult[CellStore] =
       val resolved = pending.result().foldM(store) { case (cells, (cell, anchor, ca, bytes)) =>
-        def missing(reason: String) = Right(
-          cells.updated(
-            typed(
-              cell,
-              XlsbFormula.Decoded.Opaque(reason, bytes),
-              FormulaKind.Normal(ca = ca),
-              Some(anchor)
-            )
-          )
-        )
-        groups.get(anchor) match
-          case None => missing(s"missing shared/array master ${anchor.toA1}")
-          case Some(g) if !g.range.contains(cell.ref) =>
-            missing(s"cell outside the group at ${anchor.toA1}")
-          case Some(Group.Shared(_, raw)) =>
-            XlsbFormula
-              .decode(raw, cell.ref, context, shared = true)
-              .map(f => cells.updated(typed(cell, f, FormulaKind.Normal(ca = ca), Some(anchor))))
-          case Some(Group.ArrayGroup(range, raw, always)) if cell.ref == anchor =>
-            XlsbFormula
-              .decode(raw, anchor, context)
-              .map(f =>
-                cells.updated(
-                  typed(
-                    cell,
-                    f,
-                    FormulaKind.ArrayFormula(range, aca = always, ca = ca),
-                    Some(anchor)
-                  )
-                )
-              )
-          case Some(Group.Table(_, dt)) if cell.ref == anchor =>
-            Right(
-              cells.updated(
-                cell.copy(value =
-                  CellValue.Formula(FormulaKind.displayExpression(dt), Some(cell.value), dt)
-                )
-              )
-            )
-          case Some(_) =>
-            Right(cells) // Non-anchor array and table cells expose their stored results.
+        member(cell, anchor, ca, bytes, groups.get(anchor), context).map(cells.updated)
       }
       resolved.flatMap { initial =>
         // Data table members can be ordinary BrtCell* records containing the last result.

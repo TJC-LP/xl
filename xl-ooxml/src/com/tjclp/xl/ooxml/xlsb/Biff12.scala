@@ -15,10 +15,11 @@ private[xl] object Biff12:
     val frameOffset: Int,
     data: ByteBuffer,
     val payloadOffset: Int,
-    val payloadSize: Int
+    val payloadSize: Int,
+    baseOffset: Long = 0L
   ):
 
-    def location: String = s"$path byte $frameOffset (record $kind)"
+    def location: String = s"$path byte ${baseOffset + frameOffset} (record $kind)"
     def endOffset: Int = payloadOffset + payloadSize
     def payloadBytes: Array[Byte] =
       java.util.Arrays.copyOfRange(data.array(), payloadOffset, endOffset)
