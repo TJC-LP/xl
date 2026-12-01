@@ -238,3 +238,70 @@ class XlsbPivotCacheSpec extends FunSuite:
     assertEquals((round \\ "pivotArea").head \@ "offset", "A2:B4")
     assertEquals((round \\ "reference").head \@ "sumSubtotal", "1")
   }
+
+  test(
+    "pivot DXFs append transactionally, preserving destination indices, sparse fill colors and internal borders"
+  ) {
+    import java.nio.charset.StandardCharsets.UTF_8
+    val source =
+      <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dxfs><dxf><fill><patternFill patternType="solid"><bgColor rgb="FFFF0000"/></patternFill></fill><border><vertical style="dashed"><color indexed="8"/></vertical></border><alignment textRotation="255"/><protection locked="0"/></dxf><dxf><fill><gradientFill/></fill></dxf></dxfs></styleSheet>
+    val existing = <dxf><font><b/></font></dxf>
+    val rb = ok(PivotDxfProperties.encode("original", existing))
+    val target = Biff12Out.encode { o =>
+      o.record(278); o.record(505, Biff12Out.encode(_.int(1))); o.record(507, rb); o.record(506);
+      o.record(279)
+    }
+    val plan = ok(
+      PivotDxfTable.open(
+        "source.xml",
+        source.toString.getBytes(UTF_8),
+        "styles.bin",
+        target,
+        false,
+        true,
+        Map.empty
+      )
+    )
+    assert(plan.ids(Vector(0, 1)).isLeft); assert(!plan.changed)
+    assertEquals(ok(plan.ids(Vector(0))), Map(0 -> 1));
+    assertEquals(ok(plan.ids(Vector(0))), Map(0 -> 1))
+    val entries = ok(
+      Biff12.foldFrames("styles", plan.bytes, Vector.empty[Biff12.Record])((a, r) =>
+        Right(if r.kind == 507 then a :+ r else a)
+      )
+    )
+    assertEquals(entries.size, 2); assert(entries(0).payloadBytes.sameElements(rb));
+    assertEquals(entries(1).payloadBytes(0).toInt, 1)
+    val x = ok(PivotDxfProperties.decode("styles", entries(1)))
+    assertEquals((x \\ "bgColor").head \@ "rgb", "FFFF0000"); assert((x \\ "fgColor").isEmpty)
+    assertEquals((x \\ "vertical" \ "color").head \@ "indexed", "8");
+    assertEquals((x \ "alignment").head \@ "textRotation", "255")
+    assertEquals((x \ "protection").head \@ "locked", "0")
+  }
+
+  test(
+    "the two original LibreOffice label-rotation DXFs survive the sparse binary representation"
+  ) {
+    import java.util.zip.ZipFile
+    import java.nio.charset.StandardCharsets.UTF_8
+    import scala.util.Using
+    import com.tjclp.xl.ooxml.TestFixtures
+    val file =
+      TestFixtures.copyToTemp("xlsb-interoperability/tdf122473_PivotTableLabelRotation.xlsx")
+    val source = Using.resource(new ZipFile(file.toFile))(z =>
+      Using.resource(z.getInputStream(z.getEntry("xl/styles.xml")))(_.readAllBytes())
+    )
+    val target = Biff12Out.encode { o => o.record(278); o.record(279) }
+    val plan =
+      ok(PivotDxfTable.open("styles.xml", source, "styles.bin", target, false, true, Map.empty))
+    assertEquals(ok(plan.ids(Vector(0, 1))), Map(0 -> 0, 1 -> 1))
+    val records = ok(
+      Biff12.foldFrames("styles", plan.bytes, Vector.empty[Biff12.Record])((rs, r) =>
+        Right(if r.kind == 507 then rs :+ r else rs)
+      )
+    )
+    val result = records.map(r =>
+      (ok(PivotDxfProperties.decode("styles", r)) \ "alignment").head \@ "textRotation"
+    )
+    assertEquals(result, Vector("90", "255"))
+  }

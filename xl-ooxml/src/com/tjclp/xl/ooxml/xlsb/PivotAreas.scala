@@ -170,3 +170,43 @@ private[xlsb] object PivotAreas:
       o.record(482)
     };
     o.record(484)
+
+  def formats(p: PivotPart)(s: p.Stream): Elem =
+    import p.*
+    val h = s.read(305); val n = h.int(); h.end();
+    if n < 1 || n > 1048576 then fail("invalid pivot cell-format count")
+    val rules = Vector.fill(n) {
+      val r = s.read(303); val action = r.word(); val id = r.int(); r.end()
+      if action > 1 || action == 0 && id != -1 then fail("invalid pivot format action or dxfId")
+      val a = read(p)(s); s.empty(304)
+      xml(
+        "format",
+        Vector("action" -> (if action == 0 then "blank" else "formatting")) ++ Option.when(
+          id != -1
+        )("dxfId" -> java.lang.Integer.toUnsignedString(id)),
+        Vector(a)
+      )
+    };
+    s.empty(306); xml("formats", Vector("count" -> n.toString), rules)
+
+  def writeFormats(p: PivotPart)(o: Biff12Out, list: Elem): Unit =
+    import p.*
+    check(list, Set("count"), Set("format")); val fs = children(list); count(list, fs.size)
+    if fs.isEmpty || fs.size > 1048576 then fail("invalid pivot cell-format count")
+    o.record(305, Biff12Out.encode(_.int(fs.size)));
+    fs.foreach { f =>
+      check(f, Set("action", "dxfId"), Set("pivotArea"))
+      val action = attr(f, "action").getOrElse("formatting") match
+        case "formatting" => 1
+        case "blank" => 0
+        case _ => fail("unsupported pivot cell-format action")
+      val id = number(f, "dxfId", -1)
+      if action == 0 && id != -1 then
+        fail("clearing pivot formatting cannot specify a differential style")
+      o.record(303, Biff12Out.encode(p => { p.short(action); p.int(id) }));
+      children(f) match
+        case Vector(a) => write(p)(o, a)
+        case _ => fail("expected one pivot cell format area")
+      o.record(304)
+    };
+    o.record(306)
