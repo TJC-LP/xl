@@ -71,6 +71,7 @@ final case class FormulaInfo(expression: String, kind: FormulaKind, cached: Bool
     case k if k.isDynamicArray => Some("dynamicArray")
     case _: FormulaKind.ArrayFormula => Some("array")
     case _: FormulaKind.DataTable => Some("dataTable")
+    case _: FormulaKind.OpaqueBinary => Some("opaqueBinary")
 
 /**
  * One cell as every read verb sees it (W2.4): the single projection from which `view`, `cell`,

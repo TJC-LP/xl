@@ -191,6 +191,9 @@ final class CellStore private (
     val next = Trie.modify(grown, 5 * (h - 1), key, f)
     if next eq grown then this else CellStore.normalized(next, h)
 
+  /** True when the store carries a formula requiring preservation of its source BIFF12 bytes. */
+  def hasOpaqueBinaryFormulas: Boolean = hasTag(CellStore.tagBit(Meta.FormulaOpaqueBinary))
+
   /** This store with `cell` stored at `cell.ref`, replacing whatever was there. */
   def updated(cell: Cell): CellStore =
     val meta = Meta.of(cell.value, cell.styleId, cell.hyperlink.isDefined)
@@ -401,12 +404,12 @@ object CellStore:
   /** The mask bit of one tag. */
   private[xl] def tagBit(tag: Int): Int = 1 << tag
 
-  /** Every formula tag: uncached, cached and data-table. */
+  /** Every formula tag, including data-table and preserved binary records. */
   private[xl] final val FormulaTags: Int =
-    (1 << Meta.FormulaUncached) | (1 << Meta.FormulaCached) | (1 << Meta.FormulaDataTable)
+    (1 << Meta.FormulaUncached) | (1 << Meta.FormulaCached) | (1 << Meta.FormulaDataTable) | (1 << Meta.FormulaOpaqueBinary)
 
   /** Every tag. */
-  private[xl] final val AllTags: Int = (1 << 10) - 1
+  private[xl] final val AllTags: Int = (1 << 11) - 1
 
   /**
    * The tag of a value: Empty 0, Text 1, RichText 2, Number 3, Bool 4, DateTime 5, Formula 6..8,

@@ -177,10 +177,10 @@ object StreamingTransform:
         // GH-430: record attrs via the shared codec; dataTable records carry no formula text.
         kind match
           case _: FormulaKind.DataTable =>
-            writer.emptyElement("f", FormulaKindCodec.toAttrs(kind))
+            writer.emptyElement("f", com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind))
           case _ =>
             writer.startElement("f")
-            FormulaKindCodec.toAttrs(kind).foreach { case (name, v) =>
+            com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind).foreach { case (name, v) =>
               writer.writeAttribute(name, v)
             }
             // GH-456: <f> carries the expression, never the display form's leading '=';

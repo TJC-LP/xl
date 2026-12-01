@@ -304,9 +304,10 @@ object StreamingXmlWriter:
       case CellValue.Formula(expr, cachedValue, kind) =>
         // <c r="A1"><f>SUM(A1:A10)</f><v>100</v></c>
         // GH-430: record attrs via the shared codec; dataTable records carry no formula text.
-        val recordAttrs = FormulaKindCodec.toAttrs(kind).map { case (name, value) =>
-          Attr(QName(name), List(XmlString(value, false)))
-        }
+        val recordAttrs =
+          com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind).map { case (name, value) =>
+            Attr(QName(name), List(XmlString(value, false)))
+          }
         val formulaEvents = kind match
           case _: FormulaKind.DataTable =>
             List(

@@ -67,10 +67,10 @@ case class OoxmlCell(
           // dataTable record carries no formula text (self-closing <f/>).
           kind match
             case _: FormulaKind.DataTable =>
-              writer.emptyElement("f", FormulaKindCodec.toAttrs(kind))
+              writer.emptyElement("f", com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind))
             case _ =>
               writer.startElement("f")
-              FormulaKindCodec.toAttrs(kind).foreach { case (name, v) =>
+              com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind).foreach { case (name, v) =>
                 writer.writeAttribute(name, v)
               }
               // GH-456: <f> carries the expression, never the display form's leading '=';
@@ -292,7 +292,7 @@ case class OoxmlCell(
       case CellValue.Formula(expr, cachedValue, kind) =>
         // Write formula element. GH-430: record attrs via the shared codec in schema order
         // (elemOrdered keeps the given order); dataTable records carry no text.
-        val recordAttrs = FormulaKindCodec.toAttrs(kind)
+        val recordAttrs = com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind)
         // GH-456: <f> carries the expression, never the display form's leading '=';
         // GH-556: post-2007 functions carry Excel's _xlfn. storage prefix
         val formulaElem = kind match

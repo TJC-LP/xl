@@ -1071,7 +1071,7 @@ object SheetEvaluator:
     parse: String => Either[E, TExpr[?]]
   ): Option[CellValue] =
     value match
-      case CellValue.Formula(_, cached, _: FormulaKind.DataTable) =>
+      case CellValue.Formula(_, cached, _: FormulaKind.DataTable | _: FormulaKind.OpaqueBinary) =>
         Some(cached.getOrElse(CellValue.Empty))
       case _ => pinnedSourceCache(value, parse)
 
@@ -1274,7 +1274,12 @@ object SheetEvaluator:
       sheet.cells.valueAt(r) match
         // GH-430: a DataTable cache is the sole source of truth. Graph analysis normally keeps
         // these records out of the dynamic bucket; keep this guard as structural safety.
-        case CellValue.Formula(_, Some(_), _: FormulaKind.DataTable) => ()
+        case CellValue.Formula(
+              _,
+              Some(_),
+              _: FormulaKind.DataTable | _: FormulaKind.OpaqueBinary
+            ) =>
+          ()
         case f @ CellValue.Formula(_, Some(_), _) =>
           at += r
           stripped += f.copy(cachedValue = None)

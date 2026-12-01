@@ -5,16 +5,41 @@ import com.tjclp.xl.cells.{Cell, CellError, CellValue}
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
 import com.tjclp.xl.sheets.{CellStore, Sheet}
+import com.tjclp.xl.styles.StyleRegistry
+import com.tjclp.xl.styles.units.StyleId
+import com.tjclp.xl.workbooks.DefinedName
 
 /** The workbook, SST and worksheet records needed for an XLSB values import. */
 private[xl] object XlsbParts:
-  final case class Tab(name: SheetName, relId: String, visibility: Option[String])
-  final case class Book(tabs: Vector[Tab] = Vector.empty, date1904: Boolean = false)
+  // The Excel 2007 Beta 2 BrtFileVersion has a 20-byte fixed layout. A modern
+  // BrtFileVersion contains a GUID followed by four counted strings (at least 32 bytes).
+  private val beta2Version = Vector[Byte](4, 4, 0xb1.toByte, 15) ++ Vector.fill(16)(0.toByte)
 
-  def workbook(path: String, bytes: Array[Byte]): XLResult[Book] =
+  final case class Tab(name: SheetName, relId: String, visibility: Option[String]):
+    /** Module sheets have a tab declaration but no sheet-data relationship. */
+    def isModuleSheet: Boolean = relId.isEmpty && visibility.contains("veryHidden")
+  final case class Book(
+    tabs: Vector[Tab] = Vector.empty,
+    date1904: Boolean = false,
+    tables: XlsbFormulaTables = XlsbFormulaTables(),
+    definedNames: Vector[DefinedName] = Vector.empty,
+    legacyBeta2: Boolean = false
+  ):
+    def context(
+      tab: Tab,
+      externalTabs: Map[String, Vector[String]] = Map.empty
+    ): XlsbFormula.Context =
+      tables.context(tabs, tabs.indexOf(tab), externalTabs)
+
+  def workbook(path: String, bytes: Array[Byte], model: Boolean = false): XLResult[Book] =
     Biff12
       .fold(path, bytes, 131, 132, Book()) { (book, r) =>
         r.kind match
+          case 128 =>
+            Right(
+              book
+                .copy(legacyBeta2 = r.payloadSize == 20 && r.payloadBytes.toVector == beta2Version)
+            )
           case 153 => r.int(0).map(flags => book.copy(date1904 = (flags & 1) != 0)) // BrtWbProp
           case 156 => // BrtBundleSh
             for
@@ -24,10 +49,22 @@ private[xl] object XlsbParts:
                 case 1 => Right(Some("hidden"))
                 case 2 => Right(Some("veryHidden"))
                 case _ => Left(r.invalid(s"invalid sheet state $state"))
-              id <- r.string(8, 255)
-              text <- r.string(12 + 2 * id.length, 31)
+              relOff = if book.legacyBeta2 then 12 else 8
+              tabId <- r.int(relOff - 4)
+              _ <- Either.cond(
+                tabId > 0 && tabId <= 65535,
+                (),
+                r.invalid(s"invalid sheet id $tabId")
+              )
+              relLength <- r.int(relOff)
+              id <-
+                if relLength == -1 && state == 2 then Right("")
+                else if relLength <= 0 then Left(r.invalid("invalid sheet relationship ID"))
+                else r.string(relOff, 255)
+              text <- r.string(relOff + 4 + 2 * id.length, 31)
               name <- SheetName(text).left.map(reason => XLError.InvalidSheetName(text, reason))
             yield book.copy(tabs = book.tabs :+ Tab(name, id, visibility))
+          case _ if model => book.tables.record(r).map(t => book.copy(tables = t))
           case _ => Right(book)
       }
       .flatMap { book =>
@@ -36,6 +73,10 @@ private[xl] object XlsbParts:
             .distinctBy(_.name.value.toLowerCase(java.util.Locale.ROOT))
             .size != book.tabs.size
         then Left(XLError.InvalidWorkbook("duplicate XLSB sheet name"))
+        else if model then
+          book.tables
+            .definitions(book.tabs, Map.empty)
+            .map(names => book.copy(definedNames = names))
         else Right(book)
       }
 
@@ -57,9 +98,10 @@ private[xl] object XlsbParts:
     0x2b -> CellError.GettingData
   )
 
-  private def cellValue(
+  def cachedCellValue(
     r: Biff12.Record,
-    strings: Vector[String],
+    strings: Int => Option[CellValue],
+    rich: Biff12.Record => XLResult[CellValue],
     limit: Int
   ): XLResult[CellValue] =
     def number(n: Double): XLResult[CellValue] =
@@ -95,13 +137,8 @@ private[xl] object XlsbParts:
       case 6 | 8 => r.string(8, limit).map(CellValue.Text.apply)
       case 7 =>
         r.int(8)
-          .flatMap(i =>
-            strings
-              .lift(i)
-              .map(CellValue.Text.apply)
-              .toRight(r.invalid(s"missing shared string $i"))
-          )
-      case 62 => r.string(9, limit).map(CellValue.Text.apply) // BrtCellRString
+          .flatMap(i => strings(i).toRight(r.invalid(s"missing shared string $i")))
+      case 62 => rich(r) // BrtCellRString
       case _ => Left(r.invalid("unsupported cell record"))
 
   def worksheet(
@@ -110,6 +147,49 @@ private[xl] object XlsbParts:
     name: SheetName,
     strings: Vector[String],
     config: ReaderConfig
+  ): XLResult[Sheet] =
+    readSheet(
+      path,
+      bytes,
+      name,
+      i => strings.lift(i).map(CellValue.Text.apply),
+      config,
+      r => r.string(9, config.maxStringLength).map(CellValue.Text.apply),
+      StyleRegistry.default,
+      None
+    )
+
+  /** Decode a worksheet with original style IDs, typed formulas and complete rich cell values. */
+  def worksheetModel(
+    path: String,
+    bytes: Array[Byte],
+    name: SheetName,
+    strings: Vector[CellValue],
+    config: ReaderConfig,
+    context: XlsbFormula.Context,
+    registry: StyleRegistry,
+    rich: (Biff12.Record, Int) => XLResult[CellValue]
+  ): XLResult[Sheet] =
+    readSheet(
+      path,
+      bytes,
+      name,
+      strings.lift,
+      config,
+      r => rich(r, 8),
+      registry,
+      Some(new XlsbSheetFormulas.Groups(context))
+    )
+
+  private def readSheet(
+    path: String,
+    bytes: Array[Byte],
+    name: SheetName,
+    strings: Int => Option[CellValue],
+    config: ReaderConfig,
+    rich: Biff12.Record => XLResult[CellValue],
+    registry: StyleRegistry,
+    groups: Option[XlsbSheetFormulas.Groups]
   ): XLResult[Sheet] =
     val cells = CellStore.newBuilder
     // A negative row means the sheetData block has no current BrtRowHdr.
@@ -134,6 +214,8 @@ private[xl] object XlsbParts:
                   r.invalid(s"invalid row $row")
                 )
               )
+          case 426 | 427 | 428 if state.inside =>
+            groups.fold[XLResult[Rows]](Right(state))(_.group(r).map(_ => state))
           case k if (k >= 1 && k <= 11) || k == 62 =>
             for
               _ <- Either.cond(
@@ -152,19 +234,34 @@ private[xl] object XlsbParts:
                 (),
                 r.invalid(s"invalid column $col")
               )
-              _ <- r.int(4) // rest of the eight-byte Cell header, including its style reference
-              value <- cellValue(r, strings, config.maxStringLength)
+              header <- r.int(4)
+              style = header & 0xffffff
+              _ <- Either.cond(
+                groups.isEmpty || style < registry.size,
+                (),
+                r.invalid(s"invalid cell style $style")
+              )
+              value <- cachedCellValue(r, strings, rich, config.maxStringLength)
+              cell = Cell(
+                ARef.from0(col, state.row),
+                value,
+                Option.when(groups.isDefined && style != 0)(StyleId(style))
+              )
+              typed <- groups
+                .filter(_ => k >= 8 && k <= 11)
+                .fold[XLResult[Cell]](Right(cell))(_.cell(r, cell))
             yield
-              cells += Cell(ARef.from0(col, state.row), value)
+              cells += typed
               state.copy(count = state.count + 1)
           case k if state.inside && k >= 12 && k <= 18 =>
             Left(r.invalid("unsupported short cell record"))
           case _ => Right(state)
       }
-      .flatMap(state =>
-        Either.cond(
-          state.finished,
-          Sheet(name, cells.result()),
-          XLError.ParseError(path, "missing complete sheetData")
-        )
-      )
+      .flatMap { state =>
+        if !state.finished then Left(XLError.ParseError(path, "missing complete sheetData"))
+        else
+          val store = cells.result()
+          groups
+            .fold[XLResult[CellStore]](Right(store))(_.resolve(store))
+            .map(resolved => Sheet(name, resolved, styleRegistry = registry))
+      }
