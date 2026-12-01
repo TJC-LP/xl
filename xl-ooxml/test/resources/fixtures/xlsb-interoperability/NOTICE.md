@@ -1,0 +1,6 @@
+# LibreOffice interoperability fixtures
+
+These unmodified test workbooks come from the LibreOffice spreadsheet QA suite. The upstream LibreOffice project distributes its contributions under the Mozilla Public License 2.0. The license accompanies the fixtures in COPYING.MPL.
+
+- [shared_formula.xlsb](https://github.com/LibreOffice/core/blob/4bc2212a048cde9fc17728eaad4d8637468c1586/sc/qa/unit/data/xlsb/shared_formula.xlsb) contains 30 cells that share a formula.
+- [tdf94627.xlsb](https://github.com/LibreOffice/core/blob/36c711b6c51ebf0499670453488b59279afa9011/sc/qa/unit/data/xlsb/tdf94627.xlsb) contains a defined name used in a worksheet formula and records the calculation engine features present at save time.
