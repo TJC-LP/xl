@@ -4,13 +4,14 @@ import java.io.InputStream
 import java.nio.file.Path
 import java.util.zip.ZipFile
 import scala.util.Using
-import cats.effect.{Resource, Sync}
+import cats.effect.{Async, Resource, Sync}
 import cats.syntax.all.*
 import fs2.Stream
 
 import com.tjclp.xl.addressing.{ARef, CellRange}
 import com.tjclp.xl.cells.CellValue
 import com.tjclp.xl.error.{XLError, XLException, XLResult}
+import com.tjclp.xl.io.streaming.XlsbSharedStringIndex
 import com.tjclp.xl.io.streaming.{StreamingCellDetails, XlsbRowReader}
 import com.tjclp.xl.ooxml.{SharedStrings, XmlUtil}
 import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
@@ -64,12 +65,13 @@ private[io] object XlsbReads:
       dim <- dimension(pkg, tab._2, config)
     yield dim
 
-  def rows[F[_]: Sync](
+  def rows[F[_]: Async](
     zip: ZipFile,
     selector: Either[Int, String],
     range: Option[CellRange],
     config: ReaderConfig,
-    cached: Option[Option[SharedStrings]] = None
+    cached: Option[Option[SharedStrings]] = None,
+    spillDir: Option[Path] = None
   ): Stream[F, RowData] =
     Stream
       .eval(
@@ -79,31 +81,44 @@ private[io] object XlsbReads:
               pkg <- XlsbImport.forStream(zip, config)
               c <- pkg.catalog(model = true)
               tab <- selected(c, selector)
-              data <- pkg.modelData(c, cached)
-            yield (pkg, tab._2, c.book.context(tab._1, data.externalTabs), data)
+              data <- pkg.modelData(c, Some(None))
+              sstPath <- c.rels
+                .findByType(com.tjclp.xl.ooxml.XmlUtil.relTypeSharedStrings)
+                .traverse(pkg.target(c.main, _))
+            yield (pkg, tab._2, c.book.context(tab._1, data.externalTabs), data, sstPath)
           }
           .flatMap(v => Sync[F].fromEither(v.leftMap(XLException(_))))
       )
-      .flatMap { (pkg, path, ctx, data) =>
-        val in = Resource.fromAutoCloseable(
+      .flatMap { (pkg, path, ctx, data, sstPath) =>
+        def input(p: String) = Resource.fromAutoCloseable(
           Sync[F]
-            .blocking(pkg.openPart(path))
+            .blocking(pkg.openPart(p))
             .flatMap(v => Sync[F].fromEither(v.leftMap(XLException(_))))
         )
-        XlsbRowReader.rows(
-          path,
-          in,
-          i => data.sst.flatMap(t => t(i).map(t.toCellValue)),
-          ctx,
-          data.styles.fonts,
-          data.styles.cellStyles.size,
-          config,
-          range,
-          data.dynamic
-        )
+        type Lookup = Int => Option[CellValue]
+        val lookup: Resource[F, Lookup] = (cached, sstPath) match
+          case (Some(table), _) => Resource.pure(i => table.flatMap(t => t(i).map(t.toCellValue)))
+          case (_, Some(p)) =>
+            XlsbSharedStringIndex
+              .load(p, input(p), data.styles.fonts, config, spillDir)
+              .map(t => i => t.get(i))
+          case _ => Resource.pure(_ => None)
+        Stream.resource(lookup).flatMap { strings =>
+          XlsbRowReader.rows(
+            path,
+            input(path),
+            strings,
+            ctx,
+            data.styles.fonts,
+            data.styles.cellStyles.size,
+            config,
+            range,
+            data.dynamic
+          )
+        }
       }
 
-  def details[F[_]: Sync](
+  def details[F[_]: Async](
     zip: ZipFile,
     name: String,
     ref: ARef,

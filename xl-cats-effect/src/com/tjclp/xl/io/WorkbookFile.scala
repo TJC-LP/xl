@@ -54,6 +54,8 @@ private[xl] object WorkbookFile:
       XlsbImport.readPreserving(path, config).map(XlsxReader.ReadResult(_, Vector.empty))
     else XlsxReader.readWithWarnings(path, config)
 
+  def binaryDestination(path: Path): Boolean = fileName(path).endsWith(".xlsb")
+
   def binaryOutput(wb: Workbook, path: Path): Boolean =
     val name = fileName(path)
     name.endsWith(".xlsb") || (wb.sourceContext.exists(_.xlsb.nonEmpty) && !name.endsWith(

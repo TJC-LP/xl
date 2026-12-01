@@ -5,6 +5,52 @@ import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.styles.font.Font
 
 private[xl] object XlsbEditedCell:
+  def cacheOnly(before: Option[CellValue], after: Option[CellValue]): Boolean =
+    (before, after) match
+      case (Some(a: CellValue.Formula), Some(b: CellValue.Formula)) =>
+        a.expression == b.expression && a.kind == b.kind
+      case _ => false
+
+  /**
+   * Change only the cached result. A shared/array dependent's PtgExp and any tokens XL cannot
+   * author retain exactly their source bytes. A what-if table anchor can carry a scalar record.
+   */
+  private def updateCache(
+    r: Biff12.Record,
+    cell: CellValue.Formula,
+    header: Array[Byte],
+    date1904: Boolean
+  ): XLResult[Array[Byte]] =
+    if r.kind < 8 || r.kind > 11 then
+      XlsbWriter.literalRecord(cell.cachedValue.getOrElse(CellValue.Empty), header, date1904)
+    else
+      val flagsAt = r.kind match
+        case 8 =>
+          r.int(8)
+            .flatMap(n =>
+              Either
+                .cond(n >= 0 && n < 32768, 12 + 2 * n, r.invalid("invalid cached formula string"))
+            )
+        case 9 => Right(16)
+        case _ => Right(9)
+      for
+        off <- flagsAt
+        low <- r.byte(off)
+        high <- r.byte(off + 1)
+        tokens = r.payloadBytes.drop(off + 2)
+        frame <- XlsbCalculation.cachedRecord(
+          cell.cachedValue,
+          header,
+          tokens,
+          cell.cachedValue.isEmpty || (low & 2) != 0,
+          date1904
+        )
+      yield
+        val at = frame.length - tokens.length - 2
+        frame(at) = (if cell.cachedValue.isEmpty then low | 2 else low).toByte
+        frame(at + 1) = high.toByte
+        frame
+
   /**
    * For a formatting-only edit retain the complete original value, including formula tokens, rich
    * runs, phonetics and formula flags. Only the 24-bit XF changes.
@@ -30,6 +76,10 @@ private[xl] object XlsbEditedCell:
           val bytes = r.payloadBytes
           System.arraycopy(h, 0, bytes, 0, 8)
           Right(Biff12Out.encode(_.record(r.kind, bytes)))
+        case Some(r) if cacheOnly(previous.map(_.value), Some(cell.value)) =>
+          cell.value match
+            case f: CellValue.Formula => updateCache(r, f, h, date1904)
+            case _ => Left(r.invalid("invalid formula cache edit"))
         case _ =>
           cell.value match
             case f: CellValue.Formula =>
