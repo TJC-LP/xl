@@ -22,6 +22,7 @@ import com.tjclp.xl.ooxml.style.WorkbookStyles
 import com.tjclp.xl.styles.{CellStyle}
 import com.tjclp.xl.styles.font.Font
 import java.nio.charset.StandardCharsets
+import com.tjclp.xl.ooxml.xlsb.XlsbFontMetrics
 import com.tjclp.xl.ooxml.xlsb.{XlsbDirectory, XlsbParts, XlsbTabs}
 import com.tjclp.xl.ooxml.SheetRef
 import com.tjclp.xl.sheets.{AutoFilterState, FilterCriteria, Sheet}
@@ -212,6 +213,47 @@ private[io] object XlsbPackageEdits:
         )
       case _ => withRules
 
+  private def newSheetMetrics(
+    pkg: XlsbImport.Package,
+    c: XlsbImport.Catalog,
+    dir: XlsbDirectory.Plan,
+    styles: Styles
+  ): XLResult[(Option[Int], Styles)] =
+    if dir.worksheets.forall(_.source.nonEmpty) then Right(None -> styles)
+    else
+      pkg
+        .optionalPart(c.main, c.rels, XmlUtil.relTypeStyles) { path =>
+          for
+            b <- styles.parts.get(path).fold(pkg.part(path))(Right(_))
+            known <- XlsbFontMetrics.knownBinary(path, b)
+            result <-
+              if !known then Right(None -> styles)
+              else
+                c.tabs
+                  .find(t => t.path.isDefined && (t.kind.isEmpty || t.kind.exists(_.isMacro)))
+                  .flatMap(_.path) match
+                  case Some(sheet) =>
+                    pkg
+                      .part(sheet)
+                      .flatMap(XlsbFontMetrics.prefixes(sheet, _))
+                      .flatMap(metrics =>
+                        metrics.default
+                          .toRight(
+                            XLError.ParseError(
+                              sheet,
+                              "known fonts are missing their default worksheet descent"
+                            )
+                          )
+                          .map(i => Some(i) -> styles)
+                      )
+                  case None =>
+                    XlsbFontMetrics
+                      .clearKnown(path, b)
+                      .map(clean => None -> styles.copy(parts = styles.parts.updated(path, clean)))
+          yield result
+        }
+        .map(_.getOrElse(None -> styles))
+
   private def sheetParts(
     pkg: XlsbImport.Package,
     d: Delta,
@@ -221,12 +263,20 @@ private[io] object XlsbPackageEdits:
     sheetIndex: Int,
     reserved: Set[String],
     workbook: Workbook,
-    objects: Option[XlsbFeatureEdits.Objects]
+    objects: Option[XlsbFeatureEdits.Objects],
+    newSheetDescent: Option[Int]
   ): XLResult[(Map[String, Array[Byte]], Int, XlsbAnnotationParts.Plan)] =
     for
       source <-
         if Option(pkg.zip.getEntry(d.path)).isDefined then pkg.part(d.path)
-        else Right(XlsbTabs.blankWorksheet)
+        else
+          newSheetDescent.fold[XLResult[Array[Byte]]](Right(XlsbTabs.blankWorksheet))(i =>
+            XlsbFontMetrics.sheetBinary(
+              d.path,
+              XlsbTabs.blankWorksheet,
+              XlsbFontMetrics.Sheet(Some(BigDecimal(i)), Map.empty)
+            )
+          )
       sheet <- XlsbCellTable.edit(
         d.path,
         source,
@@ -431,7 +481,8 @@ private[io] object XlsbPackageEdits:
             .map(s => s.path -> outputBook.tabs.find(_.relId == s.ref.relationshipId))
             .collect { case (p, Some(t)) => p -> t }
             .toMap
-          styles <- planStyles(pkg, catalog, deltas)
+          originalStyles <- planStyles(pkg, catalog, deltas)
+          (newSheetDescent, styles) <- newSheetMetrics(pkg, catalog, directory, originalStyles)
           objectCatalog <-
             if deltas.exists(d =>
                 d.before.tables != d.after.tables || d.before.drawings != d.after.drawings
@@ -457,7 +508,8 @@ private[io] object XlsbPackageEdits:
                   directory.worksheets.indexWhere(_.path == d.path),
                   done.iterator.flatMap(_._1.keysIterator).toSet,
                   workbook,
-                  objectCatalog
+                  objectCatalog,
+                  newSheetDescent
                 ).map(done :+ _)
             }
           }

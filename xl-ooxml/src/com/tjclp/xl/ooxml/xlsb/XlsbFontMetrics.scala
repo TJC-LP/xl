@@ -1,0 +1,285 @@
+package com.tjclp.xl.ooxml.xlsb
+
+import scala.xml.{Elem, NamespaceBinding, Null, PrefixedAttribute, Text}
+import scala.util.boundary, boundary.break
+import com.tjclp.xl.error.{XLError, XLResult}
+
+/**
+ * Typographic descent metadata shared by styles and every worksheet using known fonts. MS-XLSB
+ * stores whole pixels from 0 to 255. SpreadsheetML permits a floating point value.
+ */
+private[xl] object XlsbFontMetrics:
+  private val ns = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac"
+  private val mc = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+  final case class Sheet(default: Option[BigDecimal], rows: Map[Int, BigDecimal]):
+    def present: Boolean = default.nonEmpty || rows.nonEmpty
+
+  private def envelope(kind: Int, payload: Array[Byte]): Array[Byte] = Biff12Out.encode { p =>
+    p.record(37, Array[Byte](1, 0, 2, 14, 0, -128)); p.record(kind, payload); p.record(38)
+  }
+  def rowEnvelope(pixels: Int): XLResult[Array[Byte]] =
+    Either.cond(
+      pixels >= 0 && pixels <= 255,
+      envelope(1024, Biff12Out.encode(_.short(pixels))),
+      XLError.InvalidWorkbook(s"invalid binary row descent $pixels")
+    )
+
+  final case class RowPrefixes(default: Option[Int], starts: Map[Int, Int])
+
+  /**
+   * Physical insertion point before a row (including the preceding alternate-content envelope).
+   * Inserting new cells or rows after that envelope would attach it to another row.
+   */
+  def prefixes(path: String, bytes: Array[Byte]): XLResult[RowPrefixes] =
+    var blocks = List.empty[(Int, Int)]
+    var nextPrefix = Option.empty[Int]
+    var default = Option.empty[Int]
+    val slots = Map.newBuilder[Int, Int]
+    Biff12
+      .foldFrames(path, bytes, ()) { (_, r) =>
+        r.kind match
+          case 35 | 37 => blocks = (r.kind, r.frameOffset) :: blocks; Right(())
+          case 36 | 38 =>
+            blocks match
+              case (start, _) :: tail if start + 1 == r.kind => blocks = tail; Right(())
+              case _ => Left(r.invalid("mismatched row metadata envelope"))
+          case 1024 if blocks.size == 1 && blocks.headOption.exists(_._1 == 37) =>
+            nextPrefix = blocks.headOption.map(_._2)
+            Right(())
+          case 1045 if blocks.size == 1 && blocks.headOption.exists(_._1 == 37) =>
+            for
+              lo <- r.byte(0); hi <- r.byte(1);
+              _ <- Either.cond(hi == 0, (), r.invalid("invalid sheet descent"))
+            yield default = Some(lo)
+          case 0 if blocks.isEmpty =>
+            nextPrefix.foreach(at => slots += r.frameOffset -> at)
+            nextPrefix = None; Right(())
+          case _ => Right(())
+      }
+      .map(_ => RowPrefixes(default, slots.result()))
+
+  def knownBinary(path: String, b: Array[Byte]): XLResult[Boolean] =
+    Biff12.foldWithContext(path, b, false)((found, r, blocks) =>
+      Right(found || (r.kind == 1025 && blocks == List(37)))
+    )
+
+  /** A chart-only source can have the marker without any worksheet metrics to inherit. */
+  def clearKnown(path: String, b: Array[Byte]): XLResult[Array[Byte]] =
+    var active = Option.empty[Int]
+    var marker = Option.empty[Biff12.Record]
+    var others = false
+    val edits = Vector.newBuilder[XlsbRecordEdits.Replacement]
+    Biff12
+      .foldFrames(path, b, ()) { (_, r) =>
+        r.kind match
+          case 37 => active = Some(r.frameOffset); marker = None; others = false
+          case 1025 if active.isDefined => marker = Some(r)
+          case 38 if active.isDefined =>
+            marker.foreach { m =>
+              val start = if others then m.frameOffset else active.getOrElse(m.frameOffset)
+              val end = if others then m.endOffset else r.endOffset
+              edits += XlsbRecordEdits.Replacement(start, end, Array.emptyByteArray)
+            }
+            active = None
+          case _ if active.isDefined => others = true
+          case _ => ()
+        Right(())
+      }
+      .map(_ => XlsbRecordEdits.replace(b, edits.result()))
+
+  def fromBinary(path: String, b: Array[Byte]): XLResult[Sheet] =
+    // ACRWDESC and ACWSFMT precede their BrtRowHdr and BrtWsFmtInfo owners.
+    var pending = Option.empty[BigDecimal]
+    Biff12
+      .foldWithContext(path, b, Sheet(None, Map.empty)) { (state, r, blocks) =>
+        r.kind match
+          case 0 if blocks.isEmpty =>
+            r.int(0).map { row =>
+              val next =
+                pending.fold(state)(value => state.copy(rows = state.rows.updated(row, value)))
+              pending = None
+              next
+            }
+          case 1045 | 1024 if blocks == List(37) =>
+            for
+              low <- r.byte(0)
+              high <- r.byte(1)
+              _ <- Either.cond(
+                high == 0 && (r.kind == 1045 || pending.isEmpty),
+                (),
+                r.invalid("invalid typographic descent")
+              )
+            yield
+              if r.kind == 1045 then state.copy(default = Some(BigDecimal(low)))
+              else { pending = Some(BigDecimal(low)); state }
+          case _ => Right(state)
+      }
+      .flatMap(s =>
+        Either.cond(pending.isEmpty, s, XLError.ParseError(path, "descent without a following row"))
+      )
+
+  def knownXml(root: Elem): Boolean = (root \ "fonts").exists(
+    _.attribute(ns, "knownFonts").exists(a => a.text == "1" || a.text == "true")
+  )
+
+  def fromXml(path: String, root: Elem): XLResult[Sheet] = boundary:
+    def attr(n: scala.xml.Node): Option[BigDecimal] = n.attribute(ns, "dyDescent").map { a =>
+      scala.util
+        .Try(BigDecimal(a.text))
+        .toOption
+        .getOrElse(break(Left(XLError.ParseError(path, "invalid dyDescent"))))
+    }
+    val default = (root \ "sheetFormatPr").headOption.flatMap(attr)
+    val rows = (root \ "sheetData" \ "row").zipWithIndex.flatMap { (n, i) =>
+      attr(n).map(value => (n \@ "r").toIntOption.getOrElse(i + 1) - 1 -> value)
+    }.toMap
+    Right(Sheet(default, rows))
+
+  private def bind(e: Elem, prefix: String, uri: String): Elem =
+    if Option(e.scope.getURI(prefix)).contains(uri) then e
+    else e.copy(scope = NamespaceBinding(prefix, uri, e.scope))
+
+  private def set(e: Elem, key: String, value: String, alias: String): Elem =
+    bind(e, alias, ns) % new PrefixedAttribute(alias, key, Text(value), Null)
+
+  private def namespaced(root: Elem)(f: (Elem, String) => Elem): Elem =
+    def alias(preferred: String, uri: String): String = Iterator
+      .from(0)
+      .map(i => if i == 0 then preferred else preferred + i)
+      .find(p => Option(root.scope.getURI(p)).forall(_ == uri))
+      .getOrElse(preferred)
+    val prefix = alias("x14ac", ns); val mcPrefix = alias("mc", mc)
+    val ignore =
+      root.attribute(mc, "Ignorable").map(_.text.split("\\s+").toVector).getOrElse(Vector.empty)
+    val r = bind(bind(root, prefix, ns), mcPrefix, mc) % new PrefixedAttribute(
+      mcPrefix,
+      "Ignorable",
+      Text((ignore :+ prefix).distinct.mkString(" ")),
+      Null
+    )
+    f(r, prefix)
+
+  def styleXml(root: Elem): Elem = namespaced(root) { (r, p) =>
+    r.copy(child = r.child.map {
+      case e: Elem if e.label == "fonts" => set(e, "knownFonts", "1", p)
+      case n => n
+    })
+  }
+
+  def sheetXml(root: Elem, s: Sheet): Elem =
+    if !s.present then root
+    else
+      namespaced(root) { (r, p) =>
+        val values = s.rows
+        val hasFormat = (r \ "sheetFormatPr").nonEmpty
+        val patched = r.child.map {
+          case e: Elem if e.label == "sheetFormatPr" =>
+            s.default.fold(e)(v => set(e, "dyDescent", v.toString, p))
+          case data: Elem if data.label == "sheetData" =>
+            val present = (data \ "row").flatMap(r => (r \@ "r").toIntOption.map(_ - 1)).toSet
+            val withRows = data.child.map {
+              case e: Elem if e.label == "row" =>
+                (e \@ "r").toIntOption
+                  .flatMap(n => values.get(n - 1))
+                  .fold(e)(v => set(e, "dyDescent", v.toString, p))
+              case n => n
+            }
+            val missing = values.keysIterator.filterNot(present).toVector.sorted
+            val filled = missing.foldLeft(withRows) { (nodes, row) =>
+              val extra = set(<row r={(row + 1).toString}/>, "dyDescent", values(row).toString, p)
+              val at = nodes.indexWhere(n =>
+                n.label == "row" && (n \@ "r").toIntOption.exists(_ > row + 1)
+              )
+              nodes.patch(if at < 0 then nodes.size else at, Seq(extra), 0)
+            }
+            data.copy(child = filled)
+          case n => n
+        }
+        val plain = r.copy(child = patched)
+        if hasFormat || s.default.isEmpty then plain
+        else
+          val at = plain.child.indexWhere(n => n.label == "sheetData" || n.label == "cols")
+          val format = set(
+            <sheetFormatPr defaultRowHeight="15"/>,
+            "dyDescent",
+            s.default.fold("0")(_.toString),
+            p
+          )
+          plain.copy(child =
+            plain.child.patch(if at < 0 then plain.child.size else at, Seq(format), 0)
+          )
+      }
+
+  def styleBinary(path: String, b: Array[Byte]): XLResult[Array[Byte]] =
+    Biff12
+      .fold(path, b, 278, 279, Option.empty[Int])((found, r) =>
+        Right(if r.kind == 612 then Some(r.frameOffset) else found)
+      )
+      .flatMap(_.toRight(XLError.ParseError(path, "missing fonts table")))
+      .map(at =>
+        XlsbRecordEdits.replace(
+          b,
+          Vector(XlsbRecordEdits.Replacement(at, at, envelope(1025, Array.emptyByteArray)))
+        )
+      )
+
+  def sheetBinary(path: String, b: Array[Byte], s: Sheet): XLResult[Array[Byte]] = boundary:
+    def get[A](r: XLResult[A]): A = r.fold(e => break(Left(e)), identity)
+    def frame(kind: Int, n: BigDecimal): Array[Byte] =
+      if n < 0 || n > 255 || !n.isWhole then
+        break(
+          Left(
+            XLError.UnsupportedCapability(
+              "convert font metrics",
+              path,
+              s"BIFF12 requires integral pixel descent, found $n"
+            )
+          )
+        )
+      envelope(kind, Biff12Out.encode(_.short(n.toInt)))
+    val default = s.default.getOrElse(
+      break(
+        Left(
+          XLError.UnsupportedCapability(
+            "convert font metrics",
+            path,
+            "missing sheet-format descent"
+          )
+        )
+      )
+    )
+    val changes = Vector.newBuilder[XlsbRecordEdits.Replacement]
+    var afterView = 0; var format = Option.empty[Int]; var rows = Set.empty[Int]
+    get(Biff12.fold(path, b, 129, 130, ()) { (_, r) =>
+      r.kind match
+        case 129 | 147 | 148 | 134 => afterView = r.endOffset
+        case 485 => format = Some(r.frameOffset)
+        case 0 =>
+          val i = get(r.int(0)); rows += i
+          val v = s.rows.getOrElse(i, default)
+          changes += XlsbRecordEdits.Replacement(r.frameOffset, r.frameOffset, frame(1024, v))
+        case _ => ()
+      Right(())
+    })
+    if !s.rows.keySet.subsetOf(rows) then
+      break(
+        Left(
+          XLError.UnsupportedCapability(
+            "convert font metrics",
+            path,
+            "a source descent belongs to a row absent in the generated worksheet"
+          )
+        )
+      )
+    val at = format.getOrElse(afterView)
+    val base =
+      if format.nonEmpty then Array.emptyByteArray
+      else
+        Biff12Out.encode { out =>
+          out.record(
+            485,
+            Biff12Out.encode(p => { p.int(-1); p.short(8); p.short(300); p.short(0); p.short(0) })
+          )
+        }
+    changes += XlsbRecordEdits.Replacement(at, at, frame(1045, default) ++ base)
+    Right(XlsbRecordEdits.replace(b, changes.result().sortBy(_.from)))

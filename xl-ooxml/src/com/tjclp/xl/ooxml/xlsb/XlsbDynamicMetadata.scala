@@ -77,7 +77,9 @@ private[xl] object XlsbDynamicMetadata:
         case 35 | 37 => extensionDepth += 1; Right(())
         case 36 | 38 => extensionDepth -= 1; Right(())
         case 4096 if extensionDepth == 1 && activeFuture =>
-          r.int(0).map(_ => dynamicBegin = true)
+          // Excel also emits the implicit FRTBlank (no payload) on this start marker.
+          if r.payloadSize == 0 || r.payloadSize >= 4 then { dynamicBegin = true; Right(()) }
+          else Left(r.invalid("invalid dynamic-array property start record"))
         case 4097 if extensionDepth == 1 && activeFuture && dynamicBegin =>
           for
             flag <- r.byte(0)

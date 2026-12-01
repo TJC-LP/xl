@@ -58,6 +58,16 @@ private[io] final class ConversionPackage(
     .toRight(XLError.InvalidWorkbook(s"missing destination part $name"))
     .flatMap(b => XmlSecurity.parseSafe(new String(b, UTF_8), name))
 
+  def binaryPart(name: String): XLResult[Array[Byte]] =
+    entries.get(name).toRight(XLError.InvalidWorkbook(s"missing destination part $name"))
+
+  def editBinary(name: String)(f: Array[Byte] => XLResult[Array[Byte]]): XLResult[Unit] =
+    entries
+      .get(name)
+      .toRight(XLError.InvalidWorkbook(s"missing destination part $name"))
+      .flatMap(f)
+      .map(b => entries.update(name, b))
+
   def editXml(name: String)(f: Elem => Elem): XLResult[Unit] =
     xml(name).map(root => entries.update(name, xmlBytes(f(root))))
 

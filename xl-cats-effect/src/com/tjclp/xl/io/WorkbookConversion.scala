@@ -533,6 +533,40 @@ object WorkbookConversion:
               .map(_.text)
               .filter(_.nonEmpty)
         name.foreach(n => take(out.setCodeName(dst, binary, sheet, n)))
+      val bookExtensions =
+        if sourceBinary then
+          take(com.tjclp.xl.ooxml.xlsb.XlsbBookExtensions.fromBinary(main, take(source.part(main))))
+        else take(com.tjclp.xl.ooxml.xlsb.XlsbBookExtensions.fromXml(take(source.xmlPart(main))))
+      if binary then
+        take(
+          out.editBinary(destMain)(b =>
+            com.tjclp.xl.ooxml.xlsb.XlsbBookExtensions.toBinary(destMain, b, bookExtensions)
+          )
+        )
+      else
+        take(
+          out.editXml(destMain)(root =>
+            com.tjclp.xl.ooxml.xlsb.XlsbBookExtensions.toXml(root, bookExtensions)
+          )
+        )
+      val metricParts = fresh.sheets.zipWithIndex.flatMap { (s, i) =>
+        tabs.get(s.name.value).map(p => p -> s"xl/worksheets/sheet${i + 1}.$destExt")
+      }
+      val macroGrids = bookRels.relationships.exists(r =>
+        com.tjclp.xl.ooxml.SheetKinds.preservedKind(r.`type`).exists(_.isMacro)
+      )
+      take(
+        ConversionFontMetrics(
+          source,
+          sourceBinary,
+          out,
+          binary,
+          bookRels.findByType(XmlUtil.relTypeStyles).map(dest(main, _)),
+          metricParts,
+          macroGrids,
+          loss
+        )
+      )
       copyCode(main, destMain, false)
       fresh.sheets.zipWithIndex.foreach { (s, i) =>
         val owner = s"xl/worksheets/sheet${i + 1}.$destExt"
