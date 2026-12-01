@@ -67,6 +67,33 @@ class NumFmtParsingSpec extends CatsEffectSuite:
     }
   }
 
+  test("GH-999: batch put of a date string under m/d or yyyy-mm-dd stores a date, not text") {
+    val json =
+      """[{"op":"put","ref":"A1","value":"2025-11-10","format":"m/d"},
+        | {"op":"put","ref":"A2","value":"2025-11-10","format":"yyyy-mm-dd"},
+        | {"op":"put","ref":"A3","value":"not a date","format":"m/d"}]""".stripMargin
+    BatchParser.parseBatchOperations(json).map { result =>
+      val values = result.ops.collect { case BatchParser.BatchOp.Put(_, value, _) => value }
+      assertEquals(values.size, 3)
+      values.take(2).foreach { v =>
+        val isText = v match
+          case CellValue.Text(_) => true
+          case _ => false
+        assert(!isText, s"a date string under a date code must store a date, got $v")
+      }
+      assertEquals(values.lift(2), Some(CellValue.Text("not a date")))
+    }
+  }
+
+  test("GH-999: isDateFormatCode separates date codes from number codes") {
+    List("m/d", "d", "h", "yyyy-mm-dd", "h:mm AM/PM", "d-mmm-yy").foreach(c =>
+      assert(StyleBuilder.isDateFormatCode(c), s"'$c' is a date code")
+    )
+    List("#,##0", "0.00", "\"Yes \";;\"No \"", "0.0x").foreach(c =>
+      assert(!StyleBuilder.isDateFormatCode(c), s"'$c' is not a date code")
+    )
+  }
+
   test("GH-999: style and batch agree: m/d neither warns on style") {
     assertEquals(StyleBuilder.numFmtWarning("m/d"), None)
   }

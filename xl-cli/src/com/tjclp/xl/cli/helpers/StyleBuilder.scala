@@ -240,6 +240,15 @@ object StyleBuilder:
     structural || dateLike || isDateTimeCode(lower)
 
   /**
+   * True when a custom code formats a date or time (`m/d`, `yyyy-mm-dd`, `h:mm AM/PM`) and holds no
+   * digit placeholders, so a string written under it should be read as a date (GH-999).
+   */
+  def isDateFormatCode(code: String): Boolean =
+    val lower = code.toLowerCase
+    !"#0?".exists(lower.contains(_)) &&
+    (List("yy", "mm", "dd", "hh", "ss", "am/pm").exists(lower.contains) || isDateTimeCode(lower))
+
+  /**
    * GH-999: `lower` is made only of date/time letters, `am/pm` / `a/p` markers and date separators,
    * with at least one letter: a short date or time code such as `m/d`, `d` or `h`.
    */

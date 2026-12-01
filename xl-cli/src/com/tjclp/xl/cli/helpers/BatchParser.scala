@@ -1042,11 +1042,17 @@ object BatchParser:
               .map(n => ParsedValue(CellValue.Number(n), Some(fmt)))
               .getOrElse(ParsedValue(CellValue.Text(s), Some(fmt)))
           case _ =>
-            // Custom format - try number, fall back to text
+            // Custom format - try number; a date/time code (m/d, yyyy-mm-dd) also reads a date
+            // string as a date, as the Date branch does (GH-999); else text
+            val asDate = fmt match
+              case NumFmt.Custom(code) if StyleBuilder.isDateFormatCode(code) =>
+                FormattedParsers.parseDate(s).toOption.map(f => ParsedValue(f.value, Some(fmt)))
+              case _ => None
             scala.util
               .Try(BigDecimal(s))
               .toOption
               .map(n => ParsedValue(CellValue.Number(n), Some(fmt)))
+              .orElse(asDate)
               .getOrElse(ParsedValue(CellValue.Text(s), Some(fmt)))
 
       case None =>
