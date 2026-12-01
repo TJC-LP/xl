@@ -678,11 +678,13 @@ object Workbook:
    * case-insensitive (Excel sheet-reference semantics, the FormulaShifter convention).
    */
   private def remapChartSheetName(sheet: Sheet, oldName: SheetName, newName: SheetName): Sheet =
+    remapChartSheetNames(sheet, Map(oldName.folded -> newName))
+
+  private[xl] def remapChartSheetNames(sheet: Sheet, renamed: Map[String, SheetName]): Sheet =
     import com.tjclp.xl.charts.{DataRef, SeriesName}
     import com.tjclp.xl.drawings.Drawing
-    def matches(s: SheetName): Boolean = s.value.equalsIgnoreCase(oldName.value)
     def remapRef(ref: DataRef): DataRef =
-      if matches(ref.sheet) then ref.copy(sheet = newName) else ref
+      renamed.get(ref.sheet.folded).fold(ref)(n => ref.copy(sheet = n))
     val newDrawings = sheet.drawings.map {
       case Drawing.ChartFrame(anchor, chart, n) =>
         val remappedSeries = chart.series.map { series =>
@@ -690,7 +692,8 @@ object Workbook:
             values = remapRef(series.values),
             categories = series.categories.map(remapRef),
             name = series.name.map {
-              case SeriesName.FromCell(s, ref) if matches(s) => SeriesName.FromCell(newName, ref)
+              case c @ SeriesName.FromCell(s, ref) =>
+                renamed.get(s.folded).fold(c)(SeriesName.FromCell(_, ref))
               case other => other
             }
           )

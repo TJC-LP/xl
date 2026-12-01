@@ -87,7 +87,8 @@ class XlsbPreservationSpec extends CatsEffectSuite:
         book = result.fold(e => fail(e.message), identity)
         saved <- excel.writeXlsb(book.copy(sheets = book.sheets.drop(1)), dest)
       yield
-        assert(saved.isLeft)
-        assertEquals(Files.size(dest), 0L)
+        assertEquals(saved, Right(()))
+        val written = Excel.readXlsbValues(dest.toString).fold(e => fail(e.message), identity)
+        assertEquals(written.sheets.map(_.name.value), Vector("rich test", "Sheet3"))
     }
   }
