@@ -550,17 +550,45 @@ class WorkbookConversionSpec extends CatsEffectSuite:
           "</Types>",
           """<Override PartName="/xl/connections.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml"/></Types>"""
         )
+        val rangePart =
+          <queryTable xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="Extract" connectionId="17" headers="0" growShrinkType="overwriteClear"/>
+        val srp = "xl/worksheets/_rels/sheet1.xml.rels"
+        val sheetRel = new String(
+          old.getOrElse(
+            srp,
+            "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'></Relationships>"
+              .getBytes(UTF_8)
+          ),
+          UTF_8
+        ).replace(
+          "</Relationships>",
+          """<Relationship Id="query" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/queryTable" Target="../queryTables/extract.xml"/></Relationships>"""
+        )
         write(
           src,
           old ++ Map(
             "xl/connections.xml" -> ConversionPackage.xmlBytes(c),
             "xl/_rels/workbook.xml.rels" -> rel.getBytes(UTF_8),
-            "[Content_Types].xml" -> ct.getBytes(UTF_8)
+            "xl/queryTables/extract.xml" -> ConversionPackage.xmlBytes(rangePart),
+            srp -> sheetRel.getBytes(UTF_8),
+            "[Content_Types].xml" -> ct
+              .replace(
+                "</Types>",
+                """<Override PartName="/xl/queryTables/extract.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.queryTable+xml"/></Types>"""
+              )
+              .getBytes(UTF_8)
           )
         )
         check(WorkbookFile.write(read(src), bin, WriterConfig.default));
         assert(zipParts(bin).contains("xl/connections.bin"))
         check(WorkbookFile.write(read(bin), dst, WriterConfig.default))
+        val range = scala.xml.XML.loadString(
+          new String(zipParts(dst)("xl/queryTables/queryTable1.xml"), UTF_8)
+        )
+        assertEquals(range \@ "connectionId", "17")
+        assertEquals(range \@ "headers", "0")
+        assertEquals(range \@ "growShrinkType", "overwriteClear")
+        assert(new String(zipParts(dst)(srp), UTF_8).contains("../queryTables/queryTable1.xml"))
         val end = scala.xml.XML.loadString(new String(zipParts(dst)("xl/connections.xml"), UTF_8))
         val conn = (end \ "connection").head
         assertEquals(conn \@ "id", "17"); assertEquals(conn \@ "interval", "30")
