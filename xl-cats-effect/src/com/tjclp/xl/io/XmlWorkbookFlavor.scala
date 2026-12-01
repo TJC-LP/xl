@@ -8,7 +8,16 @@ import cats.syntax.all.*
 
 import com.tjclp.xl.context.SourceContent
 import com.tjclp.xl.error.{XLError, XLResult}
-import com.tjclp.xl.ooxml.{ContentTypes, WriterConfig, XlsxReader, XlsxWriter, XmlSecurity, XmlUtil}
+import com.tjclp.xl.ooxml.{
+  ContentTypes,
+  Relationships,
+  SheetKinds,
+  WriterConfig,
+  XlsxReader,
+  XlsxWriter,
+  XmlSecurity,
+  XmlUtil
+}
 import com.tjclp.xl.workbooks.Workbook
 
 /**
@@ -20,11 +29,11 @@ private[io] object XmlWorkbookFlavor:
   private def main(types: ContentTypes) =
     types.overrides.find((_, t) => t.equalsIgnoreCase(macroType) || t == XmlUtil.ctWorkbook)
 
-  private def sourceType(content: SourceContent): XLResult[ContentTypes] =
+  private def sourceXml(content: SourceContent, part: String): XLResult[scala.xml.Elem] =
     val bytes = content.physical match
       case SourceContent.OnDisk(path) =>
         Using.resource(new ZipFile(path.toFile)) { z =>
-          new XlsbImport.Package(z, XlsxReader.ReaderConfig.default).part("[Content_Types].xml")
+          new XlsbImport.Package(z, XlsxReader.ReaderConfig.default).part(part)
         }
       case SourceContent.InMemory(data) =>
         Using.resource(new ZipInputStream(new ByteArrayInputStream(SourceContent.rawArray(data)))) {
@@ -33,16 +42,23 @@ private[io] object XmlWorkbookFlavor:
               .continually(Option(zip.getNextEntry))
               .takeWhile(_.nonEmpty)
               .flatten
-              .find(_.getName == "[Content_Types].xml")
-              .toRight(XLError.InvalidWorkbook("missing source content types"))
-              .map(_ => zip.readAllBytes())
+              .find(_.getName == part)
+              .toRight(XLError.InvalidWorkbook(s"missing source part $part"))
+              .flatMap { entry =>
+                try
+                  Right(
+                    com.tjclp.xl.io.streaming.ZipEntryGuard
+                      .wrap(zip, entry, XlsxReader.ReaderConfig.default)
+                      .readAllBytes()
+                  )
+                catch case e: com.tjclp.xl.io.streaming.ZipEntryGuard.LimitExceeded => Left(e.error)
+              }
         }
     bytes
       .flatMap(b =>
         XmlSecurity
-          .parseSafe(new String(b, java.nio.charset.StandardCharsets.UTF_8), "[Content_Types].xml")
+          .parseSafe(new String(b, java.nio.charset.StandardCharsets.UTF_8), part)
       )
-      .flatMap(x => ContentTypes.fromXml(x).left.map(XLError.ParseError("[Content_Types].xml", _)))
 
   def write(
     wb: Workbook,
@@ -53,7 +69,11 @@ private[io] object XmlWorkbookFlavor:
     scala.util
       .Try {
         for
-          types <- wb.sourceContext.traverse(ctx => sourceType(ctx.content))
+          types <- wb.sourceContext.traverse(ctx =>
+            sourceXml(ctx.content, "[Content_Types].xml").flatMap(x =>
+              ContentTypes.fromXml(x).left.map(XLError.ParseError("[Content_Types].xml", _))
+            )
+          )
           primary = types.flatMap(main)
           currentMacro = primary.exists(_._2.equalsIgnoreCase(macroType))
           hasMacros = types.exists(t =>
@@ -61,12 +81,22 @@ private[io] object XmlWorkbookFlavor:
               _.equalsIgnoreCase("application/vnd.ms-office.vbaProject")
             )
           )
+          hasXlm <- (wb.sourceContext, primary) match
+            case (Some(ctx), Some((owner, _)))
+                if !wantedMacro && !hasMacros && ctx.preservedSheetNames.nonEmpty =>
+              val rels = ConversionPackage.relsPath(owner.stripPrefix("/"))
+              sourceXml(ctx.content, rels)
+                .flatMap(xml => Relationships.fromXml(xml).left.map(XLError.ParseError(rels, _)))
+                .map(
+                  _.relationships.exists(r => SheetKinds.preservedKind(r.`type`).exists(_.isMacro))
+                )
+            case _ => Right(false)
           result <-
-            if !wantedMacro && hasMacros then
+            if !wantedMacro && (hasMacros || hasXlm) then
               Left(
                 XLError.UnsupportedCapability(
                   "write XLSX",
-                  "VBA project",
+                  if hasMacros then "VBA project" else "Excel 4.0 macro sheets",
                   "Use .xlsm or .xlsb, or select WorkbookConversion.Policy.AllowLoss."
                 )
               )
