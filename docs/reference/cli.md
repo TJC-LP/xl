@@ -35,6 +35,8 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ## Excel binary workbooks
 
+The [XLSB format reference](xlsb.md) covers source preservation, streaming and protected workbooks.
+
 The CLI detects XLSB from the workbook part in the ZIP package. A destination ending in `.xlsb` selects binary output. For a password-protected XLSB, set `XL_INPUT_PASSWORD` in the environment of the CLI process. Binary workbook mutations retain the input password by default. Set `XL_OUTPUT_PASSWORD` to protect a new binary workbook or select a different output password. The CLI reads these values from its environment so passwords stay out of command arguments.
 
 ```sh
@@ -2274,6 +2276,9 @@ associated open-time names; it is also listed without failing unless `--strict` 
   or a proof that no other execution path exists. Indirect name chains and computed references are
   not resolved. Ordinary lint exits 0 on info alone; `--strict` exits 1. This reporting rule is
   independent of structural validation of macro sheet parts.
+- **`binary-structure`** identifies a malformed BIFF12 part or cell table, including an invalid sheet envelope or an XF reference outside the source style table.
+- **`worksheet-index`** identifies a binary index entry whose row, column segment or byte offset disagrees with the corresponding worksheet cell.
+
 - **`child-order`** — child elements of `xl/workbook.xml` (CT_Workbook) or a worksheet
   (CT_Worksheet) out of ECMA-376 schema sequence (e.g. `<externalReferences>` after
   `<extLst>`)
