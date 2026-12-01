@@ -310,13 +310,19 @@ object OoxmlWorksheet extends com.tjclp.xl.ooxml.XmlReadable[OoxmlWorksheet]:
    * `autoFilter` entry (children verbatim, identity fast-path inside [[mergeAutoFilterElem]]),
    * `Remove` deletes it, `None` passes the map through untouched.
    */
-  private def overlayAutoFilter(
+  private def overlaySheetSettings(
     known: Map[String, Elem],
-    state: Option[com.tjclp.xl.sheets.AutoFilterState]
+    state: Option[com.tjclp.xl.sheets.AutoFilterState],
+    protection: Option[com.tjclp.xl.protection.SheetProtection]
   ): Map[String, Elem] =
+    val protectedSheet =
+      com.tjclp.xl.ooxml.ProtectionXml.sheetElement(known.get("sheetProtection"), protection)
+    val updated = protectedSheet.fold(known.removed("sheetProtection"))(e =>
+      known.updated("sheetProtection", e)
+    )
     mergeAutoFilterElem(known.get("autoFilter"), state) match
-      case Some(e) => known.updated("autoFilter", e)
-      case None => known.removed("autoFilter")
+      case Some(e) => updated.updated("autoFilter", e)
+      case None => updated.removed("autoFilter")
 
   /** Parse worksheet from XML (XmlReadable trait compatibility) */
   def fromXml(elem: scala.xml.Elem): Either[String, OoxmlWorksheet] =
@@ -657,9 +663,10 @@ object OoxmlWorksheet extends com.tjclp.xl.ooxml.XmlReadable[OoxmlWorksheet]:
           preserved.rootScope,
           // GH-232 preserve inline elements + GH-235 model-driven hyperlinks (overrides any raw)
           // + GH-429 autoFilter overlay (Ranged replaces @ref, Remove strips, None passthrough)
-          overlayAutoFilter(
+          overlaySheetSettings(
             preserved.preservedKnown - "hyperlinks",
-            sheet.autoFilter
+            sheet.autoFilter,
+            sheet.protection
           ) ++ hyperlinksMap
         )
       case None =>
@@ -692,5 +699,6 @@ object OoxmlWorksheet extends com.tjclp.xl.ooxml.XmlReadable[OoxmlWorksheet]:
           legacyDrawing = legacyDrawingElem,
           tableParts = tableParts,
           // GH-429: a modeled autoFilter materializes even without preserved source XML
-          preservedKnown = overlayAutoFilter(Map.empty, sheet.autoFilter) ++ hyperlinksMap
+          preservedKnown =
+            overlaySheetSettings(Map.empty, sheet.autoFilter, sheet.protection) ++ hyperlinksMap
         )

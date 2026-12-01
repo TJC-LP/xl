@@ -3033,7 +3033,7 @@ object XlsxWriter:
           // GH-375: same for data validations.
           (config.backend, preservedMetadata) match
             case (XmlBackend.SaxStax, None)
-                if reservedIds.isEmpty && sheet.drawings.isEmpty && sheet.conditionalFormats.isEmpty &&
+                if reservedIds.isEmpty && sheet.drawings.isEmpty && sheet.conditionalFormats.isEmpty && sheet.protection.isEmpty &&
                   sheet.dataValidations.isEmpty =>
               writeWorksheetDirect(
                 zip,

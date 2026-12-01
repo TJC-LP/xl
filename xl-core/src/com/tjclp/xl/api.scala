@@ -156,6 +156,15 @@ object api:
 
   // Style types - core (Dxf/DxfFont: differential formats for conditional formatting, GH-136)
   export styles.{CellStyle, StyleRegistry, Dxf, DxfFont}
+  export protection.{
+    CellProtection,
+    LegacyProtectionHash,
+    ProtectionHash,
+    ProtectionPassword,
+    SheetAction,
+    SheetProtection,
+    WorkbookProtection
+  }
 
   // Style types - alignment
   export styles.alignment.{HAlign, VAlign, Align}

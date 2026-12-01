@@ -556,6 +556,9 @@ object XlsxReader:
         .foldLeft(manifest)(_.markParsed(_))
 
       // Assemble workbook with optional SourceContext
+      bookProtection <- ooxmlWb.otherElements.find(_.label == "workbookProtection") match
+        case None => Right(None)
+        case Some(e) => ProtectionXml.book(e).map(Some(_))
       workbook <- assembleWorkbook(
         sheets,
         source,
@@ -567,8 +570,9 @@ object XlsxReader:
         commentPathMapping,
         date1904 = ooxmlWb.date1904,
         calcPr = ooxmlWb.calcPrSettings,
+        protection = bookProtection,
         activeSheetIndex = activeSheetIndex,
-        docProps,
+        docProps = docProps,
         // GH-425: a stock Calibri-11 Normal is the modeled default — populate only the
         // non-default fact so authored-default books read back defaultFont = None
         defaultFont = styles.normalFont.filter(_ != Font.default),
@@ -1294,9 +1298,13 @@ object XlsxReader:
           .read(e, styles.dxfs.map(com.tjclp.xl.ooxml.style.DxfCodec.parse))
       )
 
-    Right(
+    val protection = ooxmlSheet.preservedKnown.get("sheetProtection") match
+      case None => Right(None)
+      case Some(e) => ProtectionXml.sheet(e).map(Some(_))
+    protection.map(value =>
       Sheet(
         name = name,
+        protection = value,
         cells = cellsWithHyperlinks,
         mergedRanges = ooxmlSheet.mergedRanges,
         styleRegistry = preRegisteredRegistry,
@@ -1630,7 +1638,8 @@ object XlsxReader:
     drawingSnapshots: Map[SheetName, Vector[com.tjclp.xl.drawings.Drawing]],
     chartSnapshots: Map[SheetName, Vector[com.tjclp.xl.context.ChartSnapshot]],
     sheetPathMapping: Map[SheetName, String],
-    preservedSheetNames: Set[SheetName]
+    preservedSheetNames: Set[SheetName],
+    protection: Option[com.tjclp.xl.protection.WorkbookProtection]
   ): XLResult[Workbook] =
     if sheets.isEmpty then Left(XLError.InvalidWorkbook("Workbook must have at least one sheet"))
     else
@@ -1676,7 +1685,8 @@ object XlsxReader:
           sheetStates = sheetStates,
           date1904 = date1904,
           calcPr = calcPr,
-          defaultFont = defaultFont
+          defaultFont = defaultFont,
+          protection = protection
         )
       sourceContextEither.map(ctx =>
         Workbook(
@@ -1688,6 +1698,7 @@ object XlsxReader:
           sourceContext = ctx.map(
             _.copy(
               definedNamesAsRead = Some(remainingNames),
+              protectionAsRead = Some(protection),
               preservedSheetNames = preservedSheetNames
             )
           )

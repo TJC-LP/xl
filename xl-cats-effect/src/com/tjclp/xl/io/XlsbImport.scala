@@ -442,6 +442,7 @@ private[io] object XlsbImport:
             case (t, _) if t.visibility.nonEmpty => t.name -> t.visibility
           }.toMap,
           date1904 = c.book.date1904,
+          protection = c.book.protection,
           calcPr = c.book.calcPr
         )
         Workbook(

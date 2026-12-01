@@ -333,6 +333,7 @@ private[io] object XlsbPackageEdits:
     val original = binary.baseline
     if original.metadata.copy(
         sheetStates = workbook.metadata.sheetStates,
+        protection = workbook.metadata.protection,
         definedNames = workbook.metadata.definedNames
       ) != workbook.metadata
     then Left(unsupported("workbook properties"))
@@ -466,6 +467,12 @@ private[io] object XlsbPackageEdits:
             if topology || deltas.exists(d => d.edits.nonEmpty || d.before.tables != d.after.tables)
             then XlsbRecordEdits.recalculate(binary.workbookPart, renamed)
             else Right(renamed)
+          protectedBook <- com.tjclp.xl.ooxml.xlsb.XlsbProtectionEdits.book(
+            binary.workbookPart,
+            recalc,
+            original.metadata.protection,
+            workbook.metadata.protection
+          )
           removedRefs <- directory.deleted.flatTraverse(
             _.path.toList.toVector.traverse(p =>
               pkg
@@ -542,7 +549,7 @@ private[io] object XlsbPackageEdits:
             .filterNot((p, _) =>
               graph.removed(p) || sheetBytes.contains(p) || annotated.exists(_.removed(p))
             ))
-            .updated(binary.workbookPart, recalc),
+            .updated(binary.workbookPart, protectedBook),
           graph.removed ++ annotated.flatMap(_.removed)
         )
       }

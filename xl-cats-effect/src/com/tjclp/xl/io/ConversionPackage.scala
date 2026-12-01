@@ -288,18 +288,9 @@ private[io] final class ConversionPackage(
   ): XLResult[Unit] =
     if binary then
       for
-        payload <- XlsbProtection.binary(element, kind)
         raw <- entries.get(owner).toRight(XLError.InvalidWorkbook(s"missing destination $owner"))
-        at <- Biff12
-          .foldFrames(owner, raw, Option.empty[Int]) { (found, r) =>
-            val index =
-              if kind == XlsbProtection.Owner.Book then
-                Option.when(r.kind == 135 || r.kind == 143)(r.frameOffset)
-              else Option.when(r.kind == 146)(r.endOffset)
-            Right(found.orElse(index))
-          }
-          .flatMap(_.toRight(XLError.ParseError(owner, "missing protection insertion point")))
-      yield entries.update(owner, raw.take(at) ++ payload ++ raw.drop(at))
+        updated <- com.tjclp.xl.ooxml.xlsb.XlsbProtectionEdits.setElement(owner, raw, kind, element)
+      yield entries.update(owner, updated)
     else
       editXml(owner) { root =>
         val cleaned = root.copy(child = root.child.filterNot(_.label == element.label))

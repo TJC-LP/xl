@@ -86,6 +86,10 @@ object XlsbWriter:
         externalBooks
       )
       calculationRecords <- calculation.workbookRecords
+      protection <- com.tjclp.xl.ooxml.ProtectionXml
+        .bookElement(None, wb.metadata.protection)
+        .traverse(XlsbProtection.binary(_, XlsbProtection.Owner.Book))
+        .map(_.getOrElse(Array.emptyByteArray))
       (tables, tableIds, _) = XlsxWriter.buildTablesData(wb, Map.empty)
       tableParts <- wb.sheets.indices.toVector.flatTraverse { i =>
         tables.getOrElse(i, Seq.empty).toVector.traverse { (t, id) =>
@@ -216,7 +220,7 @@ object XlsbWriter:
       Vector(
         "[Content_Types].xml" -> xml(types.toXml),
         "_rels/.rels" -> xml(rootRels.toXml),
-        workbookPath -> workbookPart(wb, calculationRecords),
+        workbookPath -> workbookPart(wb, calculationRecords, protection),
         "xl/styles.bin" -> styleBytes,
         DefaultTheme.path -> DefaultTheme
           .forPalette(wb.metadata.theme)
@@ -257,7 +261,11 @@ object XlsbWriter:
     then Left(unsupported("drawing fragment with unresolved source relationships"))
     else names.traverse_(n => SheetName(n.value).left.map(XLError.InvalidSheetName(n.value, _)))
 
-  private def workbookPart(wb: Workbook, calculationRecords: Array[Byte]): Array[Byte] =
+  private def workbookPart(
+    wb: Workbook,
+    calculationRecords: Array[Byte],
+    protection: Array[Byte]
+  ): Array[Byte] =
     Biff12Out.encode { book =>
       book.record(131) // BrtBeginBook
       book.record(
@@ -268,6 +276,7 @@ object XlsbWriter:
           p.wideString("")
         }
       )
+      book.bytes(protection)
       book.record(135) // BrtBeginBookViews
       book.record(
         158,
@@ -371,6 +380,11 @@ object XlsbWriter:
             .foreach(e => break(Left(e)))
         }
       out.record(146)
+      com.tjclp.xl.ooxml.ProtectionXml.sheetElement(None, sheet.protection).foreach { e =>
+        XlsbProtection.binary(e, XlsbProtection.Owner.Sheet) match
+          case Left(err) => break(Left(err))
+          case Right(p) => out.bytes(p)
+      }
       out.bytes(XlsbFilters.write(sheet.autoFilter, dxfIds).fold(e => break(Left(e)), identity))
       out.bytes(XlsbSheetLayout.merges(sheet).fold(e => break(Left(e)), identity))
       val encodeRule = (text: String, at: com.tjclp.xl.addressing.ARef) =>

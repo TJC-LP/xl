@@ -116,7 +116,8 @@ final case class SourceContext(
   chartSnapshots: Map[SheetName, Vector[ChartSnapshot]] = Map.empty,
   sheetPathMapping: Map[SheetName, String] = Map.empty,
   definedNamesAsRead: Option[Vector[DefinedName]] = None,
-  preservedSheetNames: Set[SheetName] = Set.empty
+  preservedSheetNames: Set[SheetName] = Set.empty,
+  protectionAsRead: Option[Option[com.tjclp.xl.protection.WorkbookProtection]] = None
 ) derives CanEqual:
 
   def xlsb: Option[XlsbSource] = content match
@@ -196,7 +197,10 @@ final case class SourceContext(
       sheetPathMapping.nonEmpty && workbook.sheets.exists(s => !sheetPathMapping.contains(s.name))
     val definedNamesDiverged =
       definedNamesAsRead.exists(_ != workbook.metadata.definedNames)
-    if untrackedAddition || definedNamesDiverged then withRemovals.markMetadataModified
+    if untrackedAddition || definedNamesDiverged || protectionAsRead.exists(
+        _ != workbook.metadata.protection
+      )
+    then withRemovals.markMetadataModified
     else withRemovals
 
   /**

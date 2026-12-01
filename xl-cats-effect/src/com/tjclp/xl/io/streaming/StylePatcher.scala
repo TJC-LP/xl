@@ -144,7 +144,14 @@ object StylePatcher:
           else existing.align.textRotation
         Align(h, v, wrap, indent, rotation)
 
-    CellStyle(mergedFont, mergedFill, mergedBorder, mergedNumFmt, align = mergedAlign)
+    CellStyle(
+      mergedFont,
+      mergedFill,
+      mergedBorder,
+      mergedNumFmt,
+      align = mergedAlign,
+      protection = overlay.protection.orElse(existing.protection)
+    )
 
   private def mergeBorders(existing: Border, overlay: Border): Border =
     def mergeSide(e: BorderSide, o: BorderSide): BorderSide =
@@ -184,7 +191,8 @@ object StylePatcher:
     // Add new cellXf
     val existingXfs = (cellXfs \ "xf").toSeq
     val newXfId = existingXfs.size
-    val newXf = createCellXf(fontId, fillId, borderId, numFmtId, newStyle.align)
+    val newXf =
+      createCellXf(fontId, fillId, borderId, numFmtId, newStyle.align, newStyle.protection)
     val newXfCount = existingXfs.size + 1
     val updatedCellXfs = Elem(
       null,
@@ -361,7 +369,8 @@ object StylePatcher:
     fillId: Int,
     borderId: Int,
     numFmtId: Int,
-    align: Align
+    align: Align,
+    protection: Option[com.tjclp.xl.protection.CellProtection]
   ): Elem =
     val baseAttrs = Seq(
       "fontId" -> fontId.toString,
@@ -376,15 +385,21 @@ object StylePatcher:
     if fillId > 0 then applyAttrs += "applyFill" -> "1"
     if borderId > 0 then applyAttrs += "applyBorder" -> "1"
     if numFmtId > 0 then applyAttrs += "applyNumberFormat" -> "1"
+    if protection.nonEmpty then applyAttrs += "applyProtection" -> "1"
     if align != Align.default then applyAttrs += "applyAlignment" -> "1"
 
     val allAttrs = (baseAttrs ++ applyAttrs.toSeq).foldRight(Null: MetaData) { case ((k, v), acc) =>
       new UnprefixedAttribute(k, v, acc)
     }
 
-    if align != Align.default then
-      Elem(null, "xf", allAttrs, TopScope, minimizeEmpty = false, alignmentToXml(align))
-    else Elem(null, "xf", allAttrs, TopScope, minimizeEmpty = true)
+    val children =
+      Option.when(align != Align.default)(alignmentToXml(align)).toList ++ protection.toList.map {
+        p =>
+          <protection hidden={if p.hidden then "1" else "0"} locked={
+            if p.locked then "1" else "0"
+          }/>
+      }
+    Elem(null, "xf", allAttrs, TopScope, minimizeEmpty = children.isEmpty, children*)
 
   /**
    * A colour child (`<color>`, `<fgColor>`, `<bgColor>`) spelled as the DOM/SAX serializers spell
@@ -499,7 +514,14 @@ object StylePatcher:
       val numFmt = extractNumFmt(root, numFmtId)
       val align = extractAlignment(xf)
 
-      CellStyle(font, fill, border, numFmt, align = align)
+      CellStyle(
+        font,
+        fill,
+        border,
+        numFmt,
+        align = align,
+        protection = com.tjclp.xl.ooxml.ProtectionXml.cell(xf, root \ "cellStyleXfs" \ "xf")
+      )
     }
 
   private def extractFont(root: Elem, fontId: Int): Font =

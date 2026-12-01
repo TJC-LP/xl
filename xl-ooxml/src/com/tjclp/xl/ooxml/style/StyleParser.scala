@@ -252,8 +252,9 @@ object WorkbookStyles:
   ): Vector[CellStyle] =
     (root \ "cellXfs").headOption match
       case Some(cellXfsElem: Elem) =>
+        val masters = root \ "cellStyleXfs" \ "xf"
         val parsed = getChildren(cellXfsElem, "xf").map { xfElem =>
-          parseCellStyle(xfElem, fonts, fills, borders, numFmts)
+          parseCellStyle(xfElem, fonts, fills, borders, numFmts, masters)
         }.toVector
         if parsed.nonEmpty then parsed else Vector(CellStyle.default)
       case Some(_) => Vector(CellStyle.default)
@@ -264,7 +265,8 @@ object WorkbookStyles:
     fonts: Vector[Font],
     fills: Vector[Fill],
     borders: Vector[Border],
-    numFmts: Map[Int, NumFmt]
+    numFmts: Map[Int, NumFmt],
+    masters: scala.collection.Seq[scala.xml.Node]
   ): CellStyle =
     val font = xfElem
       .attribute("fontId")
@@ -291,6 +293,7 @@ object WorkbookStyles:
       border = border,
       numFmt = numFmt,
       numFmtId = numFmtIdOpt,
+      protection = com.tjclp.xl.ooxml.ProtectionXml.cell(xfElem, masters),
       align = align
     )
 
