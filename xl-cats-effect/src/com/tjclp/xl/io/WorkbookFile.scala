@@ -73,7 +73,16 @@ private[xl] object WorkbookFile:
     ) && !name.endsWith(".xlsm"))
 
   def write(wb: Workbook, path: Path, config: WriterConfig): XLResult[XlsxWriter.WriteReport] =
-    if !binaryOutput(wb, path) then XlsxWriter.writeWithReport(wb, path, config)
+    val destinationBinary = binaryOutput(wb, path)
+    if wb.sourceContext.exists(ctx => ctx.xlsb.nonEmpty != destinationBinary) then
+      WorkbookConversion
+        .writeSync(wb, path, WorkbookConversion.Policy.Strict, config)
+        .map(_ => XlsxWriter.WriteReport.empty)
+    else if !destinationBinary then
+      val name = fileName(path)
+      if name.endsWith(".xlsm") || name.endsWith(".xlsx") then
+        XmlWorkbookFlavor.write(wb, path, name.endsWith(".xlsm"), config)
+      else XlsxWriter.writeWithReport(wb, path, config)
     else if config != WriterConfig.default then
       Left(
         XLError.UnsupportedCapability(

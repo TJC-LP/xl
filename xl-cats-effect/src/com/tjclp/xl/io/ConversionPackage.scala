@@ -1,0 +1,285 @@
+package com.tjclp.xl.io
+
+import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.{Files, Path}
+import java.time.LocalDateTime
+import java.util.zip.{CRC32, ZipEntry, ZipInputStream, ZipOutputStream}
+import scala.collection.mutable
+import scala.util.Using
+import scala.util.boundary, boundary.break
+import scala.xml.{Elem, NamespaceBinding, Null, PrefixedAttribute, TopScope}
+
+import cats.syntax.all.*
+import com.tjclp.xl.error.{XLError, XLResult}
+import com.tjclp.xl.ooxml.{ContentTypes, Relationship, Relationships, XmlSecurity, XmlUtil}
+import com.tjclp.xl.ooxml.writer.Compression
+import com.tjclp.xl.ooxml.xlsb.{Biff12, Biff12Out}
+
+/** A destination package under construction, including byte-preserved OPC relationship closures. */
+private[io] final class ConversionPackage(
+  initial: Vector[(String, Array[Byte])],
+  initialTypes: ContentTypes
+):
+  import ConversionPackage.*
+
+  private val entries = mutable.LinkedHashMap.from(initial)
+  private var types = initialTypes
+  private val transferredRels = mutable.Set.empty[String]
+  private val reserved = mutable.Set.from(initial.map(_._1))
+  private val transferred = mutable.LinkedHashMap.empty[String, String]
+
+  def wasTransferred(path: String): Boolean =
+    transferred.contains(path) || transferredRels.contains(path)
+  def reserve(name: String): Unit = { reserved += name; () }
+  def copied: Vector[String] = transferred.valuesIterator.toVector
+  def add(name: String, bytes: Array[Byte], typ: String): Unit =
+    entries.update(name, bytes)
+    reserved += name
+    types = types.copy(overrides = types.overrides.updated("/" + name, typ))
+
+  def contentType(name: String, typ: String): Unit =
+    types = types.copy(overrides = types.overrides.updated("/" + name, typ))
+
+  def xml(name: String): XLResult[Elem] = entries
+    .get(name)
+    .toRight(XLError.InvalidWorkbook(s"missing destination part $name"))
+    .flatMap(b => XmlSecurity.parseSafe(new String(b, UTF_8), name))
+
+  def editXml(name: String)(f: Elem => Elem): XLResult[Unit] =
+    xml(name).map(root => entries.update(name, xmlBytes(f(root))))
+
+  def relations(owner: String): XLResult[Relationships] =
+    val path = relsPath(owner)
+    if !entries.contains(path) then Right(Relationships.empty)
+    else xml(path).flatMap(e => Relationships.fromXml(e).left.map(XLError.ParseError(path, _)))
+
+  def attach(
+    owner: String,
+    kind: String,
+    absTarget: String,
+    preferred: Option[String] = None
+  ): XLResult[String] =
+    relations(owner).map { rels =>
+      val taken = rels.relationships.iterator.map(_.id).toSet
+      val id = preferred
+        .filterNot(taken.contains)
+        .getOrElse(Iterator.from(1).map(i => s"rIdXlTransfer$i").dropWhile(taken.contains).next())
+      val rel = Relationship(id, kind, relative(owner, absTarget))
+      entries.update(relsPath(owner), xmlBytes(Relationships(rels.relationships :+ rel).toXml))
+      id
+    }
+
+  /**
+   * Copies source assets under the same names when available. Only relationship paths are rewritten
+   * on relocation. Records inside drawing, chart, media, and VBA parts stay untouched.
+   */
+  def transfer(
+    source: XlsbImport.Package,
+    sourceTypes: ContentTypes,
+    root: String,
+    replacement: Option[String] = None
+  ): XLResult[String] = boundary:
+    val queue = mutable.Queue.empty[String]
+    def allocated(path: String): String = transferred.getOrElseUpdate(
+      path, {
+        val name =
+          if path == root && replacement.nonEmpty then replacement.getOrElse(path)
+          else if !reserved.contains(path) then path
+          else
+            val dir = parent(path)
+            val leaf = path.drop(dir.length)
+            Iterator
+              .from(1)
+              .map(i => s"${dir}xlTransfer${i}_$leaf")
+              .dropWhile(p => reserved.contains(p))
+              .next()
+        reserved += name
+        queue.enqueue(path)
+        name
+      }
+    )
+    val targetRoot = allocated(root)
+    while queue.nonEmpty do
+      val from = queue.dequeue()
+      val to = transferred(from)
+      val typ = mime(sourceTypes, from).getOrElse(
+        break(Left(XLError.ParseError(from, "missing content type")))
+      )
+      val data = source.part(from).fold(e => break(Left(e)), identity)
+      add(to, data, typ)
+      val relFile = relsPath(from)
+      if Option(source.zip.getEntry(relFile)).isDefined then
+        transferredRels += relFile
+        val old = source.relationships(relFile).fold(e => break(Left(e)), identity)
+        val changed = old.relationships.map { r =>
+          if r.targetMode.contains("External") then r
+          else
+            val dep = source.target(from, r).fold(e => break(Left(e)), identity)
+            val dest = allocated(dep)
+            if to == from && dest == dep then r else r.copy(target = relative(to, dest))
+        }
+        val raw =
+          if changed == old.relationships then
+            source.part(relFile).fold(e => break(Left(e)), identity)
+          else xmlBytes(Relationships(changed).toXml)
+        entries.update(relsPath(to), raw)
+    Right(targetRoot)
+
+  /** The workbook/sheet VBA code name is embedded in the main binary property record. */
+  def setCodeName(owner: String, binary: Boolean, sheet: Boolean, name: String): XLResult[Unit] =
+    val kind = if sheet then 147 else 153
+    if binary then
+      entries.get(owner).toRight(XLError.InvalidWorkbook(s"missing destination $owner")).flatMap {
+        bytes =>
+          val field = if sheet then 19 else 8
+          Biff12
+            .foldFrames(owner, bytes, Option.empty[Biff12.Record])((found, r) =>
+              Right(found.orElse(Option.when(r.kind == kind)(r)))
+            )
+            .flatMap(_.toRight(XLError.ParseError(owner, "no workbook or worksheet properties")))
+            .flatMap { r =>
+              r.string(field, 32767).map { _ =>
+                val record = Biff12Out.encode(
+                  _.record(
+                    kind,
+                    Biff12Out.encode { p =>
+                      p.bytes(r.payloadBytes.take(field)); p.wideString(name)
+                    }
+                  )
+                )
+                entries.update(
+                  owner,
+                  bytes.take(r.frameOffset) ++ record ++ bytes.drop(r.endOffset)
+                )
+              }
+            }
+      }
+    else
+      editXml(owner) { root =>
+        val tag = if sheet then "sheetPr" else "workbookPr"
+        val attr = new scala.xml.UnprefixedAttribute("codeName", name, Null)
+        if root.child.exists(_.label == tag) then
+          root.copy(child = root.child.map {
+            case e: Elem if e.label == tag => e % attr
+            case n => n
+          })
+        else
+          val e = Elem(root.prefix, tag, attr, root.scope, true)
+          if sheet then root.copy(child = e +: root.child)
+          else
+            insert(
+              root,
+              e,
+              Set("bookViews", "sheets", "workbookProtection", "definedNames", "calcPr")
+            )
+      }
+
+  def addDrawing(
+    sheetPath: String,
+    id: String,
+    binary: Boolean,
+    legacy: Boolean = false
+  ): XLResult[Unit] =
+    if binary then
+      entries.get(sheetPath).toRight(XLError.InvalidWorkbook(s"missing sheet $sheetPath")).flatMap {
+        raw =>
+          // A newly generated binary worksheet has a single drawing slot before legacy drawings,
+          // sheet pictures, OLE/controls, table references, and the final extension blocks.
+          val following =
+            if legacy then Set(552, 553, 638, 644, 660, 130)
+            else Set(551, 552, 553, 638, 644, 660, 130)
+          Biff12
+            .foldFrames(sheetPath, raw, Option.empty[Int])((position, r) =>
+              Right(position.orElse(Option.when(following(r.kind))(r.frameOffset)))
+            )
+            .flatMap(_.toRight(XLError.ParseError(sheetPath, "no drawing insertion point")))
+            .map { at =>
+              val drawing = Biff12Out.encode(
+                _.record(if legacy then 551 else 550, Biff12Out.encode(_.wideString(id)))
+              )
+              entries.update(sheetPath, raw.take(at) ++ drawing ++ raw.drop(at))
+            }
+      }
+    else
+      editXml(sheetPath) { root =>
+        val element = relatedElem(if legacy then "legacyDrawing" else "drawing", id, root)
+        insert(
+          root,
+          element,
+          Set(
+            "legacyDrawing",
+            "legacyDrawingHF",
+            "picture",
+            "oleObjects",
+            "controls",
+            "webPublishItems",
+            "tableParts",
+            "extLst"
+          )
+        )
+      }
+
+  def write(path: Path, compression: Compression): XLResult[Unit] =
+    entries.update("[Content_Types].xml", xmlBytes(types.toXml))
+    XlsbFiles.atomicWrite(path) { tmp =>
+      Using.resource(new ZipOutputStream(Files.newOutputStream(tmp))) { zip =>
+        entries.foreach { (name, bytes) =>
+          val entry = new ZipEntry(name)
+          entry.setTimeLocal(LocalDateTime.of(1980, 1, 2, 0, 0))
+          entry.setMethod(compression.zipMethod)
+          if compression == Compression.Stored then
+            val crc = new CRC32()
+            crc.update(bytes)
+            entry.setSize(bytes.length.toLong)
+            entry.setCrc(crc.getValue)
+          zip.putNextEntry(entry)
+          zip.write(bytes)
+          zip.closeEntry()
+        }
+      }
+      Right(())
+    }
+
+private[io] object ConversionPackage:
+  def from(parts: Vector[(String, Array[Byte])]): XLResult[ConversionPackage] =
+    for
+      bytes <- parts
+        .find(_._1 == "[Content_Types].xml")
+        .map(_._2)
+        .toRight(XLError.InvalidWorkbook("missing content types"))
+      xml <- XmlSecurity.parseSafe(new String(bytes, UTF_8), "[Content_Types].xml")
+      types <- ContentTypes.fromXml(xml).left.map(XLError.ParseError("[Content_Types].xml", _))
+    yield new ConversionPackage(parts, types)
+
+  def unzip(bytes: Array[Byte]): Vector[(String, Array[Byte])] =
+    Using.resource(new ZipInputStream(new ByteArrayInputStream(bytes))) { zip =>
+      Iterator
+        .continually(Option(zip.getNextEntry))
+        .takeWhile(_.nonEmpty)
+        .flatten
+        .filterNot(_.isDirectory)
+        .map(e => e.getName -> zip.readAllBytes())
+        .toVector
+    }
+
+  def parent(path: String): String = path.take(path.lastIndexOf('/') + 1)
+  def relsPath(owner: String): String =
+    parent(owner) + "_rels/" + owner.drop(parent(owner).length) + ".rels"
+  def relative(owner: String, target: String): String =
+    Path.of(parent(owner)).relativize(Path.of(target)).toString.replace('\\', '/')
+  def xmlBytes(elem: Elem): Array[Byte] = XmlUtil.compact(elem).getBytes(UTF_8)
+  def mime(ct: ContentTypes, path: String): Option[String] = ct.overrides
+    .get("/" + path)
+    .orElse(ct.defaults.get(path.drop(path.lastIndexOf('.') + 1)))
+  def relatedElem(tag: String, id: String, root: Elem): Elem =
+    Elem(
+      root.prefix,
+      tag,
+      new PrefixedAttribute("r", "id", id, Null),
+      NamespaceBinding("r", XmlUtil.nsRelationships, root.scope),
+      minimizeEmpty = true
+    )
+  def insert(root: Elem, elem: Elem, before: Set[String]): Elem =
+    val (leading, trailing) = root.child.span(n => !before(n.label))
+    root.copy(child = leading ++ (elem +: trailing))

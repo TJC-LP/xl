@@ -1,0 +1,247 @@
+package com.tjclp.xl.io
+
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.{Files, Path}
+import java.util.zip.{ZipEntry, ZipFile, ZipOutputStream}
+import scala.jdk.CollectionConverters.*
+import scala.util.Using
+import cats.effect.{IO, Resource}
+import cats.syntax.all.*
+import munit.CatsEffectSuite
+
+import com.tjclp.xl.error.XLResult
+import com.tjclp.xl.ooxml.{TestFixtures, WriterConfig, XlsxReader}
+
+class WorkbookConversionSpec extends CatsEffectSuite:
+  private def check[A](result: XLResult[A]): A = result.fold(e => fail(e.message), identity)
+  private def tmp(ext: String) = Resource.make(
+    IO.blocking(Files.createTempFile("xl-conversion-", ext))
+  )(p => IO.blocking(Files.deleteIfExists(p)).void)
+  private def zipParts(path: Path) = Using.resource(new ZipFile(path.toFile)) { zip =>
+    zip
+      .entries()
+      .asScala
+      .filterNot(_.isDirectory)
+      .map(e => e.getName -> Using.resource(zip.getInputStream(e))(_.readAllBytes()))
+      .toMap
+  }
+  private def write(path: Path, entries: Map[String, Array[Byte]]): Unit =
+    Using.resource(new ZipOutputStream(Files.newOutputStream(path))) { zip =>
+      entries.foreach { (k, b) =>
+        zip.putNextEntry(new ZipEntry(k)); zip.write(b); zip.closeEntry()
+      }
+    }
+  private def read(path: Path) = check(
+    WorkbookFile.read(path, XlsxReader.ReaderConfig.default)
+  ).workbook
+
+  test(
+    "normal path writes transfer the entire chart drawing graph and core properties bytes both ways"
+  ) {
+    (tmp(".xlsb"), tmp(".xlsx")).tupled.use { (bin, xml) =>
+      IO.blocking {
+        val source = TestFixtures.copyToTemp("chart-bar.xlsx")
+        val original = zipParts(source)
+        val wb = read(source)
+        check(WorkbookFile.write(wb, bin, WriterConfig.default))
+        val b = zipParts(bin)
+        check(WorkbookFile.write(read(bin), xml, WriterConfig.default))
+        val x = zipParts(xml)
+        val raw = original.keys.filter(n =>
+          n.startsWith("xl/charts/") || n.startsWith("xl/drawings/") || n.startsWith("docProps/")
+        )
+        raw.foreach { n =>
+          assert(b.get(n).exists(_.sameElements(original(n))), s"XLSB $n")
+          assert(x.get(n).exists(_.sameElements(original(n))), s"converted XLSX $n")
+        }
+        assertEquals(read(xml).sheets.map(_.name), wb.sheets.map(_.name))
+        assertEquals(read(bin).sheets.map(_.charts.size), wb.sheets.map(_.charts.size))
+      }
+    }
+  }
+
+  test(
+    "unknown parts block a strict conversion atomically and are named in an explicit lossy report"
+  ) {
+    (tmp(".xlsx"), tmp(".xlsb")).tupled.use { (src, bin) =>
+      IO.blocking {
+        val original = zipParts(TestFixtures.copyToTemp("small-values.xlsx"))
+        write(src, original.updated("xl/unmodeled/opaque.xml", "<private/>".getBytes(UTF_8)))
+        Files.writeString(bin, "original")
+        val wb = read(src)
+        val strict = WorkbookFile.write(wb, bin, WriterConfig.default)
+        assert(strict.left.exists(_.message.contains("xl/unmodeled/opaque.xml")))
+        assertEquals(Files.readString(bin), "original")
+        val report = check(
+          WorkbookConversion.writeSync(
+            wb,
+            bin,
+            WorkbookConversion.Policy.AllowLoss,
+            WriterConfig.default
+          )
+        )
+        assert(report.losses.exists(_.part == "xl/unmodeled/opaque.xml"))
+        assert(!zipParts(bin).contains("xl/unmodeled/opaque.xml"))
+      }
+    }
+  }
+
+  test(
+    "macro-capable destinations retain the VBA project, macro-free conversion requires explicit loss"
+  ) {
+    (tmp(".xlsm"), tmp(".xlsb"), tmp(".xlsx"), tmp(".xlsm")).tupled.use {
+      (src, bin, xml, macroXml) =>
+        IO.blocking {
+          val old = zipParts(TestFixtures.copyToTemp("small-values.xlsx"))
+          def edit(n: String, from: String, to: String) =
+            new String(old(n), UTF_8).replace(from, to).getBytes(UTF_8)
+          val types = edit(
+            "[Content_Types].xml",
+            "</Types>",
+            """<Override PartName="/xl/vbaProject.bin" ContentType="application/vnd.ms-office.vbaProject"/></Types>"""
+          )
+          val rels = edit(
+            "xl/_rels/workbook.xml.rels",
+            "</Relationships>",
+            """<Relationship Id="macro" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/></Relationships>"""
+          )
+          val raw = Array[Byte](2, 3, 5, 7, 11)
+          write(
+            src,
+            old ++ Map(
+              "[Content_Types].xml" -> types,
+              "xl/_rels/workbook.xml.rels" -> rels,
+              "xl/vbaProject.bin" -> raw
+            )
+          )
+          check(WorkbookFile.write(read(src), bin, WriterConfig.default))
+          val wb = read(bin)
+          assert(zipParts(bin)("xl/vbaProject.bin").sameElements(raw))
+          assert(WorkbookFile.write(wb, xml, WriterConfig.default).isLeft)
+          check(WorkbookFile.write(wb, macroXml, WriterConfig.default))
+          val m = zipParts(macroXml)
+          assert(m("xl/vbaProject.bin").sameElements(raw))
+          assert(
+            new String(m("[Content_Types].xml"), UTF_8)
+              .contains("application/vnd.ms-excel.sheet.macroEnabled.main+xml")
+          )
+        }
+    }
+  }
+
+  test(
+    "an OOXML what-if table without a preceding input column reports its precise destination limitation"
+  ) {
+    import com.tjclp.xl.addressing.SheetName
+    import com.tjclp.xl.cells.{Cell, CellValue, FormulaKind}
+    import com.tjclp.xl.macros.ref
+    import com.tjclp.xl.ooxml.XlsxWriter
+    import com.tjclp.xl.sheets.Sheet
+    import com.tjclp.xl.workbooks.Workbook
+    (tmp(".xlsx"), tmp(".xlsb")).tupled.use { (src, bin) =>
+      IO.blocking {
+        val table: FormulaKind.DataTable =
+          FormulaKind.DataTable(ref"A2:C2", false, true, Some(ref"A1"), None)
+        val sheet = Sheet(SheetName.unsafe("Sensitivity"))
+          .put(Cell(ref"A2", CellValue.Formula("TABLE(A1,)", Some(CellValue.Number(42)), table)))
+        check(XlsxWriter.write(Workbook(sheet), src))
+        val source = read(src)
+        assert(
+          WorkbookFile
+            .write(source, bin, WriterConfig.default)
+            .left
+            .exists(_.message.contains("Sensitivity!A2"))
+        )
+        val report = check(
+          WorkbookConversion.writeSync(
+            source,
+            bin,
+            WorkbookConversion.Policy.AllowLoss,
+            WriterConfig.default
+          )
+        )
+        assert(report.losses.exists(_.part == "Sensitivity!A2"))
+        assertEquals(read(bin).sheets(0)(ref"A2").value, CellValue.Number(42))
+      }
+    }
+  }
+
+  test("ordinary XML workbook writes honor the XML container suffix without regenerating assets") {
+    (tmp(".xlsm"), tmp(".xlsx")).tupled.use { (macroFile, plainFile) =>
+      IO.blocking {
+        val original = TestFixtures.copyToTemp("chart-bar.xlsx")
+        check(WorkbookFile.write(read(original), macroFile, WriterConfig.default))
+        val m = zipParts(macroFile)
+        assert(new String(m("[Content_Types].xml"), UTF_8).contains(XmlWorkbookFlavor.macroType))
+        assert(m("xl/charts/chart1.xml").sameElements(zipParts(original)("xl/charts/chart1.xml")))
+        check(WorkbookFile.write(read(macroFile), plainFile, WriterConfig.default))
+        assert(
+          !new String(zipParts(plainFile)("[Content_Types].xml"), UTF_8)
+            .contains(XmlWorkbookFlavor.macroType)
+        )
+      }
+    }
+  }
+
+  test(
+    "external formulas, saved values and a missing-book relationship survive both conversion directions"
+  ) {
+    import com.tjclp.xl.addressing.SheetName
+    import com.tjclp.xl.cells.{Cell, CellValue}
+    import com.tjclp.xl.macros.ref
+    import com.tjclp.xl.ooxml.XlsxWriter
+    import com.tjclp.xl.sheets.Sheet
+    import com.tjclp.xl.workbooks.Workbook
+    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx")).tupled.use { (src, bin, dst) =>
+      IO.blocking {
+        val f = check(CellValue.formula("[1]Sheet1!A1+2", Some(CellValue.Number(7))))
+        check(
+          XlsxWriter.write(Workbook(Sheet(SheetName.unsafe("Summary")).put(Cell(ref"A1", f))), src)
+        )
+        val old = zipParts(src)
+        def replace(n: String, needle: String, text: String) =
+          new String(old(n), UTF_8).replace(needle, text).getBytes(UTF_8)
+        val missing =
+          "http://schemas.microsoft.com/office/2006/relationships/xlExternalLinkPath/xlPathMissing"
+        val rels =
+          s"""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="$missing" Target="old.xlsx" TargetMode="External"/></Relationships>"""
+        val xlink =
+          """<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><externalBook r:id="rId1"><sheetNames><sheetName val="Sheet1"/></sheetNames><sheetDataSet><sheetData sheetId="0"><row r="1"><cell r="A1" t="n"><v>5</v></cell></row></sheetData></sheetDataSet></externalBook></externalLink>"""
+        write(
+          src,
+          old ++ Map(
+            "xl/externalLinks/externalLink1.xml" -> xlink.getBytes(UTF_8),
+            "xl/externalLinks/_rels/externalLink1.xml.rels" -> rels.getBytes(UTF_8),
+            "xl/workbook.xml" -> replace(
+              "xl/workbook.xml",
+              "</sheets>",
+              """</sheets><externalReferences><externalReference xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="external1"/></externalReferences>"""
+            ),
+            "xl/_rels/workbook.xml.rels" -> replace(
+              "xl/_rels/workbook.xml.rels",
+              "</Relationships>",
+              """<Relationship Id="external1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink" Target="externalLinks/externalLink1.xml"/></Relationships>"""
+            ),
+            "[Content_Types].xml" -> replace(
+              "[Content_Types].xml",
+              "</Types>",
+              """<Override PartName="/xl/externalLinks/externalLink1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"/></Types>"""
+            )
+          )
+        )
+        check(WorkbookFile.write(read(src), bin, WriterConfig.default))
+        check(WorkbookFile.write(read(bin), dst, WriterConfig.default))
+        read(dst).sheets(0)(ref"A1").value match
+          case CellValue.Formula(expr, cache, _) =>
+            assertEquals(expr.replace("'", ""), "[1]Sheet1!A1+2")
+            assertEquals(cache, Some(CellValue.Number(7)))
+          case value => fail(s"expected formula, got $value")
+        val parts = zipParts(dst)
+        assert(new String(parts("xl/externalLinks/externalLink1.xml"), UTF_8).contains("<v>5"))
+        assert(
+          new String(parts("xl/externalLinks/_rels/externalLink1.xml.rels"), UTF_8)
+            .contains(missing)
+        )
+      }
+    }
+  }
