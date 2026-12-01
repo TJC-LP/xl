@@ -1,0 +1,108 @@
+package com.tjclp.xl.ooxml.xlsb
+
+import java.nio.charset.StandardCharsets
+import java.util.zip.ZipFile
+import scala.util.Using
+import scala.xml.Elem
+import munit.FunSuite
+import com.tjclp.xl.error.XLResult
+import com.tjclp.xl.ooxml.{TestFixtures, XmlSecurity}
+import com.tjclp.xl.ooxml.style.StyleIndex
+
+class XlsbNamedStylesSpec extends FunSuite:
+  private def ok[A](v: XLResult[A]): A = v.fold(e => fail(e.message), identity)
+  private def part(name: String, path: String) = Using.resource(
+    new ZipFile(TestFixtures.copyToTemp(name).toFile)
+  )(z => Using.resource(z.getInputStream(z.getEntry(path)))(_.readAllBytes()))
+  private val plain = part("small-values.xlsx", "xl/styles.xml")
+  private val native = ok(XlsbStyles.write(StyleIndex.empty))
+  private def xml(b: Array[Byte]) = ok(
+    XmlSecurity.parseSafe(new String(b, StandardCharsets.UTF_8), "styles")
+  )
+  private def styleNames(e: Elem) =
+    (e \ "cellStyles" \ "cellStyle").map(n => (n \@ "name") -> (n \@ "xfId").toInt).toMap
+
+  test(
+    "Excel named styles and source XF ancestry survive both formats without moving existing destination slots"
+  ) {
+    val bytes = part("named-styles-excel.xlsx", "xl/styles.xml")
+    val initial = xml(bytes); val srcNames = styleNames(initial)
+    val encoded = ok(XlsbNamedStyles.transcode("Excel styles", bytes, false, native))
+    assertEquals(encoded.losses, Vector.empty)
+    val binary = ok(XlsbStyles.read("transferred styles", encoded.bytes))
+    val sourceXfs = (initial \ "cellXfs" \ "xf").toVector
+    val decoded = ok(XlsbNamedStyles.transcode("styles.bin", encoded.bytes, true, plain))
+    assertEquals(decoded.losses, Vector.empty)
+    val transformed = xml(decoded.bytes)
+    val names = styleNames(transformed)
+    assert(srcNames.keySet.subsetOf(names.keySet))
+    val xfs = (transformed \ "cellXfs" \ "xf").toVector
+    sourceXfs.indices.foreach { i =>
+      val p = (sourceXfs(i) \@ "xfId").toInt
+      val n = srcNames
+        .collectFirst { case (name, level) if p == level => name }
+        .getOrElse(fail(s"no master $p"))
+      val target = decoded.cellXfForSource(encoded.cellXfForSource(i))
+      assertEquals((xfs(target) \@ "xfId").toInt, names(n))
+    }
+    assertNotEquals(encoded.cellXfForSource(6), encoded.cellXfForSource(8))
+    val expected = initial \\ "cellStyle"
+    val actual = transformed \\ "cellStyle"
+    expected.foreach { e =>
+      e.attribute(XlsbStyleUids.ns, "uid").foreach { id =>
+        val n =
+          actual.find(x => (x \@ "name") == (e \@ "name")).getOrElse(fail("missing named style"))
+        assertEquals(n.attribute(XlsbStyleUids.ns, "uid").map(_.text), Some(id.text))
+      }
+    }
+    assertEquals(binary.fonts(0), ok(XlsbStyles.read("fresh", native)).fonts(0))
+    assertEquals(binary.cellStyles(0), ok(XlsbStyles.read("fresh", native)).cellStyles(0))
+    assertEquals(encoded.fontForSource.size, (initial \ "fonts" \ "font").size)
+  }
+
+  test("new component slots preserve font scheme, full border sides and XF protection") {
+    val src = part("poi-sample.xlsb", "xl/styles.bin")
+    val dst = ok(XlsbNamedStyles.transcode("source", src, true, plain))
+    val original = xml(plain)
+    val generated = xml(dst.bytes)
+    val pre = (original \ "fonts" \ "font").toVector
+    assertEquals(
+      (generated \ "fonts" \ "font").take(pre.size).map(_.toString).toVector,
+      pre.map(_.toString)
+    )
+    val font = (generated \ "fonts" \ "font")(dst.fontForSource(0))
+    assertEquals((font \ "name" \@ "val"), "Calibri")
+    assertEquals((font \ "scheme" \@ "val"), "minor")
+    assertEquals((font \ "family" \@ "val"), "2")
+    assertEquals(dst.cellXfForSource.size, 3)
+  }
+
+  test(
+    "named master fields outside CellStyle retain gradients, diagonals, charset and protection"
+  ) {
+    val complete =
+      """<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><name val="Consolas"/><charset val="128"/><family val="3"/><sz val="10"/><strike/><vertAlign val="superscript"/><scheme val="major"/></font></fonts><fills count="1"><fill><gradientFill type="linear" degree="60"><stop position="0"><color rgb="FF112233"/></stop><stop position="1"><color theme="5" tint="-0.5"/></stop></gradientFill></fill></fills><borders count="1"><border diagonalDown="1"><diagonal style="thin"><color rgb="FF223344"/></diagonal></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"><alignment wrapText="1" readingOrder="2"/><protection locked="0" hidden="1"/></xf></cellStyleXfs><cellXfs count="1"><xf xfId="0" numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Forecast" xfId="0" hidden="1"/></cellStyles></styleSheet>"""
+    val binary = ok(
+      XlsbNamedStyles.transcode(
+        "formatted",
+        complete.getBytes(StandardCharsets.UTF_8),
+        false,
+        native
+      )
+    )
+    assertEquals(binary.losses, Vector.empty)
+    val result = ok(XlsbNamedStyles.transcode("binary", binary.bytes, true, plain))
+    val doc = xml(result.bytes)
+    val master = (doc \ "cellStyleXfs" \ "xf")(styleNames(doc)("Forecast"))
+    assertEquals(master \ "alignment" \@ "readingOrder", "2")
+    assertEquals(master \ "protection" \@ "hidden", "1")
+    val font = (doc \ "fonts" \ "font")((master \@ "fontId").toInt)
+    assertEquals(font \ "charset" \@ "val", "128")
+    assertEquals(font \ "vertAlign" \@ "val", "superscript")
+    assert((font \ "strike").nonEmpty)
+    val fill = (doc \ "fills" \ "fill")((master \@ "fillId").toInt)
+    assertEquals((fill \ "gradientFill" \ "stop").size, 2)
+    val border = (doc \ "borders" \ "border")((master \@ "borderId").toInt)
+    assertEquals(border \@ "diagonalDown", "1")
+    assertEquals(border \ "diagonal" \@ "style", "thin")
+  }
