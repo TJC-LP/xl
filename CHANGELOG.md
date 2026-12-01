@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Hidden and collapsed columns and rows saved by LibreOffice stay hidden** (#969). `<col>` and
+  `<row>` flags are `xsd:boolean`, and LibreOffice Calc writes `hidden="true"`, not `"1"`. The
+  in-memory reader took only `"1"` as true, so a LibreOffice-hidden column or row read as visible
+  and the next write unhid it. `hidden`, `collapsed`, `customWidth`, `customHeight`,
+  `customFormat`, `thickTop` and `thickBot` now accept both spellings (`XmlUtil.isXsdTrue`).
+
 - **`put`, `putf` and `batch` widen a column a formatted number would overflow** (#869). A
   currency, percent or date written into a column too narrow for it opened in Excel as `#####`
   until the column was autofitted. Typing the same value into Excel widens the column, so xl now

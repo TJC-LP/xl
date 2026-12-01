@@ -1370,15 +1370,15 @@ object XlsxReader:
       do
         val props = ColumnProperties(
           width = attrs.get("width").flatMap(_.toDoubleOption),
-          hidden = attrs.get("hidden").contains("1"),
+          hidden = XmlUtil.isXsdTrue(attrs.get("hidden")),
           // GH-445: column-default style — resolved through the same global→local mapping as
           // cell styleIds so read→modify→write re-emits it instead of silently dropping it
           styleId = attrs.get("style").flatMap(_.toIntOption).flatMap(styleMapping.get),
           outlineLevel = attrs.get("outlineLevel").flatMap(_.toIntOption),
-          collapsed = attrs.get("collapsed").contains("1"),
+          collapsed = XmlUtil.isXsdTrue(attrs.get("collapsed")),
           // #869 review: a width without customWidth was not set manually (an entry widening)
           customWidth = !attrs.contains("width") ||
-            attrs.get("customWidth").exists(v => v == "1" || v == "true")
+            XmlUtil.isXsdTrue(attrs.get("customWidth"))
         )
         // Expand range: min and max are 1-indexed, Column is 0-indexed
         for colIdx <- min to max do builder += (Column.from1(colIdx) -> props)
