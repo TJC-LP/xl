@@ -132,6 +132,17 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
   def read(path: Path): F[Workbook] =
     readWith(path, XlsxReader.ReaderConfig.default)
 
+  /**
+   * Experimental in-memory import of worksheet values from an unencrypted XLSB file. Formula cells
+   * become their stored results, rich text becomes plain text, and dates remain serials.
+   * Formatting, formula expressions, and source parts are discarded.
+   */
+  def readXlsbValues(
+    path: Path,
+    config: XlsxReader.ReaderConfig = XlsxReader.ReaderConfig.default
+  ): F[XLResult[Workbook]] =
+    Sync[F].blocking(XlsbImport.read(path, config))
+
   /** Read workbook from XLSX file with custom configuration */
   def readWith(path: Path, config: XlsxReader.ReaderConfig): F[Workbook] =
     Sync[F].delay(XlsxReader.readWithWarnings(path, config)).flatMap {

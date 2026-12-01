@@ -373,6 +373,10 @@ object Excel:
   def read(path: String): Workbook =
     excel.read(Paths.get(path)).unsafeRunSync()
 
+  /** Experimental values-only XLSB import. See [[ExcelIO.readXlsbValues]]. */
+  def readXlsbValues(path: String): XLResult[Workbook] =
+    excel.readXlsbValues(Paths.get(path)).unsafeRunSync()
+
   /**
    * Read one sheet by name (Easy Mode, GH-589): `Excel.read(path)` followed by the lookup a script
    * would otherwise spell as `wb(name)` — the WHOLE workbook is loaded, then one sheet is selected
