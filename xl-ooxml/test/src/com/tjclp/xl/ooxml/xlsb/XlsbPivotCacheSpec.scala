@@ -165,3 +165,24 @@ class XlsbPivotCacheSpec extends FunSuite:
       scala.xml.XML.loadString(dates.toString.replace("base=\"0\"", "base=\"0\" par=\"0\""))
     assert(XlsbPivotCacheDefinition.binary("cache", cyclic).isLeft)
   }
+
+  test(
+    "cube metadata retains optional hierarchy/KPI strings, measure mappings and member property dictionaries"
+  ) {
+    val src =
+      <pivotCacheDefinition saveData="0"><cacheSource type="external" connectionId="7"/><cacheFields><cacheField name="Dimension" hierarchy="0" mappingCount="1"><sharedItems><s v="[A]" c="A" cp="1"><x v="0"/></s></sharedItems><mpMap v="1"/></cacheField><cacheField name="Property"><sharedItems><s v="Value"/></sharedItems></cacheField></cacheFields><cacheHierarchies><cacheHierarchy uniqueName="[Dim]" caption="Dim" count="1" hidden="1" unbalanced="0" memberValueDatatype="12" displayFolder="Sales"><fieldsUsage><fieldUsage x="0"/></fieldsUsage></cacheHierarchy></cacheHierarchies><kpis><kpi uniqueName="[Margin]" caption="Margin" value="[Measures].[Margin]" goal="[Goal]" status="[Status]" measureGroup="Revenue"/></kpis><dimensions><dimension name="Dim" uniqueName="[Dim]" caption="Dim"/></dimensions><measureGroups><measureGroup name="Revenue" caption="Revenue"/></measureGroups><maps><map dimension="0" measureGroup="0"/></maps></pivotCacheDefinition>
+    val b = ok(XlsbPivotCacheDefinition.binary("cache", src));
+    val xml = ok(XlsbPivotCacheDefinition.fromBinary("cache", b))
+    assertEquals((xml \\ "cacheHierarchy").head \@ "unbalanced", "0");
+    assertEquals((xml \\ "cacheHierarchy").head \@ "displayFolder", "Sales")
+    assertEquals((xml \\ "kpi").head \@ "value", "[Measures].[Margin]")
+    assertEquals((xml \\ "kpi").head \@ "goal", "[Goal]");
+    assertEquals((xml \\ "s").head \@ "c", "A")
+    assertEquals((xml \\ "mpMap").head \@ "v", "1");
+    assertEquals((xml \\ "map").head \@ "dimension", "0")
+    val missing = scala.xml.XML.loadString(
+      src.toString
+        .replace("""dimension="0" measureGroup="0"""", """dimension="8" measureGroup="0"""")
+    )
+    assert(XlsbPivotCacheDefinition.binary("cache", missing).isLeft)
+  }

@@ -31,14 +31,23 @@ private[xlsb] object PivotCacheItems:
           if kind <= 25 then v
           else
             val flags = item.word()
-            if (flags & 4) != 0 then fail("unsupported OLAP cache item caption")
-            if item.int() != 0 then fail("unsupported pivot item member properties")
+            val caption = Option
+              .when((flags & 4) != 0) {
+                if get(item.record.int(item.offset)) == -1 then { item.int(); None }
+                else Some(item.wide())
+              }
+              .flatten
+            val n = item.int()
+            if n < 0 || n > 16384 || n > (item.record.payloadSize - item.offset) / 4 then
+              fail("invalid cube member property count")
+            val props = Vector.fill(n)(xml("x", Vector("v" -> item.int().toString)))
             xml(
               v.label,
               v.attributes.asAttrMap.toVector ++ Vector(
                 "u" -> (flags & 1).toString,
                 "f" -> ((flags >>> 1) & 1).toString
-              )
+              ) ++ caption.map("c" -> _) ++ Option.when(n > 0)("cp" -> n.toString),
+              props
             )
         item.end(); items += value; seen += 1
     items.result()
@@ -47,9 +56,18 @@ private[xlsb] object PivotCacheItems:
     import p.*
     def emit(kind: Int)(f: Biff12Out => Unit) = o.record(kind, Biff12Out.encode(f))
     items.foreach { e =>
-      check(e, Set("v", "u", "f"))
+      check(e, Set("v", "u", "f", "c", "cp"), Set("x"))
+      val props = children(e)
+      if number(e, "cp", props.size) != props.size || props.size > 16384 then
+        fail("invalid cube member property count")
+      val caption = attr(e, "c")
       val (kind, data) = get(XlsbPivotValues.write(e))
-      val mask = (if bool(e, "u") then 1 else 0) | (if bool(e, "f") then 2 else 0)
-      if mask == 0 then o.record(kind, data)
-      else emit(kind + 7) { c => c.bytes(data); c.short(mask); c.int(0) }
+      val mask = (if bool(e, "u") then 1 else 0) | (if bool(e, "f") then 2
+                                                    else 0) | (if caption.nonEmpty then 4 else 0)
+      if mask == 0 && props.isEmpty then o.record(kind, data)
+      else
+        emit(kind + 7) { c =>
+          c.bytes(data); c.short(mask); caption.foreach(c.wideString); c.int(props.size);
+          props.foreach { x => check(x, Set("v")); c.int(number(x, "v", 0, -1)) }
+        }
     };

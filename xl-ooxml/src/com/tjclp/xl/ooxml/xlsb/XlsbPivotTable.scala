@@ -219,6 +219,7 @@ private[xl] object XlsbPivotTable:
     members += layout()
     while s.nextKind != 315 do
       s.nextKind match
+        case 316 | 320 | 322 => members += PivotCubeAxes.read(p)(s)
         case 287 => members += items("pivotFields", 287, 288)(field())
         case 309 => members += axis("rowFields", 309)
         case 311 => members += axis("colFields", 311)
@@ -264,6 +265,7 @@ private[xl] object XlsbPivotTable:
       "pivotTableStyleInfo",
       "extLst"
     )
+    val availableSections = sections ++ PivotCubeAxes.tags
     val namespaced = root.attributes.asAttrMap.keySet.filter { k =>
       k.contains(':') && ((k
         .endsWith(":uid") && root.getNamespace(k.takeWhile(_ != ':')) == XlsbStyleUids.ns) ||
@@ -272,7 +274,7 @@ private[xl] object XlsbPivotTable:
         ) == "http://schemas.openxmlformats.org/markup-compatibility/2006"))
     }
     if root.label != "pivotTableDefinition" then fail("unexpected pivot table element")
-    check(root, props.viewAttrs ++ namespaced, sections)
+    check(root, props.viewAttrs ++ namespaced, availableSections)
     val all = children(root)
     if !all.headOption.exists(_.label == "location") || all.map(_.label).distinct.size != all.size
     then fail("invalid pivot table sections")
@@ -372,6 +374,7 @@ private[xl] object XlsbPivotTable:
               c.int(number(e, "rowPageCount")); c.int(number(e, "colPageCount"))
             };
             out.record(313)
+          case k if PivotCubeAxes.tags(k) => PivotCubeAxes.write(p)(out, e)
           case "pivotFields" => block(e, "pivotField", 287, 288)(field)
           case "rowFields" => axis(e, 309)
           case "colFields" => axis(e, 311)
