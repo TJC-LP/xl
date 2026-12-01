@@ -350,6 +350,31 @@ object FormulaStorage:
     else rewriteCalls(wrapOperators(bare, _ => ()))(storedCall, (token, _) => storedParam(token))
 
   /**
+   * Workbook-level BrtName entries required by the BIFF12 representation of this formula. The same
+   * quote-aware scanner that handles XML storage recognizes calls and lexical binders. Preserve
+   * first use and spelling. Name identity itself is case-insensitive.
+   */
+  private[xl] def binarySymbols(expr: String): Vector[String] =
+    if !expr.exists(c => c == '(' || c == '#' || c == '@') then Vector.empty
+    else
+      val symbols = scala.collection.mutable.LinkedHashMap.empty[String, String]
+      def collect(token: String, allowed: Boolean): String =
+        if allowed then symbols.getOrElseUpdate(token.toUpperCase(Locale.ROOT), token)
+        token
+      rewriteCalls(toStored(expr))(
+        token =>
+          collect(
+            token,
+            startsWithIgnoreCase(token, XlfnPrefix) && isIn(
+              FutureFunctions,
+              bareFunctionName(token)
+            )
+          ),
+        (token, _) => collect(token, startsWithIgnoreCase(token, XlpmPrefix))
+      )
+      symbols.valuesIterator.toVector
+
+  /**
    * GH-577: the upper-case bare names of the calls in a stored formula whose spelling [[toStored]]
    * would change — a [[FutureFunctions]] call without `_xlfn.` (or with `_xlws.` alone, which Excel
    * does not resolve), a LET / LAMBDA whose parameters lack `_xlpm.` (the openpyxl-style

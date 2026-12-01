@@ -90,7 +90,7 @@ class XlsbFormulaSpec extends FunSuite:
     val ctx = Context(names = Map(17 -> "_xlfn.XLOOKUP"))
     assertEquals(
       roundtrip("_xlfn.XLOOKUP(A1,B1:B10,C1:C10)", ctx),
-      "_xlfn.XLOOKUP(A1,B1:B10,C1:C10)"
+      "XLOOKUP(A1,B1:B10,C1:C10)"
     )
   }
 
@@ -112,4 +112,51 @@ class XlsbFormulaSpec extends FunSuite:
     assert(XlsbFormula.encode("1e99999999", b10).isLeft)
     assert(XlsbFormula.encode("1+2 trailing", b10).isLeft)
     assert(XlsbFormula.encode("COUNTIFS(A1,1,B1)", b10).isLeft)
+  }
+
+  test("modern calls and lexical parameter names are allocated once, excluding quoted strings") {
+    val expressions = Vector(
+      "LET(amount,2,amount*3)",
+      "XLOOKUP(2,A1:A4,B1:B4)",
+      "LAMBDA(x,x+1)(A1)",
+      "FILTER(B1:B4,A1:A4>1)",
+      "IFNA(A1,0)&\"SEQUENCE(2)\""
+    )
+    val cells = expressions.zipWithIndex.map { (f, i) =>
+      com.tjclp.xl.cells.Cell(ARef.from0(3, i), com.tjclp.xl.cells.CellValue.Formula(f))
+    }
+    val sheet = com.tjclp.xl.sheets.Sheet(
+      com.tjclp.xl.addressing.SheetName.unsafe("Data"),
+      com.tjclp.xl.sheets.CellStore.from(cells)
+    )
+    val wb = com.tjclp.xl.workbooks.Workbook(sheet)
+    val calc = new XlsbCalculation(wb)
+    assertEquals(
+      calc.generatedNames,
+      Vector(
+        "_xlfn.LET",
+        "_xlpm.amount",
+        "_xlfn.XLOOKUP",
+        "_xlfn.LAMBDA",
+        "_xlpm.x",
+        "_xlfn._xlws.FILTER",
+        "_xlfn.IFNA"
+      )
+    )
+    assert(expressions.forall(f => roundtrip(f, calc.context(Some(0))) == f))
+    val encoded = value(XlsbWriter.parts(wb)).toMap
+    val stored =
+      value(Biff12.fold("book", encoded("xl/workbook.bin"), 131, 132, Vector.empty[(String, Int)]) {
+        (names, r) =>
+          if r.kind == 39 then
+            for
+              name <- r.string(9, 255)
+              flags <- r.int(0)
+            yield names :+ (name -> flags)
+          else Right(names)
+      })
+    assertEquals(
+      stored,
+      calc.generatedNames.map(s => s -> (if s.startsWith("_xlpm.") then 1 else 0x2000b))
+    )
   }

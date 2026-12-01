@@ -246,7 +246,8 @@ object XlsbFormula:
           case _ => opaque(f"unmodeled token 0x$tag%02x")
       if extra.left != 0 then bad("unused formula ancillary data")
       stack match
-        case e :: Nil if e.text.nonEmpty => Right(Decoded.Expression(e.text, original))
+        case e :: Nil if e.text.nonEmpty =>
+          Right(Decoded.Expression(com.tjclp.xl.ooxml.FormulaStorage.fromStored(e.text), original))
         case _ => bad("formula does not end in a single expression")
 
   def encode(

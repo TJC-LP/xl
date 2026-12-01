@@ -288,3 +288,44 @@ class XlsbRowWriterSpec extends CatsEffectSuite:
       yield ()
     }
   }
+
+  test("multiple streamed sheets share stable function and LET parameter name IDs") {
+    files { (path, spill) =>
+      val a = small(0 -> CellValue.Formula("LET(n,2,n+1)"))
+      val b = small(0 -> CellValue.Formula("LET(n,5,n+2)"), 1 -> CellValue.Formula("SEQUENCE(3)"))
+      val specs = Vector(
+        Input("A", 1, Stream.emit(a).covary[IO], None),
+        Input("B", 2, Stream.emit(b).covary[IO], None)
+      )
+      XlsbRowWriter
+        .write(path, specs, Vector.empty, cfg, Some(spill))
+        .flatMap(_ =>
+          IO.blocking(entries(path) { z =>
+            val names = Biff12
+              .fold("book", part(z, "xl/workbook.bin"), 131, 132, Vector.empty[String]) {
+                (acc, r) =>
+                  if r.kind == 39 then r.string(9, 255).map(acc :+ _) else Right(acc)
+              }
+              .fold(e => fail(e.message), identity)
+            assertEquals(names, Vector("_xlfn.LET", "_xlpm.n", "_xlfn.SEQUENCE"))
+            val ctx =
+              XlsbFormula.Context(names = names.zipWithIndex.map((n, i) => (i + 1) -> n).toMap)
+            val f = Biff12
+              .fold("sheet", part(z, "xl/worksheets/sheet2.bin"), 129, 130, Vector.empty[String]) {
+                (acc, r) =>
+                  if r.kind != 8 then Right(acc)
+                  else
+                    r.string(8, 32767).flatMap { s =>
+                      XlsbFormula
+                        .decode(r.payloadBytes.drop(14 + s.length * 2), ARef.from0(0, 0), ctx)
+                        .map {
+                          case XlsbFormula.Decoded.Expression(t, _) => acc :+ t
+                          case other => fail(other.toString)
+                        }
+                    }
+              }
+            assertEquals(f, Right(Vector("LET(n,5,n+2)", "SEQUENCE(3)")))
+          })
+        )
+    }
+  }

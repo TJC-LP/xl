@@ -68,7 +68,8 @@ object XlsbWriter:
     styles: com.tjclp.xl.ooxml.style.StyleIndex,
     hasStrings: Boolean,
     hasFormulas: Boolean,
-    hasDynamic: Boolean
+    hasDynamic: Boolean,
+    generatedNames: Vector[String] = Vector.empty
   )
 
   private[xl] def parts(
@@ -77,7 +78,11 @@ object XlsbWriter:
   ): XLResult[Vector[(String, Array[Byte])]] =
     for
       _ <- validateBook(wb)
-      calculation = new XlsbCalculation(wb, stream.exists(_.hasFormulas))
+      calculation = new XlsbCalculation(
+        wb,
+        stream.exists(_.hasFormulas),
+        stream.fold(Vector.empty[String])(_.generatedNames)
+      )
       calculationRecords <- calculation.workbookRecords
       (tables, tableIds, _) = XlsxWriter.buildTablesData(wb, Map.empty)
       tableParts <- wb.sheets.indices.toVector.flatTraverse { i =>

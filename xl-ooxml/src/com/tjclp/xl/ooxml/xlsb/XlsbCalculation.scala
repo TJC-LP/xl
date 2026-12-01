@@ -6,16 +6,78 @@ import cats.syntax.all.*
 
 import com.tjclp.xl.addressing.ARef
 import com.tjclp.xl.cells.{CellValue, FormulaKind}
+import com.tjclp.xl.ooxml.FormulaStorage
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.sheets.CellStore
 import com.tjclp.xl.workbooks.{CalcMode, CalcPr, DefinedName, Workbook}
 
 /** The XTI and defined-name indices used by workbook and sheet formula records. */
-private[xl] final class XlsbCalculation(wb: Workbook, streamHasFormulas: Boolean = false):
+private[xl] final class XlsbCalculation(
+  wb: Workbook,
+  streamHasFormulas: Boolean = false,
+  streamedSymbols: Vector[String] = Vector.empty
+):
   private val sheets = wb.sheets.zipWithIndex.map((s, i) => i -> s.name.value).toMap
   private val names = wb.effectiveDefinedNames.zipWithIndex.map((n, i) => (i + 1) -> n)
   private val hasFormulas =
     streamHasFormulas || wb.sheets.exists(_.cells.hasTag(CellStore.FormulaTags))
+
+  private val reserved = scala.collection.mutable.LinkedHashMap.empty[String, String]
+  private val declared = names.map(_._2.name.toUpperCase(Locale.ROOT)).toSet
+
+  private def register(symbol: String): Unit =
+    val key = symbol.toUpperCase(Locale.ROOT)
+    if !declared(key) then reserved.getOrElseUpdate(key, symbol)
+
+  /** Returns true when a caller encoding rows lazily must refresh its context. */
+  def discover(expression: String): Boolean =
+    val before = reserved.size
+    FormulaStorage.binarySymbols(expression).foreach(register)
+    reserved.size != before
+
+  streamedSymbols.foreach(register)
+  names.foreach((_, n) => discover(n.formula))
+  wb.sheets.foreach { sheet =>
+    if sheet.cells.hasTag(CellStore.FormulaTags) then
+      sheet.cells.iterator.foreach(_.value match
+        case f: CellValue.Formula => discover(f.expression); ()
+        case _ => ())
+    sheet.tables.toVector.sortBy(_._1).foreach { (_, table) =>
+      table.columns.foreach(_.totalsRowFunction.foreach {
+        case com.tjclp.xl.tables.TotalsRowFunction.Custom(text) => discover(text); ()
+        case _ => ()
+      })
+    }
+    def bound(v: com.tjclp.xl.cf.Cfvo): Unit = v match
+      case com.tjclp.xl.cf.Cfvo.Formula(f) => discover(f); ()
+      case _ => ()
+    sheet.conditionalFormats.foreach {
+      case c: com.tjclp.xl.cf.ConditionalFormat.Rules =>
+        c.rules.foreach {
+          case e: com.tjclp.xl.cf.CfRule.Expression => discover(e.formula); ()
+          case v: com.tjclp.xl.cf.CfRule.CellIs =>
+            discover(v.formula1); v.formula2.foreach(discover)
+          case scale: com.tjclp.xl.cf.CfRule.ColorScale =>
+            bound(scale.min.cfvo); scale.mid.foreach(p => bound(p.cfvo)); bound(scale.max.cfvo)
+          case bar: com.tjclp.xl.cf.CfRule.DataBar => bound(bar.min); bound(bar.max)
+          case _ => ()
+        }
+      case _ => ()
+    }
+    sheet.dataValidations.foreach {
+      case d: com.tjclp.xl.sheets.DataValidation.Rules =>
+        d.kind match
+          case com.tjclp.xl.sheets.DvKind.Custom(s) => discover(s)
+          case com.tjclp.xl.sheets.DvKind.List(s) => discover(s)
+          case com.tjclp.xl.sheets.DvKind.Bounded(_, _, f1, f2) =>
+            discover(f1); f2.foreach(discover)
+          case _ => ()
+      case _ => ()
+    }
+  }
+  def symbolCount: Int = reserved.size
+
+  def generatedNames: Vector[String] = reserved.valuesIterator.toVector
 
   def context(scope: Option[Int]): XlsbFormula.Context =
     // A sheet-scoped name shadows the workbook name at the same spelling.
@@ -24,11 +86,17 @@ private[xl] final class XlsbCalculation(wb: Workbook, streamHasFormulas: Boolean
     )
     val resolved =
       visible.iterator.map((i, n) => n.name.toLowerCase(Locale.ROOT) -> (i, n.name)).toMap
-    XlsbFormula.Context(sheets, resolved.valuesIterator.toMap)
+    val extras = generatedNames.zipWithIndex.map((s, i) => (names.size + i + 1) -> s)
+    XlsbFormula.Context(sheets, resolved.valuesIterator.toMap ++ extras)
 
   def workbookRecords: XLResult[Array[Byte]] =
     for
       definitions <- names.traverse((_, n) => nameRecord(n))
+      _ <- Either.cond(
+        generatedNames.forall(_.length <= 255),
+        (),
+        XLError.InvalidWorkbook("XLSB formula identifier exceeds 255 code units")
+      )
       calc <- calcProperties
     yield Biff12Out.encode { out =>
       if hasFormulas || names.nonEmpty then
@@ -47,10 +115,31 @@ private[xl] final class XlsbCalculation(wb: Workbook, streamHasFormulas: Boolean
         )
         out.record(354)
       definitions.foreach(out.record(39, _))
+      generatedNames.foreach(name => out.record(39, symbolRecord(name)))
       calc.foreach(out.record(157, _))
     }
 
+  /**
+   * A future function carries the Excel-mandated #NAME? expression and hidden macro flags.
+   * LET/LAMBDA lexical operands are hidden names and are independent of the evaluator's registry.
+   */
+  private def symbolRecord(name: String): Array[Byte] =
+    val function = name.regionMatches(true, 0, "_xlfn.", 0, 6)
+    Biff12Out.encode { p =>
+      p.int(if function then 0x2000b else 1)
+      p.byte(0); p.int(-1); p.wideString(name)
+      p.int(2); p.byte(0x1c); p.byte(0x1d); p.int(0)
+      p.int(-1)
+      if function then (0 until 4).foreach(_ => p.int(-1))
+    }
+
   private def nameRecord(n: DefinedName): XLResult[Array[Byte]] =
+    if n.name
+        .regionMatches(true, 0, "_xlfn.", 0, 6) || n.name.regionMatches(true, 0, "_xlpm.", 0, 6)
+    then Right(symbolRecord(n.name))
+    else ordinaryNameRecord(n)
+
+  private def ordinaryNameRecord(n: DefinedName): XLResult[Array[Byte]] =
     val builtin = n.name.startsWith("_xlnm.")
     val spelling = if builtin then n.name.drop(6) else n.name
     val invalid = n.localSheetId.exists(i =>
