@@ -50,3 +50,19 @@ class BuiltInNumFmtIdSpec extends FunSuite:
     assert(styles.contains("formatCode=\"d-mmm-yy\""), styles)
     Files.deleteIfExists(out)
   }
+
+  test("GH-995: a locale-dependent currency id keeps its \"$\" code declared, on both backends") {
+    // undeclared, Excel would show ids 5-8 and 41-44 in the reader's currency (£, €)
+    val code = NumFmt.excelBuiltInCodes.getOrElse(44, fail("no code for id 44"))
+    val style = CellStyle.default.withNumFmtId(44, NumFmt.Custom(code))
+    val sheet = Sheet("Data")
+      .put(ref"A1", CellValue.Number(BigDecimal("1234.5")))
+      .withCellStyle(ref"A1", style)
+    for config <- List(WriterConfig(), WriterConfig.saxStax) do
+      val out = Files.createTempFile("builtin-numfmt-44", ".xlsx")
+      XlsxWriter.writeWith(Workbook(sheet), out, config).fold(e => fail(s"write: $e"), identity)
+      val styles = entry(out, "xl/styles.xml")
+      assert(styles.contains("numFmtId=\"164\""), s"\"$$\" code not declared ($config): $styles")
+      assert(!styles.contains("numFmtId=\"44\""), s"bare locale id 44 written ($config): $styles")
+      Files.deleteIfExists(out)
+  }
