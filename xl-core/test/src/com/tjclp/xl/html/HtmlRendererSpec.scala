@@ -901,7 +901,9 @@ class HtmlRendererSpec extends FunSuite:
     assert(!spills(html), s"A hashed number must not span into empty neighbours, got: $html")
   }
 
-  test("toHtml: left-aligned number that would cross its cell box hashes (GH-459)") {
+  test(
+    "toHtml: left-aligned General number shrinks to its cell box, never shears (GH-459, GH-989)"
+  ) {
     val leftStyle = CellStyle.default.withAlign(Align(horizontal = HAlign.Left))
     val sheet = Sheet("Test")
       .put(ref"A1" -> 1234567.9)
@@ -910,11 +912,12 @@ class HtmlRendererSpec extends FunSuite:
       .setColumnProperties(Column.from0(0), ColumnProperties(width = Some(9.0))) // 77px
 
     val html = sheet.toHtml(ref"A1:B1")
-    assert(htmlHashRuns(html).nonEmpty, s"Left-aligned overflow must hash, got: $html")
-    assert(!html.contains("1234567"), s"No digits of the overflowing number may render: $html")
+    // Excel rounds a General number to the column (1234568 in 9 characters) before it hashes
+    assert(html.contains(">1234568</td>"), s"General shrinks to fit, as Excel shows it: $html")
+    assert(!html.contains("1234567"), s"No sheared digits of the number may render: $html")
   }
 
-  test("toHtml: indented number that would cross its cell box hashes (GH-459)") {
+  test("toHtml: indented General number shrinks to its text box, never shears (GH-459, GH-989)") {
     val indentStyle =
       CellStyle.default.withAlign(Align(horizontal = HAlign.Left, indent = 2))
     val sheet = Sheet("Test")
@@ -924,8 +927,9 @@ class HtmlRendererSpec extends FunSuite:
       .setColumnProperties(Column.from0(0), ColumnProperties(width = Some(12.0))) // 101px
 
     val html = sheet.toHtml(ref"A1:B1")
-    assert(htmlHashRuns(html).nonEmpty, s"Indent shrinks the text box, so this must hash: $html")
-    assert(!html.contains("1234567"), s"No digits of the indented number may render: $html")
+    // indent leaves 53px: Excel rounds the General number to what fits (1E+06) before hashing
+    assert(html.contains(">1E+06</td>"), s"Indent shrinks the text box, so General shrinks: $html")
+    assert(!html.contains("1234567"), s"No sheared digits of the indented number may render: $html")
   }
 
   test("toHtml: left-aligned number that fits its text box is not hashed (GH-459)") {
@@ -940,7 +944,7 @@ class HtmlRendererSpec extends FunSuite:
     assertEquals(htmlHashRuns(html), Nil, s"A number with room to spare must not hash: $html")
   }
 
-  test("toHtml/toSvg: left-aligned and indented numbers hash in both renderers (GH-459)") {
+  test("toHtml/toSvg: an indented number shrinks the same way in both renderers (GH-459, GH-989)") {
     val indentStyle =
       CellStyle.default.withAlign(Align(horizontal = HAlign.Left, indent = 2))
     val sheet = Sheet("Test")
@@ -949,13 +953,16 @@ class HtmlRendererSpec extends FunSuite:
       .put(ref"B1" -> "x")
       .setColumnProperties(Column.from0(0), ColumnProperties(width = Some(12.0)))
 
-    val htmlRuns = htmlHashRuns(sheet.toHtml(ref"A1:B1"))
-    val svgRuns = """<text[^>]*>(#+)</text>""".r
+    val htmlShown = """<td[^>]*>(1E\+06|#+)</td>""".r
+      .findAllMatchIn(sheet.toHtml(ref"A1:B1"))
+      .map(_.group(1))
+      .toList
+    val svgShown = """<text[^>]*>(1E\+06|#+)</text>""".r
       .findAllMatchIn(sheet.toSvg(ref"A1:B1"))
       .map(_.group(1))
       .toList
-    assert(htmlRuns.nonEmpty, "HTML should hash the indented number")
-    assertEquals(svgRuns, htmlRuns, "SVG and HTML must agree on the marker")
+    assertEquals(htmlShown, List("1E+06"), "HTML shows the shrunk General number")
+    assertEquals(svgShown, htmlShown, "SVG and HTML must agree on what fits")
   }
 
   // ========== Effective rendered content: kind + formatted text (GH-500/501/502) ==========

@@ -179,13 +179,98 @@ class RenderUtilsSpec extends ScalaCheckSuite:
 
   // ========== Hash gate ==========
 
+  /** GH-989: a General number replaced by a narrower General rendering, not by `#` marks. */
+  private def shrunkGeneral(kind: RenderedKind, style: Option[CellStyle], marker: String) =
+    // General as the renderer reads it: the case, or a custom code that spells General
+    val general = numFmtOf(style) match
+      case NumFmt.General => true
+      case NumFmt.Custom(code) => NumFmtFormatter.isGeneralCode(code)
+      case _ => false
+    kind == RenderedKind.Numeric && general && scala.util.Try(BigDecimal(marker)).isSuccess
+
+  private def hashOrShrunk(kind: RenderedKind, style: Option[CellStyle], marker: String) =
+    marker.nonEmpty && (marker.forall(_ == '#') || shrunkGeneral(kind, style, marker))
+
   property("hashOverflowText hashes only Numeric, Bool and Error content") {
     forAll(genValue, genStyle, Gen.choose(1, 200)) { (v, style, width) =>
       val kind = renderedContent(v, numFmtOf(style)).kind
       hashOverflowText(v, style, width) match
-        case Some(marker) => hashable(kind) && marker.nonEmpty && marker.forall(_ == '#')
+        case Some(marker) => hashable(kind) && hashOrShrunk(kind, style, marker)
         case None => true
     }
+  }
+
+  test("GH-989: a custom code spelling General shrinks like General") {
+    val v = CellValue.Number(BigDecimal("-485.0255052715546"))
+    val general = CellStyle.default.withNumFmt(NumFmt.Custom("General"))
+    val width = measureTextWidth("-485.03", None)
+    assertEquals(hashOverflowText(v, Some(general), width), hashOverflowText(v, None, width))
+  }
+
+  test("GH-989: a General number too wide for its column rounds to fit instead of hashing") {
+    val v = CellValue.Number(BigDecimal("0.10756634324829006"))
+    val full = NumFmtFormatter.formatValue(v, NumFmt.General)
+    // a column slightly too narrow for the full text (a right-aligned number's box is the cell)
+    val width = measureTextWidth(full, None) - 1
+    val shown = hashOverflowText(v, None, width).getOrElse(fail("expected a shrunk rendering"))
+    assert(!shown.contains('#'), s"General must shrink, not hash: $shown")
+    assert(full.startsWith(shown.dropRight(1)), s"$shown is not a rounding of $full")
+    assert(measureTextWidth(shown, None) <= width)
+  }
+
+  test("GH-989: a large General integer switches to E form when its digits do not fit") {
+    val v = CellValue.Number(BigDecimal("123456789012"))
+    val width = measureTextWidth("1.23E+11", None) + CellPaddingX
+    val shown = hashOverflowText(v, None, width).getOrElse(fail("expected a shrunk rendering"))
+    assert(shown.contains("E+11"), shown)
+    assertEquals(BigDecimal(shown).setScale(0, BigDecimal.RoundingMode.HALF_UP).precision, 12)
+  }
+
+  test("GH-989: an explicit format still hashes, and a column too narrow for a digit hashes") {
+    val v = CellValue.Number(BigDecimal("0.10756634324829006"))
+    val fixed = Some(CellStyle.default.withNumFmt(NumFmt.Decimal))
+    assertEquals(
+      hashOverflowText(CellValue.Number(BigDecimal("12345678.25")), fixed, 20)
+        .map(_.forall(_ == '#')),
+      Some(true)
+    )
+    assertEquals(hashOverflowText(v, None, 4).map(_.forall(_ == '#')), Some(true))
+  }
+
+  test("GH-989: a shrunk General number is rounded once, from the stored value") {
+    // 11 characters round 0.1234567845 to 0.123456785; rounding that again would end in 9
+    val v = CellValue.Number(BigDecimal("0.1234567845"))
+    // the widest column that cannot hold all 11 characters
+    val fits = (1 to 400).find(w => hashOverflowText(v, None, w).isEmpty).getOrElse(fail("no fit"))
+    assertEquals(hashOverflowText(v, None, fits - 1), Some("0.12345678"))
+    assertEquals(NumFmtFormatter.formatGeneralWithin(BigDecimal("1.2449999999"), 4), "1.24")
+  }
+
+  test("GH-989: formatGeneralWithin clamps its width to General's 1..11") {
+    val third = BigDecimal(1) / BigDecimal(3)
+    assertEquals(
+      NumFmtFormatter.formatGeneralWithin(third, 20),
+      NumFmtFormatter.formatGeneralWithin(third, 11)
+    )
+    assertEquals(
+      NumFmtFormatter.formatGeneralWithin(third, Int.MaxValue),
+      NumFmtFormatter.formatGeneralWithin(third, 11)
+    )
+    assertEquals(
+      NumFmtFormatter.formatGeneralWithin(third, Int.MinValue),
+      NumFmtFormatter.formatGeneralWithin(third, 1)
+    )
+  }
+
+  test("GH-989: formatGeneralWithin rounds decimals, then uses E form") {
+    assertEquals(
+      NumFmtFormatter.formatGeneralWithin(BigDecimal("0.10756634324829006"), 10),
+      "0.10756634"
+    )
+    assertEquals(NumFmtFormatter.formatGeneralWithin(BigDecimal("0.10756634324829006"), 4), "0.11")
+    assertEquals(NumFmtFormatter.formatGeneralWithin(BigDecimal("123456789"), 7), "1.2E+08")
+    assertEquals(NumFmtFormatter.formatGeneralWithin(BigDecimal("-2.5"), 1), "-3")
+    assertEquals(NumFmtFormatter.formatGeneralWithin(BigDecimal("0.0001234"), 4), "1E-04")
   }
 
   property("hashOverflowText decides from the measured formatted text and the box alone") {
@@ -204,7 +289,7 @@ class RenderUtilsSpec extends ScalaCheckSuite:
       val widerThanCell = measured > width
       if fitsSmallestBox then decision.isEmpty
       else if widerThanCell && hashable(content.kind) && !wraps && content.text.nonEmpty then
-        decision.exists(m => m.nonEmpty && m.forall(_ == '#'))
+        decision.exists(hashOrShrunk(content.kind, style, _))
       else true
     }
   }

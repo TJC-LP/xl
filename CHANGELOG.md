@@ -25,6 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Renders show a General number rounded to fit its column, not `#####`** (#989). A General
+  number with more digits than its column could show (`0.10756634324829006` in a default column)
+  rendered as `#` marks in SVG, PNG and PDF. Excel rounds the decimals away instead
+  (`0.10756634`), then switches to E form with fewer digits; renders now do the same and show `#`
+  marks only when not even one digit fits, or when the format is explicit (`0.00`, currency, date).
+  `NumFmtFormatter.formatGeneralWithin(n, width)` is the General display rule for a given width.
+
 - **Formulas in 1904-date-system workbooks work in the book's own system** (#970). In a book with
   `<workbookPr date1904="1"/>` the evaluator read the file's stored serials as 1900 serials while
   date cells, dates xl computed (`=B1+365`, `DATE`) and date text were 1900 serials too, so a
