@@ -14,6 +14,7 @@ import com.tjclp.xl.sheets.{
   RangeHyperlink,
   RowProperties,
   Sheet,
+  SheetEdits,
   SheetView
 }
 import com.tjclp.xl.styles.color.Color
@@ -640,13 +641,16 @@ private[ooxml] def buildColsElement(
   if props.isEmpty then None
   else
     val spans = groupConsecutiveColumns(props)
+    // GH-1004: Excel opens a <col> without width at width 0 (hidden), so an unsized one gets the
+    // width an unsized column already has, without customWidth
+    val unsizedWidth = SheetEdits.unsizedColumnFileWidth(sheet)
     val colElems = spans.map { case (minCol, maxCol, p) =>
       // Build attribute sequence (only include non-default values).
       // Attribute order matches Excel's own writer: min, max, width, style, customWidth, ...
       val attrs = Seq.newBuilder[(String, String)]
       attrs += ("min" -> (minCol.index0 + 1).toString) // OOXML is 1-based
       attrs += ("max" -> (maxCol.index0 + 1).toString)
-      p.width.foreach(w => attrs += ("width" -> w.toString))
+      attrs += ("width" -> p.width.getOrElse(unsizedWidth).toString)
       // GH-445: column-default style, remapped from the sheet-local id to the workbook xf index
       // exactly like cell styleIds. Index 0 is the workbook default — omitted, same as cells.
       remappedStyleAttr(p.styleId, styleRemapping).foreach(s => attrs += ("style" -> s))

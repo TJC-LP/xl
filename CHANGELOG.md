@@ -25,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A styled column with no width no longer opens hidden in Excel** (#1004). A `<col>` that had a
+  style, an outline level or a hidden flag but no width was written without `width`, and Excel
+  reads a missing width as 0, so the column opened hidden (and Excel saved it back as
+  `width="0" hidden="1"`). Every `<col>` now carries a width: an unsized column gets the width it
+  already shows (the sheet's `defaultColWidth`, else the column Excel draws for `baseColWidth`,
+  `9.140625` by default, the value Excel writes), without `customWidth`. Applies to both in-memory
+  writers and the `--stream` `<cols>` rewrite.
+
 - **`put`, `putf` and `batch` widen a column a formatted number would overflow** (#869). A
   currency, percent or date written into a column too narrow for it opened in Excel as `#####`
   until the column was autofitted. Typing the same value into Excel widens the column, so xl now

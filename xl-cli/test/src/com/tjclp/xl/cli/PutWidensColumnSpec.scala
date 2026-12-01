@@ -106,7 +106,8 @@ class PutWidensColumnSpec extends FunSuite:
     withOut { out =>
       val sheet = Sheet("Data").setColumnProperties(col("B"), ColumnProperties(hidden = true))
       put(sheet, "B2", "$1,234,567.89", out)
-      assertEquals(widthOf(out, "B"), None)
+      // not widened: the <col> carries only the unsized width every <col> is written with (GH-1004)
+      assertEquals(widthOf(out, "B"), Some(9.140625))
     }
   }
 

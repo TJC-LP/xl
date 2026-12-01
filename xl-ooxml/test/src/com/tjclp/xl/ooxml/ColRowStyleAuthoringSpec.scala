@@ -127,7 +127,66 @@ class ColRowStyleAuthoringSpec extends FunSuite:
     XlsxWriter.write(Workbook(sheet), out).fold(e => fail(s"write failed: $e"), identity)
     val xml = zipEntryString(out, "xl/worksheets/sheet1.xml")
     // Identical props on adjacent columns coalesce into ONE span with one style index
-    val span = """<col min="2" max="3" style="(\d+)"/>""".r.findFirstMatchIn(xml)
+    val span = """<col min="2" max="3" width="9.140625" style="(\d+)"/>""".r.findFirstMatchIn(xml)
     assert(span.isDefined, s"adjacent same-style columns must coalesce into one span: $xml")
+    Files.deleteIfExists(out)
+  }
+
+  // ===== GH-1004: a <col> without a width opens hidden in Excel =====
+
+  private def colTag(xml: String, n: Int): String =
+    s"""<col [^>]*min="$n"[^>]*>""".r.findFirstIn(xml).getOrElse(fail(s"no col $n: $xml"))
+
+  test("GH-1004: a styled column with no width is written at the unsized width, both backends") {
+    val sheet = Sheet("Data")
+      .put(ref"C2" -> 120)
+      .withColumnStyle(ref"C1".col, CellStyle.default.withFont(Font.default.withBold(true)))
+    for config <- List(WriterConfig(), WriterConfig.saxStax) do
+      val out = Files.createTempFile("col-unsized", ".xlsx")
+      XlsxWriter.writeWith(Workbook(sheet), out, config).fold(e => fail(s"write: $e"), identity)
+      val col = colTag(zipEntryString(out, "xl/worksheets/sheet1.xml"), 3)
+      // Excel's own width for a 64 px column, and not custom: the user never sized it
+      assert(
+        col.contains("width=\"9.140625\""),
+        s"unsized <col> must carry a width ($config): $col"
+      )
+      assert(!col.contains("customWidth"), s"an unsized width is not custom ($config): $col")
+      assert("""style="[1-9]""".r.findFirstIn(col).isDefined, s"style lost ($config): $col")
+      Files.deleteIfExists(out)
+  }
+
+  test("GH-1004: the unsized width follows the sheet's defaultColWidth and baseColWidth") {
+    val styled = CellStyle.default.withFont(Font.default.withBold(true))
+    def width(sheet: Sheet): String =
+      val out = Files.createTempFile("col-unsized-default", ".xlsx")
+      XlsxWriter.write(Workbook(sheet), out).fold(e => fail(s"write: $e"), identity)
+      val col = colTag(zipEntryString(out, "xl/worksheets/sheet1.xml"), 3)
+      Files.deleteIfExists(out)
+      """width="([^"]+)"""".r.findFirstMatchIn(col).map(_.group(1)).getOrElse(fail(col))
+    val base = Sheet("Data").put(ref"A1" -> 1).withColumnStyle(ref"C1".col, styled)
+    assertEquals(width(base.copy(defaultColumnWidth = Some(12.5))), "12.5")
+    // baseColWidth 10 draws an 80 px column: floor(80 / 7 * 256) / 256
+    assertEquals(width(base.copy(baseColumnWidth = Some(10))), "11.42578125")
+  }
+
+  test("GH-1004: a hidden or outlined column with no width also carries one") {
+    val sheet = Sheet("Data")
+      .put(ref"A1" -> 1)
+      .setColumnProperties(ref"D1".col, ColumnProperties(hidden = true))
+      .setColumnProperties(ref"E1".col, ColumnProperties(outlineLevel = Some(1)))
+    val out = Files.createTempFile("col-unsized-flags", ".xlsx")
+    XlsxWriter.write(Workbook(sheet), out).fold(e => fail(s"write: $e"), identity)
+    val xml = zipEntryString(out, "xl/worksheets/sheet1.xml")
+    assert(colTag(xml, 4).contains("width=\"9.140625\""), xml)
+    assert(colTag(xml, 4).contains("hidden=\"1\""), xml)
+    assert(colTag(xml, 5).contains("width=\"9.140625\""), xml)
+    Files.deleteIfExists(out)
+  }
+
+  test("GH-1004: a sized column keeps its own width and customWidth") {
+    val out = Files.createTempFile("col-sized", ".xlsx")
+    XlsxWriter.write(Workbook(styledSheet), out).fold(e => fail(s"write: $e"), identity)
+    val col = colTag(zipEntryString(out, "xl/worksheets/sheet1.xml"), 2)
+    assert(col.contains("width=\"20.0\"") && col.contains("customWidth=\"1\""), col)
     Files.deleteIfExists(out)
   }
