@@ -171,3 +171,21 @@ class AxisStyleInheritanceSpec extends FunSuite:
     assertEquals(style.numFmt, NumFmt.Currency)
     assertEquals(style.numFmtId, None)
   }
+
+  test("GH-1002: the range helpers replace an existing record outright, as before") {
+    // only a position with no cell inherits; an existing unstyled cell stays unstyled
+    val n = (i: Int) => CellValue.Number(BigDecimal(i))
+    val existing = base.put(com.tjclp.xl.cells.Cell(ref"C7", n(0)))
+    val range = CellRange(ref"C7", ref"C8")
+    val putRange =
+      existing.putRange(range, Vector(n(1), n(2))).fold(e => fail(e.toString), identity)
+    val filled = existing.fillBy(range)((_, _) => n(1))
+    val tabulated = existing.tabulate(range)((_, _) => n(1))
+    val col =
+      existing
+        .putCol(ref"C1".col, ref"A7".row, Vector(n(1), n(2)))
+        .fold(e => fail(e.toString), identity)
+    for s <- List(putRange, filled, tabulated, col) do
+      assertEquals(s.cells.get(ref"C7").flatMap(_.styleId), None)
+      assertEquals(styleAt(s, ref"C8"), Some(currency))
+  }

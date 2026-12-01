@@ -157,3 +157,21 @@ class NewCellAxisStyleSpec extends FunSuite:
       Files.deleteIfExists(src)
       Files.deleteIfExists(out)
   }
+
+  test("GH-1002: a --stream style op on an empty position starts from the default, as in memory") {
+    val styleJson = """[{"op":"style","range":"C9","bold":true}]"""
+    withFiles { (src, out) =>
+      val ops = Files.createTempFile("axis-style-style-ops", ".json")
+      try
+        Files.writeString(ops, styleJson)
+        val wb = readWb(src)
+        WriteCommands.batch(wb, wb.sheets.headOption, ops.toString, out, config).unsafeRunSync()
+        val inMemory = styleAt(out, ref"C9")
+        StreamingWriteCommands
+          .batch(src, out, Some("Data"), "-", IO.pure(styleJson))
+          .unsafeRunSync()
+        val streamed = styleAt(out, ref"C9")
+        assertEquals(streamed.map(_.canonicalKey), inMemory.map(_.canonicalKey))
+      finally Files.deleteIfExists(ops)
+    }
+  }

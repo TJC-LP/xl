@@ -23,7 +23,7 @@ object rangeSyntax:
      *   Updated sheet with filled cells
      */
     def fillBy(range: CellRange)(f: (Column, Row) => CellValue): Sheet =
-      val newCells = range.cells.map(ref => sheet.newCell(ref, f(ref.col, ref.row))) // GH-1002
+      val newCells = range.cells.map(ref => rangeCell(sheet, ref, f(ref.col, ref.row))) // GH-1002
       sheet.copy(cells = sheet.cells.putAll(newCells))
 
     /**
@@ -40,7 +40,7 @@ object rangeSyntax:
      */
     def tabulate(range: CellRange)(f: (Int, Int) => CellValue): Sheet =
       val newCells = range.cells.map { ref =>
-        sheet.newCell(ref, f(ref.col.index0, ref.row.index0)) // GH-1002
+        rangeCell(sheet, ref, f(ref.col.index0, ref.row.index0)) // GH-1002
       }
       sheet.copy(cells = sheet.cells.putAll(newCells))
 
@@ -66,7 +66,7 @@ object rangeSyntax:
       if expected != actual then
         Left(XLError.ValueCountMismatch(expected, actual, s"range ${range.toA1}"))
       else
-        val newCells = refs.zip(supplied).map { case (ref, value) => sheet.newCell(ref, value) }
+        val newCells = refs.zip(supplied).map { case (ref, value) => rangeCell(sheet, ref, value) }
         Right(sheet.copy(cells = sheet.cells.putAll(newCells)))
 
     /**
@@ -100,7 +100,7 @@ object rangeSyntax:
           )
         else
           val cells = buffered.zipWithIndex.map { case (value, idx) =>
-            sheet.newCell(ARef.from0(startCol.index0 + idx, row.index0), value)
+            rangeCell(sheet, ARef.from0(startCol.index0 + idx, row.index0), value)
           }
           Right(sheet.copy(cells = sheet.cells.putAll(cells)))
 
@@ -134,6 +134,14 @@ object rangeSyntax:
           )
         else
           val cells = buffered.zipWithIndex.map { case (value, idx) =>
-            sheet.newCell(ARef.from0(col.index0, startRow.index0 + idx), value)
+            rangeCell(sheet, ARef.from0(col.index0, startRow.index0 + idx), value)
           }
           Right(sheet.copy(cells = sheet.cells.putAll(cells)))
+
+  /**
+   * The cell a range helper writes at `ref`. These helpers have always replaced an existing record
+   * outright, so an existing position keeps that behaviour; only a position with no cell starts
+   * from its row's or column's style, as Excel's new cells do (GH-1002).
+   */
+  private def rangeCell(sheet: Sheet, ref: ARef, value: CellValue): Cell =
+    if sheet.cells.contains(ref) then Cell(ref, value) else sheet.newCell(ref, value)
