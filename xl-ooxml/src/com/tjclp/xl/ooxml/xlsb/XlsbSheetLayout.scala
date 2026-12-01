@@ -183,7 +183,24 @@ private[xl] object XlsbSheetLayout:
     spans: Vector[(Int, Int)],
     styleIds: Map[Int, Int]
   ): XLResult[Array[Byte]] =
-    val row = sheet.rowProperties.getOrElse(Row.from0(row0), RowProperties())
+    rowHeader(
+      row0,
+      sheet.rowProperties.getOrElse(Row.from0(row0), RowProperties()),
+      sheet.defaultRowHeight.getOrElse(15),
+      spans,
+      styleIds
+    )
+
+  def emptyRowHeader(row0: Int, defaultHeightTwips: Int): XLResult[Array[Byte]] =
+    rowHeader(row0, RowProperties(), defaultHeightTwips / 20.0, Vector.empty, Map.empty)
+
+  private def rowHeader(
+    row0: Int,
+    row: RowProperties,
+    defaultHeight: Double,
+    spans: Vector[(Int, Int)],
+    styleIds: Map[Int, Int]
+  ): XLResult[Array[Byte]] =
     for
       _ <- check(row0 >= 0 && row0 <= Row.MaxIndex0, "row outside XLSB grid")
       _ <- check(
@@ -193,7 +210,7 @@ private[xl] object XlsbSheetLayout:
         "invalid XLSB row column spans"
       )
       height <- scaled(
-        row.height.orElse(sheet.defaultRowHeight).getOrElse(15),
+        row.height.getOrElse(defaultHeight),
         20,
         8192,
         "row height"
