@@ -246,12 +246,7 @@ object BatchParser:
       case BatchOp.Style(range, _) => s"  STYLE $range"
       // GH-935 review 5/6: the note the streamed batch prints for a single cell (qualified or
       // not), a no-op
-      case BatchOp.Merge(range) if RefType.parse(range).toOption.exists {
-            case RefType.Cell(_) | RefType.QualifiedCell(_, _) => true
-            case RefType.Range(r) => r.start == r.end
-            case RefType.QualifiedRange(_, r) => r.start == r.end
-            case _ => false
-          } =>
+      case BatchOp.Merge(range) if singleCell(range) =>
         s"  MERGE $range (a single cell: nothing to merge)"
       case BatchOp.Merge(range) => s"  MERGE $range"
       case BatchOp.Unmerge(range) => s"  UNMERGE $range"
@@ -519,6 +514,14 @@ object BatchParser:
 
           case "merge" =>
             val range = requireString(objMap, "range", idx)
+            // #952: the no-op carries its code under --json, as the `merge` verb's does
+            if singleCell(range) then
+              warnings += warning(
+                WarningCode.NO_CHANGE,
+                idx,
+                "merge",
+                s"$range is a single cell: nothing to merge"
+              )
             BatchOp.Merge(range)
 
           case "unmerge" =>
@@ -848,6 +851,39 @@ object BatchParser:
     }
 
   /** A parse warning located at the op: `Object N (op): <text>`. */
+  /**
+   * #952: whether any op of the batch can land on the run's default sheet (THE sheet rule's steps
+   * 2–3), so a single-sheet book's auto-select is announced only then: an op with no `sheet` key
+   * that is not a workbook op (`add-sheet`, `rename-sheet`, `define-name`, `remove-name` — a name's
+   * `scope` is its own key) and that has an unqualified target, or none at all (`colwidth`,
+   * `unfreeze`, …). `copy` and `chart` judge each of their sides.
+   */
+  def usesDefaultSheet(scoped: Vector[ScopedOp]): Boolean =
+    // #952 review: any ref that names no sheet lands on the default one, whole columns and rows
+    // (`A:A`, `3:3`) included
+    def unqualified(ref: String): Boolean = OpRegistry.qualifiedSheet(ref).isEmpty
+    scoped.exists { s =>
+      s.sheet.isEmpty && (s.op match
+        case _: BatchOp.AddSheet | _: BatchOp.RenameSheet | _: BatchOp.DefineName |
+            _: BatchOp.RemoveName =>
+          false
+        case BatchOp.CopyRange(source, target, _) => unqualified(source) || unqualified(target)
+        case c: BatchOp.AddChart =>
+          (c.data :: c.at :: c.categories.toList).exists(unqualified)
+        case op =>
+          val refs = OpRegistry.targetRefs(op)
+          refs.isEmpty || refs.exists(unqualified))
+    }
+
+  /** A merge range naming one cell (`A1`, `A1:A1`, qualified or not): nothing to merge. */
+  private[cli] def singleCell(range: String): Boolean =
+    RefType.parse(range).toOption.exists {
+      case RefType.Cell(_) | RefType.QualifiedCell(_, _) => true
+      case RefType.Range(r) => r.start == r.end
+      case RefType.QualifiedRange(_, r) => r.start == r.end
+      case _ => false
+    }
+
   private def warning(code: String, idx: Int, opName: String, text: String): Warning =
     Warning(code, s"Object ${idx + 1} ($opName): $text", at(idx))
 
