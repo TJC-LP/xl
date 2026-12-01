@@ -16,7 +16,7 @@ private[io] object ConversionFontMetrics:
     binary: Boolean,
     styles: Option[String],
     sheets: Vector[(String, String)],
-    hasMacroSheet: Boolean,
+    dialogs: Set[String],
     loss: (String, String) => Unit
   ): XLResult[Unit] =
     for
@@ -31,7 +31,9 @@ private[io] object ConversionFontMetrics:
         metrics.map(v => (from, to, v))
       }
       _ <-
-        if !all.exists(_._3.present) && !flag.contains(true) then Right(())
+        // The marker describes the data. An XML producer can retain it after removing every
+        // descent. Emitting BrtKnownFonts in that case would assert that measurements exist.
+        if !all.exists(_._3.present) then Right(())
         else if !binary then
           for
             _ <- all.traverse_((_, to, v) => out.editXml(to)(XlsbFontMetrics.sheetXml(_, v)))
@@ -39,16 +41,13 @@ private[io] object ConversionFontMetrics:
               if flag.contains(true) then out.editXml("xl/styles.xml")(XlsbFontMetrics.styleXml)
               else Right(())
           yield ()
-        else if hasMacroSheet then
-          Right(all.foreach { (p, _, v) =>
-            if v.present then
-              loss(
-                p,
-                "typographic descent also requires corresponding metrics in every macro sheet"
-              )
-          })
         else
-          val encoded = all.traverse { (from, to, v) =>
+          val measuredGrid = all.exists((path, _, data) => !dialogs(path) && data.present)
+          // MS-XLSB requires the record in each worksheet and macro sheet. Dialog sheets can
+          // carry a default independently and have no cell table.
+          val participating =
+            all.filter((path, _, data) => data.present || (measuredGrid && !dialogs(path)))
+          val encoded = participating.traverse { (from, to, v) =>
             out.binaryPart(to).flatMap(b => XlsbFontMetrics.sheetBinary(from, b, v)).map(to -> _)
           }
           encoded match
@@ -56,14 +55,16 @@ private[io] object ConversionFontMetrics:
               all
                 .filter(_._3.present)
                 .foreach((p, _, _) => loss(p, s"typographic descents omitted ($where: $reason)"))
-              if all.forall(!_._3.present) then styles.foreach(p => loss(p, reason))
               Right(())
             case Left(error) => Left(error)
             case Right(parts) =>
               for
-                _ <- out.editBinary("xl/styles.bin")(
-                  XlsbFontMetrics.styleBinary("xl/styles.bin", _)
-                )
+                _ <-
+                  if measuredGrid then
+                    out.editBinary("xl/styles.bin")(
+                      XlsbFontMetrics.styleBinary("xl/styles.bin", _)
+                    )
+                  else Right(())
                 _ <- parts.traverse_((to, b) => out.editBinary(to)(_ => Right(b)))
               yield ()
     yield ()
