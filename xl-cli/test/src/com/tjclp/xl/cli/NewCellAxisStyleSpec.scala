@@ -175,3 +175,21 @@ class NewCellAxisStyleSpec extends FunSuite:
       finally Files.deleteIfExists(ops)
     }
   }
+
+  test("GH-1002: a date or percent put into a new cell of a currency column takes its own kind") {
+    withFiles { (src, out) =>
+      for (value, isKind) <- List(
+          "2026-03-15" -> ((f: NumFmt) => f != NumFmt.Currency && f != NumFmt.General),
+          "50%" -> ((f: NumFmt) => f == NumFmt.Percent || f == NumFmt.PercentDecimal)
+        )
+      do
+        val wb = readWb(src)
+        WriteCommands.put(wb, wb.sheets.headOption, "C7", List(value), out, config).unsafeRunSync()
+        val inMemory = styleAt(out, ref"C7").getOrElse(fail(s"$value: no style in memory"))
+        StreamingWriteCommands.put(src, out, Some("Data"), "C7", List(value)).unsafeRunSync()
+        val streamed = styleAt(out, ref"C7").getOrElse(fail(s"$value: no style streamed"))
+        for (label, style) <- List("in memory" -> inMemory, "streamed" -> streamed) do
+          assert(isKind(style.numFmt), s"$value $label: kept the column's currency: $style")
+        assertEquals(streamed.numFmt, inMemory.numFmt, value)
+    }
+  }

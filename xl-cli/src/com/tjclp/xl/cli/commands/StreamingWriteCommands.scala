@@ -875,8 +875,16 @@ object StreamingWriteCommands:
        */
       def formattedStyleId(ref: ARef, numFmt: NumFmt, hint: FormatHint): Int =
         val (existingId, existingStyle) = existingStyleOf(ref)
+        // GH-1002: a new cell's row/column style yields to a typed date or percent
+        val inherited = !existingStyles.contains(ref) && inheritedStyles.contains(ref)
         (hint, existingId) match
-          case (FormatHint.Inferred, Some(id)) if existingStyle.numFmt != NumFmt.General => id
+          case (FormatHint.Inferred, Some(id))
+              if !com.tjclp.xl.ops.FormatHint.inferredApplies(
+                existingStyle.numFmt,
+                numFmt,
+                inherited
+              ) =>
+            id
           case _ => registerStyle(existingStyle.withNumFmt(numFmt))
 
       def applyOp(scoped: ScopedOp): Unit =
@@ -1358,6 +1366,10 @@ object StreamingWriteCommands:
       val parsedColumns = mutable.Map.empty[Column, ColumnProperties]
       val parsedRows = mutable.Map.empty[Row, RowProperties]
       val pendingRows = mutable.Set.empty[Int] ++ targetRows.map(_.index1)
+      // Rows ascend in worksheet XML, so once a row passes the highest target no target is left.
+      // Computed once: folding the pending set per row is O(file rows x target rows), which
+      // stalls appends of many new rows below a large sheet.
+      val maxTargetRow = pendingRows.maxOption.getOrElse(Int.MinValue)
 
       val zipFile = new ZipFile(sourcePath.toFile)
       try
@@ -1396,14 +1408,7 @@ object StreamingWriteCommands:
                       parsedRows(Row.from1(rowIndex)) = parseRowPropertiesFromAttributes(attributes)
                       pendingRows -= rowIndex
                       if pendingRows.isEmpty then throw new StopWorksheetScan
-                    else
-                      val maxPendingRow =
-                        pendingRows.foldLeft(Int.MinValue)((currentMax, nextRow) =>
-                          math.max(currentMax, nextRow)
-                        )
-                      if rowIndex > maxPendingRow then
-                        // Row indices are ascending in worksheet XML, so remaining targets won't appear.
-                        throw new StopWorksheetScan
+                    else if rowIndex > maxTargetRow then throw new StopWorksheetScan
                 }
 
               if name == "sheetData" && needsColumns && pendingRows.isEmpty then

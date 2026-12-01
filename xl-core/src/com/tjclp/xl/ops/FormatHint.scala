@@ -1,6 +1,7 @@
 package com.tjclp.xl.ops
 
 import com.tjclp.xl.addressing.SheetName
+import com.tjclp.xl.display.FormatCodeParser
 import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.numfmt.NumFmt
 
@@ -22,12 +23,44 @@ enum FormatHint derives CanEqual:
     case Inferred(f) => f
     case Explicit(f) => f
 
-  /** The style the hint yields on top of `existing` (the cell's current style, or the default). */
-  def resolve(existing: CellStyle): CellStyle = this match
+  /**
+   * The style the hint yields on top of `existing` (the cell's current style, or the default).
+   * `inherited` says `existing` is the row or column style a new cell starts from (GH-1002): there
+   * an inferred date, time or percent also replaces a numFmt of another kind, as Excel switches a
+   * currency column's new cell to a date when one is typed. A cell that already exists keeps the
+   * General-only rule.
+   */
+  def resolve(existing: CellStyle, inherited: Boolean = false): CellStyle = this match
     case Explicit(f) => existing.withNumFmt(f)
     case Inferred(f) =>
-      if existing.numFmt == NumFmt.General && f != NumFmt.General then existing.withNumFmt(f)
+      if FormatHint.inferredApplies(existing.numFmt, f, inherited) then existing.withNumFmt(f)
       else existing
+
+object FormatHint:
+
+  /**
+   * Whether an inferred format `inferred` replaces `current` (ADR-017 invariant 4): onto General
+   * always; onto an inherited axis numFmt also when the value is a date/time or a percent and the
+   * axis format is not of that kind (GH-1002).
+   */
+  private[xl] def inferredApplies(current: NumFmt, inferred: NumFmt, inherited: Boolean): Boolean =
+    inferred != NumFmt.General && (
+      current == NumFmt.General ||
+        inherited && (
+          (isTemporal(inferred) && !isTemporal(current)) ||
+            (isPercent(inferred) && !isPercent(current))
+        )
+    )
+
+  private def isTemporal(fmt: NumFmt): Boolean = fmt match
+    case NumFmt.Date | NumFmt.DateTime | NumFmt.Time => true
+    case NumFmt.Custom(code) => FormatCodeParser.parse(code).exists(FormatCodeParser.hasDateTokens)
+    case _ => false
+
+  private def isPercent(fmt: NumFmt): Boolean = fmt match
+    case NumFmt.Percent | NumFmt.PercentDecimal => true
+    case NumFmt.Custom(code) => FormatCodeParser.parse(code).exists(_.positive.pattern.hasPercent)
+    case _ => false
 
 /**
  * The scope an edit sequence runs under: the default sheet for unqualified targets (`-s` at the
