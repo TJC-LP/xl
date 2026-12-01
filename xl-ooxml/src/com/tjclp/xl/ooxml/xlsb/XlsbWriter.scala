@@ -27,6 +27,7 @@ import com.tjclp.xl.ooxml.{
 import com.tjclp.xl.drawings.Drawing
 import com.tjclp.xl.ooxml.drawing.OoxmlDrawing
 import com.tjclp.xl.ooxml.worksheet.{HyperlinkEntry, collectHyperlinks}
+import com.tjclp.xl.ooxml.VmlDrawing
 import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.workbooks.Workbook
 
@@ -62,7 +63,17 @@ object XlsbWriter:
       _ <- validateBook(wb)
       calculation = new XlsbCalculation(wb)
       calculationRecords <- calculation.workbookRecords
-      styles = XlsbWriteStyles.from(wb)
+      comments = XlsxWriter.buildCommentsData(wb)
+      styles = XlsbWriteStyles.from(wb, comments)
+      commentParts <- comments.toVector.sortBy(_._1).traverse { (i, notes) =>
+        XlsbComments.write(notes, styles).map { data =>
+          Vector(
+            s"xl/comments${i + 1}.bin" -> data,
+            s"xl/drawings/vmlDrawing${i + 1}.vml" ->
+              VmlDrawing.generateForComments(notes, i).getBytes(StandardCharsets.UTF_8)
+          )
+        }
+      }
       styleBytes <- XlsbStyles.write(styles.index)
       strings <- XlsbWriteStrings.from(wb, styles)
       sst = strings.part
@@ -96,7 +107,20 @@ object XlsbWriter:
             Some("External")
           )
         }
-        val rels = external ++ drawings.sheetRelAdditions.get(index)
+        val noteRels = comments
+          .get(index)
+          .toList
+          .flatMap(_ =>
+            Vector(
+              Relationship("rIdComments1", XmlUtil.relTypeComments, s"../comments${index + 1}.bin"),
+              Relationship(
+                "rIdVml1",
+                XmlUtil.relTypeVmlDrawing,
+                s"../drawings/vmlDrawing${index + 1}.vml"
+              )
+            )
+          )
+        val rels = external ++ drawings.sheetRelAdditions.get(index) ++ noteRels
         Option.when(rels.nonEmpty)(
           s"xl/worksheets/_rels/sheet${index + 1}.bin.rels" -> xml(Relationships(rels).toXml)
         )
@@ -119,8 +143,15 @@ object XlsbWriter:
           "/xl/styles.bin" -> "application/vnd.ms-excel.styles",
           "/xl/theme/theme1.xml" -> XmlUtil.ctTheme
         ) ++ sst.map(_ => s"/$stringsPath" -> stringsType)
+      val noteOverrides = comments.keysIterator
+        .map(i => s"/xl/comments${i + 1}.bin" -> "application/vnd.ms-excel.comments")
+        .toMap
+      val vmlDefault = Option.when(comments.nonEmpty)("vml" -> XmlUtil.ctVmlDrawing)
       val types =
-        ContentTypes(Map("rels" -> XmlUtil.ctRelationships, "xml" -> "application/xml"), overrides)
+        ContentTypes(
+          Map("rels" -> XmlUtil.ctRelationships, "xml" -> "application/xml") ++ vmlDefault,
+          overrides ++ noteOverrides
+        )
           .withDocPropsOverrides(core.isDefined, app.isDefined)
           .withDrawingOverrides(drawings.allPartPaths)
           .withChartOverrides(drawings.allChartPartPaths)
@@ -136,9 +167,9 @@ object XlsbWriter:
         "xl/_rels/workbook.bin.rels" -> xml(
           Relationships((sheetRels :+ styleRel :+ themeRel) ++ sstRel).toXml
         )
-      ) ++ worksheets ++ worksheetRels ++ drawingParts ++ sst.map(stringsPath -> _) ++ core.map(e =>
-        DocProps.corePath -> xml(e)
-      ) ++ app.map(e => DocProps.appPath -> xml(e))
+      ) ++ worksheets ++ worksheetRels ++ drawingParts ++ commentParts.flatten ++ sst.map(
+        stringsPath -> _
+      ) ++ core.map(e => DocProps.corePath -> xml(e)) ++ app.map(e => DocProps.appPath -> xml(e))
 
   private def validateBook(wb: Workbook): XLResult[Unit] =
     val names = wb.sheets.map(_.name)
@@ -231,7 +262,6 @@ object XlsbWriter:
     drawing: Option[Relationship]
   ): XLResult[Array[Byte]] = boundary:
     val unsupportedFeatures = Vector(
-      sheet.comments.nonEmpty -> "comments",
       sheet.tables.nonEmpty -> "tables",
       sheet.conditionalFormats.nonEmpty -> "conditional formats",
       sheet.dataValidations.nonEmpty -> "data validations",
@@ -303,6 +333,7 @@ object XlsbWriter:
       }
       out.bytes(XlsbSheetLayout.printSettings(sheet).fold(e => break(Left(e)), identity))
       drawing.foreach(rel => out.record(550, Biff12Out.encode(_.wideString(rel.id))))
+      if sheet.comments.nonEmpty then out.record(551, Biff12Out.encode(_.wideString("rIdVml1")))
       out.record(130)
     })
 

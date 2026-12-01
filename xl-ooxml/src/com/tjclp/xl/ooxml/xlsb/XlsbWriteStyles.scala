@@ -5,6 +5,7 @@ import scala.util.boundary, boundary.break
 
 import com.tjclp.xl.cells.{Cell, CellValue}
 import com.tjclp.xl.error.{XLError, XLResult}
+import com.tjclp.xl.ooxml.OoxmlComments
 import com.tjclp.xl.ooxml.style.StyleIndex
 import com.tjclp.xl.sheets.{CellStore, Sheet}
 import com.tjclp.xl.styles.CellStyle
@@ -37,7 +38,7 @@ private[xlsb] final case class XlsbWriteStyles(
     if font == Font.default then 0 else fontIds.getOrElse(font, 0)
 
 private[xlsb] object XlsbWriteStyles:
-  def from(wb: Workbook): XlsbWriteStyles =
+  def from(wb: Workbook, comments: Map[Int, OoxmlComments]): XlsbWriteStyles =
     val dateStyle = CellStyle.default.withNumFmt(NumFmt.DateTime)
     val sheets = wb.sheets.map { sheet =>
       if sheet.cells.hasTag(CellStore.tagBit(CellStore.TagDateTime)) then
@@ -50,12 +51,14 @@ private[xlsb] object XlsbWriteStyles:
         c.value match
           case CellValue.RichText(rt) => rt.runs.iterator.flatMap(_.font)
           case _ => Iterator.empty
-      } ++ sheet.comments.toVector
-        .sortBy(_._1.toA1)
-        .iterator
-        .flatMap(_._2.text.runs.iterator.flatMap(_.font))
+      }
     }
-    val allFonts = (base.fonts.iterator ++ runFonts).distinct.toVector
+    val commentFonts = comments.toVector
+      .sortBy(_._1)
+      .iterator
+      .flatMap(_._2.comments.iterator)
+      .flatMap(_.text.runs.iterator.flatMap(_.font))
+    val allFonts = (base.fonts.iterator ++ runFonts ++ commentFonts).distinct.toVector
     XlsbWriteStyles(base.copy(fonts = allFonts), ids, base.indexOf(dateStyle).value)
 
 /** The same rich text can encode different runs under two inherited cell fonts. */

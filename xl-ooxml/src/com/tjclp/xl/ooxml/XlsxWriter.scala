@@ -424,7 +424,7 @@ object XlsxWriter:
    * Part paths are assigned separately — identity-mapped or freshly allocated above every
    * source-claimed number (GH-315) — never derived from the sheet index.
    */
-  private def buildCommentsData(workbook: Workbook): Map[Int, OoxmlComments] =
+  private[ooxml] def buildCommentsData(workbook: Workbook): Map[Int, OoxmlComments] =
     workbook.sheets.zipWithIndex.flatMap { case (sheet, idx) =>
       if sheet.comments.isEmpty then None
       else

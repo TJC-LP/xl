@@ -260,3 +260,33 @@ class XlsbWriterSpec extends FunSuite:
     )
     assert(ids.containsSlice(Vector(353, 357, 362, 354, 39, 157)))
   }
+
+  test("classic notes include binary author and rich text records and their VML attachment") {
+    import com.tjclp.xl.cells.Comment
+    import com.tjclp.xl.macros.ref
+    val wb = Workbook(Sheet(name).comment(ref"D4", Comment.plainText("Review", Some("Alice"))))
+    val files = checked(XlsbWriter.parts(wb)).toMap
+    val notes = files("xl/comments1.bin")
+    val authors =
+      checked(Biff12.fold("comments", notes, 628, 629, Vector.empty[String]) { (acc, r) =>
+        if r.kind == 632 then r.string(0, 54).map(acc :+ _) else Right(acc)
+      })
+    assertEquals(authors, Vector("Alice"))
+    val text = checked(Biff12.fold("comments", notes, 628, 629, Option.empty[String]) { (acc, r) =>
+      if r.kind != 637 then Right(acc)
+      else
+        for
+          flags <- r.byte(0)
+          _ = assertEquals(flags, 1)
+          t <- r.string(1, 32767)
+        yield Some(t)
+    })
+    assertEquals(text, Some("Alice:\nReview"))
+    assert(files.contains("xl/drawings/vmlDrawing1.vml"))
+    assert(
+      new String(
+        files("xl/worksheets/_rels/sheet1.bin.rels"),
+        java.nio.charset.StandardCharsets.UTF_8
+      ).contains("../comments1.bin")
+    )
+  }
