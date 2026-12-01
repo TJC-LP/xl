@@ -240,3 +240,18 @@ class XlsbFormulaSpec extends FunSuite:
       "SUM(Sales[a']b],Sales['#Data],Sales[O''Brien])"
     )
   }
+
+  test("deleted three-dimensional ranges retain their sheet qualifier through the XML spelling") {
+    val ctx = Context(sheets = Map(1 -> "Sheet1", 2 -> "Sales Q2", 3 -> "[1]Sales Q2"))
+    // Raw BrtName.MyBrokenRange from calamine tests/issues.xlsb.
+    val source = java.util.HexFormat.of().parseHex("0f0000003d010006000000060000000000030000000000")
+    val decoded =
+      XlsbFormula.decode(source, ARef.from0(0, 0), ctx).fold(e => fail(e.message), identity)
+    decoded match
+      case Decoded.Expression(s, _) => assertEquals(s, "Sheet1!#REF!")
+      case other => fail(s"unexpected deleted reference $other")
+    Vector("Sheet1!#REF!", "'Sales Q2'!#REF!", "'[1]Sales Q2'!#REF!", "SUM(Sheet1!#REF!)").foreach {
+      expr =>
+        assertEquals(roundtrip(expr, ctx), expr)
+    }
+  }

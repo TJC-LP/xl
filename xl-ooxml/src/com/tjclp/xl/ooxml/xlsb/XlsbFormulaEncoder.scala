@@ -233,6 +233,18 @@ private[xlsb] object XlsbFormulaEncoder:
             ) ++ le16(fields.last)
           Term(token(0x18, payload), referenceClassAt = Some(0))
         }
+      def qualifiedOperand(sheet: String): Term =
+        if text.regionMatches(true, i, "#REF!", 0, 5) then
+          i += 5
+          val xti = indexOf(context.sheets, sheet).getOrElse(
+            unsupported(s"unresolved sheet '$sheet' for deleted reference")
+          )
+          if xti < 0 || xti > 65535 then fail("sheet index outside BIFF12 bounds")
+          // The XML spelling of a deleted 3-D point or area is identical. The canonical
+          // RefErr3d retains the sheet and the error; a source-backed edit keeps original tokens.
+          Term(token(0x5c, le16(xti) ++ Vector.fill(6)(0.toByte)), referenceClassAt = Some(0))
+        else fullAxis(Some(sheet)).getOrElse(qualifiedTerm(sheet, word()))
+
       def qualifiedTerm(sheet: String, id: String): Term =
         if ch == '[' && sheet.startsWith("[") then
           val end = sheet.indexOf(']')
@@ -415,8 +427,7 @@ private[xlsb] object XlsbFormulaEncoder:
           case '[' if externalQualifier().nonEmpty =>
             val sheet = externalQualifier().getOrElse("")
             i += sheet.length + 1
-            val cell = word()
-            qualifiedTerm(sheet, cell)
+            qualifiedOperand(sheet)
           case '[' =>
             tableTerm(None).getOrElse(unsupported("structured reference outside its owning table"))
           case c if c.isDigit || c == '.' =>
@@ -428,11 +439,7 @@ private[xlsb] object XlsbFormulaEncoder:
             )
           case _ =>
             val name = if ch == '\'' then quoted('\'') else word()
-            if accept('!') then
-              fullAxis(Some(name)).getOrElse {
-                val id = word()
-                qualifiedTerm(name, id)
-              }
+            if accept('!') then qualifiedOperand(name)
             else if accept('(') then emitCall(name, arguments(depth))
             else if ch == '[' || context.tableByName.contains(name.toUpperCase(Locale.ROOT)) then
               tableTerm(Some(name)).getOrElse(unsupported(s"unknown table '$name'"))
