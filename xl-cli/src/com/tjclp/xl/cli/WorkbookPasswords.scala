@@ -58,8 +58,7 @@ private[cli] object WorkbookPasswords:
 
   /** The caller owns a private staging file and publishes it only after encryption succeeds. */
   def protect(staged: Path, sourcePassword: Option[Array[Char]], io: CliIO): IO[Unit] =
-    if !staged.getFileName.toString.toLowerCase(java.util.Locale.ROOT).endsWith(".xlsb") then
-      IO.unit
+    if !protectable(staged) then IO.unit
     else
       def encrypt(p: Array[Char]) = OfficeCrypto
         .encryptPackage[IO](staged, staged, p)
@@ -69,5 +68,9 @@ private[cli] object WorkbookPasswords:
       io.environment("XL_OUTPUT_PASSWORD") match
         case Some(secret) => chars(secret).use(encrypt)
         case None => sourcePassword.traverse_(encrypt)
+
+  def protectable(path: Path): Boolean =
+    val name = path.getFileName.toString.toLowerCase(java.util.Locale.ROOT)
+    name.endsWith(".xlsb") || name.endsWith(".xlsx") || name.endsWith(".xlsm")
 
   def needsProtection(io: CliIO): Boolean = io.environment("XL_OUTPUT_PASSWORD").nonEmpty

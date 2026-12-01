@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add `xl -f source.xlsx -o target.xlsb convert` for workbook format conversion. Strict conversion protects the destination on unsupported features. `--allow-loss` publishes the converted workbook and reports each omitted feature.
+
+
 ### Added
 
 - **`xl audit` notes three of Excel's background error-checking rules** (#865): `Formula

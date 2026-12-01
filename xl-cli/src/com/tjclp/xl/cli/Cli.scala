@@ -170,6 +170,20 @@ object Cli:
         runStandalone(outPath, sheetName, sheets, backend, io, mode)
     }
 
+    val convertCmd = Opts.subcommand(
+      "convert",
+      "Convert an Excel workbook and report any feature loss"
+    )(
+      Opts
+        .flag("allow-loss", help = "Allow omitted features and list them in the conversion report")
+        .orFalse
+    )
+    val conversionOpts =
+      (fileOpt, outputOpt.orNone, inPlaceOpt, maxSizeOpt, streamOpt, jsonOpt, convertCmd).mapN {
+        (source, dest, inPlace, maxSize, stream, mode, allowLoss) =>
+          Main.runConversion(source, dest, inPlace, maxSize, stream, allowLoss, io, mode)
+      }
+
     // Diff: compares -f against -g (two inputs, no output); custom exit codes
     val diffOpts = (fileOpt, sheetOpt, maxSizeOpt, jsonOpt, diffCmd).mapN {
       (file, sheet, maxSize, mode, cmd) =>
@@ -236,7 +250,7 @@ object Cli:
     // The contract itself (ADR-017 §2.13): `xl schema [--json]`, no file required
     val contractOpts = schemaOpts(io)
 
-    rasterOpts orElse infoOpts orElse contractOpts orElse standaloneOpts orElse diffOpts orElse lintOpts orElse headlessOpts orElse sheetsOpts orElse workbookOpts orElse sheetReadOnlyOpts orElse batchDryRunOpts orElse sheetWriteOpts
+    rasterOpts orElse infoOpts orElse contractOpts orElse standaloneOpts orElse conversionOpts orElse diffOpts orElse lintOpts orElse headlessOpts orElse sheetsOpts orElse workbookOpts orElse sheetReadOnlyOpts orElse batchDryRunOpts orElse sheetWriteOpts
 
   /** The parser the binary runs: the program plus `--version`, under decline's `--help`. */
   def command(io: CliIO): Command[IO[ExitCode]] =

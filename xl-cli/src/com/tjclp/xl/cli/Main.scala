@@ -3992,6 +3992,94 @@ EXAMPLES:
    *   - Neither: passes `None` through (for read-only subcommands that don't need output)
    *   - Both: a usage error ("mutually exclusive", exit 2, stderr); nothing is read or written
    */
+  private[cli] def runConversion(
+    source: Path,
+    destination: Option[Path],
+    inPlace: Boolean,
+    maxSize: Option[Long],
+    stream: Boolean,
+    allowLoss: Boolean,
+    io: CliIO,
+    mode: OutputMode
+  ): IO[ExitCode] =
+    import com.tjclp.xl.io.{WorkbookConversion, WorkbookFile}
+    val policy =
+      if allowLoss then WorkbookConversion.Policy.AllowLoss else WorkbookConversion.Policy.Strict
+    val config = buildReaderConfig(maxSize)
+    runWithOutput(destination, inPlace, source, io, mode, "convert") { (staged, display) =>
+      (staged, display) match
+        case (Some(out), Some(target)) =>
+          val name = target.getFileName.toString.toLowerCase(java.util.Locale.ROOT)
+          if !Vector(".xlsx", ".xlsm", ".xlsb").exists(name.endsWith) then
+            IO.pure(
+              Outcome
+                .failed("convert", CliError.usage("output must end in .xlsx, .xlsm or .xlsb", None))
+            )
+          else
+            WorkbookPasswords
+              .input(source, io, config) { (actual, secret) =>
+                Ref.of[IO, Vector[Warning]](Vector.empty).flatMap { collected =>
+                  val excel = readerCollecting(collected, MemoryGuard.heapFor(actual), config)
+                  for
+                    wb <- readWorkbook(excel, actual, config)
+                    report <-
+                      if wb.sourceContext.exists(c => c.xlsb.nonEmpty != name.endsWith(".xlsb"))
+                      then
+                        WorkbookConversion
+                          .write[IO](wb, out, policy)
+                          .flatMap(r =>
+                            IO.fromEither(
+                              r.leftMap(e =>
+                                CliException(
+                                  CliError.fromXLError(e, Some(Location.file(target.toString)))
+                                )
+                              )
+                            )
+                          )
+                      else
+                        MemoryGuard.writer
+                          .write(wb, out)
+                          .as(WorkbookConversion.Report(Vector.empty, Vector.empty))
+                    _ <- WorkbookPasswords.protect(out, secret, io)
+                    warnings <- collected.get
+                  yield
+                    val losses = report.losses.map(l => s"  ${l.part}: ${l.feature}")
+                    val text = (Vector(
+                      s"Converted $source to $target",
+                      s"Copied package parts: ${report.copiedParts.size}",
+                      s"Reported losses: ${losses.size}"
+                    ) ++ losses).mkString("\n")
+                    val facts = Vector(
+                      "copiedParts" -> ujson.Arr.from(report.copiedParts.map(ujson.Str(_))),
+                      "losses" -> ujson.Arr.from(
+                        report.losses.map(l => ujson.Obj("part" -> l.part, "feature" -> l.feature))
+                      )
+                    )
+                    val backend = Option
+                      .when(stream)(
+                        Warning(
+                          WarningCode.STREAM_BACKEND_ONLY,
+                          "conversion loads the workbook model before writing its destination"
+                        )
+                      )
+                      .toList
+                    Outcome.ok(
+                      "convert",
+                      Payload.Text(text, Some(target.toString), true, facts),
+                      warnings ++ backend
+                    )
+                }
+              }
+              .handleError(e => Outcome.failed("convert", CliError.fromThrowable(e)))
+        case _ =>
+          IO.pure(
+            Outcome.failed(
+              "convert",
+              CliError.usage("convert requires --output or --in-place", None)
+            )
+          )
+    }
+
   private[cli] def runWorkbookCommand(
     outOpt: Option[Path],
     inPlace: Boolean,
