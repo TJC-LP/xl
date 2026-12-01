@@ -515,7 +515,7 @@ object XlsxWriter:
    *   - Seq[Long]: every part number this write emits, ascending (content types registration)
    *   - Map[String, Long]: table name → part number
    */
-  private def buildTablesData(
+  private[ooxml] def buildTablesData(
     workbook: Workbook,
     sourcePartNumbers: Map[String, Long]
   ): (Map[Int, Seq[(TableSpec, Long)]], Seq[Long], Map[String, Long]) =

@@ -290,3 +290,43 @@ class XlsbWriterSpec extends FunSuite:
       ).contains("../comments1.bin")
     )
   }
+
+  test(
+    "table parts have workbook-unique IDs, column totals, and a filter excluding the totals row"
+  ) {
+    import com.tjclp.xl.macros.ref
+    import com.tjclp.xl.tables.*
+    val spec = TableSpec(
+      "Sales",
+      "Sales",
+      ref"B2:C5",
+      Vector(
+        TableColumn(1, "Region", totalsRowLabel = Some("All")),
+        TableColumn(2, "Amount", totalsRowFunction = Some(TotalsRowFunction.Sum))
+      ),
+      showTotalsRow = true,
+      autoFilter = Some(TableAutoFilter(true))
+    )
+    val sheet = Sheet(name).withTable(spec)
+    val pieces = checked(XlsbWriter.parts(Workbook(sheet))).toMap
+    val ids =
+      checked(Biff12.fold("table", pieces("xl/tables/table1.bin"), 343, 344, Vector.empty[Int]) {
+        (ids, r) =>
+          if r.kind == 161 then assertEquals(checked(r.int(4)), 3)
+          if r.kind == 347 && checked(r.int(0)) == 2 then assertEquals(checked(r.int(4)), 6)
+          Right(ids :+ r.kind)
+      })
+    assert(ids.containsSlice(Vector(161, 162, 345, 347, 348, 347, 348, 346, 513)))
+    val sheetIds = checked(
+      Biff12.fold("sheet", pieces("xl/worksheets/sheet1.bin"), 129, 130, Vector.empty[Int])(
+        (acc, r) => Right(acc :+ r.kind)
+      )
+    )
+    assert(sheetIds.containsSlice(Vector(660, 661, 662)))
+    assert(
+      new String(
+        pieces("xl/worksheets/_rels/sheet1.bin.rels"),
+        java.nio.charset.StandardCharsets.UTF_8
+      ).contains("../tables/table1.bin")
+    )
+  }

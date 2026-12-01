@@ -28,7 +28,7 @@ import com.tjclp.xl.drawings.Drawing
 import com.tjclp.xl.ooxml.drawing.OoxmlDrawing
 import com.tjclp.xl.ooxml.worksheet.{HyperlinkEntry, collectHyperlinks}
 import com.tjclp.xl.ooxml.VmlDrawing
-import com.tjclp.xl.sheets.Sheet
+import com.tjclp.xl.sheets.{AutoFilterState, Sheet}
 import com.tjclp.xl.workbooks.Workbook
 
 /** Deterministic creation of an unencrypted XLSB package from a fresh workbook. */
@@ -63,6 +63,14 @@ object XlsbWriter:
       _ <- validateBook(wb)
       calculation = new XlsbCalculation(wb)
       calculationRecords <- calculation.workbookRecords
+      (tables, tableIds, _) = XlsxWriter.buildTablesData(wb, Map.empty)
+      tableParts <- wb.sheets.indices.toVector.flatTraverse { i =>
+        tables.getOrElse(i, Seq.empty).toVector.traverse { (t, id) =>
+          XlsbTables
+            .write(t, id, calculation.context(Some(i)))
+            .map(bytes => s"xl/tables/table$id.bin" -> bytes)
+        }
+      }
       comments = XlsxWriter.buildCommentsData(wb)
       styles = XlsbWriteStyles.from(wb, comments)
       commentParts <- comments.toVector.sortBy(_._1).traverse { (i, notes) =>
@@ -88,7 +96,8 @@ object XlsbWriter:
           calculation.context(Some(index)),
           wb.metadata.date1904,
           links(index),
-          drawings.sheetRelAdditions.get(index)
+          drawings.sheetRelAdditions.get(index),
+          tables.getOrElse(index, Seq.empty).map(_._2)
         )
           .map(b => s"xl/worksheets/sheet${index + 1}.bin" -> b)
       }
@@ -120,7 +129,10 @@ object XlsbWriter:
               )
             )
           )
-        val rels = external ++ drawings.sheetRelAdditions.get(index) ++ noteRels
+        val tableRels = tables.getOrElse(index, Seq.empty).map { (_, id) =>
+          Relationship(s"rIdTable$id", XmlUtil.relTypeTable, s"../tables/table$id.bin")
+        }
+        val rels = external ++ drawings.sheetRelAdditions.get(index) ++ noteRels ++ tableRels
         Option.when(rels.nonEmpty)(
           s"xl/worksheets/_rels/sheet${index + 1}.bin.rels" -> xml(Relationships(rels).toXml)
         )
@@ -143,6 +155,9 @@ object XlsbWriter:
           "/xl/styles.bin" -> "application/vnd.ms-excel.styles",
           "/xl/theme/theme1.xml" -> XmlUtil.ctTheme
         ) ++ sst.map(_ => s"/$stringsPath" -> stringsType)
+      val tableOverrides = tableIds.iterator
+        .map(id => s"/xl/tables/table$id.bin" -> "application/vnd.ms-excel.table")
+        .toMap
       val noteOverrides = comments.keysIterator
         .map(i => s"/xl/comments${i + 1}.bin" -> "application/vnd.ms-excel.comments")
         .toMap
@@ -150,7 +165,7 @@ object XlsbWriter:
       val types =
         ContentTypes(
           Map("rels" -> XmlUtil.ctRelationships, "xml" -> "application/xml") ++ vmlDefault,
-          overrides ++ noteOverrides
+          overrides ++ noteOverrides ++ tableOverrides
         )
           .withDocPropsOverrides(core.isDefined, app.isDefined)
           .withDrawingOverrides(drawings.allPartPaths)
@@ -167,13 +182,19 @@ object XlsbWriter:
         "xl/_rels/workbook.bin.rels" -> xml(
           Relationships((sheetRels :+ styleRel :+ themeRel) ++ sstRel).toXml
         )
-      ) ++ worksheets ++ worksheetRels ++ drawingParts ++ commentParts.flatten ++ sst.map(
-        stringsPath -> _
-      ) ++ core.map(e => DocProps.corePath -> xml(e)) ++ app.map(e => DocProps.appPath -> xml(e))
+      ) ++ worksheets ++ worksheetRels ++ drawingParts ++ tableParts ++ commentParts.flatten ++ sst
+        .map(
+          stringsPath -> _
+        ) ++ core.map(e => DocProps.corePath -> xml(e)) ++ app.map(e => DocProps.appPath -> xml(e))
 
   private def validateBook(wb: Workbook): XLResult[Unit] =
     val names = wb.sheets.map(_.name)
+    val tableNames = wb.sheets
+      .flatMap(_.tables.values)
+      .flatMap(t => Vector(t.name, t.displayName).map(_.toLowerCase(Locale.ROOT)).distinct)
     if wb.sourceContext.nonEmpty then Left(unsupported("source package preservation"))
+    else if tableNames.distinct.size != tableNames.size then
+      Left(XLError.InvalidWorkbook("duplicate XLSB table names"))
     else if names.isEmpty then Left(XLError.InvalidWorkbook("XLSB requires at least one sheet"))
     else if names.distinctBy(_.value.toLowerCase(Locale.ROOT)).size != names.size then
       Left(XLError.InvalidWorkbook("duplicate XLSB sheet names"))
@@ -245,7 +266,7 @@ object XlsbWriter:
       book.record(132)
     }
 
-  private def writeRange(p: Biff12Out, r: CellRange): Unit =
+  private[xlsb] def writeRange(p: Biff12Out, r: CellRange): Unit =
     p.int(r.rowStart.index0)
     p.int(r.rowEnd.index0)
     p.int(r.colStart.index0)
@@ -259,13 +280,12 @@ object XlsbWriter:
     formulaContext: XlsbFormula.Context,
     date1904: Boolean,
     links: Seq[HyperlinkEntry],
-    drawing: Option[Relationship]
+    drawing: Option[Relationship],
+    tableIds: Seq[Long]
   ): XLResult[Array[Byte]] = boundary:
     val unsupportedFeatures = Vector(
-      sheet.tables.nonEmpty -> "tables",
       sheet.conditionalFormats.nonEmpty -> "conditional formats",
-      sheet.dataValidations.nonEmpty -> "data validations",
-      sheet.autoFilter.nonEmpty -> "autofilter"
+      sheet.dataValidations.nonEmpty -> "data validations"
     )
     unsupportedFeatures.collectFirst { case (true, feature) => feature }.foreach { feature =>
       break(Left(unsupported(s"$feature in '${sheet.name.value}'")))
@@ -308,6 +328,9 @@ object XlsbWriter:
           )
         }
       out.record(146)
+      sheet.autoFilter
+        .collect { case AutoFilterState.Ranged(r) => r }
+        .foreach(r => XlsbTables.filter(out, r))
       out.bytes(XlsbSheetLayout.merges(sheet).fold(e => break(Left(e)), identity))
       links.foreach { link =>
         val range =
@@ -334,6 +357,10 @@ object XlsbWriter:
       out.bytes(XlsbSheetLayout.printSettings(sheet).fold(e => break(Left(e)), identity))
       drawing.foreach(rel => out.record(550, Biff12Out.encode(_.wideString(rel.id))))
       if sheet.comments.nonEmpty then out.record(551, Biff12Out.encode(_.wideString("rIdVml1")))
+      if tableIds.nonEmpty then
+        out.record(660, Biff12Out.encode(_.int(tableIds.size)))
+        tableIds.foreach(id => out.record(661, Biff12Out.encode(_.wideString(s"rIdTable$id"))))
+        out.record(662)
       out.record(130)
     })
 
