@@ -202,3 +202,30 @@ class AxisStyleInheritanceSpec extends FunSuite:
     assertEquals(copy(valuesOnly = false).cells.get(ref"C7").flatMap(_.styleId), None)
     assertEquals(styleAt(copy(valuesOnly = true), ref"C7"), Some(currency))
   }
+
+  test("GH-1002: a date or percent typed into a new cell of a currency column takes its own kind") {
+    // Excel switches a new cell in a currency column to a date when a date is typed, and to a
+    // percent for a percent; a plain number keeps the column's currency
+    val date = base.put(ref"C7", LocalDate.of(2026, 3, 15))
+    assertEquals(styleAt(date, ref"C7").map(_.numFmt), Some(NumFmt.Date))
+    val pct = base.put(
+      ref"C8",
+      com.tjclp.xl.formatted.Formatted(CellValue.Number(BigDecimal("0.5")), NumFmt.Percent)
+    )
+    assertEquals(styleAt(pct, ref"C8").map(_.numFmt), Some(NumFmt.Percent))
+    assertEquals(styleAt(base.put(ref"C9", 5), ref"C9").map(_.numFmt), Some(NumFmt.Currency))
+    val typed = base.putTyped(ref"C10" -> LocalDate.of(2026, 3, 15))
+    assertEquals(styleAt(typed, ref"C10").map(_.numFmt), Some(NumFmt.Date))
+  }
+
+  test("GH-1002: a date typed into a date column keeps the column's date format") {
+    val dMmmYy = CellStyle.default.withNumFmt(NumFmt.Custom("d-mmm-yy"))
+    val s =
+      Sheet("Data").withColumnStyle(ref"C1".col, dMmmYy).put(ref"C7", LocalDate.of(2026, 3, 15))
+    assertEquals(styleAt(s, ref"C7"), Some(dMmmYy))
+  }
+
+  test("GH-1002: an existing currency cell keeps the General-only rule for an inferred date") {
+    val s = Sheet("Data").put(ref"C7", 1, currency).put(ref"C7", LocalDate.of(2026, 3, 15))
+    assertEquals(styleAt(s, ref"C7").map(_.numFmt), Some(NumFmt.Currency))
+  }

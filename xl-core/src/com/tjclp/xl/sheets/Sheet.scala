@@ -580,7 +580,8 @@ final case class Sheet(
     styleOpt match
       case Some(codecStyle) =>
         val mergedStyle = updatedCell.styleId.flatMap(styleRegistry.get) match
-          case Some(existingStyle) => Sheet.mergeStyles(existingStyle, codecStyle)
+          case Some(existingStyle) =>
+            Sheet.mergeStyles(existingStyle, codecStyle, inherited = !cells.contains(ref))
           case None => codecStyle
         val (newRegistry, styleId) = styleRegistry.register(mergedStyle)
         copy(
@@ -650,7 +651,8 @@ final case class Sheet(
       builtCells += updatedCell
       styleOpt.foreach { codecStyle =>
         val mergedStyle = updatedCell.styleId.flatMap(this.styleRegistry.get) match
-          case Some(existingStyle) => Sheet.mergeStyles(existingStyle, codecStyle)
+          case Some(existingStyle) =>
+            Sheet.mergeStyles(existingStyle, codecStyle, inherited = !this.cells.contains(ref))
           case None => codecStyle
         val (newRegistry, styleId) = registry.register(mergedStyle)
         registry = newRegistry
@@ -680,7 +682,8 @@ final case class Sheet(
       builtCells += updatedCell
       styleOpt.foreach { codecStyle =>
         val mergedStyle = updatedCell.styleId.flatMap(this.styleRegistry.get) match
-          case Some(existingStyle) => Sheet.mergeStyles(existingStyle, codecStyle)
+          case Some(existingStyle) =>
+            Sheet.mergeStyles(existingStyle, codecStyle, inherited = !this.cells.contains(ref))
           case None => codecStyle
         val (newRegistry, styleId) = registry.register(mergedStyle)
         registry = newRegistry
@@ -1430,13 +1433,15 @@ object Sheet:
    * existing style wins, except that a codec `NumFmt` fills in a `General` one. If the user set
    * Currency explicitly, keep it; if the cell is merely bold, apply the type-appropriate format.
    */
-  private[xl] def mergeStyles(existing: CellStyle, codec: CellStyle): CellStyle =
-    import com.tjclp.xl.styles.numfmt.NumFmt
+  private[xl] def mergeStyles(
+    existing: CellStyle,
+    codec: CellStyle,
+    inherited: Boolean = false
+  ): CellStyle =
     // withNumFmt, not copy: a style read from a file carries its numFmtId (0 for General), which
-    // the writer prefers over numFmt, so a copy kept writing General (GH-1002)
-    if existing.numFmt == NumFmt.General && codec.numFmt != NumFmt.General then
-      existing.withNumFmt(codec.numFmt)
-    else existing
+    // the writer prefers over numFmt, so a copy kept writing General (GH-1002). `inherited`: the
+    // style is the row or column style a new cell starts from (see FormatHint.resolve)
+    com.tjclp.xl.ops.FormatHint.Inferred(codec.numFmt).resolve(existing, inherited)
 
   // ----- Shared parsing for the runtime twins (GH-465) -----
   // One parser for putAt/styleAt/mergeAt/commentAt: RefType.parse (the parser behind

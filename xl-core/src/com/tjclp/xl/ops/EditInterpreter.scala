@@ -482,7 +482,7 @@ private[xl] object EditInterpreter:
     val withValue = sheet.put(ref, value)
     hint.fold(withValue) { h =>
       val existing = withValue.getCellStyle(ref).getOrElse(CellStyle.default)
-      withValue.withCellStyle(ref, h.resolve(existing))
+      withValue.withCellStyle(ref, h.resolve(existing, inherited = !sheet.cells.contains(ref)))
     }
 
   /** The style a cell ends with under an overlay: onto its own style, or onto the default. */
@@ -747,7 +747,10 @@ private[xl] object EditInterpreter:
           .styleId
           .flatMap(existing.styleRegistry.get)
           .getOrElse(CellStyle.default)
-        Patch.Batch(Vector(Patch.Put(ref, value), Patch.SetCellStyle(ref, h.resolve(style))))
+        val inherited = !existing.cells.contains(ref)
+        Patch.Batch(
+          Vector(Patch.Put(ref, value), Patch.SetCellStyle(ref, h.resolve(style, inherited)))
+        )
 
   private def columnPatch(existing: Sheet, cols: ColSpan)(
     f: com.tjclp.xl.sheets.ColumnProperties => com.tjclp.xl.sheets.ColumnProperties
