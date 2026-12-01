@@ -319,7 +319,7 @@ private[xl] object XlsbStreamEdits:
               val replacements = mutable.Map.empty[String, Path];
               val drops = mutable.Set.empty[String]
               def bytes(p: String, raw: Array[Byte]): Unit = {
-                val f = spill(); Files.write(f, raw); replacements.update(p, f)
+                val f = spill(); Files.write(f, raw); replacements.update(pkg.physicalName(p), f)
               }
               var rels = c.rels
               var types = ok(
@@ -360,7 +360,7 @@ private[xl] object XlsbStreamEdits:
                     val part = Iterator
                       .from(1)
                       .map(i => near + (if i == 1 then "styles.bin" else s"styles$i.bin"))
-                      .find(n => Option(z.getEntry(n)).isEmpty)
+                      .find(n => pkg.entry(n).isEmpty)
                       .getOrElse(invalid("no available style part"))
                     val rel = Relationship(
                       s"rId${Relationships.maxNumericId(rels.relationships) + 1}",
@@ -450,7 +450,7 @@ private[xl] object XlsbStreamEdits:
                 }
                 val rp = XlsbImport.relsPath(path)
                 val indexes =
-                  if Option(z.getEntry(rp)).isDefined then
+                  if pkg.entry(rp).isDefined then
                     ok(pkg.relationships(rp))
                       .findAllByType(binIndexRel)
                       .map(r => ok(pkg.target(path, r)))
@@ -480,7 +480,8 @@ private[xl] object XlsbStreamEdits:
               if changeFormulas then
                 val chains = rels.findAllByType(XmlUtil.relTypeCalcChain)
                 chains.foreach { r =>
-                  val p = ok(pkg.target(c.main, r)); drops += p; drops += XlsbImport.relsPath(p)
+                  val p = ok(pkg.target(c.main, r)); drops += p;
+                  drops += pkg.physicalName(XlsbImport.relsPath(p))
                 }
                 if chains.nonEmpty then
                   rels = Relationships(
@@ -541,7 +542,7 @@ private[xl] object XlsbStreamEdits:
                   out.closeEntry()
                 z.entries().asScala.foreach(e => if !drops(e.getName) then emit(e.getName, Some(e)))
                 replacements.keysIterator
-                  .filter(n => Option(z.getEntry(n)).isEmpty)
+                  .filter(n => pkg.entry(n).isEmpty)
                   .toVector
                   .sorted
                   .foreach(n => emit(n, None))

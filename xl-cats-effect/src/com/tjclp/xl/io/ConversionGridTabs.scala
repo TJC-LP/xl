@@ -190,7 +190,7 @@ private[io] object ConversionGridTabs:
     val aliases = Iterator
       .from(1)
       .map(i => s"xl/worksheets/sheet$i.$ext")
-      .filterNot(p => Option(source.zip.getEntry(p)).nonEmpty)
+      .filterNot(p => source.entry(p).nonEmpty)
     val entries = mutable.LinkedHashMap.empty[String, Array[Byte]]
     var overrides = types.overrides
     val targets = extra.map { t =>
@@ -205,7 +205,7 @@ private[io] object ConversionGridTabs:
         if binary then "application/vnd.ms-excel.worksheet" else XmlUtil.ctWorksheet
       )
       val rp = relsPath(t.path)
-      if Option(source.zip.getEntry(rp)).nonEmpty then
+      if source.entry(rp).nonEmpty then
         val normalized = take(source.relationships(rp)).relationships.map { r =>
           if r.targetMode.contains("External") then r
           else r.copy(target = relative(alias, take(source.target(t.path, r))))

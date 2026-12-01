@@ -46,13 +46,8 @@ object XlsbPackageLint:
       val names = pkg.zip.entries.asScala.filterNot(_.isDirectory).map(_.getName).toVector
       val membership = names.toSet
       for path <- names do
-        if path != "[Content_Types].xml" && !types.overrides.contains(
-            "/" + path
-          ) && !types.defaults.keysIterator.exists(ext =>
-            path
-              .toLowerCase(java.util.Locale.ROOT)
-              .endsWith("." + ext.toLowerCase(java.util.Locale.ROOT))
-          )
+        if com.tjclp.xl.ooxml.OpcPartName
+            .key(path) != "[content_types].xml" && types.contentType(path).isEmpty
         then
           findings += Finding(
             path,
@@ -60,9 +55,10 @@ object XlsbPackageLint:
             "part",
             s"No content type for $path"
           )
-        val i = path.lastIndexOf("_rels/")
-        if i >= 0 && path.endsWith(".rels") then
-          val owner = path.take(i) + path.drop(i + 6).stripSuffix(".rels")
+        val folded = com.tjclp.xl.ooxml.OpcPartName.key(path)
+        val i = folded.lastIndexOf("_rels/")
+        if i >= 0 && folded.endsWith(".rels") then
+          val owner = path.take(i) + path.drop(i + 6).dropRight(5)
           val rels = get(pkg.relationships(path))
           rels.relationships.filterNot(_.targetMode.contains("External")).foreach { rel =>
             val targetPart = rel.target.takeWhile(_ != '#')
@@ -97,7 +93,7 @@ object XlsbPackageLint:
       catalog.worksheets.foreach { (_, sheetPath) =>
         val relPath = XlsbImport.relsPath(sheetPath)
         val index =
-          if !membership(relPath) then None
+          if pkg.entry(relPath).isEmpty then None
           else
             get(pkg.relationships(relPath))
               .findByType("http://schemas.microsoft.com/office/2006/relationships/xlBinaryIndex")

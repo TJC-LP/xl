@@ -133,7 +133,7 @@ private[io] final class ConversionPackage(
       val data = source.part(from).fold(e => break(Left(e)), identity)
       add(to, data, typ)
       val relFile = relsPath(from)
-      if Option(source.zip.getEntry(relFile)).isDefined then
+      if source.entry(relFile).isDefined then
         transferredRels += relFile
         val old = source.relationships(relFile).fold(e => break(Left(e)), identity)
         val changed = old.relationships.map { r =>
@@ -514,9 +514,7 @@ private[io] object ConversionPackage:
   def relative(owner: String, target: String): String =
     Path.of(parent(owner)).relativize(Path.of(target)).toString.replace('\\', '/')
   def xmlBytes(elem: Elem): Array[Byte] = XmlUtil.compact(elem).getBytes(UTF_8)
-  def mime(ct: ContentTypes, path: String): Option[String] = ct.overrides
-    .get("/" + path)
-    .orElse(ct.defaults.get(path.drop(path.lastIndexOf('.') + 1)))
+  def mime(ct: ContentTypes, path: String): Option[String] = ct.contentType(path)
   def relatedElem(tag: String, id: String, root: Elem): Elem =
     Elem(
       root.prefix,

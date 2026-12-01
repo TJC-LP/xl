@@ -366,7 +366,7 @@ private[io] object XlsbAxisProjection:
         macroParts <- projected.flatTraverse { (p, _, extra) =>
           extra.toList.toVector.traverse { b =>
             val rp = XlsbImport.relsPath(p)
-            if Option(pkg.zip.getEntry(rp)).isEmpty then Right(Map(p -> b))
+            if pkg.entry(rp).isEmpty then Right(Map(p -> b))
             else
               for
                 links <- pkg.relationships(rp)

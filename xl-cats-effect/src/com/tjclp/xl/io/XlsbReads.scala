@@ -142,7 +142,7 @@ private[io] object XlsbReads:
           styles <- cached.fold(pkg.styles(c))(x => Right(x._2))
           relPath = XlsbImport.relsPath(tab._2)
           note <-
-            if Option(zip.getEntry(relPath)).isEmpty then Right(None)
+            if pkg.entry(relPath).isEmpty then Right(None)
             else
               pkg
                 .relationships(relPath)

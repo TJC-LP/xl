@@ -109,7 +109,7 @@ private[io] object XlsbTabParts:
           val owner = pending.removeHead()
           if seen.add(owner) then
             val rp = XlsbImport.relsPath(owner)
-            if Option(pkg.zip.getEntry(rp)).isDefined then
+            if pkg.entry(rp).isDefined then
               seen += rp
               val rel =
                 if patchedMain && owner == c.main then remaining

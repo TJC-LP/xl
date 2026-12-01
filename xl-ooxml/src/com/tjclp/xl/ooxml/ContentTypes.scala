@@ -15,6 +15,15 @@ case class ContentTypes(
 ) extends XmlWritable,
       SaxSerializable:
 
+  private lazy val partTypes =
+    overrides.iterator.map((name, ct) => OpcPartName.key(name) -> ct).toMap
+  private lazy val extensionTypes =
+    defaults.iterator.map((ext, ct) => OpcPartName.key(ext) -> ct).toMap
+
+  private[xl] def contentType(path: String): Option[String] =
+    val part = OpcPartName.key(path.stripPrefix("/"))
+    partTypes.get("/" + part).orElse(extensionTypes.get(part.drop(part.lastIndexOf('.') + 1)))
+
   def withCommentOverrides(sheetsWithComments: Set[Int]): ContentTypes =
     if sheetsWithComments.isEmpty then this
     else
@@ -72,8 +81,10 @@ case class ContentTypes(
   def withoutParts(paths: Set[String]): ContentTypes =
     if paths.isEmpty then this
     else
-      val partNames = paths.map(p => s"/$p")
-      copy(overrides = overrides.filterNot((partName, _) => partNames.contains(partName)))
+      val partNames = paths.map(p => OpcPartName.key("/" + p))
+      copy(overrides =
+        overrides.filterNot((partName, _) => partNames.contains(OpcPartName.key(partName)))
+      )
 
   /** Register table parts `table1.xml`..`table<tableCount>.xml` (a fresh book's numbering). */
   def withTableOverrides(tableCount: Int): ContentTypes =
@@ -320,12 +331,14 @@ object ContentTypes extends XmlReadable[ContentTypes]:
 
     if errors.nonEmpty then Left(s"ContentTypes parse errors: ${errors.mkString(", ")}")
     else
-      Right(
-        ContentTypes(
-          defaults = defaults.collect { case Right(pair) => pair }.toMap,
-          overrides = overrides.collect { case Right(pair) => pair }.toMap
-        )
-      )
+      val ds = defaults.collect { case Right(pair) => pair }
+      val os = overrides.collect { case Right(pair) => pair }
+      def ambiguous(pairs: Seq[(String, String)]) =
+        pairs
+          .groupBy((name, _) => OpcPartName.key(name))
+          .exists((_, group) => group.distinct.size > 1)
+      if ambiguous(ds) || ambiguous(os) then Left("ambiguous OPC content type declarations")
+      else Right(ContentTypes(ds.toMap, os.toMap))
 
   private def commentOverrides(sheetsWithComments: Set[Int]): Seq[(String, String)] =
     sheetsWithComments.toSeq.sorted.map { idx =>
