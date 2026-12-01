@@ -1,7 +1,7 @@
 package com.tjclp.xl.render
 
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
-import com.tjclp.xl.cells.{Cell, CellValue}
+import com.tjclp.xl.cells.{Cell, CellValue, DateSystem}
 import com.tjclp.xl.cf.{CfBar, CfOverlay}
 import com.tjclp.xl.display.NumFmtFormatter
 import com.tjclp.xl.richtext.TextRun
@@ -80,7 +80,35 @@ object HtmlRenderer:
     showLabels: Boolean,
     overlay: CfOverlay
   ): String =
-    toHtmlResolving(ResolvedCell(_, _))(
+    toHtml(
+      sheet,
+      range,
+      includeStyles,
+      includeComments,
+      theme,
+      applyPrintScale,
+      showLabels,
+      overlay,
+      DateSystem.Excel1900
+    )
+
+  /**
+   * [[toHtml]] with date serials displayed in `dateSystem` (#970): pass
+   * `DateSystem.of(workbook.metadata.date1904)` for a sheet of a 1904 book, whose date-formatted
+   * serials count days from 1904-01-01. The other overloads read serials in the 1900 system.
+   */
+  def toHtml(
+    sheet: Sheet,
+    range: CellRange,
+    includeStyles: Boolean,
+    includeComments: Boolean,
+    theme: ThemePalette,
+    applyPrintScale: Boolean,
+    showLabels: Boolean,
+    overlay: CfOverlay,
+    dateSystem: DateSystem
+  ): String =
+    toHtmlResolving(ResolvedCell(_, _, dateSystem), dateSystem)(
       sheet,
       range,
       includeStyles,
@@ -96,7 +124,10 @@ object HtmlRenderer:
    * (`RenderUtilsSpec` counts through this seam): every overflow, alignment, hash and text decision
    * reads the one [[ResolvedCell]], so a Custom format code is parsed once per cell.
    */
-  private[render] def toHtmlResolving(resolve: (Cell, Sheet) => ResolvedCell)(
+  private[render] def toHtmlResolving(
+    resolve: (Cell, Sheet) => ResolvedCell,
+    dateSystem: DateSystem = DateSystem.Excel1900
+  )(
     sheet: Sheet,
     range: CellRange,
     includeStyles: Boolean,
@@ -204,7 +235,7 @@ object HtmlRenderer:
                   // Style and rendered content, resolved ONCE: the span, alignment, hash and
                   // body below all read them, and resolving re-formats the value and
                   // re-parses a Custom code. Then laid under the cell's CF paint.
-                  val resolved = painted(resolve(cell, sheet), paint)
+                  val resolved = painted(resolve(cell, sheet), paint, dateSystem)
 
                   // Text spilling into empty neighbours keeps ONE <td> per cell (a colspan
                   // would repaint its fill over theirs and drop their borders): it is drawn in

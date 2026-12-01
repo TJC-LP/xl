@@ -1,7 +1,7 @@
 package com.tjclp.xl.render
 
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
-import com.tjclp.xl.cells.{Cell, CellValue}
+import com.tjclp.xl.cells.{Cell, CellValue, DateSystem}
 import com.tjclp.xl.cf.CfPaint
 import com.tjclp.xl.display.{FormatCodeParser, NumFmtFormatter}
 import com.tjclp.xl.sheets.Sheet
@@ -54,10 +54,13 @@ final case class ResolvedCell(cell: Cell, style: Option[CellStyle], content: Ren
 
 object ResolvedCell:
   /** Resolve `cell` against `sheet`'s style registry. */
-  def apply(cell: Cell, sheet: Sheet): ResolvedCell =
+  def apply(cell: Cell, sheet: Sheet): ResolvedCell = apply(cell, sheet, DateSystem.Excel1900)
+
+  /** Resolve `cell` against `sheet`'s style registry, its date serials read in `system` (#970). */
+  def apply(cell: Cell, sheet: Sheet, system: DateSystem): ResolvedCell =
     val style = cell.styleId.flatMap(sheet.styleRegistry.get)
     val numFmt = style.map(_.numFmt).getOrElse(NumFmt.General)
-    ResolvedCell(cell, style, RenderUtils.renderedContent(cell.value, numFmt))
+    ResolvedCell(cell, style, RenderUtils.renderedContent(cell.value, numFmt, system))
 
 /**
  * How many neighbour columns a cell's text spills into on each side (see
@@ -532,21 +535,27 @@ object RenderUtils:
    * its General digits but lays the cell out as text — left-aligned, overflowing into empty
    * neighbours, never `####` (GH-501). A 4-section code whose last arm is `@` is still Numeric.
    */
-  def renderedContent(value: CellValue, numFmt: NumFmt): RenderedContent = value match
-    case CellValue.RichText(_) =>
-      RenderedContent(RenderedKind.Text, NumFmtFormatter.formatValue(value, numFmt))
-    case CellValue.Empty => RenderedContent(RenderedKind.Empty, "")
-    case CellValue.Formula(_, Some(cached), _) => renderedContent(cached, numFmt)
-    case CellValue.Formula(expr, None, _) => RenderedContent(RenderedKind.Text, s"=$expr")
-    case CellValue.Text(_) =>
-      RenderedContent(RenderedKind.Text, NumFmtFormatter.formatValue(value, numFmt))
-    case CellValue.Bool(_) =>
-      RenderedContent(RenderedKind.Bool, NumFmtFormatter.formatValue(value, numFmt))
-    case CellValue.Error(_) =>
-      RenderedContent(RenderedKind.Error, NumFmtFormatter.formatValue(value, numFmt))
-    case CellValue.Number(_) | CellValue.DateTime(_) =>
-      val kind = if isTextOnlyFormat(numFmt) then RenderedKind.Text else RenderedKind.Numeric
-      RenderedContent(kind, NumFmtFormatter.formatValue(value, numFmt))
+  def renderedContent(value: CellValue, numFmt: NumFmt): RenderedContent =
+    renderedContent(value, numFmt, DateSystem.Excel1900)
+
+  /**
+   * [[renderedContent]] with date serials read in `system`: a 1904 book's date-formatted serial
+   * shows its 1904 date (#970).
+   */
+  def renderedContent(value: CellValue, numFmt: NumFmt, system: DateSystem): RenderedContent =
+    def text(v: CellValue): String =
+      NumFmtFormatter.formatValue(v, numFmt, NumFmtFormatter.GeneralRule.CellDisplay, system)
+    value match
+      case CellValue.RichText(_) => RenderedContent(RenderedKind.Text, text(value))
+      case CellValue.Empty => RenderedContent(RenderedKind.Empty, "")
+      case CellValue.Formula(_, Some(cached), _) => renderedContent(cached, numFmt, system)
+      case CellValue.Formula(expr, None, _) => RenderedContent(RenderedKind.Text, s"=$expr")
+      case CellValue.Text(_) => RenderedContent(RenderedKind.Text, text(value))
+      case CellValue.Bool(_) => RenderedContent(RenderedKind.Bool, text(value))
+      case CellValue.Error(_) => RenderedContent(RenderedKind.Error, text(value))
+      case CellValue.Number(_) | CellValue.DateTime(_) =>
+        val kind = if isTextOnlyFormat(numFmt) then RenderedKind.Text else RenderedKind.Numeric
+        RenderedContent(kind, text(value))
 
   /** `@`, or a Custom code with no numeric section: Excel lays a number out as text under it. */
   private def isTextOnlyFormat(numFmt: NumFmt): Boolean = numFmt match
@@ -807,13 +816,17 @@ object RenderUtils:
    * read the base styles — Excel sizes rows from the cells' own fonts, not from rules that come and
    * go with the data.
    */
-  private[render] def painted(resolved: ResolvedCell, paint: Option[CfPaint]): ResolvedCell =
+  private[render] def painted(
+    resolved: ResolvedCell,
+    paint: Option[CfPaint],
+    system: DateSystem
+  ): ResolvedCell =
     paint.map(_.dxf).filter(_ != Dxf()) match
       case None => resolved
       case Some(dxf) =>
         val style = dxf.applyTo(resolved.style.getOrElse(CellStyle.default))
         val content =
-          if dxf.numFmt.isDefined then renderedContent(resolved.cell.value, style.numFmt)
+          if dxf.numFmt.isDefined then renderedContent(resolved.cell.value, style.numFmt, system)
           else resolved.content
         resolved.copy(style = Some(style), content = content)
 

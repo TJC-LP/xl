@@ -1,7 +1,7 @@
 package com.tjclp.xl.render
 
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
-import com.tjclp.xl.cells.{Cell, CellValue}
+import com.tjclp.xl.cells.{Cell, CellValue, DateSystem}
 import com.tjclp.xl.cf.{CfOverlay, CfPaint}
 import com.tjclp.xl.display.NumFmtFormatter
 import com.tjclp.xl.richtext.TextRun
@@ -69,7 +69,33 @@ object SvgRenderer:
     showGridlines: Boolean,
     overlay: CfOverlay
   ): String =
-    toSvgResolving(ResolvedCell(_, _))(
+    toSvg(
+      sheet,
+      range,
+      includeStyles,
+      theme,
+      showLabels,
+      showGridlines,
+      overlay,
+      DateSystem.Excel1900
+    )
+
+  /**
+   * [[toSvg]] with date serials displayed in `dateSystem` (#970): pass
+   * `DateSystem.of(workbook.metadata.date1904)` for a sheet of a 1904 book, whose date-formatted
+   * serials count days from 1904-01-01. The other overloads read serials in the 1900 system.
+   */
+  def toSvg(
+    sheet: Sheet,
+    range: CellRange,
+    includeStyles: Boolean,
+    theme: ThemePalette,
+    showLabels: Boolean,
+    showGridlines: Boolean,
+    overlay: CfOverlay,
+    dateSystem: DateSystem
+  ): String =
+    toSvgResolving(ResolvedCell(_, _, dateSystem), dateSystem)(
       sheet,
       range,
       includeStyles,
@@ -84,7 +110,10 @@ object SvgRenderer:
    * (`RenderUtilsSpec` counts through this seam): every overflow, anchor, hash and text decision
    * reads the one [[ResolvedCell]], so a Custom format code is parsed once per cell.
    */
-  private[render] def toSvgResolving(resolve: (Cell, Sheet) => ResolvedCell)(
+  private[render] def toSvgResolving(
+    resolve: (Cell, Sheet) => ResolvedCell,
+    dateSystem: DateSystem = DateSystem.Excel1900
+  )(
     sheet: Sheet,
     range: CellRange,
     includeStyles: Boolean,
@@ -215,7 +244,14 @@ object SvgRenderer:
         else
           val paint = paints.at(ref)
           val cellOpt = sheet.cells.get(ref).orElse(paint.map(_ => Cell.empty(ref)))
-          Some((col, ref, mergeRange, cellOpt.map(c => PaintedCell(resolve(c, sheet), paint))))
+          Some(
+            (
+              col,
+              ref,
+              mergeRange,
+              cellOpt.map(c => PaintedCell(resolve(c, sheet), paint, dateSystem))
+            )
+          )
       }
 
       // Text spill spans, decided before any rect is drawn: a leftward spill covers cells
@@ -380,8 +416,8 @@ object SvgRenderer:
   )
 
   private object PaintedCell:
-    def apply(base: ResolvedCell, paint: Option[CfPaint]): PaintedCell =
-      PaintedCell(painted(base, paint), paint, base.style.isEmpty)
+    def apply(base: ResolvedCell, paint: Option[CfPaint], system: DateSystem): PaintedCell =
+      PaintedCell(painted(base, paint, system), paint, base.style.isEmpty)
 
   /**
    * The text of one cell, anchored in its own `box` and clipped to `clipId` — the box, or the
