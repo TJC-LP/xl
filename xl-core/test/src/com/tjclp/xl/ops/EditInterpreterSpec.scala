@@ -959,3 +959,17 @@ class EditInterpreterSpec extends FunSuite:
     assert(Edit.validate(Edit.Sort(area("A1:B2"), Vector.empty, hasHeader = false)).isLeft)
     assert(Edit.validate(Edit.DragFormula(area("A1:A3"), "", a1("A1"), None)).isLeft)
   }
+
+  test(
+    "GH-1002: an inferred date on a new cell of a currency column replaces the inherited format"
+  ) {
+    val currency = CellStyle.default.withNumFmt(NumFmt.Currency)
+    val wb = baseWorkbook.put(baseData.withColumnStyle(Column.from1(3), currency))
+    val edit = Edit.Put(loc("C40"), num(46096), Some(FormatHint.Inferred(NumFmt.Date)))
+    val ran = sheetAfter(wb, edit)
+    assertEquals(ran.getCellStyle(a1("C40")).map(_.numFmt), Some(NumFmt.Date))
+    val sheet = wb(data).fold(e => fail(e.message), identity)
+    val lowered = Edit.lower(edit, sheet).getOrElse(fail("Put lowers to a patch"))
+    val patched = sheet.put(lowered)
+    assertEquals(patched.getCellStyle(a1("C40")).map(_.numFmt), Some(NumFmt.Date))
+  }

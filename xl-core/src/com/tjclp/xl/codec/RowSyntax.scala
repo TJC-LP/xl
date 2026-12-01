@@ -307,7 +307,8 @@ object rowSyntax:
           case None => (cells.updated(cell), registry)
           case Some(codecStyle) =>
             val merged = cell.styleId.flatMap(registry.get) match
-              case Some(current) => Sheet.mergeStyles(current, codecStyle)
+              case Some(current) =>
+                Sheet.mergeStyles(current, codecStyle, inherited = existing.isEmpty)
               case None => codecStyle
             val (nextRegistry, styleId) = registry.register(merged)
             (cells.updated(cell.withStyle(styleId)), nextRegistry)
