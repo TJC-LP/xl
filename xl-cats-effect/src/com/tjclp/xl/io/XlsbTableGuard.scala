@@ -41,7 +41,15 @@ private[io] object XlsbTableGuard:
     rawNames: Vector[Vector[Byte]]
   ): XLResult[Unit] =
     def text(s: String) = mentions(s, name, columns)
-    def raw(v: Vector[Byte]) = possibleReference(v, id, columns)
+    def raw(v: Vector[Byte]) =
+      com.tjclp.xl.ooxml.xlsb.XlsbFormulaReindex.tableReferences(v.toArray) match
+        case Right(refs) =>
+          refs.exists { (table, range) =>
+            Integer.toUnsignedLong(table) == id && columns.forall { moved =>
+              range.exists((a, b) => moved.keysIterator.exists(i => a <= i && i <= b))
+            }
+          }
+        case Left(_) => possibleReference(v, id, columns)
     val inNames = rawNames.exists(raw) || book.metadata.definedNames.exists(n => text(n.formula))
     val inTotals = book.sheets.exists(
       _.tables.valuesIterator.exists(_.columns.exists(_.totalsRowFunction.exists {
