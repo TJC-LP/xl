@@ -5,19 +5,18 @@ import java.nio.{ByteBuffer, ByteOrder}
 
 import scala.util.boundary, boundary.break
 
-import com.tjclp.xl.addressing.ARef
-import com.tjclp.xl.cells.{Cell, CellValue}
 import com.tjclp.xl.error.{XLError, XLResult}
 
 /** Changes to a worksheet keep the original record stream everywhere outside the edited fields. */
 private[xl] object XlsbRecordEdits:
-  private final case class Replacement(from: Int, until: Int, bytes: Array[Byte])
+  private[xlsb] final case class Replacement(from: Int, until: Int, bytes: Array[Byte])
 
-  final class Worksheet private[XlsbRecordEdits] (
+  final class Worksheet private[xlsb] (
     val bytes: Array[Byte],
     val removedSharedRefs: Int,
     changes: Vector[Replacement],
-    oldLength: Int
+    oldLength: Int,
+    occupancyChanged: Boolean
   ):
     private val shifts =
       changes.scanLeft(0L)((shift, r) => shift + r.bytes.length - (r.until - r.from))
@@ -39,7 +38,11 @@ private[xl] object XlsbRecordEdits:
      * BrtIndexRowBlock stores an absolute base and a relative byte offset for each populated
      * 1024-column segment. A value edit retains row/column occupancy but can move every later cell.
      */
-    def relocateIndex(path: String, original: Array[Byte]): XLResult[Array[Byte]] =
+    def index(path: String, original: Array[Byte]): XLResult[Array[Byte]] =
+      if occupancyChanged then XlsbCellTable.index(path, bytes)
+      else relocateIndex(path, original)
+
+    private def relocateIndex(path: String, original: Array[Byte]): XLResult[Array[Byte]] =
       val output = original.clone()
       val patched = ByteBuffer.wrap(output).order(ByteOrder.LITTLE_ENDIAN)
       Biff12
@@ -69,7 +72,7 @@ private[xl] object XlsbRecordEdits:
         }
         .map(_ => output)
 
-  private def replace(bytes: Array[Byte], changes: Vector[Replacement]): Array[Byte] =
+  private[xlsb] def replace(bytes: Array[Byte], changes: Vector[Replacement]): Array[Byte] =
     val out = new ByteArrayOutputStream(bytes.length)
     val next = changes.foldLeft(0) { (cursor, change) =>
       out.write(bytes, cursor, change.from - cursor)
@@ -78,74 +81,6 @@ private[xl] object XlsbRecordEdits:
     }
     out.write(bytes, next, bytes.length - next)
     out.toByteArray
-
-  def cells(
-    path: String,
-    original: Array[Byte],
-    edits: Map[ARef, Cell],
-    date1904: Boolean
-  ): XLResult[Worksheet] =
-    val replacements = Vector.newBuilder[Replacement]
-    final case class Scan(
-      row: Int = -1,
-      inData: Boolean = false,
-      visited: Int = 0,
-      removed: Int = 0
-    )
-    Biff12
-      .fold(path, original, 129, 130, Scan()) { (s, r) =>
-        r.kind match
-          case 145 => Right(s.copy(inData = true))
-          case 146 => Right(s.copy(inData = false))
-          case 0 if s.inData => r.int(0).map(i => s.copy(row = i))
-          case k if s.inData && ((k >= 1 && k <= 11) || k == 62) =>
-            r.int(0).flatMap { col =>
-              edits.get(ARef.from0(col, s.row)) match
-                case None => Right(s)
-                case Some(cell) if k >= 8 && k <= 11 =>
-                  Left(
-                    XLError.UnsupportedCapability(
-                      "replace XLSB formula",
-                      cell.toA1,
-                      "formula groups and calculation chain require reconciliation"
-                    )
-                  )
-                case Some(cell) =>
-                  val header = r.payloadBytes.take(8)
-                  XlsbWriter.literalRecord(cell.value, header, date1904).map { frame =>
-                    replacements += Replacement(r.frameOffset, r.endOffset, frame)
-                    s.copy(visited = s.visited + 1, removed = s.removed + (if k == 7 then 1 else 0))
-                  }
-            }
-          case 426 | 427 | 428 =>
-            for
-              firstRow <- r.int(0)
-              lastRow <- r.int(4)
-              firstCol <- r.int(8)
-              lastCol <- r.int(12)
-              touches = edits.keysIterator.exists(ref =>
-                ref.row.index0 >= firstRow && ref.row.index0 <= lastRow &&
-                  ref.col.index0 >= firstCol && ref.col.index0 <= lastCol
-              )
-              _ <- Either.cond(
-                !touches,
-                (),
-                XLError.UnsupportedCapability(
-                  "edit XLSB formula group",
-                  "shared, array or data-table range",
-                  "Replace the formula group as a unit"
-                )
-              )
-            yield s
-          case _ => Right(s)
-      }
-      .flatMap { s =>
-        if s.visited != edits.size then
-          Left(XLError.InvalidWorkbook(s"unresolved cell edits in $path"))
-        else
-          val changes = replacements.result()
-          Right(new Worksheet(replace(original, changes), s.removed, changes, original.length))
-      }
 
   /**
    * Request a full recalculation when Excel next opens a modified workbook. Preserve the user's
