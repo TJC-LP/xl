@@ -19,7 +19,8 @@ private[streaming] final class XlsbRecordInput(
   in: InputStream,
   config: ReaderConfig,
   beginKind: Int = 129,
-  repeatedBegin: Boolean = false
+  repeatedBegin: Boolean = false,
+  allowLeadingExtensions: Boolean = false
 ):
   import XlsbRecordInput.Header
 
@@ -119,11 +120,13 @@ private[streaming] final class XlsbRecordInput(
             break(Left(invalid(offset, "unterminated extension block")))
           break(Right(None))
         case Right(Some(h)) =>
-          if first && h.kind != beginKind then
+          val preamble = allowLeadingExtensions && first &&
+            (extensionEnds.nonEmpty || h.kind == 35 || h.kind == 37)
+          if first && h.kind != beginKind && !preamble then
             break(Left(invalid(h.offset, s"expected start record $beginKind")))
           if !first && !repeatedBegin && extensionEnds.isEmpty && h.kind == beginKind then
             break(Left(invalid(h.offset, s"duplicate start record $beginKind")))
-          first = false
+          if !preamble then first = false
           h.kind match
             case 35 | 37 => extensionEnds = (h.kind + 1) :: extensionEnds
             case 36 | 38 =>

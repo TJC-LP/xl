@@ -6,7 +6,7 @@ import com.tjclp.xl.tables.{TableAutoFilter, TableColumn, TableSpec, TableStyle,
 
 /** Table part (§2.1.7.51). The optional ACUID preceding BrtBeginList is valid in Excel files. */
 private[xl] object XlsbTableReader:
-  private final case class Header(
+  final case class Header(
     id: Long,
     name: String,
     display: String,
@@ -56,29 +56,7 @@ private[xl] object XlsbTableReader:
               case _ => Left(r.invalid("unexpected table extension end"))
           case _ if s.extensions.nonEmpty => Right(s)
           case 343 if s.header.isEmpty =>
-            for
-              bounds <- XlsbSheetObjects.range(r, 0)
-              id <- r.int(20)
-              headers <- r.int(24)
-              totals <- r.int(28)
-              (name, at) <- nullable(r, 64)
-              (display, _) <- nullable(r, at)
-              identifier <- name
-                .orElse(display)
-                .filter(_.nonEmpty)
-                .toRight(r.invalid("table has no name"))
-            yield s.copy(header =
-              Some(
-                Header(
-                  id.toLong & 0xffffffffL,
-                  identifier,
-                  display.getOrElse(identifier),
-                  bounds,
-                  headers != 0,
-                  totals != 0
-                )
-              )
-            )
+            header(r).map(h => s.copy(header = Some(h)))
           case _ if s.header.isEmpty => Left(r.invalid("missing table header"))
           case 161 => Right(s.copy(filter = true))
           case 345 => r.int(0).map(n => s.copy(expectedCols = Some(n)))
@@ -87,13 +65,8 @@ private[xl] object XlsbTableReader:
               id <- r.int(0)
               func <- r.int(4)
               total <- functions.lift(func).toRight(r.invalid(s"invalid total function $func"))
-              (name, at) <- nullable(r, 24)
-              (caption, next) <- nullable(r, at)
+              (title, next) <- columnHeader(r)
               (label, _) <- nullable(r, next)
-              title <- caption
-                .orElse(name)
-                .filter(_.nonEmpty)
-                .toRight(r.invalid("table column has no caption"))
             yield s.copy(pending =
               Some(Column(TableColumn(id.toLong & 0xffffffffL, title, label, total), func == 9))
             )
@@ -145,6 +118,33 @@ private[xl] object XlsbTableReader:
           )
         )
       }
+
+  def header(r: Biff12.Record): XLResult[Header] = for
+    bounds <- XlsbSheetObjects.range(r, 0)
+    id <- r.int(20)
+    headers <- r.int(24)
+    totals <- r.int(28)
+    (name, at) <- nullable(r, 64)
+    (display, _) <- nullable(r, at)
+    identifier <- name.orElse(display).filter(_.nonEmpty).toRight(r.invalid("table has no name"))
+  yield Header(
+    id.toLong & 0xffffffffL,
+    identifier,
+    display.getOrElse(identifier),
+    bounds,
+    headers != 0,
+    totals != 0
+  )
+
+  /** Caption and the payload position after it, before any totals label. */
+  def columnHeader(r: Biff12.Record): XLResult[(String, Int)] = for
+    (name, at) <- nullable(r, 24)
+    (caption, next) <- nullable(r, at)
+    title <- caption
+      .orElse(name)
+      .filter(_.nonEmpty)
+      .toRight(r.invalid("table column has no caption"))
+  yield title -> next
 
   private def nullable(r: Biff12.Record, at: Int): XLResult[(Option[String], Int)] =
     r.int(at)

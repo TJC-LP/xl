@@ -139,7 +139,7 @@ class XlsbModelFormulaSpec extends FunSuite:
   }
 
   test("undefined tokens retain binary contents and cached value; detached XLSX export fails") {
-    val raw = int(2) ++ Array[Byte](0x18, 0x19) ++ int(0)
+    val raw = int(2) ++ Array[Byte](0x18, 0x1e) ++ int(0)
     val s = ok(model(row(0) ++ f(0, 17, raw)))
     s(origin).value match
       case CellValue.Formula(
