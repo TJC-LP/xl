@@ -25,6 +25,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **CLI polish from the 0.28.0 dogfood** (#952):
+  - `xl merge --help` states Excel's merge rules (growth over existing merges, the cut onto an empty
+    upper-left cell, refusals, `#SPILL!`, no-ops), and `unmerge --help` says what it selects.
+  - The `merge` summary names the value the cut moved and the formulas that now read `#REF!`
+    (`Merged: A1:A3; moved A2 to A1; 2 formulas now read #REF!: C1, Other!B1`).
+  - Clearing the middle of a range link writes its one-cell remainders as `ref="A1"`, as Excel
+    does, not `ref="A1:A1"`. A link with a tooltip or display text keeps the range form, because a
+    cell link cannot carry them back on reread.
+  - `name add` and batch `define-name` spell a sheet qualifier as the tab's own name
+    (`data!$B$2` is stored as `Data!$B$2`), as #936 does for formulas.
+  - New warning code `NO_CHANGE` for a `merge` of a single cell or an already merged area, an
+    `unmerge` that finds no merge, and a batch `merge` op of one cell.
+  - `--version --json` reports `verb: "version"` instead of `""`.
+  - `SHEET_AUTOSELECTED` is raised for `batch` only when an op actually lands on the default
+    sheet, not when every op names its own sheet.
+  - Skill and docs: the `recalc --strict` row says what gates, and the scripting reference no
+    longer hard-codes the batch op count.
 - **`put`, `putf` and `batch` widen a column a formatted number would overflow** (#869). A
   currency, percent or date written into a column too narrow for it opened in Excel as `#####`
   until the column was autofitted. Typing the same value into Excel widens the column, so xl now

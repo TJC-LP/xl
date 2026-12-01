@@ -502,12 +502,15 @@ object StreamingWriteCommands:
     batchSource: String,
     stdin: IO[String] = CliIO.system.stdin,
     warn: Warning => IO[Unit] = Diagnostics.warn(_, CliIO.system),
-    noRecalc: Boolean = false
+    noRecalc: Boolean = false,
+    announceSheet: IO[Unit] = IO.unit
   ): IO[String] =
     for
       // Parse first: the refusals below come before the worksheet is even resolved
       input <- BatchParser.readBatchInput(batchSource, stdin)
       parseResult <- BatchParser.parseBatchOperations(input)
+      // #952: SHEET_AUTOSELECTED only when some op lands on the default sheet
+      _ <- announceSheet.whenA(BatchParser.usesDefaultSheet(parseResult.scoped))
       _ <- parseResult.warnings.traverse_(warn)
       scoped = parseResult.scoped
 
