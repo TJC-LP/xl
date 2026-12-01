@@ -1888,13 +1888,16 @@ object WriteCommands:
     stream: Boolean = false,
     policy: WritePolicy = WritePolicy.default,
     stdin: IO[String] = CliIO.system.stdin,
-    warn: Warning => IO[Unit] = Diagnostics.warn(_, CliIO.system)
+    warn: Warning => IO[Unit] = Diagnostics.warn(_, CliIO.system),
+    announceSheet: IO[Unit] = IO.unit
   ): IO[String] =
     BatchParser.readBatchInput(source, stdin).flatMap { input =>
       BatchParser.parseBatchOperations(input).flatMap { result =>
+        // #952: SHEET_AUTOSELECTED only when some op lands on the default sheet
+        val announced = announceSheet.whenA(BatchParser.usesDefaultSheet(result.scoped))
         // GH-714: one reading for the whole batch — an `"array": true` spill of a volatile
         // formula, the dependent refresh and the IMPLICIT_INTERSECTION check see one instant
-        (result.warnings.traverse_(warn) *> commandClock).flatMap { clock =>
+        (announced *> result.warnings.traverse_(warn) *> commandClock).flatMap { clock =>
           BatchParser
             .applyScopedReporting(wb, sheetOpt, result.scoped, !policy.noRecalc, clock = clock)
             .flatMap { (updatedWb, offGrid, kept) =>

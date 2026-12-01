@@ -391,14 +391,45 @@ private[ooxml] def collectHyperlinks(
         .filter(_.hyperlink.isDefined)
         .map(c => CellRange(c.ref, c.ref))
       val parts = RangeHyperlink.remaining(link.range, link.excluded ++ own)
-      // one relationship serves every fragment of the link; a one-cell part keeps the `E2:E2`
-      // form, so a reread reads it back as this range link rather than as a cell link
+      // one relationship serves every fragment of the link
       val relId = if external && parts.nonEmpty then ids.next() else ""
-      parts
-        .map(part => HyperlinkEntry(part.toA1, target, external, relId, link.tooltip, link.display))
+      parts.map { part =>
+        val ref = fragmentRef(part, link.tooltip.isDefined || link.display.isDefined)
+        HyperlinkEntry(ref, target, external, relId, link.tooltip, link.display)
+      }
     }
     .toVector
   cellLinks ++ rangeLinks
+
+/**
+ * #952: the `ref` a fragment of a range link is written with. A one-cell part is written `A1`, as
+ * Excel writes it, and reads back as a cell link to the same target. A link with a tooltip or a
+ * display text keeps the `A1:A1` form: a cell link carries neither, so only the range form reads
+ * them back.
+ */
+private def fragmentRef(part: CellRange, annotated: Boolean): String =
+  if part.start == part.end && !annotated then part.start.toA1 else part.toA1
+
+/**
+ * Whether a one-cell fragment of the source `<hyperlink>` must keep the range form, because the
+ * cell-link writer would not rebuild the element from its target alone (#952 review). A cell link
+ * is written as `ref` plus an `r:id` when its target is external ([[isExternalHyperlink]]), else a
+ * `location`. So the bare form is used only for an element holding nothing but `ref` and either an
+ * `r:id` whose rel target is external, or a `location` that is not. A tooltip, a display text, a
+ * `location` next to an `r:id`, a relative file target (`Book2.xlsx`) or any other attribute keeps
+ * the range form.
+ */
+private def annotated(e: Elem, hyperlinkTargets: Map[String, String]): Boolean =
+  val names = e.attributes.iterator.map {
+    case a: PrefixedAttribute => s"${a.pre}:${a.key}"
+    case a => a.key
+  }.toSet - "ref"
+  val rebuilt =
+    if names == Set("location") then !isExternalHyperlink(e \@ "location")
+    else
+      names.size == 1 && names.exists(_.endsWith(":id")) &&
+      hyperlinkTarget(e, hyperlinkTargets).exists(isExternalHyperlink)
+  !rebuilt
 
 /**
  * GH-235/GH-895: a sheet's hyperlink targets by rel id, from its rels of type
@@ -488,7 +519,9 @@ private[ooxml] def unmodeledHyperlinksElem(
   // a spreadsheetML hyperlink the model does not own: keep it, minus cells with an own link (#925)
   def unowned(e: Elem): Seq[Node] =
     if Option(e.prefix).isEmpty || preserved.getNamespace(e.prefix) == nsSpreadsheetML then
-      CellRange.parse(e \@ "ref").fold(_ => Seq(e), range => uncoveredHyperlinks(e, range, sheet))
+      CellRange
+        .parse(e \@ "ref")
+        .fold(_ => Seq(e), range => uncoveredHyperlinks(e, range, sheet, hyperlinkTargets))
     else Seq(e)
   // rebindUsedNamespaces puts descendant prefix bindings on the preserved subtree root.
   def keep(node: Node, direct: Boolean): Seq[Node] = node match
@@ -501,8 +534,8 @@ private[ooxml] def unmodeledHyperlinksElem(
           // covers, and a link no entry matches was removed
           case Some(source) =>
             models.get(source).fold(Seq.empty[Node]) { model =>
-              uncoveredHyperlinks(e, source.range, sheet).flatMap(
-                withoutExcluded(_, model.excluded)
+              uncoveredHyperlinks(e, source.range, sheet, hyperlinkTargets).flatMap(
+                withoutExcluded(_, model.excluded, hyperlinkTargets)
               )
             }
           case None => unowned(e)
@@ -520,7 +553,11 @@ private[ooxml] def unmodeledHyperlinksElem(
  * #931: `fragment` (a copy of a source link) minus the parts a removal excluded. Unchanged when
  * nothing is excluded, so an unedited link keeps its exact source element.
  */
-private def withoutExcluded(fragment: Elem, excluded: Vector[CellRange]): Seq[Elem] =
+private def withoutExcluded(
+  fragment: Elem,
+  excluded: Vector[CellRange],
+  hyperlinkTargets: Map[String, String]
+): Seq[Elem] =
   if excluded.isEmpty then Seq(fragment)
   else
     CellRange
@@ -530,15 +567,25 @@ private def withoutExcluded(fragment: Elem, excluded: Vector[CellRange]): Seq[El
         range =>
           val parts = RangeHyperlink.remaining(range, excluded)
           if parts == Vector(range) then Seq(fragment)
-          else parts.map(part => fragment % new UnprefixedAttribute("ref", part.toA1, Null))
+          else
+            val keepRange = annotated(fragment, hyperlinkTargets)
+            parts.map(part =>
+              fragment % new UnprefixedAttribute("ref", fragmentRef(part, keepRange), Null)
+            )
       )
 
 /** Keep the source link on the cells for which the writer will not emit a model hyperlink. */
-private def uncoveredHyperlinks(source: Elem, range: CellRange, sheet: Sheet): Seq[Elem] =
+private def uncoveredHyperlinks(
+  source: Elem,
+  range: CellRange,
+  sheet: Sheet,
+  hyperlinkTargets: Map[String, String]
+): Seq[Elem] =
   val overrides = sheet.cells.inRange(range).filter(_.hyperlink.isDefined).map(_.ref).buffered
   if !overrides.hasNext then Seq(source)
   else
     val fragments = Vector.newBuilder[Elem]
+    val keepRange = annotated(source, hyperlinkTargets)
     val left = range.colStart.index0
     val right = range.colEnd.index0
 
@@ -546,8 +593,9 @@ private def uncoveredHyperlinks(source: Elem, range: CellRange, sheet: Sheet): S
       if fromCol <= toCol && fromRow <= toRow then
         val first = ARef.from0(fromCol, fromRow)
         val last = ARef.from0(toCol, toRow)
-        // Even E2:E2 stays a source range on reread. A bare E2 would become a model hyperlink.
-        val ref = CellRange(first, last).toA1
+        // #952: a one-cell part is a bare E2, as Excel writes it (a cell link on reread), unless
+        // the link carries a tooltip or display text only the range form reads back
+        val ref = fragmentRef(CellRange(first, last), keepRange)
         fragments += source % new UnprefixedAttribute("ref", ref, Null)
 
     // inRange visits stored cells in row-major order. Emit full-width bands between edited rows

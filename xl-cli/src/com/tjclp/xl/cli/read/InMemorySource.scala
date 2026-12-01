@@ -6,7 +6,7 @@ import fs2.{Chunk, Stream}
 
 import com.tjclp.xl.{*, given}
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
-import com.tjclp.xl.cells.{Cell, CellValue, FormulaKind}
+import com.tjclp.xl.cells.{Cell, CellValue, DateSystem, FormulaKind}
 import com.tjclp.xl.cli.MemoryGuard
 import com.tjclp.xl.cli.ViewFormat
 import com.tjclp.xl.cli.contract.{CliError, CliException, ErrorCode, Location, Warning, WarningCode}
@@ -27,19 +27,22 @@ final class InMemorySource(wb: Workbook) extends SheetSource:
 
   val capabilities: Set[Capability] = Capability.inMemory
 
+  /** The book's date system: its date-formatted serials display in it (#970). */
+  private val dateSystem: DateSystem = DateSystem.of(wb.metadata.date1904)
+
   def sheets: IO[Vector[SheetName]] = IO.pure(wb.sheets.map(_.name))
 
   def usedRange(sheet: SheetName): IO[Option[CellRange]] =
     named(sheet).map(InMemorySource.dimension)
 
   def rows(sheet: SheetName, window: CellRange): Stream[IO, Vector[CellRecord]] =
-    Stream.eval(named(sheet)).flatMap(s => InMemorySource.rows(s, window))
+    Stream.eval(named(sheet)).flatMap(s => InMemorySource.rows(s, window, dateSystem))
 
   def hiddenLines(sheet: SheetName, window: CellRange): IO[(Set[Int], Set[Int])] =
     named(sheet).map(InMemorySource.hiddenLines(_, window))
 
   override def grid(sheet: SheetName, window: CellRange): IO[RecordGrid] =
-    named(sheet).map(InMemorySource.grid(_, window))
+    named(sheet).map(InMemorySource.grid(_, window, dateSystem))
 
   def evaluated(
     sheet: SheetName,
@@ -50,7 +53,7 @@ final class InMemorySource(wb: Workbook) extends SheetSource:
     named(sheet).flatMap { s =>
       InMemorySource
         .evaluateSheetFormulas(s, Some(wb), window, strict, warn)
-        .map(InMemorySource.grid(_, window))
+        .map(InMemorySource.grid(_, window, dateSystem))
     }
 
   def occupied(sheet: SheetName): Stream[IO, CellRecord] =
@@ -72,7 +75,8 @@ final class InMemorySource(wb: Workbook) extends SheetSource:
           cell.value,
           InMemorySource.styleOf(s, cell),
           Some(hidden.contains(ref)),
-          merges.at(ref)
+          merges.at(ref),
+          dateSystem
         )
       }
     }
@@ -90,7 +94,8 @@ final class InMemorySource(wb: Workbook) extends SheetSource:
         cell.fold(CellValue.Empty)(_.value),
         style,
         Some(InMemorySource.isHidden(s, ref)),
-        s.getMergedRange(ref)
+        s.getMergedRange(ref),
+        dateSystem
       )
       // ADR-017 §2.10: the bounded cross-sheet graph — precedents as declared (each named cell,
       // each range as one entry: what `deps --depth 1` lists, without its counts, so the line
@@ -159,7 +164,8 @@ final class InMemorySource(wb: Workbook) extends SheetSource:
             theme = theme,
             showLabels = spec.showLabels,
             showGridlines = spec.showGridlines,
-            overlay = overlay
+            overlay = overlay,
+            dateSystem = dateSystem
           )
         )
       spec.format match
@@ -176,7 +182,8 @@ final class InMemorySource(wb: Workbook) extends SheetSource:
                   theme = theme,
                   applyPrintScale = spec.printScale,
                   showLabels = spec.showLabels,
-                  overlay = overlay
+                  overlay = overlay,
+                  dateSystem = dateSystem
                 )
               )
             }
@@ -263,9 +270,13 @@ object InMemorySource:
       }
 
   /** The projection of a loaded sheet's window: what the sheet-based renderer adapters use. */
-  def grid(sheet: Sheet, window: CellRange): RecordGrid =
+  def grid(
+    sheet: Sheet,
+    window: CellRange,
+    dateSystem: DateSystem = DateSystem.Excel1900
+  ): RecordGrid =
     val (hiddenRows, hiddenCols) = hiddenLines(sheet, window)
-    val project = rowProjection(sheet, window, hiddenRows, hiddenCols)
+    val project = rowProjection(sheet, window, hiddenRows, hiddenCols, dateSystem)
     val rows = (window.start.row.index0 to window.end.row.index0).toVector.map(project)
     RecordGrid(sheet.name, window, rows, hiddenRows, hiddenCols)
 
@@ -273,8 +284,12 @@ object InMemorySource:
    * [[grid]] with the window's formula cells evaluated one by one (the renderer-level `--eval` the
    * JSON tests pin): the computed value, or the Excel-style error token when the evaluation fails.
    */
-  def evaluatedGrid(sheet: Sheet, window: CellRange): RecordGrid =
-    val base = grid(sheet, window)
+  def evaluatedGrid(
+    sheet: Sheet,
+    window: CellRange,
+    dateSystem: DateSystem = DateSystem.Excel1900
+  ): RecordGrid =
+    val base = grid(sheet, window, dateSystem)
     // GH-430: a dataTable record is never evaluated — its cache IS the value
     def evaluable(kind: FormulaKind): Boolean = kind match
       case _: FormulaKind.DataTable => false
@@ -297,9 +312,13 @@ object InMemorySource:
    * (fs2's `emits` takes its rows by value) would be the whole column's records in memory before
    * the first was seen.
    */
-  def rows(sheet: Sheet, window: CellRange): Stream[IO, Vector[CellRecord]] =
+  def rows(
+    sheet: Sheet,
+    window: CellRange,
+    dateSystem: DateSystem = DateSystem.Excel1900
+  ): Stream[IO, Vector[CellRecord]] =
     val (hiddenRows, hiddenCols) = hiddenLines(sheet, window)
-    val project = rowProjection(sheet, window, hiddenRows, hiddenCols)
+    val project = rowProjection(sheet, window, hiddenRows, hiddenCols, dateSystem)
     val lastRow = window.end.row.index0
     Stream.unfoldChunk(window.start.row.index0) { row =>
       Option.when(row <= lastRow) {
@@ -335,7 +354,8 @@ object InMemorySource:
     sheet: Sheet,
     window: CellRange,
     hiddenRows: Set[Int],
-    hiddenCols: Set[Int]
+    hiddenCols: Set[Int],
+    dateSystem: DateSystem
   ): Int => Vector[CellRecord] =
     val cols = (window.start.col.index0 to window.end.col.index0).toVector
     // Only the merges that touch the window can contain one of its cells
@@ -350,7 +370,8 @@ object InMemorySource:
           sheet.cells.get(ref),
           styleOf(sheet, _),
           Some(rowHidden || hiddenCols.contains(col)),
-          merges.at(ref)
+          merges.at(ref),
+          dateSystem
         )
       }
 
