@@ -26,7 +26,8 @@ import com.tjclp.xl.ooxml.{
 }
 import com.tjclp.xl.drawings.Drawing
 import com.tjclp.xl.ooxml.drawing.OoxmlDrawing
-import com.tjclp.xl.ooxml.worksheet.{HyperlinkEntry, collectHyperlinks}
+import com.tjclp.xl.ooxml.worksheet.{CfCodec, HyperlinkEntry, collectHyperlinks}
+import com.tjclp.xl.styles.Dxf
 import com.tjclp.xl.ooxml.VmlDrawing
 import com.tjclp.xl.sheets.{AutoFilterState, Sheet}
 import com.tjclp.xl.workbooks.Workbook
@@ -82,7 +83,9 @@ object XlsbWriter:
           )
         }
       }
-      styleBytes <- XlsbStyles.write(styles.index)
+      dxfs = wb.sheets.flatMap(s => CfCodec.collectDxfs(s.conditionalFormats)).distinct
+      dxfIds = dxfs.zipWithIndex.toMap
+      styleBytes <- XlsbStyles.write(styles.index, dxfs)
       groups <- wb.sheets.zipWithIndex.traverse { (s, i) =>
         XlsbFormulaGroups.plan(s, calculation.context(Some(i)))
       }
@@ -99,6 +102,7 @@ object XlsbWriter:
           styles.bySheet.getOrElse(index, Map.empty),
           calculation.context(Some(index)),
           groups(index),
+          dxfIds,
           wb.metadata.date1904,
           links(index),
           drawings.sheetRelAdditions.get(index),
@@ -290,18 +294,12 @@ object XlsbWriter:
     styleIds: Map[Int, Int],
     formulaContext: XlsbFormula.Context,
     groups: Vector[XlsbFormulaGroups.Group],
+    dxfIds: Map[Dxf, Int],
     date1904: Boolean,
     links: Seq[HyperlinkEntry],
     drawing: Option[Relationship],
     tableIds: Seq[Long]
   ): XLResult[Array[Byte]] = boundary:
-    val unsupportedFeatures = Vector(
-      sheet.conditionalFormats.nonEmpty -> "conditional formats",
-      sheet.dataValidations.nonEmpty -> "data validations"
-    )
-    unsupportedFeatures.collectFirst { case (true, feature) => feature }.foreach { feature =>
-      break(Left(unsupported(s"$feature in '${sheet.name.value}'")))
-    }
     val extent = sheet.cells.extent
     def inGrid(r: CellRange): Boolean =
       r.rowStart.index0 >= 0 && r.rowEnd.index0 <= Row.MaxIndex0 &&
@@ -350,6 +348,18 @@ object XlsbWriter:
         .collect { case AutoFilterState.Ranged(r) => r }
         .foreach(r => XlsbTables.filter(out, r))
       out.bytes(XlsbSheetLayout.merges(sheet).fold(e => break(Left(e)), identity))
+      val encodeRule = (text: String, at: com.tjclp.xl.addressing.ARef) =>
+        XlsbFormula.encode(text, at, formulaContext, shared = true)
+      out.bytes(
+        XlsbConditionalFormats
+          .write(sheet.conditionalFormats, encodeRule, dxfIds)
+          .fold(e => break(Left(e)), identity)
+      )
+      out.bytes(
+        XlsbValidations
+          .write(sheet.dataValidations, encodeRule)
+          .fold(e => break(Left(e)), identity)
+      )
       links.foreach { link =>
         val range =
           CellRange.parse(link.ref).fold(e => break(Left(XLError.InvalidWorkbook(e))), identity)

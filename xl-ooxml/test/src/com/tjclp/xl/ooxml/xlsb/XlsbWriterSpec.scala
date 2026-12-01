@@ -383,3 +383,30 @@ class XlsbWriterSpec extends FunSuite:
       })
     assert(ids.containsSlice(Vector(5, 428)))
   }
+
+  test("validation and conditional format records reference workbook differential styles") {
+    import com.tjclp.xl.cf.{CfOperator, CfRule}
+    import com.tjclp.xl.macros.ref
+    import com.tjclp.xl.sheets.{DataValidation, DvKind}
+    import com.tjclp.xl.styles.Dxf
+    import com.tjclp.xl.styles.fill.Fill
+    import com.tjclp.xl.styles.color.Color
+    val range = ref"D4:D20"
+    val dxf = Dxf(fill = Some(Fill.Solid(Color.Rgb(0xffffff00))))
+    val sheet = Sheet(name)
+      .conditionalFormat(range, CfRule.cellIs(CfOperator.GreaterThan, "C4", dxf))
+      .copy(dataValidations = Vector(DataValidation.Rules(Vector(range), DvKind.Custom("C4>3"))))
+    val parts = checked(XlsbWriter.parts(Workbook(sheet))).toMap
+    val bytes = parts("xl/worksheets/sheet1.bin")
+    val decode: XlsbRuleFields.Decode = (b, at) =>
+      XlsbFormula.decode(b, at, shared = true).map {
+        case XlsbFormula.Decoded.Expression(text, _) => Some(text)
+        case _ => None
+      }
+    val styles = checked(XlsbDxfs.read("styles", parts("xl/styles.bin")))
+    assertEquals(styles, Vector(Some(dxf)))
+    val cf = checked(XlsbConditionalFormats.read("sheet", bytes, decode, styles))
+    assertEquals(cf.blocks, sheet.conditionalFormats)
+    val dv = checked(XlsbValidations.read("sheet", bytes, decode))
+    assertEquals(dv, sheet.dataValidations)
+  }
