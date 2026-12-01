@@ -60,6 +60,7 @@ object TestFixtures:
    * plus a quoted shared string, formula and defined-name array constant for GH-611.
    */
   val derived: List[String] = List(
+    "protected-chart-tab.xlsx",
     "image-shape.xlsx",
     "doctype-hostile.xlsx",
     "formula-records.xlsx",
