@@ -26,10 +26,10 @@ import com.tjclp.xl.ooxml.{
 }
 import com.tjclp.xl.drawings.Drawing
 import com.tjclp.xl.ooxml.drawing.OoxmlDrawing
-import com.tjclp.xl.ooxml.worksheet.{CfCodec, HyperlinkEntry, collectHyperlinks}
+import com.tjclp.xl.ooxml.worksheet.{AutoFilterCodec, CfCodec, HyperlinkEntry, collectHyperlinks}
 import com.tjclp.xl.styles.Dxf
 import com.tjclp.xl.ooxml.VmlDrawing
-import com.tjclp.xl.sheets.{AutoFilterState, Sheet}
+import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.workbooks.Workbook
 
 /** Deterministic creation of an unencrypted XLSB package from a fresh workbook. */
@@ -103,7 +103,11 @@ object XlsbWriter:
           )
         }
       }
-      dxfs = wb.sheets.flatMap(s => CfCodec.collectDxfs(s.conditionalFormats)).distinct
+      dxfs = wb.sheets
+        .flatMap(s =>
+          CfCodec.collectDxfs(s.conditionalFormats) ++ AutoFilterCodec.dxfs(s.autoFilter)
+        )
+        .distinct
       dxfIds = dxfs.zipWithIndex.toMap
       styleBytes <- XlsbStyles.write(stream.fold(styles.index)(_.styles), dxfs)
       groups <- wb.sheets.zipWithIndex.traverse { (s, i) =>
@@ -365,9 +369,7 @@ object XlsbWriter:
             .foreach(e => break(Left(e)))
         }
       out.record(146)
-      sheet.autoFilter
-        .collect { case AutoFilterState.Ranged(r) => r }
-        .foreach(r => XlsbTables.filter(out, r))
+      out.bytes(XlsbFilters.write(sheet.autoFilter, dxfIds).fold(e => break(Left(e)), identity))
       out.bytes(XlsbSheetLayout.merges(sheet).fold(e => break(Left(e)), identity))
       val encodeRule = (text: String, at: com.tjclp.xl.addressing.ARef) =>
         XlsbFormula.encode(text, at, formulaContext, shared = true)
