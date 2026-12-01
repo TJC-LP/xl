@@ -1,5 +1,7 @@
 package com.tjclp.xl.styles
 
+import scala.annotation.{experimental, unroll}
+
 import com.tjclp.xl.styles.alignment.Align
 import com.tjclp.xl.styles.border.Border
 import com.tjclp.xl.styles.fill.Fill
@@ -33,7 +35,7 @@ final case class CellStyle(
   numFmt: NumFmt = NumFmt.General,
   numFmtId: Option[Int] = None,
   align: Align = Align.default,
-  protection: Option[com.tjclp.xl.protection.CellProtection] = None
+  @experimental @unroll protection: Option[com.tjclp.xl.protection.CellProtection] = None
 ):
   def withFont(f: Font): CellStyle = copy(font = f)
   def withFill(f: Fill): CellStyle = copy(fill = f)

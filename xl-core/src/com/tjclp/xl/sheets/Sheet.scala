@@ -1,5 +1,7 @@
 package com.tjclp.xl.sheets
 
+import scala.annotation.{experimental, unroll}
+
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, RefType, Row, SheetName}
 import com.tjclp.xl.cells.{Cell, CellValue, Comment, Hyperlink}
 import com.tjclp.xl.cf.{CfRule, ConditionalFormat}
@@ -94,7 +96,7 @@ final case class Sheet(
   dataValidations: Vector[DataValidation] = Vector.empty,
   autoFilter: Option[AutoFilterState] = None,
   rangeHyperlinks: RangeHyperlinks = RangeHyperlinks.empty,
-  protection: Option[com.tjclp.xl.protection.SheetProtection] = None
+  @experimental @unroll protection: Option[com.tjclp.xl.protection.SheetProtection] = None
 ):
 
   def withProtection(value: com.tjclp.xl.protection.SheetProtection): Sheet =
@@ -1389,7 +1391,7 @@ final case class Sheet(
       applied.workbook(applied.scope.defaultSheet.getOrElse(name))
     }
 
-object Sheet:
+object Sheet extends SheetFactories:
   /**
    * The one style-merge policy for codec-inferred formats (GH-590 shares it with `rowSyntax`): the
    * existing style wins, except that a codec `NumFmt` fills in a `General` one. If the user set
@@ -1604,6 +1606,11 @@ object Sheet:
     }
     chart.copy(series = shiftedSeries)
 
+/**
+ * Named factories are separate from the generated case-class factory so its constructor forwarders
+ * retain their individual shapes on Scala 3.9.
+ */
+private[sheets] trait SheetFactories:
   /**
    * Create empty sheet with name.
    *

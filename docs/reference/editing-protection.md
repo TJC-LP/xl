@@ -25,3 +25,7 @@ A preserving save keeps unedited workbook and sheet protection attributes, indiv
 `book.withFileSharing(FileSharing(readOnlyRecommended = true))` asks Excel to recommend opening the file read-only. Set `userName` and `reservation` to store the write-reservation owner and verifier, and use `book.withoutFileSharing` to remove them. These settings are independent of workbook structure locks and file encryption.
 
 XLSB write reservations accept owner names of up to 54 UTF-16 code units, and a strong verifier can have at most 10,000,000 iterations. When a strong verifier is present its companion legacy hash field must be zero.
+
+## Scala compatibility
+
+Code compiled against XL 0.28.1 can use its original constructors, factories, copies and product mirrors for `CellStyle`, `Sheet`, `WorkbookMetadata` and `SourceContext`. Existing copies retain protection and file-sharing metadata. When recompiling a positional case-class pattern, include wildcards for the added trailing fields or read the named properties directly. The library uses the Scala compiler's parameter-only forwarding annotations so client projects can compile with their usual settings. [Scala parameter unrolling](https://docs.scala-lang.org/scala3/reference/experimental/unrolled-defs.html)
