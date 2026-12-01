@@ -45,7 +45,8 @@ private[io] object XlsbAxisProjection:
     definedNames: Vector[DefinedName],
     grids: Map[String, Grid],
     extraParts: Map[String, Array[Byte]],
-    pivots: XlsbAxisPivotParts
+    pivots: XlsbAxisPivotParts,
+    tableParts: XlsbAxisTableParts
   )
 
   /**
@@ -382,6 +383,11 @@ private[io] object XlsbAxisProjection:
           parsedNames,
           projected.collect { case (p, Some(g), _) => p -> g }.toMap,
           macroParts.flatten.toMap,
-          XlsbAxisPivotParts(binary.baseline, steps.map(_.edit), data.tables)
+          XlsbAxisPivotParts(binary.baseline, steps.map(_.edit), data.tables),
+          XlsbAxisTableParts(
+            steps.map(s => com.tjclp.xl.ooxml.xlsb.XlsbAxisTableFormulas.Step(s.edit, s.tables)),
+            c.worksheets.map((tab, path) => path -> data.context(c, tab)).toMap,
+            external
+          )
         )
       )

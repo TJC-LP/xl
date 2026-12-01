@@ -627,7 +627,12 @@ private[io] object XlsbPackageEdits:
               com.tjclp.xl.ooxml.xlsb.XlsbObjectParts
                 .catalog(pkg.manifest.entries.keySet, XlsbFeatureEdits.access(pkg))
                 .map(c =>
-                  Some(XlsbFeatureEdits.Objects(c, catalog.book.tables.names.map(_.formula)))
+                  Some(
+                    XlsbFeatureEdits.Objects(
+                      c.copy(axisSteps = binary.axisSteps.groupBy(_.part)),
+                      catalog.book.tables.names.map(_.formula)
+                    )
+                  )
                 )
             else Right(None)
           patched <- deltas.foldM(
@@ -787,15 +792,19 @@ private[io] object XlsbPackageEdits:
             .updated(binary.workbookPart, protectedBook)
           removedParts = graph.removed ++ annotated.flatMap(_.removed)
           complete <- axis.fold[XLResult[Map[String, Array[Byte]]]](Right(staged))(plan =>
-            XlsbAxisChartParts(
-              pkg,
-              original,
-              workbook,
-              plan.pivots.edits,
-              renamedNames,
-              staged,
-              removedParts
-            )
+            plan
+              .tableParts(pkg, catalog, staged, removedParts)
+              .flatMap(parts =>
+                XlsbAxisChartParts(
+                  pkg,
+                  original,
+                  workbook,
+                  plan.pivots.edits,
+                  renamedNames,
+                  parts,
+                  removedParts
+                )
+              )
           )
         yield (complete, removedParts)
       }
