@@ -158,3 +158,44 @@ class XlsbWriterSpec extends FunSuite:
     )
     assertEquals(references, Vector("rIdHL1#total", "rIdDr1"))
   }
+
+  test("cell styles and rich runs resolve to the workbook font table, dates use a date XF") {
+    import com.tjclp.xl.richtext.{RichText, TextRun}
+    import com.tjclp.xl.styles.{CellStyle, StyleRegistry}
+    import com.tjclp.xl.styles.font.Font
+    import com.tjclp.xl.styles.numfmt.NumFmt
+    val base = Font.default.withName("Arial")
+    val emphasis = Font.default.withItalic()
+    val (registry, id) = StyleRegistry.default.register(CellStyle.default.withFont(base))
+    val rich =
+      CellValue.RichText(RichText(Vector(TextRun("styled", Some(emphasis)), TextRun(" base"))))
+    val data = Sheet(
+      name,
+      CellStore.of(
+        Cell(ARef.from0(0, 0), rich).withStyle(id),
+        Cell(ARef.from0(1, 0), rich),
+        Cell(ARef.from0(2, 0), CellValue.DateTime(java.time.LocalDateTime.of(1904, 1, 2, 0, 0)))
+      ),
+      styleRegistry = registry
+    )
+    val wb = Workbook(Vector(data), WorkbookMetadata(date1904 = true))
+    val files = checked(XlsbWriter.parts(wb)).toMap
+    val styles = checked(XlsbStyles.read("styles", files("xl/styles.bin")))
+    assert(styles.fonts.exists(f => f.name == "Arial"))
+    val xfs = checked(
+      Biff12.fold("sheet", files("xl/worksheets/sheet1.bin"), 129, 130, Vector.empty[(Int, Int)]) {
+        (acc, r) =>
+          if r.kind == 5 || r.kind == 7 then r.int(4).map(v => acc :+ (r.kind -> v)) else Right(acc)
+      }
+    )
+    assertEquals(styles.cellStyles(xfs(2)._2).numFmt, NumFmt.DateTime)
+    val sst =
+      checked(Biff12.fold("sst", files("xl/sharedStrings.bin"), 159, 160, Vector.empty[CellValue]) {
+        (acc, r) =>
+          if r.kind == 19 then
+            XlsbRichString.read(r, 0, styles.fonts, 32767).map(v => acc :+ v.value)
+          else Right(acc)
+      })
+    assertEquals(sst.size, 2)
+    assert(sst.distinct.size == 2, "the inherited font must return to the correct XF on each cell")
+  }
