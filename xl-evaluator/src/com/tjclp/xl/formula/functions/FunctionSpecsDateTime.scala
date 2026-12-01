@@ -235,7 +235,8 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
           case "M" =>
             Right(BigDecimal(ChronoUnit.MONTHS.between(start, end)))
           case "D" =>
-            Right(BigDecimal(ChronoUnit.DAYS.between(start, end)))
+            // #983: Excel subtracts serials, which count the phantom 1900-02-29 (serial 60)
+            Right(BigDecimal(serialDay(end) - serialDay(start)))
           case "MD" =>
             val daysDiff = end.getDayOfMonth - start.getDayOfMonth
             val adjustedDays =
@@ -268,6 +269,15 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
             )
       yield result
     }
+
+  /**
+   * #983: a date's whole 1900-system serial. Dates before 1900-03-01 are one lower than their
+   * distance from the epoch, because Excel counts a phantom 1900-02-29 (serial 60) that a
+   * `LocalDate` cannot hold: 1900-01-01 is 1, 1900-02-28 is 59, 1900-03-01 is 61.
+   */
+  private def serialDay(date: LocalDate): Long =
+    val raw = ChronoUnit.DAYS.between(LocalDate.of(1899, 12, 30), date)
+    if raw < 61L then raw - 1L else raw
 
   val networkdays: FunctionSpec[BigDecimal] { type Args = DatePairOptRange } =
     FunctionSpec.simple[BigDecimal, DatePairOptRange](

@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`DATEDIF(start, end, "D")` counts serial days** (#983). Excel subtracts the serials, which
+  include the phantom 1900-02-29, so a span crossing 1900-03-01 is one day longer than the
+  calendar count: `DATEDIF(1,367,"D")` is 366, the same as `=367-1`. Later dates are unaffected.
+
 - **`put`, `putf` and `batch` widen a column a formatted number would overflow** (#869). A
   currency, percent or date written into a column too narrow for it opened in Excel as `#####`
   until the column was autofitted. Typing the same value into Excel widens the column, so xl now
