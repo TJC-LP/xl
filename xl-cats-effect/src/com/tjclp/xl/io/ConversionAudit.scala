@@ -9,6 +9,8 @@ private[io] object ConversionAudit:
   private val bookXml = Set(
     "fileVersion",
     "workbookPr",
+    "workbookProtection",
+    "smartTagPr",
     "bookViews",
     "sheets",
     "externalReferences",
@@ -22,6 +24,8 @@ private[io] object ConversionAudit:
     "sheetFormatPr",
     "cols",
     "sheetData",
+    "sheetProtection",
+    "phoneticPr",
     "autoFilter",
     "mergeCells",
     "conditionalFormatting",
@@ -35,6 +39,7 @@ private[io] object ConversionAudit:
     "legacyDrawing",
     "tableParts"
   )
+  private val bookProtection = Set(534, 677)
   private val bookRecords = Set(128, 131, 132, 135, 136, 143, 144, 153, 155, 156, 157, 158, 353,
     354, 355, 357, 358, 362, 39)
   private val sheetRecords = (0 to 18).toSet ++ (461 to 471) ++ Set(49, 60, 62, 64, 129, 130, 133,
@@ -62,7 +67,8 @@ private[io] object ConversionAudit:
       }
     else
       source.part(path).flatMap { bytes =>
-        val known = if sheet then sheetRecords else bookRecords
+        val known =
+          if sheet then sheetRecords ++ Set(535, 537, 678) else bookRecords ++ bookProtection + 154
         val unknown = mutable.LinkedHashSet.empty[String]
         var depth = 0
         Biff12

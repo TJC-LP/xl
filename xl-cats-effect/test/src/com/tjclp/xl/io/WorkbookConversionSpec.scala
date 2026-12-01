@@ -245,3 +245,47 @@ class WorkbookConversionSpec extends CatsEffectSuite:
       }
     }
   }
+
+  test("protected chart tabs retain physical order, active index, scoped names and chart assets") {
+    (tmp(".xlsb"), tmp(".xlsx")).tupled.use { (bin, dst) =>
+      IO.blocking {
+        val src = TestFixtures.copyToTemp("protected-chart-tab.xlsx")
+        val original = zipParts(src)
+        check(WorkbookFile.write(read(src), bin, WriterConfig.default))
+        val b = zipParts(bin)
+        assert(b.contains("xl/chartsheets/sheet2.bin"))
+        assert(b("xl/charts/chart1.xml").sameElements(original("xl/charts/chart1.xml")))
+        check(WorkbookFile.write(read(bin), dst, WriterConfig.default))
+        val x = zipParts(dst)
+        def xml(n: String) = scala.xml.XML.loadString(new String(x(n), UTF_8))
+        assertEquals(
+          (xml("xl/workbook.xml") \ "sheets" \ "sheet").map(_ \@ "name").toVector,
+          Vector("Inputs", "Chart", "Summary")
+        )
+        assertEquals(
+          (xml("xl/workbook.xml") \ "bookViews" \ "workbookView").head \@ "activeTab",
+          "1"
+        )
+        assertEquals(
+          (xml("xl/workbook.xml") \ "definedNames" \ "definedName")
+            .find(n => (n \@ "name") == "LastQuarter")
+            .map(_ \@ "localSheetId"),
+          Some("2")
+        )
+        assertEquals(
+          (xml("xl/workbook.xml") \ "definedNames" \ "definedName")
+            .find(n => (n \@ "name") == "ChartScope")
+            .map(_ \@ "localSheetId"),
+          Some("1")
+        )
+        assertEquals((xml("xl/workbook.xml") \ "workbookProtection").head \@ "lockStructure", "1")
+        assert(
+          (xml("xl/worksheets/sheet1.xml") \ "sheetProtection").head.attribute("password").isDefined
+        )
+        val cs = xml("xl/chartsheets/sheet2.xml")
+        assertEquals((cs \ "sheetViews" \ "sheetView").head \@ "zoomScale", "135")
+        assertEquals((cs \ "sheetProtection").head \@ "content", "1")
+        assert((cs \ "sheetProtection").head.attribute("password").isDefined)
+      }
+    }
+  }
