@@ -13,7 +13,7 @@ import com.tjclp.xl.ooxml.{
   XmlSecurity,
   XmlUtil
 }
-import com.tjclp.xl.sheets.{ColumnProperties, RowProperties}
+import com.tjclp.xl.sheets.{ColumnProperties, RowProperties, SheetEdits}
 import com.tjclp.xl.styles.font.Underline
 import scala.collection.mutable
 
@@ -541,6 +541,9 @@ object StreamingTransform:
     private val hasMergesToInject =
       worksheetMetadata.addMerges.nonEmpty || worksheetMetadata.removeMerges.nonEmpty
     private var sawOriginalCols = false
+    // GH-1004: the source's <sheetFormatPr> defaults (it precedes <cols>), for unsized <col>s
+    private var sourceDefaultColWidth: Option[Double] = None
+    private var sourceBaseColWidth: Option[Int] = None
     private var inOriginalCols = false
     private var colsDepth = 0
     private var sawMergeCells = false
@@ -587,6 +590,11 @@ object StreamingTransform:
             CellRange.parse(refStr).toOption.foreach(existingMerges += _)
           }
         return // Skip all mergeCells content - we'll rebuild it
+
+      if localName == "sheetFormatPr" then
+        sourceDefaultColWidth =
+          Option(attributes.getValue("defaultColWidth")).flatMap(_.toDoubleOption)
+        sourceBaseColWidth = Option(attributes.getValue("baseColWidth")).flatMap(_.toIntOption)
 
       localName match
         case "cols" =>
@@ -932,14 +940,19 @@ object StreamingTransform:
       val sortedCols = columns.toSeq.sortBy(_._1.index1)
       val groups = groupConsecutiveColumns(sortedCols)
 
+      // GH-1004: Excel opens a <col> without width at width 0 (hidden), so an unsized one gets
+      // the width an unsized column already has, without customWidth
+      val unsizedWidth =
+        SheetEdits.unsizedColumnFileWidth(sourceDefaultColWidth, sourceBaseColWidth)
       groups.foreach { case (minCol, maxCol, props) =>
         writer.startElement("col")
         writer.writeAttribute("min", minCol.toString)
         writer.writeAttribute("max", maxCol.toString)
-        props.width.foreach { width =>
-          writer.writeAttribute("width", width.toString)
-          if props.customWidth then writer.writeAttribute("customWidth", "1")
-        }
+        props.width match
+          case Some(width) =>
+            writer.writeAttribute("width", width.toString)
+            if props.customWidth then writer.writeAttribute("customWidth", "1")
+          case None => writer.writeAttribute("width", unsizedWidth.toString)
         if props.hidden then writer.writeAttribute("hidden", "1")
         props.styleId.foreach { sid =>
           writer.writeAttribute("style", sid.toString)
