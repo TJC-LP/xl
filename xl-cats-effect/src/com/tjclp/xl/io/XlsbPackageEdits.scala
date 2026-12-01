@@ -30,7 +30,13 @@ import com.tjclp.xl.styles.Dxf
 import com.tjclp.xl.ooxml.worksheet.CfCodec
 import com.tjclp.xl.ooxml.xlsb.{XlsbDxfs, XlsbRuleOverlay, XlsbAnnotationParts}
 import com.tjclp.xl.ooxml.{ContentTypes, PreservedSheetKind}
-import com.tjclp.xl.ooxml.xlsb.{Biff12, XlsbStringCompaction}
+import com.tjclp.xl.ooxml.xlsb.{
+  Biff12,
+  XlsbStringCompaction,
+  XlsbSourceGroups,
+  XlsbDynamicMetadata,
+  XlsbMetadataAppend
+}
 import com.tjclp.xl.workbooks.Workbook
 
 /**
@@ -305,7 +311,8 @@ private[io] object XlsbPackageEdits:
     reserved: Set[String],
     workbook: Workbook,
     objects: Option[XlsbFeatureEdits.Objects],
-    newSheetDescent: Option[Int]
+    newSheetDescent: Option[Int],
+    dynamicIndex: Int
   ): XLResult[(Map[String, Array[Byte]], Int, XlsbAnnotationParts.Plan)] =
     for
       source <-
@@ -318,26 +325,33 @@ private[io] object XlsbPackageEdits:
               XlsbFontMetrics.Sheet(Some(BigDecimal(i)), Map.empty)
             )
           )
+      groups <- XlsbSourceGroups.prepare(d.path, source, d.before, d.after, d.edits, context)
       sheet <- XlsbCellTable.edit(
         d.path,
-        source,
+        groups.bytes,
         d.before,
-        d.after,
-        d.edits,
+        groups.after,
+        groups.writes,
         { (cell, header, r) =>
-          val xf = styles.mapping.getOrElse((d.path, cell.ref), 0)
-          XlsbEditedCell.encode(
-            cell,
-            d.before.cells.get(cell.ref),
-            r,
-            header,
-            xf,
-            styles.table.fonts,
-            styles.table.styleAt(xf).map(_.font),
-            context,
-            date1904,
-            rawFontIds = styles.runFonts
-          )
+          val xf = styles.mapping
+            .get((d.path, cell.ref))
+            .orElse(cell.styleId.flatMap(id => styles.layout(d.after).get(id.value)))
+            .getOrElse(0)
+          groups.generated.get(cell.ref) match
+            case Some(g) => XlsbSourceGroups.encode(g, cell, header, xf, date1904, dynamicIndex)
+            case None =>
+              XlsbEditedCell.encode(
+                cell,
+                d.before.cells.get(cell.ref),
+                r,
+                header,
+                xf,
+                styles.table.fonts,
+                styles.table.styleAt(xf).map(_.font),
+                context,
+                date1904,
+                rawFontIds = styles.runFonts
+              )
         }
       )
       features <- XlsbFeatureEdits(
@@ -366,7 +380,9 @@ private[io] object XlsbPackageEdits:
             .flatMap(_.findAllByType(indexRel).toList.traverse { r =>
               for
                 p <- pkg.target(d.path, r); oldIndex <- pkg.part(p);
-                bytes <- sheet.indexAfterFeatures(d.path, p, oldIndex, features.sheet)
+                bytes <-
+                  if groups.rewritten then XlsbCellTable.index(d.path, features.sheet)
+                  else sheet.indexAfterFeatures(d.path, p, oldIndex, features.sheet)
               yield p -> bytes
             })
     yield (
@@ -544,6 +560,33 @@ private[io] object XlsbPackageEdits:
             .toMap
           originalStyles <- planStyles(pkg, catalog, deltas)
           (newSheetDescent, styles) <- newSheetMetrics(pkg, catalog, directory, originalStyles)
+          needsDynamic = deltas.exists(_.edits.valuesIterator.exists(_.exists(_.value match
+            case f: CellValue.Formula => f.kind.isDynamicArray
+            case _ => false)))
+          metaRel = catalog.rels.findByType(XmlUtil.relTypeSheetMetadata)
+          dynamic <-
+            if !needsDynamic then Right((0, Map.empty[String, Array[Byte]], Option.empty[String]))
+            else
+              metaRel match
+                case Some(rel) =>
+                  for
+                    p <- pkg.target(catalog.main, rel)
+                    original <- pkg.part(p)
+                    appended <- XlsbMetadataAppend.dynamic(p, original)
+                  yield (
+                    appended._2,
+                    Option.when(!(appended._1 eq original))(p -> appended._1).toList.toMap,
+                    None
+                  )
+                case None =>
+                  val parent = catalog.main.take(catalog.main.lastIndexOf('/') + 1)
+                  val part = Iterator
+                    .from(1)
+                    .map(i => parent + (if i == 1 then "metadata.bin" else s"metadata$i.bin"))
+                    .find(p => !pkg.manifest.entries.contains(p))
+                  part
+                    .toRight(XLError.InvalidWorkbook("no available metadata part"))
+                    .map(p => (1, Map(p -> XlsbDynamicMetadata.part), Some(p)))
           objectCatalog <-
             if deltas.exists(d =>
                 d.before.tables != d.after.tables || d.before.drawings != d.after.drawings
@@ -570,7 +613,8 @@ private[io] object XlsbPackageEdits:
                   done.iterator.flatMap(_._1.keysIterator).toSet,
                   workbook,
                   objectCatalog,
-                  newSheetDescent
+                  newSheetDescent,
+                  dynamic._1
                 ).map(done :+ _)
             }
           }
@@ -659,10 +703,47 @@ private[io] object XlsbPackageEdits:
                   .compact(annotated.foldLeft(originalTypes)((t, p) => p.contentTypes(t)).toXml)
                   .getBytes(StandardCharsets.UTF_8)
               )
+          meta <- dynamic._3.traverse { p =>
+            val rp = XlsbImport.relsPath(catalog.main)
+            def partXml(name: String) = (graph.parts ++ types)
+              .get(name)
+              .fold(pkg.xmlPart(name))(data =>
+                com.tjclp.xl.ooxml.XmlSecurity
+                  .parseSafe(new String(data, StandardCharsets.UTF_8), name)
+              )
+            for
+              xml <- partXml(rp)
+              rs <- com.tjclp.xl.ooxml.Relationships
+                .fromXml(xml)
+                .left
+                .map(XLError.ParseError(rp, _))
+              manifest <- partXml("[Content_Types].xml")
+              ct <- ContentTypes
+                .fromXml(manifest)
+                .left
+                .map(XLError.ParseError("[Content_Types].xml", _))
+              metadataRel = com.tjclp.xl.ooxml.Relationship(
+                s"rId${com.tjclp.xl.ooxml.Relationships.maxNumericId(rs.relationships) + 1}",
+                XmlUtil.relTypeSheetMetadata,
+                "/" + p
+              )
+              newRels = com.tjclp.xl.ooxml.Relationships(rs.relationships :+ metadataRel)
+              newTypes = ct.copy(overrides =
+                ct.overrides.updated("/" + p, XlsbDynamicMetadata.contentType)
+              )
+            yield Map(
+              rp -> XmlUtil.compact(newRels.toXml).getBytes(StandardCharsets.UTF_8),
+              "[Content_Types].xml" -> XmlUtil
+                .compact(newTypes.toXml)
+                .getBytes(StandardCharsets.UTF_8)
+            )
+          }
         yield (
           (sheetBytes ++ sst.getOrElse(
             Map.empty
-          ) ++ styles.parts ++ graph.parts ++ types ++ chartParts
+          ) ++ styles.parts ++ graph.parts ++ types ++ dynamic._2 ++ meta.getOrElse(
+            Map.empty
+          ) ++ chartParts
             .filterNot((p, _) =>
               graph.removed(p) || sheetBytes.contains(p) || annotated.exists(_.removed(p))
             ))
