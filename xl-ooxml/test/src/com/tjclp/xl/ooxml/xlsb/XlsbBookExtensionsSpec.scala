@@ -36,3 +36,56 @@ class XlsbBookExtensionsSpec extends FunSuite:
       Right(XlsbBookExtensions.Values(chartTracking = Some(false)))
     )
   }
+
+  test("calculation engine feature names survive binary and XML with their original order") {
+    val values = XlsbBookExtensions.Values(
+      chartTracking = Some(true),
+      calcFeatures = Vector("microsoft.com:RD", "microsoft.com:LAMBDA_WF", "vendor:Future<&>")
+    )
+    val source = Biff12Out.encode { out => out.record(131); out.record(132) }
+    val bytes =
+      XlsbBookExtensions.toBinary("book.bin", source, values).fold(e => fail(e.message), identity)
+    assertEquals(XlsbBookExtensions.fromBinary("book.bin", bytes), Right(values))
+    val wire = Biff12.foldFrames("book.bin", bytes, Vector.empty[Int]) { (kinds, rec) =>
+      Right(kinds :+ rec.kind)
+    }
+    assertEquals(wire, Right(Vector(131, 35, 2091, 36, 35, 5095, 5097, 5097, 5097, 5096, 36, 132)))
+    val root = XlsbBookExtensions.toXml(<workbook><sheets/></workbook>, values)
+    val parsed =
+      XmlSecurity.parseSafe(root.toString, "book.xml").fold(e => fail(e.message), identity)
+    assertEquals(XlsbBookExtensions.fromXml(parsed), Right(values))
+    assert(
+      parsed.child
+        .collect { case e: scala.xml.Elem if e.label == "extLst" => e }
+        .exists(XlsbBookExtensions.recognizedXml)
+    )
+  }
+
+  test("out-of-place and incomplete calculation engine features are diagnosed") {
+    val feature = Biff12Out.encode { data => data.int(0); data.wideString("vendor:Future") }
+    def source(rec: Biff12Out => Unit): Array[Byte] = Biff12Out.encode { out =>
+      out.record(131); out.record(35, Array[Byte](0, 17, 0, 0)); rec(out); out.record(36);
+      out.record(132)
+    }
+    assert(XlsbBookExtensions.fromBinary("book.bin", source(_.record(5097, feature))).isLeft)
+    assert(
+      XlsbBookExtensions
+        .fromBinary(
+          "book.bin",
+          source { out =>
+            out.record(5095); out.record(5096)
+          }
+        )
+        .isLeft
+    )
+    assert(
+      XlsbBookExtensions
+        .fromBinary(
+          "book.bin",
+          source { out =>
+            out.record(5095); out.record(5097, feature)
+          }
+        )
+        .isLeft
+    )
+  }

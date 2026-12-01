@@ -1,6 +1,6 @@
 package com.tjclp.xl.ooxml.xlsb
 
-import scala.xml.{Elem, NamespaceBinding, Null, PrefixedAttribute, Text}
+import scala.xml.{Elem, NamespaceBinding, Null, PrefixedAttribute, Text, TopScope}
 import scala.util.boundary, boundary.break
 import com.tjclp.xl.error.{XLError, XLResult}
 
@@ -143,11 +143,28 @@ private[xl] object XlsbFontMetrics:
     bind(e, alias, ns) % new PrefixedAttribute(alias, key, Text(value), Null)
 
   private def namespaced(root: Elem)(f: (Elem, String) => Elem): Elem =
+    def available(e: Elem, prefix: String, uri: String): Boolean =
+      Option(e.scope.getURI(prefix)).forall(_ == uri) && e.child.forall {
+        case child: Elem => available(child, prefix, uri)
+        case _ => true
+      }
     def alias(preferred: String, uri: String): String = Iterator
       .from(0)
       .map(i => if i == 0 then preferred else preferred + i)
-      .find(p => Option(root.scope.getURI(p)).forall(_ == uri))
+      .find(p => available(root, p, uri))
       .getOrElse(preferred)
+    // Scala XML serializes declarations by walking each child's scope to its parent. A
+    // rewritten root needs a common scope chain throughout the subtree, including sheetData.
+    def inherit(local: NamespaceBinding, parent: NamespaceBinding): NamespaceBinding =
+      if local eq TopScope then parent
+      else
+        val tail = inherit(local.parent, parent)
+        if Option(tail.getURI(local.prefix)) == Option(local.uri) then tail
+        else NamespaceBinding(local.prefix, local.uri, tail)
+    def descendants(e: Elem): Elem = e.copy(child = e.child.map {
+      case child: Elem => descendants(child.copy(scope = inherit(child.scope, e.scope)))
+      case other => other
+    })
     val prefix = alias("x14ac", ns); val mcPrefix = alias("mc", mc)
     val ignore =
       root.attribute(mc, "Ignorable").map(_.text.split("\\s+").toVector).getOrElse(Vector.empty)
@@ -157,7 +174,7 @@ private[xl] object XlsbFontMetrics:
       Text((ignore :+ prefix).distinct.mkString(" ")),
       Null
     )
-    f(r, prefix)
+    descendants(f(r, prefix))
 
   def styleXml(root: Elem): Elem = namespaced(root) { (r, p) =>
     r.copy(child = r.child.map {

@@ -40,3 +40,28 @@ class XlsbFontMetricsSpec extends FunSuite:
     val data = XlsbFontMetrics.Sheet(Some(BigDecimal("0.25")), Map.empty)
     assert(XlsbFontMetrics.sheetBinary("sheet.bin", sheet, data).isLeft)
   }
+
+  test(
+    "worksheet cells inherit the metrics namespace declarations while local extensions keep their meaning"
+  ) {
+    val input =
+      <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="urn:relationship">
+        <sheetData><row r="1"><c r="A1"><v>41</v></c></row></sheetData>
+        <extLst><ext xmlns:x14ac="urn:vendor"><x14ac:item/></ext></extLst>
+      </worksheet>
+    val updated =
+      XlsbFontMetrics.sheetXml(input, XlsbFontMetrics.Sheet(Some(5), Map(0 -> BigDecimal(5))))
+    val text = updated.toString
+    assertEquals(
+      """xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"""".r
+        .findAllIn(text)
+        .size,
+      1
+    )
+    val parsed = XmlSecurity.parseSafe(text, "sheet.xml").fold(e => fail(e.message), identity)
+    assertEquals((parsed \ "sheetData" \ "row" \ "c" \ "v").text, "41")
+    assertEquals(
+      (parsed \ "extLst" \ "ext" \ "item").map(_.namespace).toVector,
+      Vector("urn:vendor")
+    )
+  }
