@@ -226,6 +226,7 @@ trait FunctionSpecsLookupIndex extends FunctionSpecsBase:
       Arity.Range(2, 3),
       flags = FunctionFlags(returnsNumeric = true, lift = ArrayLift.all)
     ) { (args, ctx) =>
+      import ctx.given
       val (lookupValue, lookupArray, matchTypeOpt) = args
       val matchTypeExpr = matchTypeOpt.getOrElse(TExpr.Lit(BigDecimal(1)))
       for
@@ -303,6 +304,7 @@ trait FunctionSpecsLookupIndex extends FunctionSpecsBase:
       Arity.Range(2, 4),
       flags = FunctionFlags(returnsNumeric = true, lift = ArrayLift.all)
     ) { (args, ctx) =>
+      import ctx.given
       val (lookupExpr, lookupLoc, matchModeSlot, searchModeSlot) = args
       val matchModeExpr = unlessOmitted(matchModeSlot).getOrElse(TExpr.Lit(0))
       val searchModeExpr = unlessOmitted(searchModeSlot).getOrElse(TExpr.Lit(1))
