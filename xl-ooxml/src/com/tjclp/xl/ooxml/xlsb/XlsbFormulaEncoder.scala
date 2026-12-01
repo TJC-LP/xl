@@ -11,6 +11,7 @@ import com.tjclp.xl.addressing.{ARef, Column, Row}
 import com.tjclp.xl.error.{XLError, XLResult}
 
 private[xlsb] object XlsbFormulaEncoder:
+  private val externalSheet = java.util.regex.Pattern.compile("""\[[0-9]+\][\p{L}\p{N}_.]+(?=!)""")
   import XlsbFormula.*
 
   private def le16(n: Int): Vector[Byte] = Vector(n.toByte, (n >>> 8).toByte)
@@ -107,6 +108,12 @@ private[xlsb] object XlsbFormulaEncoder:
         out.toString
       def nameChar(c: Char): Boolean =
         c.isLetterOrDigit || c == '_' || c == '$' || c == '.' || c == '\\'
+      // An unquoted external sheet is written [book-index]Sheet!A1. Match only a
+      // complete qualifier, so ordinary structured references keep their own grammar.
+      def externalQualifier(): Option[String] =
+        val m = externalSheet.matcher(text)
+        m.region(i, text.length)
+        Option.when(m.lookingAt())(m.group())
       def word(): String =
         val begin = i
         while i < text.length && nameChar(ch) do i += 1
@@ -328,6 +335,11 @@ private[xlsb] object XlsbFormulaEncoder:
             Term(token(0x17, wide(value)))
           case '{' => arrayLiteral()
           case '#' => Term(token(0x1c, Vector(error().toByte)))
+          case '[' if externalQualifier().nonEmpty =>
+            val sheet = externalQualifier().getOrElse("")
+            i += sheet.length + 1
+            val cell = word()
+            address(cell).fold(named(sheet + "!" + cell))(a => refTerm(Ref(Some(sheet), a, None)))
           case c if c.isDigit || c == '.' =>
             val (s, n) = number()
             Term(

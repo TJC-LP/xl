@@ -74,14 +74,16 @@ object XlsbWriter:
 
   private[xl] def parts(
     wb: Workbook,
-    stream: Option[StreamParts] = None
+    stream: Option[StreamParts] = None,
+    externalBooks: Vector[(String, Vector[String])] = Vector.empty
   ): XLResult[Vector[(String, Array[Byte])]] =
     for
       _ <- validateBook(wb)
       calculation = new XlsbCalculation(
         wb,
         stream.exists(_.hasFormulas),
-        stream.fold(Vector.empty[String])(_.generatedNames)
+        stream.fold(Vector.empty[String])(_.generatedNames),
+        externalBooks
       )
       calculationRecords <- calculation.workbookRecords
       (tables, tableIds, _) = XlsxWriter.buildTablesData(wb, Map.empty)
