@@ -37,6 +37,8 @@ The `xl-office-crypto` module provides `OfficeCrypto.readXlsb`, `writeXlsb`, `de
 
 For the CLI, supply `XL_INPUT_PASSWORD` through the process environment. When editing an encrypted input, the CLI protects the output with the same password. `XL_OUTPUT_PASSWORD` selects a different output password or protects a new binary workbook.
 
+Worksheet permissions, workbook structure locks and cell visibility use the shared protection model in both binary and XML workbooks. [Editing protection](editing-protection.md)
+
 ## Verify output
 
 `xl -f forecast.xlsb lint` checks package relationships, content types, BIFF12 sheet structure, coordinates, shared-string and style references, binary index positions and what-if table geometry. A repair finding includes the affected part and location. The native release smoke test exercises editing, formula caches, bounded reading and encryption against a public test fixture.
