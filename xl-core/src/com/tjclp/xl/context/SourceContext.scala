@@ -53,7 +53,13 @@ object SourceContent:
  * The source workbook part and the model as decoded before any edits. Sheets and their immutable
  * cell stores are shared with the model returned to the caller. The baseline has no source context.
  */
-final case class XlsbSource(workbookPart: String, baseline: Workbook)
+final case class XlsbSource(
+  workbookPart: String,
+  baseline: Workbook,
+  maxCompressionRatio: Int,
+  maxUncompressedSize: Long,
+  maxEntryCount: Int
+)
 
 /**
  * Captures metadata about the physical XLSX that produced a [[Workbook]]. The context enables

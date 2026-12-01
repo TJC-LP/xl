@@ -54,7 +54,16 @@ private[io] object XlsbImport:
               ctx.copy(
                 preservedSheetNames = loaded.preservedTabs,
                 content = SourceContent
-                  .Xlsb(ctx.content.physical, XlsbSource(loaded.workbookPart, loaded.workbook))
+                  .Xlsb(
+                    ctx.content.physical,
+                    XlsbSource(
+                      loaded.workbookPart,
+                      loaded.workbook,
+                      config.maxCompressionRatio,
+                      config.maxUncompressedSize,
+                      config.maxEntryCount
+                    )
+                  )
               )
             )
           )

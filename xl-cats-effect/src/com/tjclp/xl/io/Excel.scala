@@ -377,6 +377,14 @@ object Excel:
   def readXlsbValues(path: String): XLResult[Workbook] =
     excel.readXlsbValues(Paths.get(path)).unsafeRunSync()
 
+  /** Read a binary workbook with its source package for editing. */
+  def readXlsb(path: String): XLResult[Workbook] =
+    excel.readXlsb(Paths.get(path)).unsafeRunSync()
+
+  /** Save a binary workbook, publishing the result after validation. */
+  def writeXlsb(workbook: Workbook, path: String): XLResult[Unit] =
+    excel.writeXlsb(workbook, Paths.get(path)).unsafeRunSync()
+
   /**
    * Read one sheet by name (Easy Mode, GH-589): `Excel.read(path)` followed by the lookup a script
    * would otherwise spell as `wb(name)` — the WHOLE workbook is loaded, then one sheet is selected
