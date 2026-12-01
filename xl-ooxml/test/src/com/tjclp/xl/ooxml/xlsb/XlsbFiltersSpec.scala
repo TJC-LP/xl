@@ -1,0 +1,116 @@
+package com.tjclp.xl.ooxml.xlsb
+
+import munit.FunSuite
+import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
+import com.tjclp.xl.error.XLResult
+import com.tjclp.xl.ooxml.{XlsxReader, XlsxWriter}
+import com.tjclp.xl.ooxml.worksheet.AutoFilterCodec
+import com.tjclp.xl.sheets.*
+import com.tjclp.xl.styles.{Dxf, DxfFont}
+import com.tjclp.xl.workbooks.Workbook
+
+class XlsbFiltersSpec extends FunSuite:
+  private def expect[A](v: XLResult[A]): A = v.fold(e => fail(e.message), identity)
+  private val range = CellRange(ARef.from0(1, 1), ARef.from0(12, 19))
+  private val dx = Dxf(font = Some(DxfFont(bold = Some(true))))
+  private val cols = Vector(
+    FilterColumn(
+      0,
+      FilterCriteria
+        .Values(Vector("yes", "å"), true, Vector(FilterDateGroup(FilterDatePart.Month, 2025, 10)))
+    ),
+    FilterColumn(
+      1,
+      FilterCriteria.Custom(
+        Vector(
+          CustomFilter(FilterCompareOp.GreaterThan, FilterOperand.Number(42)),
+          CustomFilter(FilterCompareOp.LessThanOrEqual, FilterOperand.Number(90))
+        ),
+        true
+      )
+    ),
+    FilterColumn(2, FilterCriteria.Dynamic(DynamicFilterKind.ThisMonth, Some(45658), Some(45689))),
+    FilterColumn(3, FilterCriteria.Top10(15, top = false, percent = true, appliedValue = Some(81))),
+    FilterColumn(4, FilterCriteria.ColorFilter(0, true, Some(dx))),
+    FilterColumn(5, FilterCriteria.IconFilter(FilterIconSet.ThreeArrows, 2)),
+    FilterColumn(
+      6,
+      FilterCriteria.Custom(Vector(CustomFilter(FilterCompareOp.Equal, FilterOperand.Bool(true)))),
+      hiddenButton = true
+    ),
+    FilterColumn(
+      7,
+      FilterCriteria.Custom(
+        Vector(CustomFilter(FilterCompareOp.NotEqual, FilterOperand.NonBlanks))
+      ),
+      showButton = false
+    ),
+    FilterColumn(
+      8,
+      FilterCriteria.Custom(Vector(CustomFilter(FilterCompareOp.Equal, FilterOperand.Text("a*"))))
+    )
+  )
+  private val state = AutoFilterState.Filtered(range, cols)
+  private val blank = Sheet(SheetName.unsafe("Filtered"))
+  private def worksheet(filter: Array[Byte]): Array[Byte] = Biff12Out.encode { out =>
+    out.record(129); out.record(145); out.record(146); out.bytes(filter); out.record(130)
+  }
+  test(
+    "all classic filter families preserve native operands, comparison operators and column buttons"
+  ) {
+    val bytes = worksheet(expect(XlsbFilters.write(Some(state), Map(dx -> 0))))
+    val result = expect(XlsbFilters.read("sheet", bytes, Vector(Some(dx))))
+    assertEquals(result.state, Some(state))
+    assert(!result.opaqueColumns)
+    val moved = range.copy(end = ARef.from0(13, 22))
+    val newCols = cols.updated(0, cols(0).copy(hiddenButton = true))
+    val after = AutoFilterState.Filtered(moved, newCols)
+    val updated =
+      expect(XlsbFilterOverlay.patch("sheet", bytes, Some(state), Some(after), Map(dx -> 0)))
+    assertEquals(expect(XlsbFilters.read("sheet", updated, Vector(Some(dx)))).state, Some(after))
+  }
+
+  test("XLSX writes newly authored filter differential styles and reads the same criteria") {
+    val workbook = Workbook(blank.copy(autoFilter = Some(state)))
+    val bytes = expect(XlsxWriter.writeToBytes(workbook))
+    val read = expect(XlsxReader.readFromBytes(bytes))
+    assertEquals(read.sheets(0).autoFilter, Some(state))
+  }
+
+  test("column insertion and deletion remap criteria relative to their shifted filter range") {
+    val s = blank.copy(autoFilter = Some(state))
+    val moved = s.insertColumns(3, 2)
+    val expected = cols.map(c => if c.colId >= 2 then c.copy(colId = c.colId + 2) else c)
+    assertEquals(
+      moved.autoFilter,
+      Some(AutoFilterState.Filtered(range.copy(end = ARef.from0(14, 19)), expected))
+    )
+    val deleted = s.deleteColumns(2, 1)
+    assertEquals(
+      deleted.autoFilter,
+      Some(
+        AutoFilterState.Filtered(
+          range.copy(end = ARef.from0(11, 19)),
+          cols
+            .filterNot(_.colId == 1)
+            .map(c => if c.colId > 1 then c.copy(colId = c.colId - 1) else c)
+        )
+      )
+    )
+  }
+
+  test(
+    "opaque extension inside a filter column keeps that source filter range and refuses destructive criteria replacement"
+  ) {
+    val original = Biff12Out.encode { p =>
+      p.record(161, Biff12Out.encode(o => Vector(1, 19, 1, 12).foreach(o.int)))
+      p.record(163, Biff12Out.encode(o => { o.int(0); o.short(0) }))
+      p.record(35, Biff12Out.encode(_.int(0))); p.record(1112, Array[Byte](1)); p.record(36)
+      p.record(164); p.record(162)
+    }
+    val bytes = worksheet(original)
+    val raw = expect(XlsbFilters.read("s", bytes))
+    assert(raw.opaqueColumns)
+    assertEquals(raw.state, Some(AutoFilterState.Ranged(range)))
+    assert(XlsbFilterOverlay.patch("s", bytes, raw.state, Some(state), Map(dx -> 0)).isLeft)
+  }

@@ -25,5 +25,13 @@ enum AutoFilterState derives CanEqual:
   /** The filter covers `ref`; structural edits shift it like every other sqref-shaped range. */
   case Ranged(ref: CellRange)
 
+  /** A programmatic filter with one criterion per zero-based column of the range. */
+  case Filtered(ref: CellRange, columns: Vector[FilterColumn])
+
   /** Actively strip the sheet's autoFilter on write (the range collapsed into a deletion). */
   case Remove
+
+  def rangeOption: Option[CellRange] = this match
+    case Ranged(r) => Some(r)
+    case Filtered(r, _) => Some(r)
+    case Remove => None
