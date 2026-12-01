@@ -265,7 +265,16 @@ private[xlsb] object XlsbFormulaEncoder:
           val aux =
             Vector((if columns.isEmpty then 0 else 1).toByte) ++ le16(rows) ++ wide(id) ++ selectors
           Term(Wire(payload, aux), referenceClassAt = Some(0))
-        else address(id).fold(named(sheet + "!" + id))(a => refTerm(Ref(Some(sheet), a, None)))
+        else
+          context.externalNameIndex(sheet, id) match
+            case Some((xti, index)) =>
+              Term(
+                token(0x59, le16(xti) ++ le32(index)),
+                referenceClassAt = Some(0),
+                callable = true
+              )
+            case None =>
+              address(id).fold(named(sheet + "!" + id))(a => refTerm(Ref(Some(sheet), a, None)))
 
       def named(s: String): Term =
         indexOf(context.names, s) match

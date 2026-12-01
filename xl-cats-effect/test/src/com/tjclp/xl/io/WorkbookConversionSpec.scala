@@ -192,11 +192,23 @@ class WorkbookConversionSpec extends CatsEffectSuite:
     import com.tjclp.xl.ooxml.XlsxWriter
     import com.tjclp.xl.sheets.Sheet
     import com.tjclp.xl.workbooks.Workbook
-    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx")).tupled.use { (src, bin, dst) =>
+    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx"), tmp(".xlsb")).tupled.use { (src, bin, dst, edited) =>
       IO.blocking {
         val f = check(CellValue.formula("[1]Sheet1!A1+2", Some(CellValue.Number(7))))
         check(
-          XlsxWriter.write(Workbook(Sheet(SheetName.unsafe("Summary")).put(Cell(ref"A1", f))), src)
+          XlsxWriter.write(
+            Workbook(
+              Sheet(SheetName.unsafe("Summary"))
+                .put(Cell(ref"A1", f))
+                .put(ref"B1", CellValue.Formula("SUM([1]!Budget)", Some(CellValue.Number(11))))
+                .put(
+                  ref"C1",
+                  CellValue.Formula("'[1]Local Facts'!Budget", Some(CellValue.Number(12)))
+                )
+                .put(ref"D1", CellValue.Formula("[1]!CacheOnly", Some(CellValue.Number(13))))
+            ),
+            src
+          )
         )
         val old = zipParts(src)
         def replace(n: String, needle: String, text: String) =
@@ -206,7 +218,7 @@ class WorkbookConversionSpec extends CatsEffectSuite:
         val rels =
           s"""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="$missing" Target="old.xlsx" TargetMode="External"/></Relationships>"""
         val xlink =
-          """<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><externalBook r:id="rId1"><sheetNames><sheetName val="Sheet1"/></sheetNames><sheetDataSet><sheetData sheetId="0"><row r="1"><cell r="A1" t="n"><v>5</v></cell></row></sheetData></sheetDataSet></externalBook></externalLink>"""
+          """<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><externalBook r:id="rId1"><sheetNames><sheetName val="Sheet1"/><sheetName val="Local Facts"/></sheetNames><definedNames><definedName name="Budget" refersTo="Sheet1!$A$1:$A$3"/><definedName name="CacheOnly"/><definedName name="Budget" sheetId="1" refersTo="'Local Facts'!$A$1"/></definedNames><sheetDataSet><sheetData sheetId="0"><row r="1"><cell r="A1" t="n"><v>5</v></cell></row></sheetData></sheetDataSet></externalBook></externalLink>"""
         write(
           src,
           old ++ Map(
@@ -236,11 +248,39 @@ class WorkbookConversionSpec extends CatsEffectSuite:
             assertEquals(expr.replace("'", ""), "[1]Sheet1!A1+2")
             assertEquals(cache, Some(CellValue.Number(7)))
           case value => fail(s"expected formula, got $value")
+        Vector(bin, dst).foreach { p =>
+          val sheet = read(p).sheets(0)
+          Vector(
+            (ref"B1", "SUM([1]!Budget)", 11),
+            (ref"C1", "'[1]Local Facts'!Budget", 12),
+            (ref"D1", "[1]!CacheOnly", 13)
+          ).foreach { (a, text, v) =>
+            sheet.cells.valueAt(a) match
+              case CellValue.Formula(expr, cached, _) =>
+                assertEquals(expr, text); assertEquals(cached, Some(CellValue.Number(v)))
+              case other => fail(s"external formula missing at ${a.toA1}: $other")
+          }
+        }
+        val base = read(bin)
+        val qualified = CellValue.Formula("'[1]Local Facts'!Budget+1", Some(CellValue.Number(13)))
+        check(
+          WorkbookFile.write(
+            base.put(base.sheets(0).put(ref"E1", qualified)),
+            edited,
+            WriterConfig.default
+          )
+        )
+        assertEquals(read(edited).sheets(0)(ref"E1").value, qualified)
         val parts = zipParts(dst)
         assert(new String(parts("xl/externalLinks/externalLink1.xml"), UTF_8).contains("<v>5"))
         assert(
           new String(parts("xl/externalLinks/_rels/externalLink1.xml.rels"), UTF_8)
             .contains(missing)
+        )
+      } *> ExcelIO.instance[IO].readStreamByIndex(edited, 1).compile.toVector.map { rows =>
+        assertEquals(
+          rows.flatMap(_.cells.get(4)).collect { case f: CellValue.Formula => f.expression },
+          Vector("'[1]Local Facts'!Budget+1")
         )
       }
     }

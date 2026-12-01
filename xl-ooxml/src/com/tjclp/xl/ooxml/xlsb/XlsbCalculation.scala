@@ -16,7 +16,8 @@ private[xl] final class XlsbCalculation(
   wb: Workbook,
   streamHasFormulas: Boolean = false,
   streamedSymbols: Vector[String] = Vector.empty,
-  externalBooks: Vector[(String, Vector[String])] = Vector.empty
+  externalBooks: Vector[(String, Vector[String])] = Vector.empty,
+  externalDefinitions: Map[Int, XlsbExternalNames.Symbols] = Map.empty
 ):
   private val sheets = wb.sheets.zipWithIndex.map((s, i) => i -> s.name.value).toMap
   private val extXtis = externalBooks.zipWithIndex.flatMap { case ((_, tabs), book) =>
@@ -28,7 +29,9 @@ private[xl] final class XlsbCalculation(
   // A workbook-scoped table can use an existing external sheet XTI. For a link with no
   // tab-name cache allocate its own -2/-2 XTI without renumbering any preexisting sheet XTI.
   private val booksWithoutTabs = externalBooks.zipWithIndex.collect {
-    case ((_, tabs), i) if tabs.isEmpty => i + 1
+    case ((_, tabs), i)
+        if tabs.isEmpty || externalDefinitions.get(i + 1).exists(_.names.nonEmpty) =>
+      i + 1
   }
   private val tableBookXtis =
     booksWithoutTabs.zipWithIndex.map((book, i) => (qualified.size + i) -> book).toMap
@@ -106,7 +109,9 @@ private[xl] final class XlsbCalculation(
         .toMap,
       tables = tableSymbols,
       currentSheet = scope.flatMap(sheets.get),
-      externalBooks = externalXtiBooks
+      externalBooks = externalXtiBooks,
+      externalDefinitions = externalDefinitions,
+      externalBookScopes = tableBookXtis.keySet
     )
 
   def workbookRecords: XLResult[Array[Byte]] =

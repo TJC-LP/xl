@@ -584,7 +584,7 @@ private[io] object XlsbPackageEdits:
             (formulaCells ++ extra.result()).map(scopeByPath(d.path) -> _)
           }
           allocation <- com.tjclp.xl.ooxml.xlsb.XlsbFutureSymbols
-            .appendScoped(catalog.main, linked, symbols)
+            .appendScoped(catalog.main, linked, symbols, catalog.book.tables.linked)
           (renamed, outputBook) = allocation
           byPath = directory.worksheets
             .map(s => s.path -> outputBook.tabs.find(_.relId == s.ref.relationshipId))

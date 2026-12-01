@@ -253,8 +253,12 @@ private[io] object XlsbImport:
           .toRight(XLError.InvalidWorkbook("missing workbook relationship"))
         path <- target("", main)
         bytes <- part(path)
-        book <- XlsbParts.workbook(path, bytes, model)
+        rawBook <- XlsbParts.workbook(path, bytes, model)
         rels <- relationships(relsPath(path))
+        linked <-
+          if model then linkedNames(path, rels)
+          else Right(Map.empty[String, com.tjclp.xl.ooxml.xlsb.XlsbExternalNames.Symbols])
+        book = rawBook.copy(tables = rawBook.tables.copy(linked = linked))
         byId = rels.relationships.iterator.map(r => r.id -> r).toMap
         tabs <- book.tabs.traverse { tab =>
           if tab.isModuleSheet then Right(TabPart(tab, None, Some(PreservedSheetKind.Module)))
@@ -315,22 +319,28 @@ private[io] object XlsbImport:
         }
       }
 
-    def externalTabs(c: Catalog): XLResult[Map[String, Vector[String]]] =
-      c.rels
+    private def linkedNames(
+      main: String,
+      rels: Relationships
+    ): XLResult[Map[String, com.tjclp.xl.ooxml.xlsb.XlsbExternalNames.Symbols]] =
+      rels
         .findAllByType(XmlUtil.relTypeExternalLink)
         .toVector
         .traverse { rel =>
-          for
-            p <- target(c.main, rel)
-            names <- part(p).flatMap(XlsbFormulaTables.externalTabNames(p, _))
-          yield rel.id -> names
+          target(main, rel)
+            .flatMap(p =>
+              openPart(p)
+                .flatMap(in => Using.resource(in)(s => XlsbExternalHeader.read(p, s, config)))
+            )
+            .map(rel.id -> _)
         }
         .map(_.toMap)
 
-    /**
-     * Resolve only the column headers needed by PtgList. Table formulas and cached cells are
-     * decoded later with the completed workbook-wide table catalog.
-     */
+    def externalTabs(c: Catalog): XLResult[Map[String, Vector[String]]] =
+      val symbols = c.book.tables.linked
+      val known = if symbols.nonEmpty then Right(symbols) else linkedNames(c.main, c.rels)
+      known.map(_.view.mapValues(_.tabs).toMap)
+
     def tableCatalog(c: Catalog): XLResult[Map[Int, XlsbFormula.Table]] =
       c.worksheets
         .flatTraverse { (tab, sheetPath) =>

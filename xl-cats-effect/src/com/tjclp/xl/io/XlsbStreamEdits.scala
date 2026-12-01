@@ -411,7 +411,7 @@ private[xl] object XlsbStreamEdits:
                     XlsbTabs
                       .rewrite(c.main, rawBook, c.book, slots, c.book.activeTab, ensureSelf = true)
                   )
-                  ok(XlsbFutureSymbols.appendScoped(c.main, linked, formulas))
+                  ok(XlsbFutureSymbols.appendScoped(c.main, linked, formulas, c.book.tables.linked))
               val extTabs =
                 if formulas.nonEmpty then ok(pkg.externalTabs(c))
                 else Map.empty[String, Vector[String]]

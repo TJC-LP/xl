@@ -79,7 +79,8 @@ object XlsbWriter:
     externalBooks: Vector[(String, Vector[String])] = Vector.empty,
     runFonts: Option[XlsbRunFonts.Prepared] = None,
     storedNotes: Map[Int, com.tjclp.xl.ooxml.OoxmlComments] = Map.empty,
-    packageHasFormulas: Boolean = false
+    packageHasFormulas: Boolean = false,
+    externalDefinitions: Map[Int, XlsbExternalNames.Symbols] = Map.empty
   ): XLResult[Vector[(String, Array[Byte])]] =
     for
       _ <- validateBook(wb)
@@ -87,7 +88,8 @@ object XlsbWriter:
         wb,
         stream.exists(_.hasFormulas) || packageHasFormulas,
         stream.fold(Vector.empty[String])(_.generatedNames),
-        externalBooks
+        externalBooks,
+        externalDefinitions
       )
       calculationRecords <- calculation.workbookRecords
       sharing <- wb.metadata.fileSharing

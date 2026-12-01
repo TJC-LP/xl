@@ -1029,7 +1029,7 @@ object FormulaStorage:
         var probe = end
         while probe < n && text.charAt(probe).isWhitespace do probe += 1
         val next = if probe < n then text.charAt(probe) else ' '
-        if isIdentStart(c) && next == '(' then
+        if isIdentStart(c) && next == '(' && (i == 0 || text.charAt(i - 1) != '!') then
           val token = text.substring(i, end)
           if isIn(ParameterScoped, bareFunctionName(token)) then
             pendingScope = if bareFunctionName(token).equalsIgnoreCase("LET") then 1 else 2

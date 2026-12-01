@@ -15,7 +15,8 @@ private[xl] final case class XlsbFormulaTables(
   suppliers: Vector[XlsbFormulaTables.Supplier] = Vector.empty,
   xtis: Vector[XlsbFormulaTables.Xti] = Vector.empty,
   names: Vector[XlsbFormulaTables.Name] = Vector.empty,
-  placeholders: Map[Int, Vector[String]] = Map.empty
+  placeholders: Map[Int, Vector[String]] = Map.empty,
+  linked: Map[String, XlsbExternalNames.Symbols] = Map.empty
 ):
   import XlsbFormulaTables.*
 
@@ -104,7 +105,18 @@ private[xl] final case class XlsbFormulaTables(
         case _ => None
       }
     }.toMap
-    XlsbFormula.Context(sheetIndex, nameIndex, externalNames, externalBooks = externalBooks)
+    val definitions = linked.flatMap((rid, n) => externalNumbers.get(rid).map(i => (i + 1) -> n))
+    val global = xtis.zipWithIndex.collect {
+      case (x, i) if externalBooks.contains(i) && x.first == -2 && x.last == -2 => i
+    }.toSet
+    XlsbFormula.Context(
+      sheetIndex,
+      nameIndex,
+      externalNames,
+      externalBooks = externalBooks,
+      externalDefinitions = definitions,
+      externalBookScopes = global
+    )
 
   def definitions(
     tabs: Vector[XlsbParts.Tab],
