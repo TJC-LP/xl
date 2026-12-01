@@ -36,7 +36,8 @@ object XlsbFormula:
     currentSheet: Option[String] = None,
     externalBooks: Map[Int, Int] = Map.empty,
     externalDefinitions: Map[Int, XlsbExternalNames.Symbols] = Map.empty,
-    externalBookScopes: Set[Int] = Set.empty
+    externalBookScopes: Set[Int] = Set.empty,
+    deletedXtis: Set[Int] = Set.empty
   ):
     private[xlsb] lazy val bookXtis: Map[Int, Int] =
       sheets.flatMap((i, s) =>
@@ -228,8 +229,7 @@ object XlsbFormula:
           (if colRel then "" else "$") + Column.from0(actualCol).toLetter,
           (if rowRel then "" else "$") + (actualRow + 1)
         )
-      def qualifier(): String =
-        val i = tokens.u16()
+      def sheetQualifier(i: Int): String =
         SheetName.quoteForFormula(context.sheets.getOrElse(i, opaque(s"unresolved XTI $i"))) + "!"
       def reference(area: Boolean, offset: Boolean, deleted: Boolean): String =
         if deleted then
@@ -299,7 +299,8 @@ object XlsbFormula:
             val id = tokens.i32()
             val a = tokens.u16()
             val b = tokens.u16()
-            if (flags & 0x1000) != 0 then push(Expr("#REF!"))
+            if (flags & 0x1000) != 0 || ((flags & 0x2000) == 0 && context.deletedXtis(ixti)) then
+              push(Expr("#REF!"))
             else if (flags & 0x2000) != 0 then
               val book = context.bookXtis.getOrElse(
                 ixti,
@@ -322,7 +323,7 @@ object XlsbFormula:
                 case _ => bad("invalid external table column flag")
               val reference =
                 XlsbStructuredReference.renderNames(table, rows, columns).fold(bad, identity)
-              push(Expr(s"[$book]!$reference"))
+              push(Expr(if context.deletedXtis(ixti) then "#REF!" else s"[$book]!$reference"))
             else
               val table = context.tables.getOrElse(
                 id,
@@ -360,8 +361,10 @@ object XlsbFormula:
             val id = tokens.i32()
             push(Expr(context.names.getOrElse(id, opaque(s"unresolved name $id"))))
           case 0x24 | 0x25 | 0x2a | 0x2b | 0x2c | 0x2d | 0x3a | 0x3b | 0x3c | 0x3d =>
-            val prefix = if kind >= 0x3a then qualifier() else ""
-            val deleted = Set(0x2a, 0x2b, 0x3c, 0x3d).contains(kind)
+            val xti = Option.when(kind >= 0x3a)(tokens.u16())
+            val missingSheet = xti.exists(context.deletedXtis)
+            val prefix = xti.filterNot(context.deletedXtis).fold("")(sheetQualifier)
+            val deleted = missingSheet || Set(0x2a, 0x2b, 0x3c, 0x3d).contains(kind)
             val relative = kind == 0x2c || kind == 0x2d || (kind >= 0x3a && shared)
             push(Expr(prefix + reference((kind & 1) == 1, relative, deleted)))
           case 0x26 =>
@@ -376,9 +379,11 @@ object XlsbFormula:
             val id = tokens.i32()
             push(
               Expr(
-                context
-                  .externalName(ixti, id)
-                  .getOrElse(opaque(s"unresolved external name $ixti/$id"))
+                if context.deletedXtis(ixti) then "#REF!"
+                else
+                  context
+                    .externalName(ixti, id)
+                    .getOrElse(opaque(s"unresolved external name $ixti/$id"))
               )
             )
           case _ => opaque(f"unmodeled token 0x$tag%02x")

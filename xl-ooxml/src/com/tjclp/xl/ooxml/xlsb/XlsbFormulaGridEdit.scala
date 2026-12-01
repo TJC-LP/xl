@@ -85,7 +85,7 @@ private[xl] object XlsbFormulaGridEdit:
     def sheetOf(id: Int): Option[Boolean] = context.sheets
       .get(id)
       .map(_.equalsIgnoreCase(edit.sheet))
-      .orElse(Option.when(unaffectedXtis(id))(false))
+      .orElse(Option.when(unaffectedXtis(id) || context.deletedXtis(id))(false))
     def shiftPoint(p: Int) = GridAxisShift.point(p, edit.first, edit.delta, max)
     def shiftInterval(a: Int, b: Int): Option[(Int, Int)] =
       if a <= b then GridAxisShift.interval(a, b, edit.first, edit.delta, max)
@@ -191,6 +191,7 @@ private[xl] object XlsbFormulaGridEdit:
       val flags = u16(pos + 4)
       if (flags & 0x1000) != 0 then ()
       else if (flags & 0x2000) != 0 then externalList()
+      else if context.deletedXtis(u16(pos + 2)) then ()
       else
         val id = data.getInt(pos + 6)
         context.tables.get(id) match
@@ -219,6 +220,7 @@ private[xl] object XlsbFormulaGridEdit:
       val XlsbTokenLayout.Span(tag, kind, end) =
         XlsbTokenLayout.at(pos, limit, u8, u16, bad, unavailable)
       kind match
+        case 0x3a | 0x3b if context.deletedXtis(u16(pos + 1)) => ()
         case 0x24 | 0x25 | 0x2c | 0x2d | 0x3a | 0x3b => ref(tag, kind)
         case 0x20 => arrayExtras()
         case 0x26 => memoryExtras()
