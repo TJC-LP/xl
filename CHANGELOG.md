@@ -49,6 +49,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Sheet-only display paths (`sheet.toHtml`, the `excel` interpolator's default strategy) and typed
   codec reads still assume the 1900 system (docs/LIMITATIONS.md).
 
+- **CLI polish from the 0.28.0 dogfood** (#952):
+  - `xl merge --help` states Excel's merge rules (growth over existing merges, the cut onto an empty
+    upper-left cell, refusals, `#SPILL!`, no-ops), and `unmerge --help` says what it selects.
+  - The `merge` summary names the value the cut moved and the formulas that now read `#REF!`
+    (`Merged: A1:A3; moved A2 to A1; 2 formulas now read #REF!: C1, Other!B1`).
+  - Clearing the middle of a range link writes its one-cell remainders as `ref="A1"`, as Excel
+    does, not `ref="A1:A1"`. A link with a tooltip or display text keeps the range form, because a
+    cell link cannot carry them back on reread.
+  - `name add` and batch `define-name` spell a sheet qualifier as the tab's own name
+    (`data!$B$2` is stored as `Data!$B$2`), as #936 does for formulas.
+  - New warning code `NO_CHANGE` for a `merge` of a single cell or an already merged area, an
+    `unmerge` that finds no merge, and a batch `merge` op of one cell.
+  - `--version --json` reports `verb: "version"` instead of `""`.
+  - `SHEET_AUTOSELECTED` is raised for `batch` only when an op actually lands on the default
+    sheet, not when every op names its own sheet.
+  - Skill and docs: the `recalc --strict` row says what gates, and the scripting reference no
+    longer hard-codes the batch op count.
 - **`put`, `putf` and `batch` widen a column a formatted number would overflow** (#869). A
   currency, percent or date written into a column too narrow for it opened in Excel as `#####`
   until the column was autofitted. Typing the same value into Excel widens the column, so xl now
@@ -133,6 +150,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unused rows hold 0 on a 0 or placeholder date before the first (desktop Excel agrees; `XIRR`
   over the same rows is unchanged). Dates on or after 1900-03-01 in order are unchanged.
 
+- **Streaming batch merge refuses a change that can leave a stale formula cache** (#948).
+  If a merge clears a value and a formula already in the file reads it, or its reads cannot be
+  determined from the streamed input, the batch reports `BATCH_OP_FAILED` before writing the output.
+  The in-memory batch recalculates the formula. Formulas the batch writes (which carry no cache),
+  defined names that resolve to fixed cells or constants, and caches recalculation keeps anyway
+  (data tables, cached add-in calls, closed external workbooks) do not cause a refusal. Neither
+  do a formula with no cached value, a stored `=#REF!` formula, an `OFFSET` whose base is on
+  another sheet (in a value or a criteria range slot), a spill read (`x#`), or a structured
+  reference to a table the merge cannot reach (tables resolve from their parts); `INDIRECT` and an
+  `OFFSET` with a computed base still refuse. Under `--no-recalc` / `--preserve-caches` the check
+  is skipped, since the in-memory batch keeps every cache too.
+
 - **`eval` and `evala` read a formula with whitespace before its `=` as `putf` does** (#929):
   `xl eval " =A1*2"`, `xl eval " A1*2"` and `xl eval "=A1*2 "` evaluate as `=A1*2`, as Excel reads
   ` =A1*2` typed into a cell, and as `putf`, `batch` and `SheetEvaluator.evaluateAt` already did
@@ -190,7 +219,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FunctionSpecs.NpvArgs`, `IrrArgs`, `XnpvArgs` and `XirrArgs` slots for cash flows and dates
   are now `ArgSpec.ValuesArg` (`Range(location)` or `Constant(expr)`), not `TExpr.RangeLocation`;
   the `TExpr.npv`/`irr`/`xnpv`/`xirr` builders keep their signatures.
-
 ## [0.28.1] - 2026-11-28
 
 Excel parity in the evaluator and package-manager-only rasterizer hints. `DATEVALUE` is new, and
