@@ -95,25 +95,29 @@ private[xl] object XlsbFilterOverlay:
     val starts =
       rs.all(163).filter(r => r.frameOffset >= begin.endOffset && r.frameOffset < end.frameOffset)
     for
+      originals <- starts.traverse { r =>
+        for
+          id <- r.int(0)
+          close <- rs.after(r, 164).toRight(r.invalid("missing filter column end"))
+        yield (id, r, close, Arrays.copyOfRange(bytes, r.frameOffset, close.endOffset))
+      }
+      oldById = old.map(c => c.colId -> c).toMap
+      opaque = originals.filterNot(v => oldById.contains(v._1))
       _ <- Either.cond(
-        old.size == starts.size,
+        opaque.forall { (id, _, _, _) =>
+          id >= 0 && id < next.ref.width && !next.columns.exists(_.colId == id)
+        },
         (),
         XLError.UnsupportedCapability(
           "edit XLSB filter criteria",
           path,
-          "unmodeled source column criteria"
+          "edit would replace or clip an unmodeled source filter column"
         )
       )
-      originals <- starts.traverse { r =>
-        for
-          id <- r.int(0)
-          col <- old.find(_.colId == id).toRight(r.invalid("missing modeled filter column"))
-          close <- rs.after(r, 164).toRight(r.invalid("missing filter column end"))
-        yield (col, r, close, Arrays.copyOfRange(bytes, r.frameOffset, close.endOffset))
-      }
+      known = originals.flatMap { (id, r, e, raw) => oldById.get(id).map(c => (c, r, e, raw)) }
       entries <- next.columns.sortBy(_.colId).traverse { c =>
-        val exact = originals.find(_._1 == c)
-        val shifted = originals.filter(_._1.copy(colId = c.colId) == c)
+        val exact = known.find(_._1 == c)
+        val shifted = known.filter(_._1.copy(colId = c.colId) == c)
         exact.orElse(Option.when(shifted.size == 1)(shifted(0))) match
           case Some((orig, start, _, raw)) =>
             val copy = raw.clone()
@@ -134,11 +138,14 @@ private[xl] object XlsbFilterOverlay:
             }
       }
     yield
+      val all = (next.columns.sortBy(_.colId).map(_.colId).zip(entries) ++ opaque.map(
+        (id, _, _, raw) => id -> raw
+      )).sortBy(_._1).map(_._2)
       val change = originals.zipWithIndex.flatMap { case ((_, s, e, raw), i) =>
-        val payload = entries.lift(i).getOrElse(Array.emptyByteArray)
+        val payload = all.lift(i).getOrElse(Array.emptyByteArray)
         Option.unless(Arrays.equals(raw, payload))(Patch(s.frameOffset, e.endOffset, payload))
       }
-      val extra = entries.drop(originals.size)
+      val extra = all.drop(originals.size)
       if extra.isEmpty then change
       else
         val at = originals.lastOption.fold(begin.endOffset)(_._3.endOffset)

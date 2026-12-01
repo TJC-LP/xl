@@ -2,7 +2,7 @@ package com.tjclp.xl.io
 
 import scala.collection.mutable
 import com.tjclp.xl.error.XLResult
-import com.tjclp.xl.ooxml.xlsb.{Biff12, XlsbBookExtensions}
+import com.tjclp.xl.ooxml.xlsb.{Biff12, XlsbBookExtensions, XlsbFilters}
 
 /** Inventory unrepresented features of the source workbook or worksheet before publishing. */
 private[io] object ConversionAudit:
@@ -56,29 +56,33 @@ private[io] object ConversionAudit:
     if !binary then
       source.xmlPart(path).map { root =>
         val known = if sheet then sheetXml else bookXml
-        root.child
-          .collect {
-            case e: scala.xml.Elem
-                if e.label == "fileSharing" &&
-                  (e.child.exists(_.isInstanceOf[scala.xml.Elem]) ||
-                    (e.attributes.asAttrMap.keySet -- Set(
-                      "readOnlyRecommended",
-                      "userName",
-                      "reservationPassword",
-                      "algorithmName",
-                      "hashValue",
-                      "saltValue",
-                      "spinCount"
-                    )).nonEmpty) =>
-              "unconverted fileSharing extension"
-            case e: scala.xml.Elem
-                if !known(e.label) && (sheet || !XlsbBookExtensions.recognizedXml(
-                  e
-                )) && !(e.label == "workbookProtection" && e.attributes.isEmpty && e.child.isEmpty) =>
-              s"unconverted ${e.label} element"
-          }
-          .distinct
-          .toVector
+        val extraFilters =
+          if sheet then
+            (root \ "autoFilter")
+              .collect { case e: scala.xml.Elem => e }
+              .flatMap(com.tjclp.xl.ooxml.worksheet.AutoFilterCodec.conversionLosses)
+              .toVector
+          else Vector.empty
+        root.child.collect {
+          case e: scala.xml.Elem
+              if e.label == "fileSharing" &&
+                (e.child.exists(_.isInstanceOf[scala.xml.Elem]) ||
+                  (e.attributes.asAttrMap.keySet -- Set(
+                    "readOnlyRecommended",
+                    "userName",
+                    "reservationPassword",
+                    "algorithmName",
+                    "hashValue",
+                    "saltValue",
+                    "spinCount"
+                  )).nonEmpty) =>
+            "unconverted fileSharing extension"
+          case e: scala.xml.Elem
+              if !known(e.label) && (sheet || !XlsbBookExtensions.recognizedXml(
+                e
+              )) && !(e.label == "workbookProtection" && e.attributes.isEmpty && e.child.isEmpty) =>
+            s"unconverted ${e.label} element"
+        }.toVector ++ extraFilters
       }
     else
       source.part(path).flatMap { bytes =>
@@ -86,6 +90,8 @@ private[io] object ConversionAudit:
           if sheet then sheetRecords ++ Set(535, 537, 678)
           else bookRecords ++ bookProtection ++ Set(154, 553)
         val unknown = mutable.LinkedHashSet.empty[String]
+        var inFilter = false
+        var hasCriteria = false
         Biff12
           .foldWithContext(path, bytes, ()) { (_, r, blocks) =>
             if !sheet && blocks.isEmpty && (r.kind == 548 || r.kind == 676) then
@@ -95,6 +101,10 @@ private[io] object ConversionAudit:
               }
             else
               r.kind match
+                case 161 if sheet && blocks.isEmpty => inFilter = true
+                case 162 if sheet && blocks.isEmpty => inFilter = false
+                case k if inFilter && blocks.isEmpty && XlsbFilters.columnRecordKinds(k) =>
+                  hasCriteria = true
                 case 1024 | 1045 if blocks == List(37) && sheet => ()
                 case 2071 if blocks == List(37) && !sheet => ()
                 case 1117 | 2091 | 5095 | 5096 | 5097 if blocks == List(35) && !sheet => ()
@@ -106,5 +116,14 @@ private[io] object ConversionAudit:
                 case _ => ()
               Right(())
           }
-          .map(_ => unknown.toVector)
+          .flatMap { _ =>
+            if hasCriteria then
+              XlsbFilters
+                .read(path, bytes)
+                .map(info =>
+                  unknown.toVector ++ info.unmodeledColumnIds
+                    .map(id => s"unconverted autoFilter column $id predicate")
+                )
+            else Right(unknown.toVector)
+          }
       }

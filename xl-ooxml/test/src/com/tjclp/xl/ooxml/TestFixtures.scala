@@ -91,7 +91,11 @@ object TestFixtures:
       case Some(s) => s
       case None => throw new IllegalStateException(s"Fixture not on classpath: $resource")
     try
-      val target = Files.createTempFile(s"xl-fixture-${name.stripSuffix(".xlsx")}-", ".xlsx")
+      val leaf = Path.of(name).getFileName.toString
+      val split = leaf.lastIndexOf('.')
+      val (stem, suffix) =
+        if split > 0 then leaf.take(split) -> leaf.drop(split) else leaf -> ".xlsx"
+      val target = Files.createTempFile(s"xl-fixture-$stem-", suffix)
       target.toFile.deleteOnExit()
       Files.copy(stream, target, StandardCopyOption.REPLACE_EXISTING)
       target

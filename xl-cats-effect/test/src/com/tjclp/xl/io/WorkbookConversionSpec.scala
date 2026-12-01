@@ -770,3 +770,87 @@ class WorkbookConversionSpec extends CatsEffectSuite:
       }
     }
   }
+
+  test(
+    "LibreOffice tdf151505 keeps A1:B5 and the selected list values through both strict conversions and an edited source save"
+  ) {
+    import com.tjclp.xl.addressing.{ARef, CellRange}
+    import com.tjclp.xl.ooxml.xlsb.Biff12
+    import com.tjclp.xl.sheets.*
+    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsb")).tupled.use { (xml, bin, edited) =>
+      IO.blocking {
+        val src = TestFixtures.copyToTemp("xlsb-interoperability/tdf151505.xlsb")
+        val orig = read(src)
+        val region = CellRange(ARef.from0(0, 0), ARef.from0(1, 4))
+        val chosen = Vector("1", "3", "4")
+        def state(vals: Vector[String]) =
+          AutoFilterState.Filtered(region, Vector(FilterColumn(0, FilterCriteria.Values(vals))))
+        assertEquals(orig.sheets(0).autoFilter, Some(state(chosen)))
+        check(WorkbookFile.write(orig, xml, WriterConfig.default))
+        def parsed(file: Path) =
+          scala.xml.XML.loadString(new String(zipParts(file)("xl/worksheets/sheet1.xml"), UTF_8))
+        val f = (parsed(xml) \\ "autoFilter").head; assertEquals(f \@ "ref", "A1:B5");
+        assertEquals((f \ "filterColumn").head \@ "colId", "0")
+        assertEquals((f \\ "filter").map(_ \@ "val").toVector, chosen)
+        check(WorkbookFile.write(read(xml), bin, WriterConfig.default))
+        def wire(file: Path) =
+          val b = zipParts(file)("xl/worksheets/sheet1.bin")
+          val all = check(
+            Biff12.foldFrames("sheet", b, Vector.empty[Biff12.Record])((a, r) => Right(a :+ r))
+          )
+          val frames = all.dropWhile(_.kind != 161).takeWhile(_.kind != 162)
+          frames.map(r => r.kind -> r.payloadBytes.toVector)
+        assertEquals(wire(bin), wire(src))
+        check(
+          WorkbookFile.write(
+            orig.put(orig.sheets(0).copy(autoFilter = Some(state(Vector("3"))))),
+            edited,
+            WriterConfig.default
+          )
+        )
+        assertEquals(read(edited).sheets(0).autoFilter, Some(state(Vector("3"))))
+        val old = zipParts(src); val after = zipParts(edited)
+        assert(old("xl/workbook.bin").sameElements(after("xl/workbook.bin")))
+        assertEquals(wire(edited).map(_._1), Vector(161, 163, 165, 167, 166, 164))
+      }
+    }
+  }
+
+  test(
+    "unmodeled XML filter column is reported; explicit loss keeps independent standard predicates"
+  ) {
+    val parts = zipParts(TestFixtures.copyToTemp("small-values.xlsx"))
+    (tmp(".xlsx"), tmp(".xlsb")).tupled.use { (src, dst) =>
+      IO.blocking {
+        val p = "xl/worksheets/sheet1.xml"; val raw = new String(parts(p), UTF_8)
+        val filter =
+          """<autoFilter ref="A1:B3"><filterColumn colId="0"><filters calendarType="none"><filter val="On"/></filters></filterColumn><filterColumn colId="1"><extLst><ext uri="opaque"><x:future xmlns:x="urn:example">payload</x:future></ext></extLst></filterColumn></autoFilter>"""
+        write(
+          src,
+          parts.updated(p, raw.replace("</sheetData>", "</sheetData>" + filter).getBytes(UTF_8))
+        )
+        Files.writeString(dst, "keep")
+        val source = read(src)
+        assert(
+          WorkbookFile
+            .write(source, dst, WriterConfig.default)
+            .left
+            .exists(_.message.contains("autoFilter column 1"))
+        )
+        assertEquals(Files.readString(dst), "keep")
+        val report = check(
+          WorkbookConversion.writeSync(
+            source,
+            dst,
+            WorkbookConversion.Policy.AllowLoss,
+            WriterConfig.default
+          )
+        )
+        assert(report.losses.exists(_.feature.contains("autoFilter column 1")))
+        val target = read(dst).sheets(0).autoFilter.collect {
+          case com.tjclp.xl.sheets.AutoFilterState.Filtered(_, cols) => cols
+        }
+        assertEquals(target.map(_.map(_.colId)), Some(Vector(0)))
+      }
+    }
+  }

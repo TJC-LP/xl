@@ -17,7 +17,17 @@ private[xl] object XlsbFilters:
     start: Int,
     records: Vector[Biff12.Record] = Vector.empty
   )
-  final case class Inspection(state: Option[AutoFilterState], opaqueColumns: Boolean)
+  final case class Inspection(
+    state: Option[AutoFilterState],
+    opaqueColumns: Boolean,
+    unmodeledColumnIds: Vector[Int] = Vector.empty
+  )
+
+  /**
+   * The standard column/predicate records are meaningful only inside the active worksheet
+   * AutoFilter.
+   */
+  val columnRecordKinds: Set[Int] = (163 to 175).toSet
 
   def read(
     path: String,
@@ -29,7 +39,7 @@ private[xl] object XlsbFilters:
       active: Boolean = false,
       col: Option[ColumnData] = None,
       columns: Vector[FilterColumn] = Vector.empty,
-      opaque: Boolean = false
+      opaque: Vector[Int] = Vector.empty
     )
     Biff12
       .fold(path, bytes, 129, 130, State()) { (s, r) =>
@@ -52,13 +62,13 @@ private[xl] object XlsbFilters:
               val contiguous = c.records.foldLeft(c.start)((pos, f) =>
                 if pos == f.frameOffset then f.endOffset else -1
               ) == r.frameOffset
-              if !contiguous then Right(s.copy(col = None, opaque = true))
+              if !contiguous then Right(s.copy(col = None, opaque = s.opaque :+ c.id))
               else
                 criterion(c.records, dxfs).map(k =>
                   s.copy(
                     col = None,
                     columns = s.columns ++ k.map(FilterColumn(c.id, _, c.hidden, c.button)).toList,
-                    opaque = s.opaque || k.isEmpty
+                    opaque = if k.isEmpty then s.opaque :+ c.id else s.opaque
                   )
                 )
             }
@@ -66,16 +76,20 @@ private[xl] object XlsbFilters:
           case 161 | 162 | 163 | 164 if s.active => Left(r.invalid("invalid AutoFilter nesting"))
           case _ if s.col.nonEmpty =>
             Right(s.copy(col = s.col.map(c => c.copy(records = c.records :+ r))))
+          case k if s.active && columnRecordKinds(k) =>
+            Left(r.invalid("filter criterion outside a column"))
           case _ => Right(s)
       }
       .flatMap { s =>
         Either.cond(
-          !s.active && s.col.isEmpty && s.columns.distinctBy(_.colId).size == s.columns.size,
+          !s.active && s.col.isEmpty && (s.columns
+            .map(_.colId) ++ s.opaque).distinct.size == s.columns.size + s.opaque.size,
           Inspection(
             s.range.map(r =>
-              if s.opaque || s.columns.isEmpty then AutoFilterState.Ranged(r)
+              if s.columns.isEmpty then AutoFilterState.Ranged(r)
               else AutoFilterState.Filtered(r, s.columns)
             ),
+            s.opaque.nonEmpty,
             s.opaque
           ),
           XLError.ParseError(path, "incomplete filter or duplicate filter column")
@@ -130,6 +144,7 @@ private[xl] object XlsbFilters:
             .forall(r => r.kind == 167 || r.kind == 175) =>
         for
           blank <- start.int(0)
+          _ <- Either.cond(blank == 0 || blank == 1, (), start.invalid("invalid filter blank flag"))
           values <- middle.filter(_.kind == 167).traverse(_.string(0, 32767))
           dates <- middle.filter(_.kind == 175).traverse(date)
         yield Some(FilterCriteria.Values(values, blank != 0, dates))
@@ -137,8 +152,15 @@ private[xl] object XlsbFilters:
           if start.kind == 172 && end.kind == 173 && middle.size <= 2 && middle.forall(
             _.kind == 174
           ) =>
-        for combined <- start.int(0); filters <- middle.traverse(custom)
-        yield Some(FilterCriteria.Custom(filters, combined != 0))
+        for
+          combined <- start.int(0)
+          _ <- Either.cond(
+            combined == 0 || combined == 1,
+            (),
+            start.invalid("invalid custom-filter conjunction")
+          )
+          filters <- middle.traverse(custom)
+        yield Some(FilterCriteria.Custom(filters, combined == 0))
       case _ => Right(None)
 
   private def dynamic(code: Int) = if code >= 0 && code <= 2 then
@@ -174,7 +196,11 @@ private[xl] object XlsbFilters:
     v <- typ match
       case 4 => decimal(r, 2).map(FilterOperand.Number.apply)
       case 6 => r.string(10, 32767).map(FilterOperand.Text.apply)
-      case 8 => r.byte(2).map(b => FilterOperand.Bool(b != 0))
+      case 8 =>
+        r.byte(2)
+          .flatMap(b =>
+            Either.cond(b <= 1, FilterOperand.Bool(b != 0), r.invalid("invalid Boolean criterion"))
+          )
       case 12 => Right(FilterOperand.Blanks)
       case 14 => Right(FilterOperand.NonBlanks)
       case _ => Left(r.invalid("invalid custom filter operand"))
@@ -255,7 +281,7 @@ private[xl] object XlsbFilters:
             case _ => true),
           "invalid custom filter"
         ) { out =>
-          out.record(172, Biff12Out.encode(_.int(if and then 1 else 0)))
+          out.record(172, Biff12Out.encode(_.int(if and then 0 else 1)))
           filters.foreach(f =>
             out.record(
               174,
