@@ -261,6 +261,9 @@ heap) proceeds under a `MEMORY_PRESSURE` warning; one that then exhausts the hea
 recalculating, evaluating, rendering or serialising — fails as `RESOURCE_LIMIT` with the
 `--stream`/`-Xmx` hint, never a raw `OutOfMemoryError`. `--max-size` below 0 is a usage error.
 
+`cell --stream` omits both direct cell hyperlinks and links covering a range. Omit
+`--stream` when you need the hyperlink target.
+
 ```bash
 xl -f huge.xlsx --stream search "pattern" --limit 10
 xl -f huge.xlsx -o out.xlsx --stream putf A2 "=B2*1.1"
@@ -270,11 +273,13 @@ xl -Xmx32g -f huge.xlsx --max-size 0 audit          # native image: -Xmx anywher
 
 ### Cache posture and strict pipelines
 
-Writes recalculate the edit's dependency cone and report formula errors advisorily (exit 0).
-`--strict` turns those reports into exit 1 (`RECALC_GATE`) and writes nothing: `-o` is not created
-(an existing file there is left as it was), `-i` leaves the input untouched; the summary still
-names the failing cells. To keep the file, run the same command without `--strict` (identical
-bytes, exit 0). `--no-recalc` (`--preserve-caches`) applies the edit and
+Writes recalculate the edit's dependency cone. With `--strict`, formula evaluation failures,
+iterative non-convergence, data-table seeding warnings, and off-grid references from a formula drag
+cause exit 1 (`RECALC_GATE`). A formula that successfully evaluates to an Excel error value such
+as `#DIV/0!` still caches that value and can exit 0. A gate failure leaves existing `-o` and `-i`
+files intact and leaves a new output path absent. For evaluation failures, the recalculation
+summary names the first few failing cells. To keep the calculated file, run the same command
+without `--strict`. `--no-recalc` (`--preserve-caches`) applies the edit and
 recalculates nothing — for books whose numbers come from another engine; structural edits then
 keep only the caches the edit provably left unchanged, write every formula it could have changed
 without a `<v>` (the summary counts both), and mark the workbook `fullCalcOnLoad`: Excel recomputes
