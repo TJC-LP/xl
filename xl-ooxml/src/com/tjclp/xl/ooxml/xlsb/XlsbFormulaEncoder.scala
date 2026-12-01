@@ -46,9 +46,12 @@ private[xlsb] object XlsbFormulaEncoder:
         case 'R' | 'B' => referenceClassAt.toList.toVector
         case _ => Vector.empty
       val cls = if c == 'A' then 0x60 else 0x20
-      wire.copy(tokens =
-        sites.foldLeft(wire.tokens)((ts, ix) => ts.updated(ix, ((ts(ix) & 0x1f) | cls).toByte))
-      )
+      wire.copy(tokens = sites.foldLeft(wire.tokens) { (ts, ix) =>
+        if ts(ix) == 0x18.toByte && ts.lift(ix + 1).contains(0x19.toByte) then
+          val mode = if c == 'A' then 2 else 0
+          ts.updated(ix + 5, ((ts(ix + 5) & ~12) | (mode << 2)).toByte)
+        else ts.updated(ix, ((ts(ix) & 0x1f) | cls).toByte)
+      })
 
   private def futureArgument(name: String, i: Int, n: Int): Char =
     name.toUpperCase(Locale.ROOT).stripPrefix("_XLFN.").stripPrefix("_XLWS.") match
@@ -199,6 +202,30 @@ private[xlsb] object XlsbFormulaEncoder:
         val body = left.as('R') ++ right.as('R') ++ token(id)
         Term(token(0x49, le16(body.tokens.size)) ++ body, referenceClassAt = Some(0))
 
+      def tableTerm(name: Option[String]): Option[Term] =
+        val source = name match
+          case Some(n) => context.tableByName.get(n.toUpperCase(Locale.ROOT))
+          case None =>
+            context.tables.find { (_, t) =>
+              context.currentSheet.exists(_.equalsIgnoreCase(t.sheet)) && t.range.contains(at)
+            }
+        source.map { (id, table) =>
+          val sel = if ch == '[' then
+            val next = XlsbStructuredReference
+              .end(text, i)
+              .getOrElse(fail("unterminated structured reference"))
+            val body = text.substring(i, next); i = next; body
+          else ""
+          val fields = XlsbStructuredReference.parse(table, sel).fold(fail, identity)
+          val xti = indexOf(context.sheets, table.sheet).getOrElse(
+            unsupported(s"missing table sheet '${table.sheet}'")
+          )
+          val payload =
+            Vector(0x19.toByte) ++ le16(xti) ++ le16(fields.flags | 0x400) ++ le32(id) ++ le16(
+              fields.first
+            ) ++ le16(fields.last)
+          Term(token(0x18, payload), referenceClassAt = Some(0))
+        }
       def named(s: String): Term =
         indexOf(context.names, s) match
           case Some(id) if id > 0 => Term(token(0x43, le32(id)), referenceClassAt = Some(0))
@@ -340,6 +367,8 @@ private[xlsb] object XlsbFormulaEncoder:
             i += sheet.length + 1
             val cell = word()
             address(cell).fold(named(sheet + "!" + cell))(a => refTerm(Ref(Some(sheet), a, None)))
+          case '[' =>
+            tableTerm(None).getOrElse(unsupported("structured reference outside its owning table"))
           case c if c.isDigit || c == '.' =>
             val (s, n) = number()
             Term(
@@ -355,6 +384,8 @@ private[xlsb] object XlsbFormulaEncoder:
                 address(id).fold(named(name + "!" + id))(a => refTerm(Ref(Some(name), a, None)))
               }
             else if accept('(') then emitCall(name, arguments(depth))
+            else if ch == '[' || context.tableByName.contains(name.toUpperCase(Locale.ROOT)) then
+              tableTerm(Some(name)).getOrElse(unsupported(s"unknown table '$name'"))
             else if name.equalsIgnoreCase("TRUE") || name.equalsIgnoreCase("FALSE") then
               Term(
                 token(0x1d, Vector(if name.equalsIgnoreCase("TRUE") then 1.toByte else 0.toByte))

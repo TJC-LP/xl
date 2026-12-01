@@ -104,7 +104,7 @@ class XlsbFormulaSpec extends FunSuite:
       "040000001e01001e00000000"
     )
       .foreach(raw => assert(XlsbFormula.decode(bytes(raw), b10).isLeft))
-    val ext = bytes("02000000181900000000")
+    val ext = bytes("0200000018fe00000000")
     value(XlsbFormula.decode(ext, b10)) match
       case Decoded.Opaque(_, raw) => assertEquals(raw, ext.toVector)
       case other => fail(other.toString)
@@ -193,4 +193,50 @@ class XlsbFormulaSpec extends FunSuite:
       "2600000026000000001b0025000000000200000000c000c025010000000300000000c000c00f19100000140000000100000000000000000000000000000000000000"
     )
     assertEquals(text(stored), "SUM(A1:A3 A2:A4)")
+  }
+
+  test("resident structured references match independent BIFF12 table tokens and column order") {
+    val table = XlsbFormula.Table(
+      "Sales sheet",
+      "Sales",
+      "Sales",
+      com.tjclp.xl.addressing.CellRange(ARef.from0(0, 0), ARef.from0(2, 4)),
+      Vector("Units", "Net amount", "Row value")
+    )
+    val ctx = Context(
+      sheets = Map(0 -> "Sales sheet"),
+      tables = Map(1 -> table),
+      currentSheet = Some("Sales sheet")
+    )
+    val pairs = Vector(
+      ("SUM(Sales[Net amount])", "1200000018190000010001000000010001001910000000000000"),
+      (
+        "SUM(Sales[[#Data],[Units]:[Net amount]])",
+        "1200000018190000120001000000000001001910000000000000"
+      ),
+      ("SUM(Sales[])", "1200000018190000000001000000000000001910000000000000"),
+      (
+        "SUM(Sales[[#Headers],[#Data],[Units]])",
+        "1200000018190000190001000000000000001910000000000000"
+      )
+    )
+    pairs.foreach { (s, raw) =>
+      assertEquals(text(bytes(raw), b10, ctx), s)
+      assertEquals(value(XlsbFormula.encode(s, b10, ctx)).toVector, bytes(raw).toVector)
+    }
+    val at = ARef.from0(2, 1)
+    val code = value(XlsbFormula.encode("[@Units]*[@[Net amount]]", at, ctx))
+    assertEquals(text(code, at, ctx), "Sales[[#This Row],[Units]]*Sales[[#This Row],[Net amount]]")
+    assertEquals(
+      code.toVector,
+      bytes("1d000000181900004104010000000000000018190000410401000000010001000500000000").toVector
+    )
+    assert(XlsbFormula.encode("SUM(Sales[Missing])", b10, ctx).isLeft)
+    assert(XlsbFormula.encode("[@Units]", b10, ctx).isLeft)
+    val escaped =
+      ctx.copy(tables = Map(1 -> table.copy(columns = Vector("a]b", "#Data", "O'Brien"))))
+    assertEquals(
+      roundtrip("SUM(Sales[a']b],Sales['#Data],Sales[O''Brien])", escaped),
+      "SUM(Sales[a']b],Sales['#Data],Sales[O''Brien])"
+    )
   }
