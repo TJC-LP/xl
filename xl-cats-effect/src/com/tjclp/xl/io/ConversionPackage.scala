@@ -41,6 +41,18 @@ private[io] final class ConversionPackage(
   def contentType(name: String, typ: String): Unit =
     types = types.copy(overrides = types.overrides.updated("/" + name, typ))
 
+  def bytes(name: String): XLResult[Array[Byte]] =
+    entries.get(name).toRight(XLError.InvalidWorkbook(s"missing destination part $name"))
+
+  def applyStyles(
+    path: String,
+    binary: Boolean,
+    positions: ConversionStylePositions
+  ): XLResult[Unit] =
+    (if binary then bytes(path).flatMap(positions.applyBinary(path, _))
+     else xml(path).flatMap(positions.applyXml).map(xmlBytes))
+      .map(b => entries.update(path, b))
+
   def xml(name: String): XLResult[Elem] = entries
     .get(name)
     .toRight(XLError.InvalidWorkbook(s"missing destination part $name"))

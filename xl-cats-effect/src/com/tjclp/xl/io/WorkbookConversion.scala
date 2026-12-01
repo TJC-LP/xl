@@ -29,7 +29,13 @@ import com.tjclp.xl.ooxml.{
 }
 import com.tjclp.xl.ooxml.xlsb.{Biff12, XlsbExternalBook, XlsbFormulaTables, XlsbWriter}
 import com.tjclp.xl.sheets.{DataValidation, Sheet}
-import com.tjclp.xl.ooxml.xlsb.{XlsbChartSheet, XlsbProtection, XlsbPageSetup, XlsbSheetHints}
+import com.tjclp.xl.ooxml.xlsb.{
+  XlsbChartSheet,
+  XlsbProtection,
+  XlsbPageSetup,
+  XlsbSheetHints,
+  XlsbNamedStyles
+}
 import com.tjclp.xl.workbooks.Workbook
 
 /**
@@ -161,10 +167,6 @@ object WorkbookConversion:
       val bookRels = rels(main)
       val destMain = if binary then "xl/workbook.bin" else "xl/workbook.xml"
       val macroDestination = binary || macroXml
-      bookRels.findByType(XmlUtil.relTypeStyles).foreach { rel =>
-        val sp = dest(main, rel)
-        take(ConversionAudit.styles(source, sp, sourceBinary)).foreach(loss(sp, _))
-      }
       val bookXml = Option.unless(sourceBinary)(take(source.xmlPart(main)))
       def id(n: Node) = n.attribute(XmlUtil.nsRelationships, "id").fold("")(_.text)
       val catalog = Option.when(sourceBinary)(take(source.catalog(model = true)))
@@ -437,6 +439,38 @@ object WorkbookConversion:
           )
         else ConversionPackage.unzip(take(XlsxWriter.writeToBytes(fresh, config)))
       val out = take(ConversionPackage.from(raw))
+      val styleMap =
+        if sourceBinary == binary then None
+        else
+          bookRels.findByType(XmlUtil.relTypeStyles).flatMap { rel =>
+            val stylePath = dest(main, rel)
+            take(out.relations(destMain)).findByType(XmlUtil.relTypeStyles) match
+              case None => loss(stylePath, "destination did not emit a style table"); None
+              case Some(destination) =>
+                val destPath = Path
+                  .of(parent(destMain))
+                  .resolve(destination.target)
+                  .normalize()
+                  .toString
+                  .replace('\\', '/')
+                  .stripPrefix("/")
+                val overlay = take(
+                  XlsbNamedStyles.transcode(
+                    stylePath,
+                    take(source.part(stylePath)),
+                    sourceBinary,
+                    take(out.bytes(destPath))
+                  )
+                )
+                overlay.losses.foreach(loss(stylePath, _))
+                out.add(
+                  destPath,
+                  overlay.bytes,
+                  if binary then "application/vnd.ms-excel.styles" else XmlUtil.ctStyles
+                )
+                Some(overlay)
+          }
+
       val destExt = if binary then "bin" else "xml"
       externals.foreach { (n, _, _) =>
         val p = s"xl/externalLinks/externalLink$n.$destExt"
@@ -514,14 +548,37 @@ object WorkbookConversion:
           if sourceBinary then take(XlsbSheetHints.read(src, take(source.part(src)), sheet))
           else (take(source.xmlPart(src)) \ tag).collectFirst { case e: Elem => e }
         hint.foreach { e =>
-          if sheet && e.attribute("fontId").exists(_.text != "0") then
-            loss(src, "phonetic default font requires source font mapping")
-          else take(out.setHint(dst, binary, sheet, e))
+          if sheet then
+            val original = e.attribute("fontId").map(_.text).getOrElse("0")
+            val mapped = original.toIntOption.flatMap(i =>
+              styleMap.fold(Option.when(i == 0)(0))(_.fontForSource.get(i))
+            )
+            mapped match
+              case Some(id) =>
+                take(
+                  out.setHint(
+                    dst,
+                    binary,
+                    true,
+                    e % new scala.xml.UnprefixedAttribute("fontId", id.toString, scala.xml.Null)
+                  )
+                )
+              case None => loss(src, "unmapped phonetic default font " + original)
+          else take(out.setHint(dst, binary, false, e))
         }
       copyHint(main, destMain, false)
       copyProtection(main, destMain, XlsbProtection.Owner.Book)
       tabs.foreach { (name, p) =>
         val dst = s"xl/worksheets/sheet${destIndices(name) + 1}.$destExt"
+        styleMap.foreach { overlay =>
+          val positions = new ConversionStylePositions
+          val capture =
+            if sourceBinary then
+              positions.captureBinary(p, take(source.part(p)), overlay.cellXfForSource)
+            else positions.captureXml(take(source.xmlPart(p)), overlay.cellXfForSource)
+          take(capture)
+          take(out.applyStyles(dst, binary, positions))
+        }
         copyProtection(p, dst, XlsbProtection.Owner.Sheet)
         copyHint(p, dst, true)
         val print =

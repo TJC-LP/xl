@@ -84,28 +84,3 @@ private[io] object ConversionAudit:
           }
           .map(_ => unknown.toVector)
       }
-
-  /**
-   * Cell appearance and the Normal style have typed projections. Additional named style definitions
-   * are authoring data and must appear in the conversion loss report.
-   */
-  def styles(source: XlsbImport.Package, path: String, binary: Boolean): XLResult[Vector[String]] =
-    if !binary then
-      source.xmlPart(path).map { root =>
-        (root \ "cellStyles" \ "cellStyle")
-          .map(_ \@ "name")
-          .filterNot(_.equalsIgnoreCase("Normal"))
-          .map(n => s"named cell style '$n'")
-          .toVector
-      }
-    else
-      source.part(path).flatMap { bytes =>
-        Biff12.fold(path, bytes, 278, 279, Vector.empty[String]) { (acc, r) =>
-          if r.kind == 48 then
-            r.string(8, 255)
-              .map(n =>
-                if n.equalsIgnoreCase("Normal") then acc else acc :+ s"named cell style '$n'"
-              )
-          else Right(acc)
-        }
-      }

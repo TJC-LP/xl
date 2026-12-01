@@ -387,3 +387,32 @@ class WorkbookConversionSpec extends CatsEffectSuite:
         }
     }
   }
+
+  test("named cell styles preserve Excel XF ancestry through a binary round trip") {
+    (tmp(".xlsb"), tmp(".xlsx")).tupled.use { (bin, dst) =>
+      IO.blocking {
+        val src = TestFixtures.copyToTemp("named-styles-excel.xlsx")
+        check(WorkbookFile.write(read(src), bin, WriterConfig.default))
+        check(WorkbookFile.write(read(bin), dst, WriterConfig.default))
+        def ancestry(path: Path) = {
+          val parts = zipParts(path)
+          def xml(n: String) = scala.xml.XML.loadString(new String(parts(n), UTF_8))
+          val styles = xml("xl/styles.xml")
+          val names = (styles \ "cellStyles" \ "cellStyle").toVector
+            .groupMap(n => (n \@ "xfId").toInt)(_ \@ "name")
+            .view
+            .mapValues(_.toSet)
+            .toMap
+          val xfs = (styles \ "cellXfs" \ "xf")
+            .map(n => n.attribute("xfId").fold(0)(a => a.text.toInt))
+            .toVector
+          val selection = (xml("xl/worksheets/sheet1.xml") \\ "c").map { c =>
+            val idx = c.attribute("s").fold(0)(a => a.text.toInt)
+            (c \@ "r") -> names.getOrElse(xfs(idx), Set.empty[String])
+          }.toMap
+          names.valuesIterator.flatten.toSet -> selection
+        }
+        assertEquals(ancestry(dst), ancestry(src))
+      }
+    }
+  }
