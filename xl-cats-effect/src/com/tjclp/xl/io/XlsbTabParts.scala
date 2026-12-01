@@ -74,7 +74,8 @@ private[io] object XlsbTabParts:
     pkg: XlsbImport.Package,
     c: XlsbImport.Catalog,
     plan: XlsbDirectory.Plan,
-    removeCalcChain: Boolean
+    removeCalcChain: Boolean,
+    newStylePath: Option[String] = None
   ): XLResult[Change] = boundary:
     def get[A](r: XLResult[A]): A = r.fold(e => break(Left(e)), identity)
     val added = plan.worksheets.filter(_.source.isEmpty)
@@ -83,10 +84,16 @@ private[io] object XlsbTabParts:
       .when(removeCalcChain)(c.rels.findAllByType(XmlUtil.relTypeCalcChain).map(_.id))
       .toList
       .flatten
-    if added.isEmpty && removeIds.isEmpty then Right(Change(Map.empty, Set.empty))
+    if added.isEmpty && removeIds.isEmpty && newStylePath.isEmpty then
+      Right(Change(Map.empty, Set.empty))
     else
-      val newRelations =
+      val sheetRels =
         added.map(s => Relationship(s.ref.relationshipId, XmlUtil.relTypeWorksheet, "/" + s.path))
+      val newRelations = sheetRels ++ newStylePath.toList.map { path =>
+        val ids = (c.rels.relationships ++ sheetRels).map(_.id).toSet
+        val id = Iterator.from(1).map(n => s"xlStyle$n").find(n => !ids(n)).getOrElse("xlStyles")
+        Relationship(id, XmlUtil.relTypeStyles, "/" + path)
+      }
       val original = c.rels.relationships
       val dropped = original.filter(r => removeIds(r.id))
       val remaining = original.filterNot(r => removeIds(r.id)) ++ newRelations
@@ -122,13 +129,20 @@ private[io] object XlsbTabParts:
       val relNodes = newRelations.map(r =>
         XmlUtil.elem("Relationship", "Id" -> r.id, "Type" -> r.`type`, "Target" -> r.target)()
       )
-      val contentNodes = added.map(s =>
+      val sheetTypes = added.map(s =>
         XmlUtil.elem(
           "Override",
           "PartName" -> ("/" + s.path),
           "ContentType" -> "application/vnd.ms-excel.worksheet"
         )()
       )
+      val contentNodes = sheetTypes ++ newStylePath.toList.map { p =>
+        XmlUtil.elem(
+          "Override",
+          "PartName" -> ("/" + p),
+          "ContentType" -> "application/vnd.ms-excel.styles"
+        )()
+      }
       val rels = oldRels.copy(child =
         oldRels.child.filterNot(n =>
           n.label == "Relationship" && removeIds(value(n, "Id"))

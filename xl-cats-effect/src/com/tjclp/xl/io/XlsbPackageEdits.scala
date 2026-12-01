@@ -82,7 +82,8 @@ private[io] object XlsbPackageEdits:
     mapping: Map[(String, ARef), Int],
     parts: Map[String, Array[Byte]],
     dxfs: Vector[Option[Dxf]] = Vector.empty,
-    dxfIds: Map[Dxf, Int] = Map.empty
+    dxfIds: Map[Dxf, Int] = Map.empty,
+    newStylePath: Option[String] = None
   ):
     def layout(sheet: Sheet): Map[Int, Int] =
       sheet.styleRegistry.styles.zipWithIndex.flatMap { (style, i) =>
@@ -146,11 +147,32 @@ private[io] object XlsbPackageEdits:
           }
         )
         .distinct
+      needsTable = newStyles.nonEmpty || rowAndColStyles.nonEmpty || !moreFonts.forall(
+        table.fonts.contains
+      ) || ruleStyles.nonEmpty
+      base <- source match
+        case None if needsTable =>
+          val parent = c.main.take(c.main.lastIndexOf('/') + 1)
+          val path = Iterator
+            .from(1)
+            .map(n => parent + (if n == 1 then "styles.bin" else s"styles$n.bin"))
+            .find(p => Option(pkg.zip.getEntry(p)).isEmpty)
+          for
+            p <- path.toRight(XLError.InvalidWorkbook("cannot allocate a style part"))
+            bytes <- XlsbStyles.write(
+              com.tjclp.xl.ooxml.style.StyleIndex.fromStyles(
+                Vector(CellStyle.default),
+                Map(CellStyle.default.canonicalKey -> com.tjclp.xl.styles.units.StyleId(0)),
+                Font.default
+              )
+            )
+          yield Some((p, bytes, WorkbookStyles.default))
+        case _ => Right(source)
       plan <-
         if newStyles.isEmpty && rowAndColStyles.isEmpty && moreFonts.forall(table.fonts.contains)
         then Right(Styles(table, direct, Map.empty))
         else
-          source.toRight(unsupported("adding the first workbook style part")).flatMap { (p, b, _) =>
+          base.toRight(XLError.InvalidWorkbook("missing style allocation")).flatMap { (p, b, _) =>
             for
               ext <- XlsbStyles.extend(
                 p,
@@ -166,7 +188,7 @@ private[io] object XlsbPackageEdits:
               Map(p -> ext.bytes)
             )
           }
-      withRules <- source match
+      withRules <- base match
         case Some((path, originalBytes, _)) =>
           val from = plan.parts.getOrElse(path, originalBytes)
           for
@@ -182,7 +204,13 @@ private[io] object XlsbPackageEdits:
         case None if ruleStyles.nonEmpty =>
           Left(unsupported("adding the first differential styles part"))
         case None => Right(plan)
-    yield withRules
+    yield (source, base) match
+      case (None, Some((p, initial, _))) =>
+        withRules.copy(
+          parts = withRules.parts.updated(p, withRules.parts.getOrElse(p, initial)),
+          newStylePath = Some(p)
+        )
+      case _ => withRules
 
   private def sheetParts(
     pkg: XlsbImport.Package,
@@ -482,7 +510,8 @@ private[io] object XlsbPackageEdits:
             pkg,
             catalog,
             directory,
-            topology || deltas.exists(_.formulaChanged)
+            topology || deltas.exists(_.formulaChanged),
+            styles.newStylePath
           )
           annotated = patched
             .map(_._3)
