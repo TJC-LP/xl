@@ -15,7 +15,12 @@ import com.tjclp.xl.sheets.Sheet
 private[xl] object XlsbCellTable:
   type Encoder = (Cell, Array[Byte], Option[Biff12.Record]) => XLResult[Array[Byte]]
   import XlsbRecordEdits.{Replacement, Worksheet}
-  private final case class Stored(record: Biff12.Record, column: Int, prefix: Int)
+  private final case class Stored(
+    record: Biff12.Record,
+    decoded: Biff12.Record,
+    column: Int,
+    prefix: Int
+  )
 
   def edit(
     path: String,
@@ -36,6 +41,7 @@ private[xl] object XlsbCellTable:
     val stored = mutable.ArrayBuffer.empty[Stored]
     var header = Option.empty[Biff12.Record]
     var current = -1
+    var previousColumn = -1
     var prefix = Option.empty[Int]
     var inside = false
     var shared = 0
@@ -74,6 +80,7 @@ private[xl] object XlsbCellTable:
       val actions = byRow(current).toMap
       var differingOccupancy = false
       val originalCols = stored.iterator.map(_.column).toSet
+      val occupancyChangedInRow = actions.exists((col, c) => originalCols(col) != c.isDefined)
       val additions = byRow(current)
         .collect { case (c, Some(cell)) if !originalCols(c) => c -> cell }
         .sortBy(_._1)
@@ -89,14 +96,21 @@ private[xl] object XlsbCellTable:
       stored.foreach { old =>
         val r = old.record
         insertBefore(old.column, old.prefix)
+        if Biff12.shortCell(r.kind) && !actions.contains(old.column) && occupancyChangedInRow
+        then
+          changes += Replacement(
+            r.frameOffset,
+            r.endOffset,
+            Biff12Out.encode(_.record(old.decoded.kind, old.decoded.payloadBytes))
+          )
         actions.get(old.column).foreach { change =>
-          if r.kind == 7 then shared += 1
+          if old.decoded.kind == 7 then shared += 1
           change match
             case None =>
               differingOccupancy = true
               changes += Replacement(old.prefix, r.endOffset, Array.emptyByteArray)
             case Some(cell) =>
-              val frame = read(encode(cell, r.payloadBytes.take(8), Some(r)))
+              val frame = read(encode(cell, old.decoded.payloadBytes.take(8), Some(old.decoded)))
               if frame(0) == 7 then shared -= 1
               changes += Replacement(r.frameOffset, r.endOffset, frame)
         }
@@ -116,7 +130,7 @@ private[xl] object XlsbCellTable:
         case 145 => inside = true
         case 0 if inside =>
           finish(r.frameOffset)
-          current = read(r.int(0))
+          current = read(r.int(0)); previousColumn = -1
           pendingRows.rangeUntil(current).toVector.foreach { i =>
             pendingRows.remove(i); addRow(i, r.frameOffset)
           }
@@ -124,8 +138,11 @@ private[xl] object XlsbCellTable:
           stored.clear(); prefix = None
         case 49 | 50 if inside && header.nonEmpty =>
           if prefix.isEmpty then prefix = Some(r.frameOffset)
-        case k if inside && header.nonEmpty && ((k >= 1 && k <= 11) || k == 62) =>
-          stored += Stored(r, read(r.int(0)), prefix.getOrElse(r.frameOffset)); prefix = None
+        case k if inside && header.nonEmpty && Biff12.cell(k) =>
+          val decoded = read(r.explicitCell(previousColumn + 1))
+          previousColumn = read(decoded.int(0))
+          stored += Stored(r, decoded, previousColumn, prefix.getOrElse(r.frameOffset));
+          prefix = None
         case 426 | 427 | 428 =>
           val firstRow = read(r.int(0)); val lastRow = read(r.int(4))
           val firstCol = read(r.int(8)); val lastCol = read(r.int(12))
@@ -187,6 +204,7 @@ private[xl] object XlsbCellTable:
     var row = Option.empty[RowIndex]
     var inside = false
     var base = 0
+    var lastCol = -1
     Biff12
       .fold(path, bytes, 129, 130, ()) { (_, r) =>
         r.kind match
@@ -195,10 +213,13 @@ private[xl] object XlsbCellTable:
           case 0 if inside =>
             r.int(0)
               .map(i => {
-                val next = RowIndex(i, mutable.LinkedHashMap.empty); rows += next; row = Some(next)
+                lastCol = -1; val next = RowIndex(i, mutable.LinkedHashMap.empty); rows += next;
+                row = Some(next)
               })
-          case k if inside && ((k >= 1 && k <= 11) || k == 62) =>
-            r.int(0).map(col => row.foreach(_.first.getOrElseUpdate(col / 1024, r.frameOffset)))
+          case k if inside && Biff12.cell(k) =>
+            (if Biff12.shortCell(k) then Right(lastCol + 1) else r.int(0)).map { col =>
+              lastCol = col; row.foreach(_.first.getOrElseUpdate(col / 1024, r.frameOffset))
+            }
           case _ => Right(())
       }
       .map { _ =>

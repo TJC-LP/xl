@@ -9,6 +9,9 @@ import com.tjclp.xl.error.{XLError, XLResult}
 
 /** Length-delimited records in an MS-XLSB binary part (§2.1.4). Offsets are part-relative. */
 private[xl] object Biff12:
+  def shortCell(kind: Int): Boolean = kind >= 12 && kind <= 18
+  def cell(kind: Int): Boolean = (kind >= 1 && kind <= 18) || kind == 62
+
   final class Record(
     val kind: Int,
     path: String,
@@ -23,6 +26,22 @@ private[xl] object Biff12:
     def endOffset: Int = payloadOffset + payloadSize
     def payloadBytes: Array[Byte] =
       java.util.Arrays.copyOfRange(data.array(), payloadOffset, endOffset)
+
+    /**
+     * Some producers omit the four-byte column of a contiguous scalar cell. Decode its fields
+     * through the ordinary Cell layout; callers retain the physical record for splicing.
+     */
+    def explicitCell(column: Int): XLResult[Record] =
+      if !shortCell(kind) then Right(this)
+      else if column < 0 || column > com.tjclp.xl.addressing.Column.MaxIndex0 || payloadSize < 4
+      then Left(invalid("invalid compact cell header or column"))
+      else
+        val expanded = ByteBuffer.allocate(payloadSize + 4).order(ByteOrder.LITTLE_ENDIAN)
+        expanded.putInt(column)
+        expanded.put(data.array(), payloadOffset, payloadSize)
+        Right(
+          new Record(kind - 11, path, 0, expanded, 0, expanded.capacity(), baseOffset + frameOffset)
+        )
 
     def invalid(reason: String): XLError = XLError.ParseError(location, reason)
 

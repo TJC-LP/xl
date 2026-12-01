@@ -76,3 +76,5 @@ shared strings. Sheet3 is empty. Apache POI, copyright 2003–2026 The Apache
 Software Foundation, Apache License 2.0. [Upstream fixture](https://github.com/apache/poi/blob/cfb713df29a3f57a2f132780ec4b173e86436d47/test-data/spreadsheet/sample.xlsb).
 
 `poi-beta2.xlsb` is Apache POI's unmodified Excel 2007 Beta 2 workbook with three tabs. Its sole cell describes the originating Excel version. Apache POI, copyright 2003–2026 The Apache Software Foundation, Apache License 2.0. [Upstream fixture](https://github.com/apache/poi/blob/cfb713df29a3f57a2f132780ec4b173e86436d47/test-data/spreadsheet/Simple.xlsb).
+
+`compact-cells.xlsb` was generated for XL using SheetJS 0.18.5 with `bookType: "xlsb"` and `bookSST: true`. The Grid worksheet contains two synthetic rows with shared strings, numbers, booleans and a leading empty position in row 2. The producer encodes contiguous values using the four-byte short cell header with an implicit column. [Producer implementation](https://github.com/SheetJS/sheetjs/blob/master/bits/68_wsbin.js).
