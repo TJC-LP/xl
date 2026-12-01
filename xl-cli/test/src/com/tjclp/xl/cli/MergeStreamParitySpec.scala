@@ -578,6 +578,72 @@ class MergeStreamParitySpec extends FunSuite:
     }
   }
 
+  test("GH-948 review: a table reference resolves, so only a table the merge reaches refuses") {
+    import com.tjclp.xl.tables.{TableColumn, TableSpec}
+    withDir { dir =>
+      val in = dir.resolve("input.xlsx")
+      val out = dir.resolve("out.xlsx")
+      def table(at: String) = TableSpec(
+        "Sales",
+        "Sales",
+        CellRange.parse(at).toOption.get,
+        Vector(TableColumn(1, "Amount"))
+      )
+      val reader = f("SUM(Sales[Amount])", Some(num(5)))
+
+      // the table sits on Calc, so a merge on Sheet1 cannot change what it holds
+      write(
+        Workbook(
+          sheet("A1" -> num(1), "B1" -> num(7)),
+          Sheet("Calc")
+            .withTable(table("B1:B3"))
+            .put(at("B1"), CellValue.Text("Amount"))
+            .put(at("B2"), num(2))
+            .put(at("B3"), num(3))
+            .put(at("D1"), reader)
+        ),
+        in
+      )
+      val elsewhere = runIn(
+        """[{"op":"merge","sheet":"Sheet1","range":"A1:B1"}]""",
+        "-f",
+        in.toString,
+        "-o",
+        out.toString,
+        "--stream",
+        "batch",
+        "-"
+      )
+      assertEquals(elsewhere.exit, 0, elsewhere.stderr)
+
+      // the table holds the cleared cell
+      Files.deleteIfExists(out)
+      write(
+        Workbook(
+          sheet("C2" -> num(1))
+            .withTable(table("D1:D3"))
+            .put(at("D1"), CellValue.Text("Amount"))
+            .put(at("D2"), num(2))
+            .put(at("D3"), num(3)),
+          Sheet("Calc").put(at("D1"), reader)
+        ),
+        in
+      )
+      val inside = runIn(
+        """[{"op":"merge","sheet":"Sheet1","range":"C2:D2"}]""",
+        "-f",
+        in.toString,
+        "-o",
+        out.toString,
+        "--stream",
+        "batch",
+        "-"
+      )
+      assert(inside.exit != 0, inside.stdout)
+      assert(inside.stderr.contains("Calc!D1 reads D2"), inside.stderr)
+    }
+  }
+
   test("GH-935 review 3: a second merge over a cleared cell keeps it cleared in the stream") {
     val p = sheet("A1" -> num(1), "A2" -> num(3), "D1" -> f("""LEN("[")""", Some(num(1))))
     for ops <- List(

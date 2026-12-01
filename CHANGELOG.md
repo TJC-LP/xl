@@ -66,7 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   defined names that resolve to fixed cells or constants, and caches recalculation keeps anyway
   (data tables, cached add-in calls, closed external workbooks) do not cause a refusal. Neither
   do a formula with no cached value, a stored `=#REF!` formula, an `OFFSET` whose base is on
-  another sheet (in a value or a criteria range slot), or a spill read (`x#`); `INDIRECT` and an
+  another sheet (in a value or a criteria range slot), a spill read (`x#`), or a structured
+  reference to a table the merge cannot reach (tables resolve from their parts); `INDIRECT` and an
   `OFFSET` with a computed base still refuse. Under `--no-recalc` / `--preserve-caches` the check
   is skipped, since the in-memory batch keeps every cache too.
 

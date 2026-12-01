@@ -140,7 +140,8 @@ object DependencyGraph:
     nameIsComputed: (String, Option[SheetName]) => Boolean = (_, _) => false,
     includeTableReferences: Boolean = false,
     dynamicCallOpaque: TExpr.Call[?] => Boolean = _ => true,
-    recurseComputedRanges: Boolean = false
+    recurseComputedRanges: Boolean = false,
+    tableOpaque: TableColumnReferences.Column => Boolean = _ => true
   ): Boolean =
     def recurse(e: TExpr[?]): Boolean =
       referencesMatching(
@@ -150,10 +151,11 @@ object DependencyGraph:
         nameIsComputed,
         includeTableReferences,
         dynamicCallOpaque,
-        recurseComputedRanges
+        recurseComputedRanges,
+        tableOpaque
       )
     expr match
-      case TableColumnReferences.Ref(_) if includeTableReferences => true
+      case TableColumnReferences.Ref(column) if includeTableReferences => tableOpaque(column)
       case call: TExpr.Call[?] =>
         val values = call.spec.argSpec.toValues(call.args)
         // GH-713: a computed range its own edges do not cover reads cells the graph cannot see
@@ -167,8 +169,8 @@ object DependencyGraph:
           case ArgValue.Expr(e) => recurse(e)
           // GH-669: a table column's cells come from table metadata, which both graphs resolve
           // exactly, so it is static like a plain range
-          case ArgValue.Range(TExpr.RangeLocation.Computed(TableColumnReferences.Ref(_))) =>
-            includeTableReferences
+          case ArgValue.Range(TExpr.RangeLocation.Computed(TableColumnReferences.Ref(column))) =>
+            includeTableReferences && tableOpaque(column)
           // A caller that judges each dynamic call (`recurseComputedRanges`) looks inside the
           // slot: OFFSET, INDEX or a range operator there gets the same verdict as anywhere else
           case ArgValue.Range(TExpr.RangeLocation.Computed(e)) =>
@@ -197,9 +199,9 @@ object DependencyGraph:
       case TExpr.Aggregate(_, location) =>
         location match
           case TExpr.RangeLocation.Name(name, scope) => resolveName(name, scope)
-          case TExpr.RangeLocation.Computed(TableColumnReferences.Ref(_))
+          case TExpr.RangeLocation.Computed(TableColumnReferences.Ref(column))
               if includeTableReferences =>
-            true
+            tableOpaque(column)
           case TExpr.RangeLocation.Computed(e) if recurseComputedRanges => recurse(e)
           case TExpr.RangeLocation.Computed(_) if includeTableReferences => true
           case _ => false
@@ -314,12 +316,14 @@ object DependencyGraph:
    * [[containsOpaqueReference]] with defined names judged by `nameOpaque`: true for a name whose
    * reads the caller cannot determine (missing, unparseable, or computing its reference). A
    * dynamic-dependency call (INDIRECT, OFFSET, a spill read) is opaque only when
-   * `dynamicCallOpaque` says so, for a caller that knows which cells such a call can reach.
+   * `dynamicCallOpaque` says so, for a caller that knows which cells such a call can reach; a
+   * structured table reference only when `tableOpaque` says so, for a caller that resolves tables.
    */
   private[xl] def containsOpaqueReference[A](
     expr: TExpr[A],
     nameOpaque: (String, Option[SheetName]) => Boolean,
-    dynamicCallOpaque: TExpr.Call[?] => Boolean = _ => true
+    dynamicCallOpaque: TExpr.Call[?] => Boolean = _ => true,
+    tableOpaque: TableColumnReferences.Column => Boolean = _ => true
   ): Boolean =
     referencesMatching(
       expr,
@@ -327,7 +331,8 @@ object DependencyGraph:
       includeDynamicCalls = true,
       includeTableReferences = true,
       dynamicCallOpaque = dynamicCallOpaque,
-      recurseComputedRanges = true
+      recurseComputedRanges = true,
+      tableOpaque = tableOpaque
     )
 
   /**

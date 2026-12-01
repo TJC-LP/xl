@@ -918,6 +918,31 @@ object XlsxReader:
       }
 
   /**
+   * GH-948: the tables of one worksheet, read from its relationships and table parts alone, never
+   * its cells. `readPart` gives a part's text, None when the part is absent or unreadable; a
+   * missing table part fails like the full read does.
+   */
+  private[xl] def worksheetTables(
+    sheetPath: String,
+    readPart: String => Option[String]
+  ): XLResult[Map[String, TableSpec]] =
+    val relsPath =
+      val slash = sheetPath.lastIndexOf('/')
+      val (dir, name) = sheetPath.splitAt(slash + 1)
+      s"${dir}_rels/$name.rels"
+    for
+      relations <- parseWorksheetRelationships(
+        readPart(relsPath).map(relsPath -> _).toList.toMap,
+        sheetPath
+      )
+      targets = relations._2
+      tables <- parseTablesForSheet(
+        targets.flatMap(target => readPart(target).map(target -> _)).toMap,
+        targets
+      )
+    yield tables
+
+  /**
    * Parse tables for a single sheet.
    *
    * Resolves relative paths from worksheet relationships and parses all table XML files. Returns a

@@ -17,7 +17,7 @@ import com.tjclp.xl.formula.graph.{DependencyGraph, ValueDependencies}
 import com.tjclp.xl.formula.printer.FormulaOps
 import com.tjclp.xl.io.ExcelIO
 import com.tjclp.xl.io.streaming.{StreamingTransform, StylePatcher, ZipTransformer}
-import com.tjclp.xl.ooxml.XmlSecurity
+import com.tjclp.xl.ooxml.{XlsxReader, XmlSecurity}
 import com.tjclp.xl.ooxml.metadata.{LightMetadata, WorkbookMetadataReader}
 import com.tjclp.xl.ooxml.writer.WriterConfig
 import com.tjclp.xl.ops.OffGridRef
@@ -1277,14 +1277,17 @@ object StreamingWriteCommands:
       mergeClears.minByOption { (ref, op) => (op.index, ref.row.index0, ref.col.index0) } match
         case None => IO.unit
         case Some(firstClear) =>
+          sheetTables(path, meta).flatMap { tables =>
           def hits(range: CellRange): Option[(ARef, ScopedOp)] =
             if range.cellCount <= mergeClears.size then
               range.cells.flatMap(ref => mergeClears.get(ref).map(ref -> _)).nextOption()
             else mergeClears.iterator.find((ref, _) => range.contains(ref))
 
-          // A skeleton workbook carries the sheet order and names that name resolution needs
+          // A skeleton workbook carries the sheet order, names and tables that resolution needs
           val nameBook = Workbook(
-            meta.sheets.map(info => Sheet(info.name)),
+            meta.sheets.map(info =>
+              Sheet(info.name).copy(tables = tables.getOrElse(info.name, Map.empty))
+            ),
             WorkbookMetadata(definedNames = meta.definedNames)
           )
           val names = ValueDependencies.Names(nameBook)
@@ -1349,7 +1352,13 @@ object StreamingWriteCommands:
               if sharedRef then None
               else FormulaParser.parse(formula).toOption
             val opaque = parsed.forall(
-              DependencyGraph.containsOpaqueReference(_, nameOpaque, dynamicCallOpaque(sheet))
+              DependencyGraph.containsOpaqueReference(
+                _,
+                nameOpaque,
+                dynamicCallOpaque(sheet),
+                // a table that resolves reads its own range, which the reader then checks
+                column => names.tableRange(column, sheet).isEmpty
+              )
             )
             val hit =
               if opaque then Some(firstClear)
@@ -1427,7 +1436,47 @@ object StreamingWriteCommands:
               case Some(error) => IO.raiseError(error)
               case None => IO.unit
             }
+          }
     }
+
+  /** Part bodies over this size are not read, so the tables they hold stay unresolved (opaque). */
+  private val MaxTablePartBytes = 16 * 1024 * 1024
+
+  /**
+   * GH-948: each worksheet's tables, from its relationships and table parts alone. A sheet whose
+   * tables cannot be read has none here, so a structured reference to them stays opaque.
+   */
+  private def sheetTables(
+    path: Path,
+    meta: LightMetadata
+  ): IO[Map[SheetName, Map[String, com.tjclp.xl.tables.TableSpec]]] =
+    meta.sheets
+      .traverse { info =>
+        worksheetPath(path, info.name.value).attempt.map(info.name -> _.toOption)
+      }
+      .flatMap { sheetPaths =>
+        Resource
+          .fromAutoCloseable(IO.blocking(new ZipFile(path.toFile)))
+          .use { zip =>
+            IO.blocking {
+              def readPart(name: String): Option[String] =
+                Option(zip.getEntry(name)).flatMap { entry =>
+                  scala.util
+                    .Using(zip.getInputStream(entry))(_.readNBytes(MaxTablePartBytes + 1))
+                    .toOption
+                    .filter(_.length <= MaxTablePartBytes)
+                    .map(bytes => new String(bytes, StandardCharsets.UTF_8))
+                }
+              sheetPaths.iterator.flatMap { (sheet, sheetPath) =>
+                sheetPath
+                  .flatMap(p => XlsxReader.worksheetTables(p, readPart).toOption)
+                  .filter(_.nonEmpty)
+                  .map(sheet -> _)
+              }.toMap
+            }
+          }
+      }
+      .handleError(_ => Map.empty)
 
   private def contentTargets(op: BatchParser.BatchOp): Vector[CellRange] =
     import BatchParser.BatchOp.*
