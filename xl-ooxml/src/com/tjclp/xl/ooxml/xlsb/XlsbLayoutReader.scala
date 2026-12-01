@@ -127,7 +127,23 @@ private[xlsb] object XlsbLayoutReader:
           case 479 => headerFooter(r).map(h => changePage(state)(_.copy(headerFooter = Some(h))))
           case _ => Right(state)
       }
-      .map(_.sheet)
+      .map(state => explicitDefaultXfs(state.sheet))
+
+  /**
+   * Every physical Cell/ShortCell has an XF index. Keep an explicit zero when dropping it would
+   * make an existing value or blank inherit a different row/column format in the model.
+   */
+  private def explicitDefaultXfs(s: Sheet): Sheet =
+    val rows = s.rowProperties.flatMap((r, p) => p.styleId.map(r -> _))
+    val cols = s.columnProperties.flatMap((c, p) => p.styleId.map(c -> _))
+    if !rows.valuesIterator.exists(_.value != 0) && !cols.valuesIterator.exists(_.value != 0) then s
+    else
+      val updated = s.cells.iterator.foldLeft(s.cells) { (cells, c) =>
+        if c.styleId.isEmpty && rows.get(c.row).orElse(cols.get(c.col)).exists(_.value != 0) then
+          cells.updated(c.copy(styleId = Some(StyleId(0))))
+        else cells
+      }
+      if updated eq s.cells then s else s.copy(cells = updated)
 
   private def changePage(state: State)(f: PageSetup => PageSetup): State =
     state.copy(sheet =

@@ -80,7 +80,8 @@ object XlsbWriter:
     runFonts: Option[XlsbRunFonts.Prepared] = None,
     storedNotes: Map[Int, com.tjclp.xl.ooxml.OoxmlComments] = Map.empty,
     packageHasFormulas: Boolean = false,
-    externalDefinitions: Map[Int, XlsbExternalNames.Symbols] = Map.empty
+    externalDefinitions: Map[Int, XlsbExternalNames.Symbols] = Map.empty,
+    remapUnsupportedFormatIds: Boolean = false
   ): XLResult[Vector[(String, Array[Byte])]] =
     for
       _ <- validateBook(wb)
@@ -116,7 +117,9 @@ object XlsbWriter:
         .distinct
       dxfIds = dxfs.zipWithIndex.toMap
       index = stream.fold(basicStyles.index)(_.styles)
-      basicBytes <- XlsbStyles.write(index, dxfs)
+      outputIndex <-
+        if remapUnsupportedFormatIds then XlsbStyleWriter.conversionIndex(index) else Right(index)
+      basicBytes <- XlsbStyles.write(outputIndex, dxfs)
       prepared <- runFonts.fold(XlsbRunFonts.of(wb).flatMap(_.strict))(Right(_))
       streamed = stream
         .fold(Vector.empty[Vector[Byte]])(_.extraFontRecords)

@@ -45,3 +45,7 @@ BIFF12 permits a reading for the whole string without individual ranges. XL writ
 ## Worksheet filters
 
 Worksheet AutoFilters retain their range and selected values, custom comparisons, date groups, top-ten and dynamic conditions, colors and icons. An Office 2010 alternate-content column exposes its modern condition and its older Excel fallback as `FilterCriteria.Alternate`. Strict conversion reports unrecognized criteria with their column IDs. An explicit lossy conversion can retain the other columns, and a native source-backed edit preserves untouched column records.
+
+## Built-in number formats
+
+Cell and named-style XFs retain the source built-in number-format ID, including locale-sensitive accounting slots. An explicitly declared built-in code keeps its reserved slot even if an ordinary custom format has the same code. An XML override at a reserved ID that BIFF12 cannot declare is identified during strict conversion. AllowLoss assigns that code a legal custom slot. BIFF12 permits localized declarations at IDs 5–8, 23–26, 41–44 and 63–66. [Microsoft BIFF12 number-format record](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xlsb/32f76a5f-828c-4ebb-ace8-e1f11c2101d1)

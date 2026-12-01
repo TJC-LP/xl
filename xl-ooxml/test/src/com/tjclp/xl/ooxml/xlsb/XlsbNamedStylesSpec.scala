@@ -140,3 +140,74 @@ class XlsbNamedStylesSpec extends FunSuite:
       )
     )
   }
+
+  test(
+    "explicit built-in slots stay distinct from identical custom declarations when style tables merge"
+  ) {
+    val src = part("named-styles-excel.xlsx", "xl/styles.xml")
+    val doc = xml(src)
+    val code = """[$€-407]#,##0.00"""
+    val defs = <numFmts count="3"><numFmt numFmtId="44" formatCode={
+      code
+    }/><numFmt numFmtId="43" formatCode={code}/><numFmt numFmtId="195" formatCode={code}/></numFmts>
+    val source = doc
+      .copy(child = doc.child.map { case e: Elem if e.label == "numFmts" => defs; case n => n })
+      .toString
+      .getBytes(StandardCharsets.UTF_8)
+    val initial = native
+    val out = ok(XlsbNamedStyles.transcode("mixed", source, false, initial));
+    assertEquals(out.losses, Vector.empty)
+    assertEquals(out.numFmtForSource(43), 43); assertEquals(out.numFmtForSource(44), 44);
+    assert(out.numFmtForSource(195) >= 164)
+    val fmt = ok(XlsbStyles.read("styles", out.bytes)).customNumFmts.toMap
+    assertEquals(fmt.get(43), fmt.get(44));
+    assertEquals(fmt.get(44), fmt.get(out.numFmtForSource(195)))
+  }
+
+  test(
+    "LibreOffice's 56 indexed colors keep their positions and BIFF12 fills the implicit standard tail"
+  ) {
+    val src = part("styled-lo.xlsx", "xl/styles.xml")
+    val source = (xml(src) \ "colors" \ "indexedColors" \ "rgbColor").map(_ \@ "rgb").toVector
+    assertEquals(source.size, 56)
+    val out = ok(XlsbNamedStyles.transcode("palette", src, false, native))
+    val records = ok(XlsbStyleXml.records("styles", out.bytes)).rows(XlsbStyleXml.indexed)
+    val actual =
+      records.map(r => ok(XlsbStyleXml.row(XlsbStyleXml.indexed, r)) \@ "rgb").map(_.takeRight(6))
+    val defaults = (56 until 64).toVector.map(i =>
+      com.tjclp.xl.ooxml.style.ColorHelpers
+        .indexedColorToRgb(i)
+        .collect { case com.tjclp.xl.styles.color.Color.Rgb(v) =>
+          f"${v & 0xffffff}%06X"
+        }
+        .getOrElse(fail("missing default palette"))
+    )
+    assertEquals(actual, source.map(_.takeRight(6)) ++ defaults)
+  }
+
+  test(
+    "a conflicting target low-slot definition survives and the conversion reports the source ID relocation"
+  ) {
+    val src = Using.resource(getClass.getResourceAsStream("/fixtures/poi-testVarious-styles.bin"))(
+      _.readAllBytes()
+    )
+    val root = xml(plain)
+    val numFmts = <numFmts count="1"><numFmt numFmtId="44" formatCode="0.00000"/></numFmts>
+    val target = root
+      .copy(child = numFmts +: root.child.filterNot(_.label == "numFmts"))
+      .toString
+      .getBytes(StandardCharsets.UTF_8)
+    val merged = ok(XlsbNamedStyles.transcode("source", src, true, target))
+    val slot = merged.numFmtForSource(44)
+    assert(slot >= 164)
+    assert(merged.losses.exists(_.contains("different code for built-in number format 44")))
+    val codes = (xml(merged.bytes) \ "numFmts" \ "numFmt")
+      .map(n => (n \@ "numFmtId").toInt -> (n \@ "formatCode"))
+      .toMap
+    assertEquals(codes(44), "0.00000")
+    assertEquals(
+      codes(slot),
+      com.tjclp.xl.styles.numfmt.NumFmt
+        .formatCode(ok(XlsbStyles.read("source", src)).cellStyles(1).numFmt)
+    )
+  }

@@ -68,7 +68,12 @@ final case class CellStyle(
     val fillKey = s"FL:${fill}"
     val borderKey =
       s"B:${border.left},${border.right},${border.top},${border.bottom}"
-    val numFmtKey = s"N:${numFmt}"
+    // A built-in slot is formatting data: for example IDs 5–8 all project to Currency but
+    // have distinct locale-sensitive presentations. Custom declaration IDs remain interchangeable.
+    val builtIn = numFmtId.filter(i =>
+      i >= 0 && i < NumFmt.FirstCustomId && !NumFmt.builtInId(numFmt).contains(i)
+    )
+    val numFmtKey = s"N:${numFmt}" + builtIn.fold("")(i => s"@builtin$i")
     val alignKey =
       s"A:${align.horizontal},${align.vertical},${align.wrapText},${align.indent},${align.textRotation}"
     s"$fontKey|$fillKey|$borderKey|$numFmtKey|$alignKey" + protection.fold("")(p =>
