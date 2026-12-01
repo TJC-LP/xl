@@ -63,8 +63,10 @@ import com.tjclp.xl.styles.units.StyleId
 final class CellStore private (
   private[xl] val root: Entry,
   private[xl] val height: Int,
-  private[xl] val gridTrace: Option[XlsbGridTrace] = None
+  private[xl] val gridTrace: Option[XlsbGridTrace]
 ) extends Serializable:
+  // Preserve the descriptor emitted by Scala for the original private constructor.
+  private[sheets] def this(root: Entry, height: Int) = this(root, height, None)
   import CellStore.*
 
   /** The optional source trace has no bearing on cell contents, equality, hashing or trie shape. */
