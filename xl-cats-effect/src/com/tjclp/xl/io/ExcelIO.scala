@@ -313,28 +313,58 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
    * Uses pure WorkbookMetadataReader from xl-ooxml module.
    */
   def readMetadata(path: Path): F[LightMetadata] =
-    Sync[F].delay(WorkbookMetadataReader.read(path)).flatMap {
-      case Right(meta) => Async[F].pure(meta)
-      case Left(err) => Async[F].raiseError(XLException(err))
-    }
+    Sync[F]
+      .blocking {
+        if WorkbookFile.binary(path, streamLimits) then
+          scala.util.Using.resource(new ZipFile(path.toFile))(XlsbReads.metadata(_, streamLimits))
+        else WorkbookMetadataReader.read(path)
+      }
+      .flatMap(r => Sync[F].fromEither(r.leftMap(XLException(_))))
 
   /**
    * Read dimension from specific worksheet (1-based index). Instant for any file size.
    */
   def readDimension(path: Path, sheetIndex: Int): F[Option[CellRange]] =
-    Sync[F].delay(WorkbookMetadataReader.readDimension(path, sheetIndex)).flatMap {
-      case Right(dim) => Async[F].pure(dim)
-      case Left(err) => Async[F].raiseError(XLException(err))
-    }
+    Sync[F]
+      .blocking {
+        if WorkbookFile.binary(path, streamLimits) then
+          scala.util.Using.resource(new ZipFile(path.toFile))(
+            XlsbReads.dimension(_, sheetIndex, streamLimits)
+          )
+        else WorkbookMetadataReader.readDimension(path, sheetIndex)
+      }
+      .flatMap(r => Sync[F].fromEither(r.leftMap(XLException(_))))
+
+  private def binaryEntry(zip: ZipFile, config: XlsxReader.ReaderConfig): F[Boolean] =
+    Sync[F].blocking(
+      WorkbookFile
+        .binary(zip, config)
+        .getOrElse(zip.getName.toLowerCase(java.util.Locale.ROOT).endsWith(".xlsb"))
+    )
+
+  private def binaryTable[A](zip: ZipFile, config: XlsxReader.ReaderConfig)(
+    f: (XlsbImport.Package, XlsbImport.Catalog) => XLResult[A]
+  ): F[A] =
+    Sync[F]
+      .blocking(for
+        pkg <- XlsbImport.forStream(zip, config)
+        c <- pkg.catalog(model = false)
+        value <- f(pkg, c)
+      yield value)
+      .flatMap(v => Sync[F].fromEither(v.leftMap(XLException(_))))
 
   /** Load workbook styles for number format resolution in streaming mode. */
   def loadStyles(path: Path): F[WorkbookStyles] =
     Resource
       .make(Sync[F].blocking(new ZipFile(path.toFile)))(zf => Sync[F].blocking(zf.close()))
       .use { zipFile =>
-        Sync[F].fromEither(
-          loadStylesSync(zipFile).leftMap(msg => new Exception(s"Failed to load styles: $msg"))
-        )
+        binaryEntry(zipFile, streamLimits).flatMap {
+          case true => binaryTable(zipFile, streamLimits)((pkg, c) => pkg.styles(c))
+          case false =>
+            Sync[F].fromEither(
+              loadStylesSync(zipFile).leftMap(msg => new Exception(s"Failed to load styles: $msg"))
+            )
+        }
       }
 
   /**
@@ -353,7 +383,13 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
   ): F[Option[SharedStrings]] =
     Resource
       .make(Sync[F].blocking(new ZipFile(path.toFile)))(zf => Sync[F].blocking(zf.close()))
-      .use(zipFile => Sync[F].blocking(loadSharedStringsSaxSync(zipFile, config)).rethrow)
+      .use(zipFile =>
+        binaryEntry(zipFile, config).flatMap {
+          case true =>
+            binaryTable(zipFile, config)((pkg, c) => pkg.styles(c).flatMap(pkg.sharedStrings(c, _)))
+          case false => Sync[F].blocking(loadSharedStringsSaxSync(zipFile, config)).rethrow
+        }
+      )
 
   /**
    * Read single cell details using streaming with O(1) worksheet memory.
@@ -406,15 +442,22 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     targetRef: ARef,
     preloaded: Option[(Option[SharedStrings], WorkbookStyles)]
   ): F[StreamingCellDetails] =
-    Sync[F]
-      .blocking {
-        val zipFile = new ZipFile(path.toFile)
-        try streamCellDetailsSync(zipFile, sheetName, targetRef, preloaded)
-        finally zipFile.close()
+    Resource.fromAutoCloseable(Sync[F].blocking(new ZipFile(path.toFile))).use { zip =>
+      binaryEntry(zip, streamLimits).flatMap {
+        case true =>
+          XlsbReads.details(
+            zip,
+            sheetName,
+            targetRef,
+            preloaded,
+            streamLimits,
+            parseFormulaDependencies
+          )
+        case false =>
+          Sync[F].blocking(streamCellDetailsSync(zip, sheetName, targetRef, preloaded)).rethrow
       }
-      .flatMap(Sync[F].fromEither)
+    }
 
-  // Sync helper for streamCellDetails - pure function using open ZipFile
   private def streamCellDetailsSync(
     zipFile: ZipFile,
     sheetName: String,
@@ -622,6 +665,16 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     sheetIndex: Int,
     range: Option[CellRange]
   ): Stream[F, RowData] =
+    Stream.eval(binaryEntry(zipFile, streamLimits)).flatMap {
+      case true => XlsbReads.rows(zipFile, Left(sheetIndex), range, streamLimits)
+      case false => readXmlStreamByIndex(zipFile, sheetIndex, range)
+    }
+
+  private def readXmlStreamByIndex(
+    zipFile: ZipFile,
+    sheetIndex: Int,
+    range: Option[CellRange]
+  ): Stream[F, RowData] =
     Stream
       .eval(Sync[F].blocking(loadCellMetadataIndexSync(zipFile, streamLimits)).rethrow)
       .flatMap { metadata =>
@@ -649,10 +702,28 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     sheetName: String,
     range: Option[CellRange]
   ): Stream[F, RowData] =
-    readStreamByName(zipFile, sheetName, range, loadSharedStringsForStream(zipFile))
+    Stream.eval(binaryEntry(zipFile, streamLimits)).flatMap {
+      case true => XlsbReads.rows(zipFile, Right(sheetName), range, streamLimits)
+      case false =>
+        readXmlStreamByName(zipFile, sheetName, range, loadSharedStringsForStream(zipFile))
+    }
 
   /** The row stream of a named sheet, its shared-string table supplied by `sst`. */
   private def readStreamByName(
+    zipFile: ZipFile,
+    sheetName: String,
+    range: Option[CellRange],
+    sst: F[Option[SharedStrings]]
+  ): Stream[F, RowData] =
+    Stream.eval(binaryEntry(zipFile, streamLimits)).flatMap {
+      case true =>
+        Stream
+          .eval(sst)
+          .flatMap(t => XlsbReads.rows(zipFile, Right(sheetName), range, streamLimits, Some(t)))
+      case false => readXmlStreamByName(zipFile, sheetName, range, sst)
+    }
+
+  private def readXmlStreamByName(
     zipFile: ZipFile,
     sheetName: String,
     range: Option[CellRange],
