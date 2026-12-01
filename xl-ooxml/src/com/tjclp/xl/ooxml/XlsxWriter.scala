@@ -1126,7 +1126,7 @@ object XlsxWriter:
    * rels, new media, source paths superseded by regeneration, first-drawing worksheet wiring, and
    * the ContentTypes raw material. Pure value computed once per write.
    */
-  private final case class DrawingWritePlan(
+  private[ooxml] final case class DrawingWritePlan(
     parts: Vector[(String, OoxmlDrawing)],
     rels: Vector[(String, Relationships)],
     media: Vector[(String, ArraySeq[Byte])],
@@ -1196,7 +1196,7 @@ object XlsxWriter:
    * because of index instability is gone.
    */
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
-  private def planDrawingWrites(
+  private[ooxml] def planDrawingWrites(
     workbook: Workbook,
     sourceContext: Option[SourceContext],
     sheetsToRegenerate: Set[Int]

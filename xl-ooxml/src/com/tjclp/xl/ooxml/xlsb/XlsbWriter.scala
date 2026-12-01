@@ -21,9 +21,13 @@ import com.tjclp.xl.ooxml.{
   Relationship,
   Relationships,
   SharedStrings,
+  XlsxWriter,
   XmlUtil
 }
-import com.tjclp.xl.sheets.{CellStore, Sheet}
+import com.tjclp.xl.drawings.Drawing
+import com.tjclp.xl.ooxml.drawing.OoxmlDrawing
+import com.tjclp.xl.ooxml.worksheet.{HyperlinkEntry, collectHyperlinks}
+import com.tjclp.xl.sheets.{CellStore, RangeHyperlinks, Sheet}
 import com.tjclp.xl.styles.color.ThemePalette
 import com.tjclp.xl.workbooks.Workbook
 
@@ -59,13 +63,38 @@ object XlsbWriter:
       _ <- validateBook(wb)
       strings = SharedStrings.fromWorkbook(wb)
       sst <- stringTable(strings)
+      drawings = XlsxWriter.planDrawingWrites(wb, None, wb.sheets.indices.toSet)
+      links = wb.sheets.map(s => collectHyperlinks(s))
       worksheets <- wb.sheets.zipWithIndex.traverse { (sheet, index) =>
-        worksheet(sheet, strings, wb.metadata.date1904).map(b =>
-          s"xl/worksheets/sheet${index + 1}.bin" -> b
+        worksheet(
+          sheet,
+          strings,
+          wb.metadata.date1904,
+          links(index),
+          drawings.sheetRelAdditions.get(index)
         )
+          .map(b => s"xl/worksheets/sheet${index + 1}.bin" -> b)
       }
     yield
       def xml(elem: Elem): Array[Byte] = XmlUtil.compact(elem).getBytes(StandardCharsets.UTF_8)
+      val drawingParts = drawings.parts.map((path, p) => path -> xml(p.toXml)) ++
+        drawings.rels.map((path, p) => path -> xml(p.toXml)) ++
+        drawings.chartParts.map((path, p) => path -> xml(p.toXml)) ++
+        drawings.media.map((path, p) => path -> p.toArray)
+      val worksheetRels = links.zipWithIndex.flatMap { (entries, index) =>
+        val external = entries.filter(_.external).distinctBy(_.relId).map { link =>
+          Relationship(
+            link.relId,
+            XmlUtil.relTypeHyperlink,
+            link.target.takeWhile(_ != '#'),
+            Some("External")
+          )
+        }
+        val rels = external ++ drawings.sheetRelAdditions.get(index)
+        Option.when(rels.nonEmpty)(
+          s"xl/worksheets/_rels/sheet${index + 1}.bin.rels" -> xml(Relationships(rels).toXml)
+        )
+      }
       val core = DocProps.buildCoreXml(wb.metadata)
       val app = DocProps.buildAppXml(wb.metadata)
       val paths = worksheets.map(_._1)
@@ -81,12 +110,15 @@ object XlsbWriter:
       val types =
         ContentTypes(Map("rels" -> XmlUtil.ctRelationships, "xml" -> "application/xml"), overrides)
           .withDocPropsOverrides(core.isDefined, app.isDefined)
+          .withDrawingOverrides(drawings.allPartPaths)
+          .withChartOverrides(drawings.allChartPartPaths)
+          .withImageDefaults(drawings.imageDefaults)
       Vector(
         "[Content_Types].xml" -> xml(types.toXml),
         "_rels/.rels" -> xml(rootRels.toXml),
         workbookPath -> workbookPart(wb),
         "xl/_rels/workbook.bin.rels" -> xml(Relationships(sheetRels ++ sstRel).toXml)
-      ) ++ worksheets ++ sst.map(stringsPath -> _) ++ core.map(e =>
+      ) ++ worksheets ++ worksheetRels ++ drawingParts ++ sst.map(stringsPath -> _) ++ core.map(e =>
         DocProps.corePath -> xml(e)
       ) ++ app.map(e => DocProps.appPath -> xml(e))
 
@@ -106,6 +138,11 @@ object XlsbWriter:
         .lift(wb.activeSheetIndex)
         .exists(n => wb.metadata.sheetStates.get(n).flatten.isEmpty)
     then Left(XLError.InvalidWorkbook("the active XLSB sheet must exist and be visible"))
+    else if wb.sheets.exists(_.drawings.exists {
+        case Drawing.Preserved(raw) => OoxmlDrawing.hasRelationshipRefs(raw)
+        case _ => false
+      })
+    then Left(unsupported("drawing fragment with unresolved source relationships"))
     else if wb.metadata.definedNames.nonEmpty then Left(unsupported("defined names"))
     else if wb.metadata.calcPr.nonEmpty then Left(unsupported("workbook calculation properties"))
     else if wb.metadata.defaultFont.nonEmpty || wb.metadata.theme != ThemePalette.office then
@@ -194,10 +231,17 @@ object XlsbWriter:
   private def worksheet(
     sheet: Sheet,
     sst: SharedStrings,
-    date1904: Boolean
+    date1904: Boolean,
+    links: Seq[HyperlinkEntry],
+    drawing: Option[Relationship]
   ): XLResult[Array[Byte]] = boundary:
-    if sheet.copy(cells = CellStore.empty, mergedRanges = Set.empty) != Sheet(sheet.name) then
-      break(Left(unsupported(s"worksheet properties or styles in '${sheet.name.value}'")))
+    if sheet.copy(
+        cells = CellStore.empty,
+        mergedRanges = Set.empty,
+        drawings = Vector.empty,
+        rangeHyperlinks = RangeHyperlinks.empty
+      ) != Sheet(sheet.name)
+    then break(Left(unsupported(s"worksheet properties or styles in '${sheet.name.value}'")))
     val extent = sheet.cells.extent
     def inGrid(r: CellRange): Boolean =
       r.rowStart.index0 >= 0 && r.rowEnd.index0 <= Row.MaxIndex0 &&
@@ -246,6 +290,29 @@ object XlsbWriter:
             out.record(176, Biff12Out.encode(writeRange(_, r)))
           }
         out.record(178)
+      links.foreach { link =>
+        val range =
+          CellRange.parse(link.ref).fold(e => break(Left(XLError.InvalidWorkbook(e))), identity)
+        val location =
+          if link.external then
+            link.target.indexOf('#') match
+              case -1 => ""
+              case i => link.target.drop(i + 1)
+          else link.target.stripPrefix("#")
+        if location.length >= 2084 || link.tooltip.exists(_.length >= 256) then
+          break(Left(XLError.InvalidWorkbook(s"XLSB hyperlink field too long at ${link.ref}")))
+        out.record(
+          494,
+          Biff12Out.encode { p =>
+            writeRange(p, range)
+            p.wideString(link.relId)
+            p.wideString(location)
+            p.wideString(link.tooltip.getOrElse(""))
+            p.wideString(link.display.getOrElse(""))
+          }
+        )
+      }
+      drawing.foreach(rel => out.record(550, Biff12Out.encode(_.wideString(rel.id))))
       out.record(130)
     })
 
@@ -280,8 +347,7 @@ object XlsbWriter:
     sst: SharedStrings,
     date1904: Boolean
   ): XLResult[Unit] =
-    if c.hyperlink.nonEmpty || c.styleId.exists(_.value != 0) then
-      Left(unsupported(s"hyperlink or style at ${c.toA1}"))
+    if c.styleId.exists(_.value != 0) then Left(unsupported(s"style at ${c.toA1}"))
     else if c.value.isInstanceOf[CellValue.DateTime] then
       Left(unsupported(s"date number format at ${c.toA1}"))
     else
