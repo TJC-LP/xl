@@ -372,7 +372,4 @@ trait FunctionSpecsText extends FunctionSpecsBase:
             parseExcelNumber(s).toOption
               .orElse(DateText.serial(s))
               .fold(text)(CellValue.Number(_))
-          // #970: a date in a 1904 book is its 1904 serial, so numeric sections print that serial
-          case CellValue.DateTime(dt) if summon[DateSystem].is1904 =>
-            CellValue.Number(summon[DateSystem].serialNumber(dt))
           case cv => cv

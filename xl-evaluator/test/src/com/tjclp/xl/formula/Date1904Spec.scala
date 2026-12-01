@@ -89,6 +89,12 @@ class Date1904Spec extends FunSuite:
     assertEquals(eval1904("=TEXT(B2,\"0\")"), Right(CellValue.Text("45656")))
     assertEquals(eval1904("=TEXT(B1,\"0.0\")"), Right(CellValue.Text("45291.0")))
     assertEquals(eval1904("=TEXT(C1,\"0\")", epoch), Right(CellValue.Text("0")))
+    val timed = sheet
+      .put(ref"C2", CellValue.DateTime(LocalDate.of(2028, 12, 31).atTime(14, 24)))
+      .put(ref"C3", CellValue.DateTime(LocalDate.of(2028, 12, 31).atTime(10, 1)))
+    assertEquals(eval1904("=TEXT(C2,\"h:mm\")", timed), Right(CellValue.Text("14:24")))
+    assertEquals(eval1904("=TEXT(C3,\"h:mm\")", timed), Right(CellValue.Text("10:01")))
+    assertEquals(eval1904("=TEXT(C2,\"0.0\")", timed), Right(CellValue.Text("45656.6")))
   }
 
   test("dates outside the 1904 system are #NUM!") {

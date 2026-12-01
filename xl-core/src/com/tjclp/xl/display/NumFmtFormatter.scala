@@ -142,7 +142,18 @@ object NumFmtFormatter:
   ): String =
     value match
       case CellValue.Number(n) if system.is1904 =>
-        formatNumberWith(n, numFmt, rule, serialToDateTimeIn(_, system))
+        formatNumberWith(n, numFmt, rule, serialToDateTime1904)
+      // a date in a 1904 book: numeric sections render its 1904 serial, date sections read the
+      // calendar straight off the value (no serial round-trip, which truncates seconds)
+      case CellValue.DateTime(dt) if system.is1904 =>
+        numFmt match
+          case NumFmt.Date | NumFmt.DateTime | NumFmt.Time => formatDateTime(dt, numFmt, rule)
+          case _ =>
+            val serial = dateTimeSerial(dt) - Offset1904
+            val calendar = Option.when(isDisplayableSerial(serial + Offset1904))(
+              FormatCodeParser.ExcelCalendar.of(dt)
+            )
+            formatNumberWith(serial, numFmt, rule, _ => calendar)
       case other => formatValue(other, numFmt, rule)
 
   private def formatNumberWith(
@@ -448,14 +459,14 @@ object NumFmtFormatter:
   private def serialToDateTime(serial: BigDecimal): Option[FormatCodeParser.ExcelCalendar] =
     Option.when(isDisplayableSerial(serial))(FormatCodeParser.ExcelCalendar.fromSerial(serial))
 
-  /** [[serialToDateTime]] for a serial counted in `system` (#970). */
-  private def serialToDateTimeIn(
-    serial: BigDecimal,
-    system: DateSystem
-  ): Option[FormatCodeParser.ExcelCalendar] =
-    Option.when(serial >= 0 && serial < system.maxSerial + 1)(
-      FormatCodeParser.ExcelCalendar.of(system.dateTime(serial.toDouble))
-    )
+  /** [[serialToDateTime]] for a 1904 serial (#970). */
+  private def serialToDateTime1904(serial: BigDecimal): Option[FormatCodeParser.ExcelCalendar] =
+    // a 1904 serial is the 1900 serial of the same instant less 1,462 days (every 1904 date is
+    // past the 1900 system's phantom leap day), so the exact BigDecimal calendar applies
+    Option.when(serial >= 0)(serial + Offset1904).flatMap(serialToDateTime)
+
+  /** Days between the 1900 and 1904 epochs: 1904-01-01 is 1900 serial 1462. */
+  private val Offset1904 = BigDecimal(1462)
 
   /** Whether a date serial lies in Excel's displayable range, [0, 10000-01-01). */
   private def isDisplayableSerial(serial: BigDecimal): Boolean =
