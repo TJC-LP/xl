@@ -212,6 +212,56 @@ class PutWidensColumnSpec extends FunSuite:
     }
   }
 
+  test("put: CELL formulas that do not read a widened width keep their caches (GH-869 review)") {
+    withOut { out =>
+      // xl gives CELL("protect") #VALUE!, so a needless recalculation would overwrite Excel's 1;
+      // a "width" reader of column A (not widened) keeps even a stale cache, as main leaves it
+      val data = Sheet("Data")
+        .put(ARef.from0(3, 0), CellValue.Formula("CELL(\"width\",A1)", Some(CellValue.Number(99))))
+      val notes = Sheet("Notes")
+        .put(ARef.from0(0, 0), CellValue.Formula("CELL(\"protect\",A1)", Some(CellValue.Number(1))))
+        .put(ARef.from0(1, 1), CellValue.Formula("CELL(\"width\",A1)", Some(CellValue.Number(99))))
+      val wb = Workbook(data, notes)
+      WriteCommands
+        .put(wb, wb.sheets.headOption, "B1", List("$1,234,567.89"), out, config)
+        .unsafeRunSync()
+      assert(widthOf(out, "B").isDefined, "column B was not widened")
+      val read = ExcelIO.instance[IO].read(out).unsafeRunSync()
+      def cached(sheet: String, a1: String): Option[CellValue] =
+        val s = read.sheets.find(_.name.value == sheet).getOrElse(fail(s"no sheet $sheet"))
+        s.cells.valueAt(ARef.parse(a1).fold(e => fail(e), identity)) match
+          case CellValue.Formula(_, c, _) => c
+          case other => fail(s"$sheet!$a1 is not a formula: $other")
+      assertEquals(cached("Data", "D1"), Some(CellValue.Number(BigDecimal(99))))
+      assertEquals(cached("Notes", "A1"), Some(CellValue.Number(BigDecimal(1))))
+      assertEquals(cached("Notes", "B2"), Some(CellValue.Number(BigDecimal(99))))
+    }
+  }
+
+  test(
+    "put: a CELL(\"width\") on another sheet naming the widened column is refreshed (GH-869 review)"
+  ) {
+    withOut { out =>
+      val data = Sheet("Data")
+      val notes = Sheet("Notes")
+        .put(
+          ARef.from0(0, 0),
+          CellValue.Formula("CELL(\"width\",Data!$B$7)", Some(CellValue.Number(8)))
+        )
+      val wb = Workbook(data, notes)
+      WriteCommands
+        .put(wb, wb.sheets.headOption, "B1", List("$1,234,567.89"), out, config)
+        .unsafeRunSync()
+      val width = widthOf(out, "B").getOrElse(fail("column B was not widened"))
+      val read = ExcelIO.instance[IO].read(out).unsafeRunSync()
+      val s = read.sheets.find(_.name.value == "Notes").getOrElse(fail("no Notes"))
+      s.cells.valueAt(ARef.from0(0, 0)) match
+        case CellValue.Formula(_, c, _) =>
+          assertEquals(c, Some(CellValue.Number(BigDecimal(math.round(width)))))
+        case other => fail(s"not a formula: $other")
+    }
+  }
+
   // ===== batch =====
 
   test("batch: put and putf with a currency format widen their columns (GH-869)") {
