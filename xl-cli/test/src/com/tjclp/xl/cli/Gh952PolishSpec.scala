@@ -257,8 +257,12 @@ class Gh952PolishSpec extends CatsEffectSuite:
       assertEquals(tips, Vector(Some("tip")))
   }
 
-  /** `src` with every `<hyperlink ` in the first sheet rewritten by `edit`. */
+  /** `src` with the first sheet's XML rewritten by `edit`. */
   private def patchedSheet(src: Path, edit: String => String): IO[Path] =
+    patchedPart(src, sheetPart, edit)
+
+  /** `src` with the part `name` rewritten by `edit`. */
+  private def patchedPart(src: Path, name: String, edit: String => String): IO[Path] =
     val out = tmp("patched")
     IO.blocking {
       val in = new ZipFile(src.toFile)
@@ -267,7 +271,7 @@ class Gh952PolishSpec extends CatsEffectSuite:
         in.entries().asIterator().forEachRemaining { e =>
           val bytes = in.getInputStream(e).readAllBytes()
           val body =
-            if e.getName != sheetPart then bytes
+            if e.getName != name then bytes
             else edit(new String(bytes, "UTF-8")).getBytes("UTF-8")
           zip.putNextEntry(new ZipEntry(e.getName))
           zip.write(body)
@@ -318,4 +322,31 @@ class Gh952PolishSpec extends CatsEffectSuite:
     yield
       assertEquals(run.exit, 0, run.stdout)
       assert(warningCodes(run).contains("SHEET_AUTOSELECTED"), run.stdout)
+  }
+
+  test("review: a range link to a relative file keeps A1:A1 and its r:id across saves") {
+    val linked = tmp("rel-linked")
+    val cleared = tmp("rel-cleared")
+    val again = tmp("rel-again")
+    val rels = "xl/worksheets/_rels/sheet1.xml.rels"
+    for
+      src <- written(Workbook(Sheet("Data").put(ref"A1", CellValue.Text("Top"))), "rel")
+      _ <- CliHarness.run(
+        List("-f", src.toString, "-o", linked.toString, "batch", "-"),
+        s"""[{"op":"hyperlink","ref":"A1:A5","target":"$url"}]"""
+      )
+      relative <- patchedPart(linked, rels, _.replace(s"Target=\"$url\"", "Target=\"Book2.xlsx\""))
+      r <- CliHarness.run(
+        List("-f", relative.toString, "-o", cleared.toString, "batch", "-"),
+        """[{"op":"hyperlink","ref":"A2:A4"}]"""
+      )
+      r2 <- CliHarness.run("-f", cleared.toString, "-o", again.toString, "put", "B1", "1")
+    yield
+      assert(entryText(relative, rels).contains("Target=\"Book2.xlsx\""), entryText(relative, rels))
+      assertEquals(r.exit, 0, r.stderr)
+      assertEquals(r2.exit, 0, r2.stderr)
+      val xml = entryText(again, sheetPart)
+      assertEquals(hyperlinkRefs(xml).sorted, List("A1:A1", "A5:A5"), xml)
+      assert(!xml.contains("location=\"Book2.xlsx\""), xml)
+      assert(entryText(again, rels).contains("Target=\"Book2.xlsx\""), entryText(again, rels))
   }
