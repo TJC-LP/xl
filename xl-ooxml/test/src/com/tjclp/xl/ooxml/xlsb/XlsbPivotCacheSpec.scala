@@ -186,3 +186,55 @@ class XlsbPivotCacheSpec extends FunSuite:
     )
     assert(XlsbPivotCacheDefinition.binary("cache", missing).isLeft)
   }
+
+  test(
+    "Microsoft OLAP PivotChart retains every one of its 207 formatting areas and 414 member selections"
+  ) {
+    import scala.util.Using
+    import java.util.zip.GZIPInputStream
+    import java.nio.charset.StandardCharsets.UTF_8
+    val resource = "/fixtures/openxml-sdk/OlapPivotA3-pivotTable1.xml.gz"
+    val src = Using.resource(
+      new GZIPInputStream(
+        Option(getClass.getResourceAsStream(resource))
+          .getOrElse(fail("missing pivot chart fixture"))
+      )
+    ) { stream => scala.xml.XML.loadString(new String(stream.readAllBytes(), UTF_8)) }
+    val (wire, notes) = ok(XlsbPivotTable.binary("view.xml", src));
+    assertEquals(notes, Vector.empty)
+    val (result, losses) = ok(XlsbPivotTable.fromBinary("view.bin", wire));
+    assertEquals(losses, Vector.empty)
+    def areas(doc: scala.xml.Elem) = (doc \\ "chartFormat").map { f =>
+      val area = (f \ "pivotArea").head
+      (
+        f \@ "chart",
+        f \@ "format",
+        f \@ "series",
+        area \@ "type",
+        area \@ "outline",
+        area \@ "fieldPosition",
+        (area \\ "reference")
+          .map(r => (r \@ "field", r \@ "selected", (r \ "x").map(_ \@ "v").toVector))
+          .toVector
+      )
+    }.toVector
+    assertEquals(areas(result), areas(src)); assertEquals(areas(src).size, 207)
+    val frames =
+      ok(Biff12.foldFrames("view", wire, Vector.empty[Int])((k, r) => Right(k :+ r.kind)))
+    assertEquals(frames.count(_ == 481), 207); assertEquals(frames.count(_ == 251), 414)
+  }
+
+  test("pivot area reference offsets and subtotals occupy the documented PRuleHeaderData bits") {
+    val x =
+      <pivotTableDefinition name="Sample" cacheId="0" dataCaption="Values"><location ref="A1:C5" firstHeaderRow="0" firstDataRow="1" firstDataCol="1"/><chartFormats><chartFormat chart="1" format="2" series="1"><pivotArea field="2" type="normal" dataOnly="0" labelOnly="1" outline="1" offset="A2:B4" axis="axisRow" fieldPosition="7" collapsedLevelsAreSubtotals="1"><references><reference field="2" sumSubtotal="1"><x v="5"/></reference></references></pivotArea></chartFormat></chartFormats></pivotTableDefinition>
+    val (bytes, _) = ok(XlsbPivotTable.binary("view", x));
+    val frame = ok(
+      Biff12.foldFrames("view", bytes, Vector.empty[Byte])((out, r) =>
+        Right(if r.kind == 247 then r.payloadBytes.toVector else out)
+      )
+    )
+    assertEquals(frame.take(8), Vector[Byte](2, 0, 0, 0, 1, 0xe2.toByte, 0x71, 0))
+    val (round, _) = ok(XlsbPivotTable.fromBinary("view", bytes));
+    assertEquals((round \\ "pivotArea").head \@ "offset", "A2:B4")
+    assertEquals((round \\ "reference").head \@ "sumSubtotal", "1")
+  }

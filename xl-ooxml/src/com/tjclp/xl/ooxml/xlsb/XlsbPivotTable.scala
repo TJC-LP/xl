@@ -219,6 +219,7 @@ private[xl] object XlsbPivotTable:
     members += layout()
     while s.nextKind != 315 do
       s.nextKind match
+        case 483 => members += PivotAreas.charts(p)(s)
         case 316 | 320 | 322 => members += PivotCubeAxes.read(p)(s)
         case 287 => members += items("pivotFields", 287, 288)(field())
         case 309 => members += axis("rowFields", 309)
@@ -262,6 +263,7 @@ private[xl] object XlsbPivotTable:
       "colItems",
       "pageFields",
       "dataFields",
+      "chartFormats",
       "pivotTableStyleInfo",
       "extLst"
     )
@@ -375,6 +377,7 @@ private[xl] object XlsbPivotTable:
             };
             out.record(313)
           case k if PivotCubeAxes.tags(k) => PivotCubeAxes.write(p)(out, e)
+          case "chartFormats" => PivotAreas.writeCharts(p)(out, e)
           case "pivotFields" => block(e, "pivotField", 287, 288)(field)
           case "rowFields" => axis(e, 309)
           case "colFields" => axis(e, 311)
