@@ -677,9 +677,12 @@ private[io] object XlsbPackageEdits:
             )
           )
           removed = patched.map(_._2).sum + removedRefs.sum
-          sheetBytes = axis.fold(Map.empty[String, Array[Byte]])(_.extraParts) ++ patched.iterator
+          stagedSheets = axis.fold(Map.empty[String, Array[Byte]])(_.extraParts) ++ patched.iterator
             .flatMap(_._1)
             .toMap
+          sheetBytes <- axis.fold[XLResult[Map[String, Array[Byte]]]](Right(stagedSheets))(
+            _.pivots(pkg, catalog, stagedSheets)
+          )
           sst <- catalog.rels
             .findByType(XmlUtil.relTypeSharedStrings)
             .filter(_ => removed != 0 || directory.deleted.nonEmpty)

@@ -44,7 +44,8 @@ private[io] object XlsbAxisProjection:
     book: Array[Byte],
     definedNames: Vector[DefinedName],
     grids: Map[String, Grid],
-    extraParts: Map[String, Array[Byte]]
+    extraParts: Map[String, Array[Byte]],
+    pivots: XlsbAxisPivotParts
   )
 
   /**
@@ -380,6 +381,7 @@ private[io] object XlsbAxisProjection:
           names,
           parsedNames,
           projected.collect { case (p, Some(g), _) => p -> g }.toMap,
-          macroParts.flatten.toMap
+          macroParts.flatten.toMap,
+          XlsbAxisPivotParts(binary.baseline, steps.map(_.edit), data.tables)
         )
       )
