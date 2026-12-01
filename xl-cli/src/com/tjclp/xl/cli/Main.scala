@@ -3161,7 +3161,15 @@ EXAMPLES:
               // writer reads workbook.xml first and reports its own IO_READ without the hint)
               missingInputGuard(filePath)(
                 streamAutoSelect(excel, filePath, sheetNameOpt, cmd, mode, warn) *>
-                  executeStreamingWrite(filePath, sheetNameOpt, outputOpt, cmd, io, warn)
+                  executeStreamingWrite(
+                    filePath,
+                    sheetNameOpt,
+                    outputOpt,
+                    cmd,
+                    io,
+                    warn,
+                    policy.noRecalc
+                  )
               ).map(Payload.text)
           case _ =>
             // --stream accepted but with no O(1) path for this verb: the workbook is loaded in
@@ -3304,7 +3312,8 @@ EXAMPLES:
     outputOpt: Option[Path],
     cmd: CliCommand,
     io: CliIO,
-    warn: Warning => IO[Unit] = Diagnostics.warn(_, CliIO.system)
+    warn: Warning => IO[Unit] = Diagnostics.warn(_, CliIO.system),
+    noRecalc: Boolean = false
   ): IO[String] = cmd match
     case CliCommand.Style(
           rangeStr,
@@ -3407,7 +3416,15 @@ EXAMPLES:
         case None =>
           IO.raiseError(outputRequired("--output is required for batch command"))
         case Some(outputPath) =>
-          StreamingWriteCommands.batch(filePath, outputPath, sheetNameOpt, source, io.stdin, warn)
+          StreamingWriteCommands.batch(
+            filePath,
+            outputPath,
+            sheetNameOpt,
+            source,
+            io.stdin,
+            warn,
+            noRecalc
+          )
 
     case _ =>
       IO.raiseError(

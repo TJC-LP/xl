@@ -65,8 +65,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The in-memory batch recalculates the formula. Formulas the batch writes (which carry no cache),
   defined names that resolve to fixed cells or constants, and caches recalculation keeps anyway
   (data tables, cached add-in calls, closed external workbooks) do not cause a refusal. Neither
-  do a stored `=#REF!` formula, an `OFFSET` whose base is on another sheet, or a spill read (`x#`);
-  `INDIRECT` and an `OFFSET` with a computed base still refuse.
+  do a formula with no cached value, a stored `=#REF!` formula, an `OFFSET` whose base is on
+  another sheet (in a value or a criteria range slot), or a spill read (`x#`); `INDIRECT` and an
+  `OFFSET` with a computed base still refuse. Under `--no-recalc` / `--preserve-caches` the check
+  is skipped, since the in-memory batch keeps every cache too.
 
 - **`eval` and `evala` read a formula with whitespace before its `=` as `putf` does** (#929):
   `xl eval " =A1*2"`, `xl eval " A1*2"` and `xl eval "=A1*2 "` evaluate as `=A1*2`, as Excel reads

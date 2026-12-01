@@ -139,7 +139,8 @@ object DependencyGraph:
     includeDynamicCalls: Boolean,
     nameIsComputed: (String, Option[SheetName]) => Boolean = (_, _) => false,
     includeTableReferences: Boolean = false,
-    dynamicCallOpaque: TExpr.Call[?] => Boolean = _ => true
+    dynamicCallOpaque: TExpr.Call[?] => Boolean = _ => true,
+    recurseComputedRanges: Boolean = false
   ): Boolean =
     def recurse(e: TExpr[?]): Boolean =
       referencesMatching(
@@ -148,7 +149,8 @@ object DependencyGraph:
         includeDynamicCalls,
         nameIsComputed,
         includeTableReferences,
-        dynamicCallOpaque
+        dynamicCallOpaque,
+        recurseComputedRanges
       )
     expr match
       case TableColumnReferences.Ref(_) if includeTableReferences => true
@@ -167,8 +169,10 @@ object DependencyGraph:
           // exactly, so it is static like a plain range
           case ArgValue.Range(TExpr.RangeLocation.Computed(TableColumnReferences.Ref(_))) =>
             includeTableReferences
+          // A caller that judges each dynamic call (`recurseComputedRanges`) looks inside the
+          // slot: OFFSET, INDEX or a range operator there gets the same verdict as anywhere else
           case ArgValue.Range(TExpr.RangeLocation.Computed(e)) =>
-            includeDynamicCalls || recurse(e)
+            (includeDynamicCalls && !recurseComputedRanges) || recurse(e)
           case ArgValue.Range(TExpr.RangeLocation.Name(name, scope)) =>
             resolveName(name, scope)
           case ArgValue.Range(_) => false
@@ -193,6 +197,10 @@ object DependencyGraph:
       case TExpr.Aggregate(_, location) =>
         location match
           case TExpr.RangeLocation.Name(name, scope) => resolveName(name, scope)
+          case TExpr.RangeLocation.Computed(TableColumnReferences.Ref(_))
+              if includeTableReferences =>
+            true
+          case TExpr.RangeLocation.Computed(e) if recurseComputedRanges => recurse(e)
           case TExpr.RangeLocation.Computed(_) if includeTableReferences => true
           case _ => false
       // Leaves, listed rather than a wildcard: a new TExpr case is a "match may not be exhaustive"
@@ -318,7 +326,8 @@ object DependencyGraph:
       nameOpaque,
       includeDynamicCalls = true,
       includeTableReferences = true,
-      dynamicCallOpaque = dynamicCallOpaque
+      dynamicCallOpaque = dynamicCallOpaque,
+      recurseComputedRanges = true
     )
 
   /**

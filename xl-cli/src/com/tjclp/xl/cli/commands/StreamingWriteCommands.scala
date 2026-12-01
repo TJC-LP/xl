@@ -501,7 +501,8 @@ object StreamingWriteCommands:
     sheetNameOpt: Option[String],
     batchSource: String,
     stdin: IO[String] = CliIO.system.stdin,
-    warn: Warning => IO[Unit] = Diagnostics.warn(_, CliIO.system)
+    warn: Warning => IO[Unit] = Diagnostics.warn(_, CliIO.system),
+    noRecalc: Boolean = false
   ): IO[String] =
     for
       // Parse first: the refusals below come before the worksheet is even resolved
@@ -531,13 +532,14 @@ object StreamingWriteCommands:
       // Separate operations into cell patches vs worksheet metadata
       (cellPatches, stylesXml, worksheetMetadata, summary, offGrid, clearedByMerge) <-
         buildStreamingBatchPatches(sourcePath, worksheetPath, ops)
+      // --no-recalc keeps every cache in memory too, so the stream writes the same output
       _ <- refuseStaleMergeCaches(
         sourcePath,
         meta,
         SheetName.unsafe(sheetName),
         cellPatches,
         clearedByMerge
-      )
+      ).unlessA(noRecalc)
       // GH-628: a dragged putf that wrote #REF! for an off-grid reference is reported, not silent
       _ <- OffGridHit
         .warning(offGrid.map(OffGridHit(sheetName, _)), OffGridHit.streamingHint)
@@ -1257,7 +1259,8 @@ object StreamingWriteCommands:
    * sheets only when a merge cleared a value. Later writes can change the same precedent without
    * refreshing its cache. An opaque reference can reach any cleared cell.
    *
-   * Formulas the batch writes carry no cache, so only the file's own formulas are scanned. Defined
+   * Formulas the batch writes carry no cache, so only the file's own cached formulas are scanned,
+   * and none under `--no-recalc`, where memory keeps every cache as well. Defined
    * names resolve from the workbook's metadata: a name reads what its definition reads, and only a
    * name that is missing, does not parse, or computes its reference is opaque. A formula whose cache
    * the in-memory recalculation pins (a data table, a cached add-in call, a closed external
@@ -1396,7 +1399,8 @@ object StreamingWriteCommands:
                   .flatMap { row =>
                     fs2.Stream.fromIterator[IO](
                       row.cells.iterator.flatMap {
-                        case (col, formula @ CellValue.Formula(text, _, _)) =>
+                        // A formula without a cache has none to leave stale
+                        case (col, formula @ CellValue.Formula(text, Some(_), _)) =>
                           val ref = ARef.from1(col + 1, row.rowIndex)
                           if isEdited && patches.get(ref).flatMap(writtenValue).isDefined then None
                           else if SheetEvaluator.pinnedCache(formula).isDefined then None

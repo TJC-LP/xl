@@ -511,6 +511,73 @@ class MergeStreamParitySpec extends FunSuite:
     }
   }
 
+  test("GH-948 review: --no-recalc keeps every cache, so the streamed merge does not refuse") {
+    withDir { dir =>
+      val in = dir.resolve("input.xlsx")
+      val out = dir.resolve("out.xlsx")
+      write(Workbook(sheet("A1" -> num(1), "B1" -> num(7), "E1" -> f("B1+1", Some(num(8))))), in)
+      val ops = """[{"op":"merge","range":"A1:B1"}]"""
+      for flag <- List("--no-recalc", "--preserve-caches") do
+        Files.deleteIfExists(out)
+        val streamed =
+          runIn(ops, "-f", in.toString, "-o", out.toString, "--stream", flag, "batch", "-")
+        assertEquals(streamed.exit, 0, s"$flag: ${streamed.stderr}")
+        assertEquals(cache(read(out), "E1"), Some(num(8)), flag)
+    }
+  }
+
+  test("GH-948 review: a file formula with no cache has none to leave stale") {
+    withDir { dir =>
+      val in = dir.resolve("input.xlsx")
+      val out = dir.resolve("out.xlsx")
+      write(Workbook(sheet("A1" -> num(1), "B1" -> num(7), "E1" -> f("B1+1"))), in)
+      val ops = """[{"op":"merge","range":"A1:B1"}]"""
+      val streamed = runIn(ops, "-f", in.toString, "-o", out.toString, "--stream", "batch", "-")
+      assertEquals(streamed.exit, 0, streamed.stderr)
+      assertEquals(cache(read(out), "E1"), None)
+    }
+  }
+
+  test("GH-948 review: OFFSET, INDEX and range operators in a criteria range slot") {
+    withDir { dir =>
+      val in = dir.resolve("input.xlsx")
+      val out = dir.resolve("out.xlsx")
+      val ops = """[{"op":"merge","sheet":"Sheet1","range":"A1:B1"}]"""
+      def run(formula: String) =
+        Files.deleteIfExists(out)
+        write(
+          Workbook(
+            sheet("A1" -> num(1), "B1" -> num(7)),
+            Sheet("Calc")
+              .put(at("A1"), num(2))
+              .put(at("B1"), num(3))
+              .put(at("D1"), f(formula, Some(num(1))))
+          ),
+          in
+        )
+        runIn(ops, "-f", in.toString, "-o", out.toString, "--stream", "batch", "-")
+
+      for formula <- List(
+          "COUNTIF(OFFSET(Calc!A1,0,0,5,1),\">0\")",
+          "SUMIF(INDEX(Calc!A1:C10,0,2),\">0\")",
+          "COUNTIF(Calc!A1:INDEX(Calc!A:A,5),\"x\")"
+        )
+      do
+        val streamed = run(formula)
+        assertEquals(streamed.exit, 0, s"$formula: ${streamed.stderr}")
+
+      for formula <- List(
+          "COUNTIF(OFFSET(Sheet1!A1,0,0,1,2),\">0\")",
+          "COUNTIF(INDEX(Sheet1!A1:B1,0,2),\">0\")",
+          "COUNTIF(INDIRECT(\"Calc!A1\"),\">0\")"
+        )
+      do
+        val streamed = run(formula)
+        assert(streamed.exit != 0, s"$formula must refuse")
+        assert(streamed.stderr.contains("Calc!D1"), s"$formula: ${streamed.stderr}")
+    }
+  }
+
   test("GH-935 review 3: a second merge over a cleared cell keeps it cleared in the stream") {
     val p = sheet("A1" -> num(1), "A2" -> num(3), "D1" -> f("""LEN("[")""", Some(num(1))))
     for ops <- List(
