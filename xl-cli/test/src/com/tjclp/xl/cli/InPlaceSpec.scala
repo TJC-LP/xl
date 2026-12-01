@@ -558,19 +558,24 @@ class InPlaceSpec extends CatsEffectSuite:
     proc.getInputStream.readAllBytes(): Unit
     proc.waitFor() == 0
 
-  test("-o put: a new output follows the umask: 022, 002, 077 (#930)") {
-    assume(posix, "POSIX permissions only")
-    withTempExcelFile { input =>
-      IO.blocking {
-        val dir = Files.createTempDirectory("xl-930-umask-")
-        List("022" -> "rw-r--r--", "002" -> "rw-rw-r--", "077" -> "rw-------").foreach {
-          (umask, expected) =>
-            val out = dir.resolve(s"out-$umask.xlsx")
-            val args =
-              Seq("-f", input.toString, "-s", "Test", "-o", out.toString, "put", "A2", "99")
-            assert(runUnderUmask(umask, args*), s"xl under umask $umask failed")
-            assertEquals(mode(out), expected, s"a new output under umask $umask")
+  // Give each cold JVM start its own test timeout (#968).
+  List("022" -> "rw-r--r--", "002" -> "rw-rw-r--", "077" -> "rw-------").foreach {
+    (umask, expected) =>
+      test(s"-o put: a new output follows umask ${umask} (#930)") {
+        assume(posix, "POSIX permissions only")
+        withTempExcelFile { input =>
+          IO.blocking {
+            val dir = Files.createTempDirectory("xl-930-umask-")
+            val out = dir.resolve("out.xlsx")
+            try
+              val args =
+                Seq("-f", input.toString, "-s", "Test", "-o", out.toString, "put", "A2", "99")
+              assert(runUnderUmask(umask, args*), s"xl under umask $umask failed")
+              assertEquals(mode(out), expected, s"a new output under umask $umask")
+            finally
+              Files.deleteIfExists(out)
+              Files.deleteIfExists(dir): Unit
+          }
         }
       }
-    }
   }

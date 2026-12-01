@@ -1,5 +1,6 @@
 package com.tjclp.xl.formula.functions
 
+import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.formula.ast.{TExpr, ExprValue}
 import com.tjclp.xl.formula.eval.{
   ArrayArithmetic,
@@ -292,25 +293,26 @@ trait FunctionSpecsTypeCheck extends FunctionSpecsBase:
       Arity.one,
       flags = FunctionFlags(returnsNumeric = true, lift = ArrayLift.all)
     ) { (expr, ctx) =>
+      import ctx.given
       evalValue(ctx, expr).flatMap(numericCoercionN)
     }
 
-  private def numericCoercionN(value: ExprValue): Either[EvalError, BigDecimal] =
+  private def numericCoercionN(value: ExprValue)(using DateSystem): Either[EvalError, BigDecimal] =
     value match
       case ExprValue.Number(x) => Right(x)
       case ExprValue.Bool(b) => Right(if b then BigDecimal(1) else BigDecimal(0))
       case ExprValue.Date(d) =>
-        Right(BigDecimal(CellValue.dateTimeToExcelSerial(d.atStartOfDay())))
-      case ExprValue.DateTime(dt) => Right(BigDecimal(CellValue.dateTimeToExcelSerial(dt)))
+        Right(summon[DateSystem].serialNumber(d.atStartOfDay()))
+      case ExprValue.DateTime(dt) => Right(summon[DateSystem].serialNumber(dt))
       case ExprValue.Text(_) => Right(BigDecimal(0))
       case ExprValue.Opaque(_) => Right(BigDecimal(0))
       case ExprValue.Cell(cv) => numericCoercionNCell(cv)
 
-  private def numericCoercionNCell(cv: CellValue): Either[EvalError, BigDecimal] =
+  private def numericCoercionNCell(cv: CellValue)(using DateSystem): Either[EvalError, BigDecimal] =
     cv match
       case CellValue.Number(x) => Right(x)
       case CellValue.Bool(b) => Right(if b then BigDecimal(1) else BigDecimal(0))
-      case CellValue.DateTime(dt) => Right(BigDecimal(CellValue.dateTimeToExcelSerial(dt)))
+      case CellValue.DateTime(dt) => Right(summon[DateSystem].serialNumber(dt))
       case CellValue.Formula(_, Some(cached), _) => numericCoercionNCell(cached)
       case CellValue.Error(err) => Left(EvalError.ErrorValue(err, Some("N")))
       case _ => Right(BigDecimal(0))

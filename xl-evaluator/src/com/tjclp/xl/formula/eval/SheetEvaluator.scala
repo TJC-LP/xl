@@ -1,5 +1,6 @@
 package com.tjclp.xl.formula.eval
 
+import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.formula.ast.TExpr
 import com.tjclp.xl.formula.functions.{FunctionSpec, FunctionSpecs}
 import com.tjclp.xl.formula.graph.DependencyGraph
@@ -431,6 +432,8 @@ object SheetEvaluator:
     else
       val window = rangeFormulaCells.map(at)
       val sheetsByName = book.sheets.iterator.map(s => s.name -> s).toMap
+      // #970: the book's serials convert in its own date system
+      given DateSystem = Evaluator.dateSystem(Some(book))
       val core = graph.cyclicCore
       // #891 (Excel parity): a book whose calcPr iterates holds converged values in its cycles, and
       // Excel shows them. Its cycle members are neither failures nor re-evaluated here: they keep
@@ -1062,7 +1065,7 @@ object SheetEvaluator:
    * Empty rather than parse-failing. ArrayFormula kinds are NOT pinned: their text evaluates as an
    * array and the anchor takes element (0,0) (evaluateCellWithEvaluator).
    */
-  private[eval] def pinnedCache(value: CellValue): Option[CellValue] =
+  private[xl] def pinnedCache(value: CellValue): Option[CellValue] =
     pinnedCache(value, FormulaParser.parse)
 
   /** [[pinnedCache]] with the external check's parse supplied ([[pinnedExternalCache]]). */
