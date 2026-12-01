@@ -6,7 +6,7 @@ import com.tjclp.xl.formula.parser.ParseError
 import com.tjclp.xl.formula.{Clock, Arity}
 
 import com.tjclp.xl.addressing.CellRange
-import com.tjclp.xl.cells.{CellError, CellValue}
+import com.tjclp.xl.cells.{CellError, CellValue, DateSystem}
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
@@ -45,7 +45,7 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
             // Blank cells stay SKIPS in range folds — a blank holiday cell must not become a
             // phantom 1900-01-01 holiday via decodeAsDate's scalar Empty arm
             .filterNot(_.value == CellValue.Empty)
-            .flatMap(cell => TExpr.decodeAsDate(cell).toOption)
+            .flatMap(cell => TExpr.asDateIn(cell).toOption)
             .toSet
         }
 
@@ -109,6 +109,7 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
       Arity.three,
       flags = FunctionFlags(returnsDate = true, lift = ArrayLift.all)
     ) { (args, ctx) =>
+      import ctx.given
       val (yearExpr, monthExpr, dayExpr) = args
       for
         y <- ctx.evalExpr(yearExpr)
@@ -125,9 +126,13 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
    * (DATE(2008,-3,2) is 2007-09-02), and days overflow or underflow the month the same way
    * (DATE(2008,1,35) is 2008-02-04; DATE(2008,1,-15) is 2007-12-16). A year from 0 to 1899 is
    * offset by 1900, as in Excel; a year outside 0..9999 or a result outside the 1900 date system
-   * (before 1900-01-01 or after 9999-12-31) is #NUM!.
+   * (before 1900-01-01 or after 9999-12-31) is #NUM!. #970: in a 1904 book the system starts on
+   * 1904-01-01, so an earlier result is #NUM! there.
    */
-  private def normalizeDate(y: Int, m: Int, d: Int): Either[EvalError, LocalDate] =
+  private def normalizeDate(y: Int, m: Int, d: Int)(using
+    system: DateSystem
+  ): Either[EvalError, LocalDate] =
+    val firstDay = if system.is1904 then LocalDate.of(1904, 1, 1) else LocalDate.of(1900, 1, 1)
     def numError = Left(EvalError.ErrorValue(CellError.Num, Some(s"DATE($y, $m, $d)")))
     val year = if y >= 0 && y <= 1899 then y + 1900 else y
     if year < 1900 || year > 9999 then numError
@@ -135,7 +140,7 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
       scala.util
         .Try(LocalDate.of(year, 1, 1).plusMonths(m.toLong - 1).plusDays(d.toLong - 1))
         .toOption match
-        case Some(date) if !date.isBefore(LocalDate.of(1900, 1, 1)) && date.getYear <= 9999 =>
+        case Some(date) if !date.isBefore(firstDay) && date.getYear <= 9999 =>
           Right(date)
         case _ => numError
 

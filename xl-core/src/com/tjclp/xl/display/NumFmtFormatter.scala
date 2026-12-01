@@ -1,6 +1,6 @@
 package com.tjclp.xl.display
 
-import com.tjclp.xl.cells.CellValue
+import com.tjclp.xl.cells.{CellValue, DateSystem}
 import com.tjclp.xl.richtext.RichText
 import com.tjclp.xl.styles.numfmt.NumFmt
 
@@ -127,6 +127,30 @@ object NumFmtFormatter:
 
   /** [[formatNumber]] with General rendered under `rule` (#672). */
   def formatNumber(n: BigDecimal, numFmt: NumFmt, rule: GeneralRule): String =
+    formatNumberWith(n, numFmt, rule, serialToDateTime)
+
+  /**
+   * #970: [[formatValue]] for a value computed in a workbook counted in `system`: a number's date
+   * sections read it as a serial in that system (TEXT over a 1904 book's serial prints the 1904
+   * date); numeric sections render the number itself.
+   */
+  def formatValue(
+    value: CellValue,
+    numFmt: NumFmt,
+    rule: GeneralRule,
+    system: DateSystem
+  ): String =
+    value match
+      case CellValue.Number(n) if system.is1904 =>
+        formatNumberWith(n, numFmt, rule, serialToDateTimeIn(_, system))
+      case other => formatValue(other, numFmt, rule)
+
+  private def formatNumberWith(
+    n: BigDecimal,
+    numFmt: NumFmt,
+    rule: GeneralRule,
+    calendarOf: BigDecimal => Option[FormatCodeParser.ExcelCalendar]
+  ): String =
     numFmt match
       case NumFmt.General => general(n, rule)
 
@@ -138,14 +162,14 @@ object NumFmtFormatter:
 
       case NumFmt.Custom(code) =>
         FormatCodeParser.parse(code) match
-          case Right(fmt) => formatCustom(n, serialToDateTime(n), fmt, rule)
+          case Right(fmt) => formatCustom(n, calendarOf(n), fmt, rule)
           case Left(_) => general(n, rule) // Fallback for unparseable formats
 
       case builtin =>
         // Built-in arms render through FormatCodeParser on their canonical format code, so
         // the programmatic enum and a file-declared equal code display identically (GH-410).
         builtInFormats.get(builtin) match
-          case Some(fmt) => formatCustom(n, serialToDateTime(n), fmt, rule)
+          case Some(fmt) => formatCustom(n, calendarOf(n), fmt, rule)
           case None => general(n, rule) // unreachable: the map covers every such variant
 
   /** ECMA-376 §18.8.30: the whole-code "General" keyword, matched case-insensitively. */
@@ -423,6 +447,15 @@ object NumFmtFormatter:
    */
   private def serialToDateTime(serial: BigDecimal): Option[FormatCodeParser.ExcelCalendar] =
     Option.when(isDisplayableSerial(serial))(FormatCodeParser.ExcelCalendar.fromSerial(serial))
+
+  /** [[serialToDateTime]] for a serial counted in `system` (#970). */
+  private def serialToDateTimeIn(
+    serial: BigDecimal,
+    system: DateSystem
+  ): Option[FormatCodeParser.ExcelCalendar] =
+    Option.when(serial >= 0 && serial < system.maxSerial + 1)(
+      FormatCodeParser.ExcelCalendar.of(system.dateTime(serial.toDouble))
+    )
 
   /** Whether a date serial lies in Excel's displayable range, [0, 10000-01-01). */
   private def isDisplayableSerial(serial: BigDecimal): Boolean =

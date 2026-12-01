@@ -86,7 +86,7 @@ trait FunctionSpecsLogical extends FunctionSpecsBase:
     label: String,
     arr: ArrayResult,
     combine: (Boolean, Boolean) => Boolean
-  ): Either[EvalError, Option[Boolean]] =
+  )(using DateSystem): Either[EvalError, Option[Boolean]] =
     boundary:
       var acc: Option[Boolean] = None
       // #750: one value per group: AND and OR are idempotent, so a group of equal cells folds as one
@@ -103,12 +103,14 @@ trait FunctionSpecsLogical extends FunctionSpecsBase:
    * resolved to their values (GH-499's evaluating range reader), so the cached-formula arm is a
    * defensive unwrap; text, rich text and blanks contribute nothing.
    */
-  private def rangeLogical(label: String, cv: CellValue): Either[EvalError, Option[Boolean]] =
+  private def rangeLogical(label: String, cv: CellValue)(using
+    DateSystem
+  ): Either[EvalError, Option[Boolean]] =
     cv match
       case CellValue.Bool(b) => Right(Some(b))
       case CellValue.Number(n) => Right(Some(n.signum != 0))
       // Dates are numbers in Excel's value model: their serial is zero/non-zero like any number
-      case CellValue.DateTime(dt) => Right(Some(DateSystem.Excel1900.serial(dt) != 0.0))
+      case CellValue.DateTime(dt) => Right(Some(summon[DateSystem].serial(dt) != 0.0))
       case CellValue.Error(err) => Left(EvalError.ErrorValue(err, Some(label)))
       case CellValue.Formula(_, Some(cached), _) => rangeLogical(label, cached)
       case _ => Right(None)

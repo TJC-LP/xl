@@ -34,10 +34,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returns, date text (`DATEVALUE`, `VALUE`, the XIRR/XNPV dates range, which no longer refuses date
   text in a 1904 book) and a date's text form in a criterion. The system comes from the workbook
   the evaluator is given; a sheet evaluated alone keeps the 1900 system. New `DateSystem` in
-  xl-core names the two systems. API: `ArrayArithmetic`, `CriteriaMatcher.matches`, the
-  `TExpr.decode*` decoders and `DateText.serial` gain a `using DateSystem` parameter defaulting to
-  the 1900 system, so existing callers compile unchanged. Display formatting and typed codec reads
-  still assume the 1900 system (docs/LIMITATIONS.md).
+  xl-core names the two systems. `TEXT` prints a 1904 serial as its 1904 date, `DATE` before
+  1904-01-01 and a date serial past 9999-12-31 are `#NUM!` there, and a date cell on 1904-01-01 is
+  FALSE as a condition. API: `ArrayArithmetic`, `CriteriaMatcher.matches` and `DateText.serial`
+  gain a `using DateSystem` parameter defaulting to the 1900 system, and the `TExpr.decode*`
+  decoders are now `DateAwareDecoder` values that read in the book's system when handed to
+  `TExpr.ref`; calling one directly still reads in the 1900 system, so existing callers compile
+  unchanged. `NumFmtFormatter.formatValue` gains an overload taking the `DateSystem`. Display
+  formatting and typed codec reads still assume the 1900 system (docs/LIMITATIONS.md).
 
 - **`put`, `putf` and `batch` widen a column a formatted number would overflow** (#869). A
   currency, percent or date written into a column too narrow for it opened in Excel as `#####`

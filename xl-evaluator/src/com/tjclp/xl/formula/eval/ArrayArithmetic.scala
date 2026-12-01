@@ -639,11 +639,13 @@ object ArrayArithmetic:
    * broadcastIf and broadcastNot pre-check errors with [[carriedError]] and demote their residual
    * refusals to #VALUE! elements, so their condition failures stay positional.
    */
-  def conditionTruthy(label: String, cv: CellValue): Either[EvalError, Boolean] = cv match
+  def conditionTruthy(label: String, cv: CellValue)(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): Either[EvalError, Boolean] = cv match
     case CellValue.Bool(b) => Right(b)
     case CellValue.Number(n) => Right(n.signum != 0)
     // GH-564: dates are numbers in Excel's value model — their serial is zero/non-zero
-    case CellValue.DateTime(dt) => Right(DateSystem.Excel1900.serial(dt) != 0.0)
+    case CellValue.DateTime(dt) => Right(summon[DateSystem].serial(dt) != 0.0)
     case CellValue.Empty => Right(false)
     case CellValue.Formula(_, Some(cached), _) => conditionTruthy(label, cached)
     case CellValue.Error(err) =>

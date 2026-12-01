@@ -290,7 +290,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
               case CellValue.Error(error) => Left(EvalError.ErrorValue(error, Some(function)))
               case _ =>
                 TExpr
-                  .decodeNumeric(cell)
+                  .numericIn(cell)
                   .left
                   .map { error =>
                     at match
@@ -352,7 +352,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
                           Left(EvalError.ErrorValue(error, Some(function)))
                         case _ =>
                           TExpr
-                            .decodeNumeric(valueCell)
+                            .numericIn(valueCell)
                             .left
                             .map(_ => invalid(s"invalid cash flow at ${valueAt.label}"))
                       date <- dateCell.value match
@@ -367,7 +367,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
                             case Some(serial) => Right(wholeDays(serial))
                             case None =>
                               TExpr
-                                .decodeAsDate(dateCell)
+                                .asDateIn(dateCell)
                                 .left
                                 .map(_ => invalid(s"invalid date at ${dateAt.label}"))
                                 .map(decoded => dateSerial(other, decoded))

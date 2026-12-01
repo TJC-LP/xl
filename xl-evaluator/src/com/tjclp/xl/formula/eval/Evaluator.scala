@@ -3073,7 +3073,7 @@ private class EvaluatorImpl(
               case Some(_) => Right(acc) // COUNT: errors are not numbers
               case None =>
                 // Standard mode: only process numeric values
-                TExpr.decodeNumeric(cell) match
+                TExpr.numericIn(cell) match
                   case Right(value) => Right(agg.combine(acc, value))
                   case Left(_) => Right(acc) // Skip non-numeric cells
         }

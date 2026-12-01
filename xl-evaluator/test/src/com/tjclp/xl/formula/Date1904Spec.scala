@@ -73,6 +73,58 @@ class Date1904Spec extends FunSuite:
     assertNumber(eval1904("=COUNTIF(B1:B2,45656)"), 1, "COUNTIF on the date cell's serial")
   }
 
+  private def assertError(result: XLResult[CellValue], clue: String): Unit =
+    result match
+      case Right(CellValue.Error(_)) | Left(_) => ()
+      case other => fail(s"$clue: expected #NUM!, got $other")
+
+  test("TEXT prints a 1904 serial as its 1904 date") {
+    val epoch = sheet.put(ref"C1", date(1904, 1, 1))
+    assertEquals(eval1904("=TEXT(\"12/31/2028\",\"yyyy\")"), Right(CellValue.Text("2028")))
+    assertEquals(
+      eval1904("=TEXT(DATE(2028,1,1)+0,\"m/d/yyyy\")"),
+      Right(CellValue.Text("1/1/2028"))
+    )
+    assertEquals(eval1904("=TEXT(B1,\"yyyy-mm-dd\")"), Right(CellValue.Text("2028-01-01")))
+    assertEquals(eval1904("=TEXT(B2,\"0\")"), Right(CellValue.Text("45656")))
+    assertEquals(eval1904("=TEXT(B1,\"0.0\")"), Right(CellValue.Text("45291.0")))
+    assertEquals(eval1904("=TEXT(C1,\"0\")", epoch), Right(CellValue.Text("0")))
+  }
+
+  test("dates outside the 1904 system are #NUM!") {
+    assertError(eval1904("=DATE(1903,12,31)+0"), "DATE before 1904-01-01")
+    assertNumber(eval1904("=DATE(1904,1,1)+0"), 0, "DATE on the epoch")
+    assertError(eval1904("=YEAR(2958000)"), "a serial past 9999-12-31 in 1904")
+    assertNumber(eval1904("=YEAR(2957003)"), 9999, "the last 1904 serial")
+  }
+
+  test("a date cell on the 1904 epoch is FALSE as a condition") {
+    val epoch = sheet.put(ref"C1", date(1904, 1, 1))
+    assertEquals(eval1904("=IF(C1,\"y\",\"n\")", epoch), Right(CellValue.Text("n")))
+    assertEquals(eval1904("=OR(C1)", epoch), Right(CellValue.Bool(false)))
+    assertEquals(eval1904("=OR(C1:C1)", epoch), Right(CellValue.Bool(false)))
+    assertEquals(eval1904("=NOT(C1)", epoch), Right(CellValue.Bool(true)))
+  }
+
+  test("a TExpr built in code with the public decoders reads in the book's system") {
+    import com.tjclp.xl.formula.ast.TExpr
+    import com.tjclp.xl.formula.eval.Evaluator
+    val wb = Some(book(sheet, date1904 = true))
+    assertEquals(
+      Evaluator.eval(TExpr.ref(ref"B2", TExpr.decodeNumeric), sheet, workbook = wb),
+      Right(BigDecimal(45656))
+    )
+    assertEquals(
+      Evaluator.eval(TExpr.ref(ref"B1", TExpr.decodeAsDate), sheet, workbook = wb),
+      Right(LocalDate.of(2028, 1, 1))
+    )
+    // without a workbook the decoders keep the 1900 system
+    assertEquals(
+      Evaluator.eval(TExpr.ref(ref"B2", TExpr.decodeNumeric), sheet),
+      Right(BigDecimal(46753 + 365))
+    )
+  }
+
   test("a 1900 workbook, or none, keeps the 1900 system") {
     val in1900 = sheet.put(ref"B1", CellValue.Number(BigDecimal(46753)))
     assertNumber(

@@ -240,22 +240,23 @@ private[formula] object ScalarCoercion:
       case CellValue.Empty => Right(0)
       case other => mismatch(label, "integer", other)
 
-  private def coerceBool(label: String, value: Any): Either[EvalError, Any] = value match
-    case b: Boolean => Right(b)
-    // Excel truthiness: 0 = FALSE, any other number = TRUE (GH-306)
-    case bd: BigDecimal => Right(bd.signum != 0)
-    case i: Int => Right(i != 0)
-    // GH-564: dates are numbers in Excel's value model — their serial is zero/non-zero, so
-    // =IF(A1,...) and =OR(A1) on a date cell are TRUE, as in Excel
-    case dt: java.time.LocalDateTime => Right(DateSystem.Excel1900.serial(dt) != 0.0)
-    // GH-344 item 5: exactly "TRUE"/"FALSE" (case-insensitive, no trim) coerce; other text
-    // refuses — the [[boolTextValue]] table, aligned with decodeBool and conditionTruthy
-    case s: String =>
-      boolTextValue(s) match
-        case Some(b) => Right(b)
-        case None => textRefused(label, "TRUE or FALSE", s)
-    case CellValue.Empty => Right(false)
-    case other => mismatch(label, "boolean", other)
+  private def coerceBool(label: String, value: Any)(using DateSystem): Either[EvalError, Any] =
+    value match
+      case b: Boolean => Right(b)
+      // Excel truthiness: 0 = FALSE, any other number = TRUE (GH-306)
+      case bd: BigDecimal => Right(bd.signum != 0)
+      case i: Int => Right(i != 0)
+      // GH-564: dates are numbers in Excel's value model — their serial is zero/non-zero, so
+      // =IF(A1,...) and =OR(A1) on a date cell are TRUE, as in Excel
+      case dt: java.time.LocalDateTime => Right(summon[DateSystem].serial(dt) != 0.0)
+      // GH-344 item 5: exactly "TRUE"/"FALSE" (case-insensitive, no trim) coerce; other text
+      // refuses — the [[boolTextValue]] table, aligned with decodeBool and conditionTruthy
+      case s: String =>
+        boolTextValue(s) match
+          case Some(b) => Right(b)
+          case None => textRefused(label, "TRUE or FALSE", s)
+      case CellValue.Empty => Right(false)
+      case other => mismatch(label, "boolean", other)
 
   private def coerceNumeric(label: String, value: Any)(using DateSystem): Either[EvalError, Any] =
     value match
@@ -277,9 +278,9 @@ private[formula] object ScalarCoercion:
     value match
       case ld: java.time.LocalDate => Right(ld)
       case ldt: java.time.LocalDateTime => Right(ldt.toLocalDate)
-      case bd: BigDecimal if bd >= 0 && bd <= MaxExcelDateSerial =>
+      case bd: BigDecimal if bd >= 0 && bd <= summon[DateSystem].maxSerial =>
         Right(summon[DateSystem].dateTime(bd.toDouble).toLocalDate)
-      case i: Int if i >= 0 && BigDecimal(i) <= MaxExcelDateSerial =>
+      case i: Int if i >= 0 && BigDecimal(i) <= summon[DateSystem].maxSerial =>
         Right(summon[DateSystem].dateTime(i.toDouble).toLocalDate)
       // GH-307: booleans are their Excel serial in date positions too (TRUE=1 → 1900-01-01,
       // so =YEAR(TRUE) is 1900 like Excel) — delegate so they match the numeric branch exactly
