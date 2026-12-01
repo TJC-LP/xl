@@ -227,14 +227,27 @@ object StyleBuilder:
    *
    * Section separators (`;`) and quoted literals count on their own — `"Yes ";;"No "` (the 1/0
    * toggle-flag idiom) is a legal code with no digit-placeholder in it at all, and the older
-   * "contains # 0 @ yy mm dd hh" heuristic dropped it. Date/time letters must be DOUBLED (`yy`,
-   * `mm`, `dd`, `hh`, `ss`) so ordinary words ("medium", "decimal") are not mistaken for codes.
+   * "contains # 0 @ yy mm dd hh" heuristic dropped it. A doubled date/time letter (`yy`, `mm`,
+   * `dd`, `hh`, `ss`) counts anywhere, and so does a string made only of date/time letters (`y m d
+   * h s`), `AM/PM` / `A/P` and the separators Excel's date formats use (`/ - . : , space`): `m/d`,
+   * `d`, `h`, `m/yy` and `h:mm AM/PM` are all in Excel's Format Cells list (GH-999). Ordinary words
+   * ("medium", "decimal", "curency") have other letters, so they still fail.
    */
   def looksLikeFormatCode(s: String): Boolean =
     val lower = s.toLowerCase
     val structural = "#0@?;\"*_\\[%".exists(s.contains(_))
     val dateLike = List("yy", "mm", "dd", "hh", "ss", "am/pm").exists(lower.contains)
-    structural || dateLike
+    structural || dateLike || isDateTimeCode(lower)
+
+  /**
+   * GH-999: `lower` is made only of date/time letters, `am/pm` / `a/p` markers and date separators,
+   * with at least one letter: a short date or time code such as `m/d`, `d` or `h`.
+   */
+  private def isDateTimeCode(lower: String): Boolean =
+    val bare = lower.replace("am/pm", "").replace("a/p", "")
+    lower.trim.nonEmpty &&
+    bare.forall(c => "ymdhs".contains(c) || "/-.:, ".contains(c)) &&
+    (bare.exists(c => "ymdhs".contains(c)) || bare.length < lower.length)
 
   /**
    * GH-475: warning for a numFmt string that is neither a known name nor code-shaped.

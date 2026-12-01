@@ -43,6 +43,34 @@ class NumFmtParsingSpec extends CatsEffectSuite:
     assert(!StyleBuilder.looksLikeFormatCode("percent"))
   }
 
+  test("GH-999: short date and time codes from Excel's Format Cells list are format codes") {
+    List("m/d", "d", "h", "m", "m/yy", "d-mmm", "mmm-yy", "h:mm AM/PM", "h AM/PM", "yyyy", "m/d/y")
+      .foreach(code => assert(StyleBuilder.looksLikeFormatCode(code), s"'$code' must be a code"))
+  }
+
+  test("GH-999: words made partly of date letters are still not codes") {
+    List("medium", "decimal", "curency", "date", "short", "dmy-ish", "/", " ")
+      .foreach(word =>
+        assert(!StyleBuilder.looksLikeFormatCode(word), s"'$word' must not be a code")
+      )
+  }
+
+  test("GH-999: batch put keeps m/d, d and h as format codes, without a warning") {
+    val json =
+      """[{"op":"put","ref":"A1","value":45000.25,"format":"m/d"},
+        | {"op":"put","ref":"A2","value":45000.25,"format":"d"},
+        | {"op":"put","ref":"A3","value":45000.25,"format":"h"}]""".stripMargin
+    BatchParser.parseBatchOperations(json).map { result =>
+      assertEquals(result.warnings, Vector.empty)
+      val formats = result.ops.collect { case BatchParser.BatchOp.Put(_, _, format) => format }
+      assertEquals(formats, Vector("m/d", "d", "h").map(c => Some(NumFmt.Custom(c))))
+    }
+  }
+
+  test("GH-999: style and batch agree: m/d neither warns on style") {
+    assertEquals(StyleBuilder.numFmtWarning("m/d"), None)
+  }
+
   // ========== numFmtWarning ==========
 
   test("GH-475: a suspect numFmt string warns and names the string") {

@@ -25,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`batch` keeps short date and time format codes such as `m/d`, `d` and `h`** (#999). The
+  put/putf `format` hint took a string as a format code only when it had a doubled date letter
+  (`yy`, `mm`, …) or a structural character, so `m/d`, `d`, `h` and `m/yy`, all in Excel's Format
+  Cells list, were dropped with `FORMAT_HINT_IGNORED` and the value written as General, while
+  `style --format m/d` applied the same code with a warning. A string made only of date/time
+  letters, `AM/PM` and date separators now counts as a code on both paths; words such as
+  `medium` or `curency` still do not.
+
 - **`put`, `putf` and `batch` widen a column a formatted number would overflow** (#869). A
   currency, percent or date written into a column too narrow for it opened in Excel as `#####`
   until the column was autofitted. Typing the same value into Excel widens the column, so xl now
