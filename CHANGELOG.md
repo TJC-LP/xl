@@ -25,6 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Renders show a General number rounded to fit its column, not `#####`** (#989). A General
+  number with more digits than its column could show (`0.10756634324829006` in a default column)
+  rendered as `#` marks in SVG, PNG and PDF. Excel rounds the decimals away instead
+  (`0.10756634`), then switches to E form with fewer digits; renders now do the same and show `#`
+  marks only when not even one digit fits, or when the format is explicit (`0.00`, currency, date).
+  `NumFmtFormatter.formatGeneralWithin(n, width)` is the General display rule for a given width.
+
 - **`put`, `putf` and `batch` widen a column a formatted number would overflow** (#869). A
   currency, percent or date written into a column too narrow for it opened in Excel as `#####`
   until the column was autofitted. Typing the same value into Excel widens the column, so xl now
