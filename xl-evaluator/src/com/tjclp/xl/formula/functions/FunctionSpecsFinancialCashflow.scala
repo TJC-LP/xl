@@ -432,8 +432,8 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
   /**
    * #991: what desktop Excel (16.115, Mac) returns from XIRR when the first row's amount is blank
    * or 0 and the flows are otherwise valid, whatever they are: a rate of 2.98E-09, not the rate the
-   * remaining flows solve to. A quirk copied as observed; seen on Mac only, and only with the
-   * default guess.
+   * remaining flows solve to. A quirk copied as observed; seen on Mac only, with the default
+   * guess (a given guess is untested).
    */
   private val firstAmountUnusedRate: BigDecimal = BigDecimal("2.98023223876953E-09")
 
