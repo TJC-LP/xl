@@ -138,7 +138,8 @@ object DependencyGraph:
     resolveName: (String, Option[SheetName]) => Boolean,
     includeDynamicCalls: Boolean,
     nameIsComputed: (String, Option[SheetName]) => Boolean = (_, _) => false,
-    includeTableReferences: Boolean = false
+    includeTableReferences: Boolean = false,
+    dynamicCallOpaque: TExpr.Call[?] => Boolean = _ => true
   ): Boolean =
     def recurse(e: TExpr[?]): Boolean =
       referencesMatching(
@@ -146,14 +147,15 @@ object DependencyGraph:
         resolveName,
         includeDynamicCalls,
         nameIsComputed,
-        includeTableReferences
+        includeTableReferences,
+        dynamicCallOpaque
       )
     expr match
       case TableColumnReferences.Ref(_) if includeTableReferences => true
       case call: TExpr.Call[?] =>
         val values = call.spec.argSpec.toValues(call.args)
         // GH-713: a computed range its own edges do not cover reads cells the graph cannot see
-        (includeDynamicCalls && (call.spec.flags.dynamicDeps ||
+        (includeDynamicCalls && ((call.spec.flags.dynamicDeps && dynamicCallOpaque(call)) ||
           ReferenceOperators.isComputedRangeDynamic(call, ReferenceOperators.staticShape) ||
           CriteriaRangeResize.hasDynamicResize(
             call.spec.name,
@@ -302,17 +304,21 @@ object DependencyGraph:
 
   /**
    * [[containsOpaqueReference]] with defined names judged by `nameOpaque`: true for a name whose
-   * reads the caller cannot determine (missing, unparseable, or computing its reference).
+   * reads the caller cannot determine (missing, unparseable, or computing its reference). A
+   * dynamic-dependency call (INDIRECT, OFFSET, a spill read) is opaque only when
+   * `dynamicCallOpaque` says so, for a caller that knows which cells such a call can reach.
    */
   private[xl] def containsOpaqueReference[A](
     expr: TExpr[A],
-    nameOpaque: (String, Option[SheetName]) => Boolean
+    nameOpaque: (String, Option[SheetName]) => Boolean,
+    dynamicCallOpaque: TExpr.Call[?] => Boolean = _ => true
   ): Boolean =
     referencesMatching(
       expr,
       nameOpaque,
       includeDynamicCalls = true,
-      includeTableReferences = true
+      includeTableReferences = true,
+      dynamicCallOpaque = dynamicCallOpaque
     )
 
   /**

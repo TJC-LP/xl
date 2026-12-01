@@ -64,7 +64,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   determined from the streamed input, the batch reports `BATCH_OP_FAILED` before writing the output.
   The in-memory batch recalculates the formula. Formulas the batch writes (which carry no cache),
   defined names that resolve to fixed cells or constants, and caches recalculation keeps anyway
-  (data tables, cached add-in calls, closed external workbooks) do not cause a refusal.
+  (data tables, cached add-in calls, closed external workbooks) do not cause a refusal. Neither
+  do a stored `=#REF!` formula, an `OFFSET` whose base is on another sheet, or a spill read (`x#`);
+  `INDIRECT` and an `OFFSET` with a computed base still refuse.
 
 - **`eval` and `evala` read a formula with whitespace before its `=` as `putf` does** (#929):
   `xl eval " =A1*2"`, `xl eval " A1*2"` and `xl eval "=A1*2 "` evaluate as `=A1*2`, as Excel reads

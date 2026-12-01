@@ -451,6 +451,66 @@ class MergeStreamParitySpec extends FunSuite:
     }
   }
 
+  test("GH-948 review: a stored #REF! formula reads nothing, so it does not refuse") {
+    withDir { dir =>
+      val in = dir.resolve("input.xlsx")
+      val out = dir.resolve("out.xlsx")
+      write(
+        Workbook(
+          sheet("A1" -> num(1), "B1" -> num(7)),
+          Sheet("Old").put(at("A1"), f("#REF!", Some(CellValue.Error(CellError.Ref))))
+        ),
+        in
+      )
+      val ops = """[{"op":"merge","sheet":"Sheet1","range":"A1:B1"}]"""
+      val streamed = runIn(ops, "-f", in.toString, "-o", out.toString, "--stream", "batch", "-")
+      assertEquals(streamed.exit, 0, streamed.stderr)
+      assertEquals(valueOf(read(out), "B1"), CellValue.Empty)
+    }
+  }
+
+  test("GH-948 review: OFFSET and spill reads on another sheet cannot reach the merge") {
+    withDir { dir =>
+      val in = dir.resolve("input.xlsx")
+      val out = dir.resolve("out.xlsx")
+      val ops = """[{"op":"merge","sheet":"Sheet1","range":"A1:B1"}]"""
+      def run(formula: String) =
+        Files.deleteIfExists(out)
+        write(
+          Workbook(
+            sheet("A1" -> num(1), "B1" -> num(7)),
+            Sheet("Calc")
+              .put(at("A1"), num(2))
+              .put(at("B1"), num(3))
+              .put(at("C1"), f(formula, Some(num(2))))
+          ),
+          in
+        )
+        runIn(ops, "-f", in.toString, "-o", out.toString, "--stream", "batch", "-")
+
+      for formula <- List(
+          "SUM(OFFSET(Calc!A1,0,0,5,1))",
+          "SUM(OFFSET(A1,0,0,5,1))",
+          "SUM(OFFSET(A1:A2,1,0))",
+          "SUM(B1#)",
+          "SUM(Calc!B1#)"
+        )
+      do
+        val streamed = run(formula)
+        assertEquals(streamed.exit, 0, s"$formula: ${streamed.stderr}")
+
+      for formula <- List(
+          "SUM(OFFSET(Sheet1!A1,0,1))",
+          "SUM(OFFSET(INDIRECT(\"A1\"),0,1))",
+          "SUM(INDIRECT(\"Calc!A1\"))"
+        )
+      do
+        val streamed = run(formula)
+        assert(streamed.exit != 0, s"$formula must refuse")
+        assert(streamed.stderr.contains("Calc!C1 cannot rule out"), s"$formula: ${streamed.stderr}")
+    }
+  }
+
   test("GH-935 review 3: a second merge over a cleared cell keeps it cleared in the stream") {
     val p = sheet("A1" -> num(1), "A2" -> num(3), "D1" -> f("""LEN("[")""", Some(num(1))))
     for ops <- List(

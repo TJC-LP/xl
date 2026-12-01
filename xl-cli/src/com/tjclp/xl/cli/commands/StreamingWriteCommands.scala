@@ -4,7 +4,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import java.util.zip.ZipFile
 
-import cats.effect.IO
+import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import com.tjclp.xl.api.Workbook
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, RefType, Row, SheetName}
@@ -12,6 +12,7 @@ import com.tjclp.xl.cells.CellValue
 import com.tjclp.xl.error.XLError
 import com.tjclp.xl.formula.{FormulaParser, FormulaPrinter, FormulaShifter, TExpr}
 import com.tjclp.xl.formula.eval.SheetEvaluator
+import com.tjclp.xl.formula.functions.ArgValue
 import com.tjclp.xl.formula.graph.{DependencyGraph, ValueDependencies}
 import com.tjclp.xl.formula.printer.FormulaOps
 import com.tjclp.xl.io.ExcelIO
@@ -1197,6 +1198,53 @@ object StreamingWriteCommands:
   /** GH-948: the evaluator's name-chain limit (`NameWalk.MaxDepth`); a longer chain is opaque. */
   private val MaxNameChain = 100
 
+  /**
+   * GH-948: whether a worksheet's XML holds a shared formula (`t="shared"`), so a streamed `#REF!`
+   * text may be the placeholder for an unresolved shared child rather than a stored `#REF!`.
+   * Scans the part's bytes in constant memory; a part it cannot find or read answers true.
+   */
+  private def sharesFormulas(path: Path, sheet: SheetName): IO[Boolean] =
+    worksheetPath(path, sheet.value)
+      .flatMap { entry =>
+        Resource
+          .fromAutoCloseable(IO.blocking(new ZipFile(path.toFile)))
+          .use { zip =>
+            Option(zip.getEntry(entry)) match
+              case None => IO.pure(true)
+              case Some(part) =>
+                Resource
+                  .fromAutoCloseable(IO.blocking(zip.getInputStream(part)))
+                  .use(in => IO.blocking(containsSharedAttribute(in)))
+          }
+      }
+      .handleError(_ => true)
+
+  private val SharedValues =
+    Vector("\"shared\"", "'shared'").map(_.getBytes(StandardCharsets.US_ASCII))
+
+  /** Whether the stream holds a quoted `shared` attribute value, read in fixed-size chunks. */
+  private def containsSharedAttribute(in: java.io.InputStream): Boolean =
+    val overlap = SharedValues.map(_.length).max - 1
+    val buffer = new Array[Byte](64 * 1024 + overlap)
+    def found(limit: Int): Boolean =
+      SharedValues.exists { needle =>
+        (0 to limit - needle.length).exists { i =>
+          needle.indices.forall(j => buffer(i + j) == needle(j))
+        }
+      }
+    @scala.annotation.tailrec
+    def scan(kept: Int): Boolean =
+      val read = in.read(buffer, kept, buffer.length - kept)
+      if read <= 0 then false
+      else
+        val limit = kept + read
+        if found(limit) then true
+        else
+          val keep = math.min(overlap, limit)
+          System.arraycopy(buffer, limit - keep, buffer, 0, keep)
+          scan(keep)
+    scan(0)
+
   private def writtenValue(patch: StreamingTransform.CellPatch): Option[CellValue] =
     import StreamingTransform.CellPatch
     patch match
@@ -1262,19 +1310,44 @@ object StreamingWriteCommands:
           val nameOpaque: (String, Option[SheetName]) => Boolean =
             (name, _) => nameOpaqueFrom(name, Set.empty)
 
+          // A dynamic call is opaque only when it can reach the edited sheet. OFFSET's window
+          // stays on its base's sheet, so a written base elsewhere cannot; a spill read (`x#`)
+          // reaches only a spill, and a merge over a spill is refused before this scan. INDIRECT
+          // and any other dynamic call can read anywhere.
+          def dynamicCallOpaque(home: SheetName)(call: TExpr.Call[?]): Boolean =
+            call.spec.name match
+              case "ANCHORARRAY" => false
+              case "OFFSET" =>
+                val base = call.spec.argSpec.toValues(call.args).headOption.flatMap {
+                  case ArgValue.Expr(TExpr.Ref(_, _, _) | TExpr.PolyRef(_, _) | TExpr.RangeRef(_, _)) =>
+                    Some(home)
+                  case ArgValue.Expr(TExpr.SheetRef(sheet, _, _, _)) => Some(sheet)
+                  case ArgValue.Expr(TExpr.SheetPolyRef(sheet, _, _)) => Some(sheet)
+                  case ArgValue.Expr(TExpr.SheetRange(sheet, _, _)) => Some(sheet)
+                  case ArgValue.Range(TExpr.RangeLocation.Local(_, _)) => Some(home)
+                  case ArgValue.Range(TExpr.RangeLocation.CrossSheet(sheet, _, _)) => Some(sheet)
+                  case _ => None
+                }
+                base.forall(_.value.equalsIgnoreCase(editedSheet.value))
+              case _ => true
+
+          // `sharedRef`: the text is the #REF! a one-pass read emits for a shared-formula child
+          // whose master it has not seen; the original XML survives the transform, so what that
+          // cell reads is unknown here. A stored `#REF!` formula parses as an error that reads
+          // nothing.
           def refusal(
             reader: ValueDependencies.Reader,
             sheet: SheetName,
             ref: ARef,
             formula: String,
-            fromStream: Boolean = false
+            sharedRef: Boolean = false
           ): Option[CliException] =
-            // A one-pass read emits #REF! for a shared formula whose master appears later.
-            // The original XML survives the transform, so its dependencies are unknown here.
             val parsed =
-              if fromStream && formula == "#REF!" then None
+              if sharedRef then None
               else FormulaParser.parse(formula).toOption
-            val opaque = parsed.forall(DependencyGraph.containsOpaqueReference(_, nameOpaque))
+            val opaque = parsed.forall(
+              DependencyGraph.containsOpaqueReference(_, nameOpaque, dynamicCallOpaque(sheet))
+            )
             val hit =
               if opaque then Some(firstClear)
               else
@@ -1314,19 +1387,33 @@ object StreamingWriteCommands:
                     names = Some(names),
                     current = Some(info.name)
                   )
-              // Formula text does not depend on shared strings, even with a text-valued cache.
-              excel.readSheetStream(path, info.name.value, None).flatMap { row =>
-                fs2.Stream.fromIterator[IO](
-                  row.cells.iterator.flatMap {
-                    case (col, formula @ CellValue.Formula(text, _, _)) =>
-                      val ref = ARef.from1(col + 1, row.rowIndex)
-                      if isEdited && patches.get(ref).flatMap(writtenValue).isDefined then None
-                      else if SheetEvaluator.pinnedCache(formula).isDefined then None
-                      else refusal(reader, info.name, ref, text, fromStream = true)
-                    case _ => None
-                  },
-                  1
-                )
+              // A #REF! text is the shared-formula placeholder only on a sheet with shared
+              // formulas; that sheet's XML is scanned once, and only if such a text turns up.
+              fs2.Stream.eval(sharesFormulas(path, info.name).memoize).flatMap { shared =>
+                // Formula text does not depend on shared strings, even with a text-valued cache.
+                excel
+                  .readSheetStream(path, info.name.value, None)
+                  .flatMap { row =>
+                    fs2.Stream.fromIterator[IO](
+                      row.cells.iterator.flatMap {
+                        case (col, formula @ CellValue.Formula(text, _, _)) =>
+                          val ref = ARef.from1(col + 1, row.rowIndex)
+                          if isEdited && patches.get(ref).flatMap(writtenValue).isDefined then None
+                          else if SheetEvaluator.pinnedCache(formula).isDefined then None
+                          else if text == "#REF!" then Some(Left(ref))
+                          else refusal(reader, info.name, ref, text).map(Right(_))
+                        case _ => None
+                      },
+                      1
+                    )
+                  }
+                  .evalMapFilter {
+                    case Right(error) => IO.pure(Some(error))
+                    case Left(ref) =>
+                      shared.map { placeholder =>
+                        refusal(reader, info.name, ref, "#REF!", sharedRef = placeholder)
+                      }
+                  }
               }
             }
             .take(1)
