@@ -27,8 +27,7 @@ import com.tjclp.xl.ooxml.{
 import com.tjclp.xl.drawings.Drawing
 import com.tjclp.xl.ooxml.drawing.OoxmlDrawing
 import com.tjclp.xl.ooxml.worksheet.{HyperlinkEntry, collectHyperlinks}
-import com.tjclp.xl.sheets.{CellStore, RangeHyperlinks, Sheet}
-import com.tjclp.xl.styles.StyleRegistry
+import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.workbooks.Workbook
 
 /** Deterministic creation of an unencrypted XLSB package from a fresh workbook. */
@@ -223,14 +222,19 @@ object XlsbWriter:
     links: Seq[HyperlinkEntry],
     drawing: Option[Relationship]
   ): XLResult[Array[Byte]] = boundary:
-    if sheet.copy(
-        cells = CellStore.empty,
-        styleRegistry = StyleRegistry.default,
-        mergedRanges = Set.empty,
-        drawings = Vector.empty,
-        rangeHyperlinks = RangeHyperlinks.empty
-      ) != Sheet(sheet.name)
-    then break(Left(unsupported(s"worksheet properties or styles in '${sheet.name.value}'")))
+    val unsupportedFeatures = Vector(
+      sheet.comments.nonEmpty -> "comments",
+      sheet.tables.nonEmpty -> "tables",
+      sheet.conditionalFormats.nonEmpty -> "conditional formats",
+      sheet.dataValidations.nonEmpty -> "data validations",
+      sheet.autoFilter.nonEmpty -> "autofilter",
+      sheet.pageSetup.exists(p =>
+        p.printArea.nonEmpty || p.repeatRows.nonEmpty
+      ) -> "defined print ranges"
+    )
+    unsupportedFeatures.collectFirst { case (true, feature) => feature }.foreach { feature =>
+      break(Left(unsupported(s"$feature in '${sheet.name.value}'")))
+    }
     val extent = sheet.cells.extent
     def inGrid(r: CellRange): Boolean =
       r.rowStart.index0 >= 0 && r.rowEnd.index0 <= Row.MaxIndex0 &&
@@ -243,44 +247,33 @@ object XlsbWriter:
       )
     Right(Biff12Out.encode { out =>
       out.record(129)
-      extent.foreach(r => out.record(148, Biff12Out.encode(writeRange(_, r))))
+      out.bytes(XlsbSheetLayout.prefix(sheet, styleIds).fold(e => break(Left(e)), identity))
       out.record(145)
       val all = sheet.cells.iterator.buffered
-      while all.hasNext do
-        val row = all.head.row
-        val cells = Vector.newBuilder[Cell]
-        while all.hasNext && all.head.row == row do cells += all.next()
-        val batch = cells.result()
-        val spans = batch.groupBy(_.col.index0 / 1024).toVector.sortBy(_._1)
-        out.record(
-          0,
-          Biff12Out.encode { p =>
-            p.int(row.index0)
-            p.int(0) // style index
-            p.short(300) // default 15-point row, in twips
-            p.short(0)
-            p.byte(0)
-            p.int(spans.size)
-            spans.foreach { (_, segment) =>
-              p.int(segment(0).col.index0)
-              p.int(segment(segment.size - 1).col.index0)
-            }
-          }
+      val propertyRows =
+        sheet.rowProperties.keysIterator.map(_.index0).toVector.sorted.iterator.buffered
+      while all.hasNext || propertyRows.hasNext do
+        val row = math.min(
+          all.headOption.fold(Int.MaxValue)(_.row.index0),
+          propertyRows.headOption.getOrElse(Int.MaxValue)
         )
+        if propertyRows.headOption.contains(row) then propertyRows.next()
+        val cells = Vector.newBuilder[Cell]
+        while all.hasNext && all.head.row.index0 == row do cells += all.next()
+        val batch = cells.result()
+        val spans = batch.groupBy(_.col.index0 / 1024).toVector.sortBy(_._1).map { (_, segment) =>
+          segment(0).col.index0 -> segment(segment.size - 1).col.index0
+        }
+        val hdr =
+          XlsbSheetLayout.rowHeader(sheet, row, spans, styleIds).fold(e => break(Left(e)), identity)
+        out.record(0, hdr)
         batch.foreach { c =>
           writeCell(out, c, sst, sheet, styles, styleIds, date1904).left.foreach(e =>
             break(Left(e))
           )
         }
       out.record(146)
-      if sheet.mergedRanges.nonEmpty then
-        out.record(177, Biff12Out.encode(_.int(sheet.mergedRanges.size)))
-        sheet.mergedRanges.toVector
-          .sortBy(r => (r.start.row.index0, r.start.col.index0, r.end.row.index0, r.end.col.index0))
-          .foreach { r =>
-            out.record(176, Biff12Out.encode(writeRange(_, r)))
-          }
-        out.record(178)
+      out.bytes(XlsbSheetLayout.merges(sheet).fold(e => break(Left(e)), identity))
       links.foreach { link =>
         val range =
           CellRange.parse(link.ref).fold(e => break(Left(XLError.InvalidWorkbook(e))), identity)
@@ -303,6 +296,7 @@ object XlsbWriter:
           }
         )
       }
+      out.bytes(XlsbSheetLayout.printSettings(sheet).fold(e => break(Left(e)), identity))
       drawing.foreach(rel => out.record(550, Biff12Out.encode(_.wideString(rel.id))))
       out.record(130)
     })

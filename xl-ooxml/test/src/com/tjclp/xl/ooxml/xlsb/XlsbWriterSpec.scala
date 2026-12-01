@@ -199,3 +199,26 @@ class XlsbWriterSpec extends FunSuite:
     assertEquals(sst.size, 2)
     assert(sst.distinct.size == 2, "the inherited font must return to the correct XF on each cell")
   }
+
+  test("write property-only rows around the cell data in physical row order") {
+    import com.tjclp.xl.addressing.Row
+    import com.tjclp.xl.sheets.RowProperties
+    val wb = workbook(entries)
+    val configured = wb
+      .sheets(0)
+      .copy(rowProperties =
+        Map(
+          Row.from0(0) -> RowProperties(hidden = true),
+          Row.from0(3) -> RowProperties(height = Some(26.25))
+        )
+      )
+    val parts = checked(XlsbWriter.parts(wb.copy(sheets = wb.sheets.updated(0, configured)))).toMap
+    val data = parts("xl/worksheets/sheet1.bin")
+    val rows = checked(Biff12.fold("sheet", data, 129, 130, Vector.empty[Int]) { (rows, r) =>
+      if r.kind == 0 then r.int(0).map(rows :+ _) else Right(rows)
+    })
+    assertEquals(rows, Vector(0, 1, 3, 1048575))
+    val decoded = checked(XlsbLayoutReader.read("sheet", data, Sheet(name)))
+    assert(decoded.rowProperties(Row.from0(0)).hidden)
+    assertEquals(decoded.rowProperties(Row.from0(3)).height, Some(26.25))
+  }
