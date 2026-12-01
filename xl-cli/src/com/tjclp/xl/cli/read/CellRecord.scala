@@ -1,7 +1,7 @@
 package com.tjclp.xl.cli.read
 
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
-import com.tjclp.xl.cells.{Cell, CellValue, FormulaKind, NumberText}
+import com.tjclp.xl.cells.{Cell, CellValue, DateSystem, FormulaKind, NumberText}
 import com.tjclp.xl.cli.output.{Escape, RendererCommon}
 import com.tjclp.xl.display.NumFmtFormatter
 import com.tjclp.xl.styles.CellStyle
@@ -97,7 +97,8 @@ final case class CellRecord(
   formula: Option[FormulaInfo],
   hidden: Option[Boolean],
   mergedInto: Option[CellRange],
-  style: Option[CellStyle]
+  style: Option[CellStyle],
+  dateSystem: DateSystem = DateSystem.Excel1900
 ) derives CanEqual:
 
   /**
@@ -106,7 +107,12 @@ final case class CellRecord(
    * keeps, so the text of the rest is never built. An `Empty` value formats to the empty string.
    */
   lazy val formatted: String =
-    NumFmtFormatter.formatValue(value, style.map(_.numFmt).getOrElse(NumFmt.General))
+    NumFmtFormatter.formatValue(
+      value,
+      style.map(_.numFmt).getOrElse(NumFmt.General),
+      NumFmtFormatter.GeneralRule.CellDisplay,
+      dateSystem
+    )
 
   /**
    * The scalar's canonical lexeme, the text `search` matches and `cell` prints as `Raw:`: a number
@@ -186,7 +192,8 @@ object CellRecord:
 
   /**
    * Project a stored value: the one place a `CellValue` becomes kind, scalar and display text.
-   * `style` supplies the number format (General without one).
+   * `style` supplies the number format (General without one); `dateSystem` is the book's, in which
+   * a date-formatted serial is displayed (#970).
    */
   def of(
     sheet: SheetName,
@@ -194,7 +201,8 @@ object CellRecord:
     value: CellValue,
     style: Option[CellStyle],
     hidden: Option[Boolean],
-    mergedInto: Option[CellRange]
+    mergedInto: Option[CellRange],
+    dateSystem: DateSystem = DateSystem.Excel1900
   ): CellRecord =
     value match
       case CellValue.Formula(expr, cached, kind) =>
@@ -206,10 +214,21 @@ object CellRecord:
           Some(FormulaInfo(expr, kind, cached.isDefined)),
           hidden,
           mergedInto,
-          style
+          style,
+          dateSystem
         )
       case scalar =>
-        CellRecord(ref, sheet, CellKind.of(scalar), scalar, None, hidden, mergedInto, style)
+        CellRecord(
+          ref,
+          sheet,
+          CellKind.of(scalar),
+          scalar,
+          None,
+          hidden,
+          mergedInto,
+          style,
+          dateSystem
+        )
 
   /** An addressed position with no cell in it. */
   def empty(
@@ -227,10 +246,11 @@ object CellRecord:
     cell: Option[Cell],
     style: Cell => Option[CellStyle],
     hidden: Option[Boolean],
-    mergedInto: Option[CellRange]
+    mergedInto: Option[CellRange],
+    dateSystem: DateSystem = DateSystem.Excel1900
   ): CellRecord =
     cell.fold(empty(sheet, ref, hidden, mergedInto))(c =>
-      of(sheet, ref, c.value, style(c), hidden, mergedInto)
+      of(sheet, ref, c.value, style(c), hidden, mergedInto, dateSystem)
     )
 
   /**
