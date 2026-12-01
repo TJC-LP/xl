@@ -36,6 +36,24 @@ enum FilterCriteria derives CanEqual:
   )
   case IconFilter(set: FilterIconSet, iconId: Int)
 
+  /** The Office 2010 predicate and the older Excel predicate provided by the same source column. */
+  case Alternate(primary: FilterCriteria, fallback: Option[FilterCriteria.Custom])
+
+object FilterCriteria:
+  /**
+   * These values have a published Office 2010 representation; the ordinary filter codes have
+   * narrower domains.
+   */
+  private[xl] def requiresOffice2010(criterion: FilterCriteria): Boolean = criterion match
+    case Values(values, _, _) => values.exists(_.length > 255)
+    case Custom(fs, _) =>
+      fs.exists(_.value match
+        case FilterOperand.Text(value) => value.length > 255
+        case _ => false)
+    case IconFilter(icon, _) =>
+      icon == FilterIconSet.ThreeStars || icon == FilterIconSet.ThreeTriangles || icon == FilterIconSet.FiveBoxes
+    case _ => false
+
 enum FilterDatePart derives CanEqual:
   case Year, Month, Day, Hour, Minute, Second
 
@@ -89,4 +107,7 @@ enum FilterIconSet(val xmlToken: String) derives CanEqual:
   case FiveArrowsGray extends FilterIconSet("5ArrowsGray")
   case FiveRating extends FilterIconSet("5Rating")
   case FiveQuarters extends FilterIconSet("5Quarters")
+  case ThreeStars extends FilterIconSet("3Stars")
+  case ThreeTriangles extends FilterIconSet("3Triangles")
+  case FiveBoxes extends FilterIconSet("5Boxes")
   case NoIcons extends FilterIconSet("NoIcons")

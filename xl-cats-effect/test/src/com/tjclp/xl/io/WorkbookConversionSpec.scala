@@ -789,6 +789,15 @@ class WorkbookConversionSpec extends CatsEffectSuite:
         check(WorkbookFile.write(orig, xml, WriterConfig.default))
         def parsed(file: Path) =
           scala.xml.XML.loadString(new String(zipParts(file)("xl/worksheets/sheet1.xml"), UTF_8))
+        val names = scala.xml.XML.loadString(
+          new String(zipParts(xml)("xl/workbook.xml"), UTF_8)
+        ) \\ "definedName"
+        assert(
+          names.exists(n =>
+            (n \@ "name") == "_xlnm._FilterDatabase" && (n \@ "hidden") == "1" && n.text == "Sheet1!$A$1:$B$5"
+          )
+        )
+        assert((parsed(xml) \\ "row").exists(n => (n \@ "r") == "3" && (n \@ "hidden") == "1"))
         val f = (parsed(xml) \\ "autoFilter").head; assertEquals(f \@ "ref", "A1:B5");
         assertEquals((f \ "filterColumn").head \@ "colId", "0")
         assertEquals((f \\ "filter").map(_ \@ "val").toVector, chosen)
@@ -851,6 +860,39 @@ class WorkbookConversionSpec extends CatsEffectSuite:
           case com.tjclp.xl.sheets.AutoFilterState.Filtered(_, cols) => cols
         }
         assertEquals(target.map(_.map(_.colId)), Some(Vector(0)))
+      }
+    }
+  }
+
+  test("strict conversion preserves Excel 2010 filter choices and their fallback expression") {
+    import com.tjclp.xl.sheets.*
+    val long = "0123456789" * 30
+    val old = zipParts(TestFixtures.copyToTemp("small-values.xlsx"))
+    val p = "xl/worksheets/sheet1.xml"
+    val pattern =
+      s"""<autoFilter ref="A1:B3"><filterColumn colId="0"><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><mc:Choice Requires="x14"><filters><x14:filter val="$long"/></filters></mc:Choice><mc:Fallback><customFilters><customFilter operator="notEqual" val="legacy"/></customFilters></mc:Fallback></mc:AlternateContent></filterColumn></autoFilter>"""
+    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx")).tupled.use { (src, bin, dst) =>
+      IO.blocking {
+        write(
+          src,
+          old.updated(
+            p,
+            new String(old(p), UTF_8)
+              .replace("</sheetData>", "</sheetData>" + pattern)
+              .getBytes(UTF_8)
+          )
+        )
+        check(WorkbookFile.write(read(src), bin, WriterConfig.default))
+        check(WorkbookFile.write(read(bin), dst, WriterConfig.default))
+        val returned = scala.xml.XML.loadString(new String(zipParts(dst)(p), UTF_8))
+        val choice = (returned \\ "Choice").head; val fallback = (returned \\ "Fallback").head
+        assertEquals((choice \\ "filter").head \@ "val", long)
+        assertEquals(
+          (choice \\ "filter").head.namespace,
+          "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"
+        )
+        assertEquals((fallback \\ "customFilter").head \@ "val", "legacy")
+        assertEquals((fallback \\ "customFilter").head \@ "operator", "notEqual")
       }
     }
   }
