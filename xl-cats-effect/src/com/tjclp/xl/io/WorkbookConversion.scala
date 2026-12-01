@@ -90,28 +90,42 @@ object WorkbookConversion:
             // Stage edits using the source format's preservation writer. Drawing, chart and macro
             // relationship closures are then read from the *same revision* as the cells.
             val sourceBinary = ctx.xlsb.nonEmpty
-            val snapshot =
-              Files.createTempFile("xl-convert-", if sourceBinary then ".xlsb" else ".xlsx")
-            try
-              val staged =
-                if sourceBinary then XlsbFiles.write(wb, snapshot)
-                else XlsxWriter.write(wb, snapshot)
-              staged.flatMap { _ =>
-                val limits = ctx.xlsb
-                  .map(s =>
-                    XlsxReader.ReaderConfig(
-                      maxCompressionRatio = s.maxCompressionRatio,
-                      maxUncompressedSize = s.maxUncompressedSize,
-                      maxEntryCount = s.maxEntryCount
+            def transcode(): XLResult[Report] =
+              val snapshot =
+                Files.createTempFile("xl-convert-", if sourceBinary then ".xlsb" else ".xlsx")
+              try
+                val staged =
+                  if sourceBinary then XlsbFiles.write(wb, snapshot)
+                  else XlsxWriter.write(wb, snapshot)
+                staged.flatMap { _ =>
+                  val limits = ctx.xlsb
+                    .map(s =>
+                      XlsxReader.ReaderConfig(
+                        maxCompressionRatio = s.maxCompressionRatio,
+                        maxUncompressedSize = s.maxUncompressedSize,
+                        maxEntryCount = s.maxEntryCount
+                      )
                     )
-                  )
-                  .getOrElse(XlsxReader.ReaderConfig.permissive)
-                XlsbImport.withPackage(snapshot, limits) { source =>
-                  new Conversion(source, sourceBinary, binary, filename.endsWith(".xlsm"), policy)
-                    .run(wb, target, config)
+                    .getOrElse(XlsxReader.ReaderConfig.permissive)
+                  XlsbImport.withPackage(snapshot, limits) { source =>
+                    new Conversion(source, sourceBinary, binary, filename.endsWith(".xlsm"), policy)
+                      .run(wb, target, config)
+                  }
                 }
-              }
-            finally Files.deleteIfExists(snapshot)
+              finally Files.deleteIfExists(snapshot)
+            if binary != sourceBinary then transcode()
+            else
+              val preserved =
+                if binary then XlsbFiles.write(wb, target)
+                else
+                  XmlWorkbookFlavor
+                    .write(wb, target, filename.endsWith(".xlsm"), config)
+                    .map(_ => ())
+              preserved match
+                case Left(XLError.UnsupportedCapability("write XLSX", "VBA project", _))
+                    if policy == Policy.AllowLoss =>
+                  transcode()
+                case result => result.map(_ => Report(Vector.empty, Vector.empty))
         }
     catch
       case NonFatal(e) =>
