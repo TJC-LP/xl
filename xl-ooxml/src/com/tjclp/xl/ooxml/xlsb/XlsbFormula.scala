@@ -126,7 +126,9 @@ object XlsbFormula:
         case 1 => "TRUE"
         case n => bad(s"invalid Boolean $n")
 
-      def cell(row: Int, packed: Int, offset: Boolean): String =
+      final case class RenderedAddress(colText: String, rowText: String):
+        def cell: String = colText + rowText
+      def address(row: Int, packed: Int, offset: Boolean): RenderedAddress =
         val c = packed & 0x3fff
         val colRel = (packed & 0x4000) != 0
         val rowRel = (packed & 0x8000) != 0
@@ -134,9 +136,10 @@ object XlsbFormula:
           bad(s"invalid formula row $row")
         val actualRow = if offset && rowRel then (row + at.row.index0) & Row.MaxIndex0 else row
         val actualCol = if offset && colRel then (c + at.col.index0) & Column.MaxIndex0 else c
-        (if colRel then "" else "$") + Column.from0(actualCol).toLetter + (if rowRel then ""
-                                                                           else
-                                                                             "$") + (actualRow + 1)
+        RenderedAddress(
+          (if colRel then "" else "$") + Column.from0(actualCol).toLetter,
+          (if rowRel then "" else "$") + (actualRow + 1)
+        )
       def qualifier(): String =
         val i = tokens.u16()
         SheetName.quoteForFormula(context.sheets.getOrElse(i, opaque(s"unresolved XTI $i"))) + "!"
@@ -147,8 +150,16 @@ object XlsbFormula:
         else if area then
           val first = tokens.i32()
           val last = tokens.i32()
-          cell(first, tokens.u16(), offset) + ":" + cell(last, tokens.u16(), offset)
-        else cell(tokens.i32(), tokens.u16(), offset)
+          val firstCol = tokens.u16()
+          val lastCol = tokens.u16()
+          val a = address(first, firstCol, offset)
+          val b = address(last, lastCol, offset)
+          if first == 0 && last == Row.MaxIndex0 && (firstCol & 0x8000) == 0 && (lastCol & 0x8000) == 0
+          then a.colText + ":" + b.colText
+          else if (firstCol & 0x7fff) == 0 && (lastCol & 0x7fff) == Column.MaxIndex0 then
+            a.rowText + ":" + b.rowText
+          else a.cell + ":" + b.cell
+        else address(tokens.i32(), tokens.u16(), offset).cell
       def arrayConstant(): String =
         tokens.take(14)
         val rows = extra.i32()
@@ -196,7 +207,7 @@ object XlsbFormula:
             val attr = tokens.u8()
             val value = tokens.u16()
             attr match
-              case 0x10 => push(Expr(s"SUM(${pop().text})"))
+              case 0x10 => push(Expr("SUM" + argList(1).mkString("(", ",", ")")))
               case 0x04 => tokens.take(2 * (1 + value)); ()
               case 0x00 | 0x01 | 0x02 | 0x08 | 0x20 | 0x40 | 0x41 | 0x80 => ()
               case _ => opaque(s"unmodeled PtgAttr $attr")

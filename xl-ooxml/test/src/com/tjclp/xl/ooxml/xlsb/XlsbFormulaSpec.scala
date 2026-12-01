@@ -160,3 +160,37 @@ class XlsbFormulaSpec extends FunSuite:
       calc.generatedNames.map(s => s -> (if s.startsWith("_xlpm.") then 1 else 0x2000b))
     )
   }
+
+  test("whole rows and columns preserve mixed anchoring and match independent workbook tokens") {
+    val gold = Vector(
+      "SUM(A:A)" -> "110000002500000000ffff0f00004000401910000000000000",
+      "SUM(1:1)" -> "110000002500000000000000000080ffbf1910000000000000"
+    )
+    gold.foreach { (expr, wire) =>
+      assertEquals(text(bytes(wire)), expr)
+      assertEquals(value(XlsbFormula.encode(expr, b10)).toVector, bytes(wire).toVector)
+    }
+    val ctx = Context(sheets = Map(8 -> "Q 1"))
+    Vector("SUM($A:B)", "SUM($2:4)", "SUM('Q 1'!$A:$D)", "SUM('Q 1'!2:4)").foreach(s =>
+      assertEquals(roundtrip(s, ctx), s)
+    )
+    val master = ARef.from1(2, 2)
+    val raw = value(XlsbFormula.encode("SUM(A:B)+SUM(1:2)", master, shared = true))
+    assertEquals(text(raw, ARef.from1(4, 4), shared = true), "SUM(C:D)+SUM(3:4)")
+  }
+
+  test("unions, intersections and computed range ends round-trip with value/reference classes") {
+    val refs = Vector(
+      "SUM((A1:B1,A3:B3))",
+      "SUM(A1:A3 A2:A4)",
+      "SUM(A1:INDEX(A1:A4,2))",
+      "SUM((A:A,C:C),B:B)",
+      "SUM((A1:A3,B1:B3) B2:C3)"
+    )
+    refs.foreach(s => assertEquals(roundtrip(s), s))
+    // MS-XLSB PtgMemArea from an independently generated workbook includes an auxiliary Ref8U list.
+    val stored = bytes(
+      "2600000026000000001b0025000000000200000000c000c025010000000300000000c000c00f19100000140000000100000000000000000000000000000000000000"
+    )
+    assertEquals(text(stored), "SUM(A1:A3 A2:A4)")
+  }

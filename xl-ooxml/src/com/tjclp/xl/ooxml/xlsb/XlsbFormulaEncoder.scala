@@ -66,6 +66,8 @@ private[xlsb] object XlsbFormulaEncoder:
       case _ => 'B'
 
   private val cellPattern = """(\$?)([A-Za-z]{1,3})(\$?)([1-9][0-9]{0,6})""".r
+  private val axisRange =
+    """(\$?)([A-Za-z]{1,3}|[1-9][0-9]{0,6})\s*:\s*(\$?)([A-Za-z]{1,3}|[1-9][0-9]{0,6})(?![A-Za-z0-9_.$!])""".r
   private val numberPattern = """(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?""".r
   private val operator = binary.map { case (id, (symbol, p)) => symbol -> (id, p) }
 
@@ -154,6 +156,42 @@ private[xlsb] object XlsbFormulaEncoder:
             val (lastRow, lastCol) = rc(b)
             token(base + 1, prefix ++ le32(row) ++ le32(lastRow) ++ le16(col) ++ le16(lastCol))
         Term(result, Some(r), referenceClassAt = Some(0))
+      def fullAxis(sheet: Option[String]): Option[Term] =
+        val m = axisRange.pattern.matcher(text).region(i, text.length)
+        if !m.lookingAt() then None
+        else
+          val s1 = m.group(2)
+          val s2 = m.group(4)
+          val relative1 = m.group(1).isEmpty
+          val relative2 = m.group(3).isEmpty
+          val result =
+            if s1.headOption.exists(_.isLetter) && s2.headOption.exists(_.isLetter) then
+              for
+                a <- Column.fromLetter(s1.toUpperCase(Locale.ROOT)).toOption
+                b <- Column.fromLetter(s2.toUpperCase(Locale.ROOT)).toOption
+              yield (
+                Address(0, a.index0, false, relative1),
+                Address(Row.MaxIndex0, b.index0, false, relative2)
+              )
+            else
+              for
+                a <- s1.toIntOption if a >= 1 && a <= Row.MaxIndex0 + 1
+                b <- s2.toIntOption if b >= 1 && b <= Row.MaxIndex0 + 1
+              yield (
+                Address(a - 1, 0, relative1, false),
+                Address(b - 1, Column.MaxIndex0, relative2, false)
+              )
+          result.map { (a, b) =>
+            i = m.end()
+            refTerm(Ref(sheet, a, Some(b)))
+          }
+
+      def referenceOp(left: Term, right: Term, id: Int): Term =
+        if left.referenceClassAt.isEmpty || right.referenceClassAt.isEmpty then
+          fail("reference operator requires two reference operands")
+        val body = left.as('R') ++ right.as('R') ++ token(id)
+        Term(token(0x49, le16(body.tokens.size)) ++ body, referenceClassAt = Some(0))
+
       def named(s: String): Term =
         indexOf(context.names, s) match
           case Some(id) if id > 0 => Term(token(0x43, le32(id)), referenceClassAt = Some(0))
@@ -265,6 +303,10 @@ private[xlsb] object XlsbFormulaEncoder:
       def primary(depth: Int): Term =
         ws()
         if depth > 150 then fail("formula nesting limit exceeded")
+        fullAxis(None) match
+          case Some(ref) => ref
+          case None => atom(depth)
+      def atom(depth: Int): Term =
         ch match
           case '+' | '-' =>
             val op = ch
@@ -276,7 +318,7 @@ private[xlsb] object XlsbFormulaEncoder:
             )
           case '(' =>
             i += 1
-            val e = expr(1, depth + 1)
+            val e = expr(1, depth + 1, allowUnion = true)
             ws()
             if !accept(')') then fail("missing closing parenthesis")
             e.copy(wire = e.wire ++ token(0x15), reference = None)
@@ -296,20 +338,26 @@ private[xlsb] object XlsbFormulaEncoder:
           case _ =>
             val name = if ch == '\'' then quoted('\'') else word()
             if accept('!') then
-              val id = word()
-              address(id).fold(named(name + "!" + id))(a => refTerm(Ref(Some(name), a, None)))
+              fullAxis(Some(name)).getOrElse {
+                val id = word()
+                address(id).fold(named(name + "!" + id))(a => refTerm(Ref(Some(name), a, None)))
+              }
             else if accept('(') then emitCall(name, arguments(depth))
             else if name.equalsIgnoreCase("TRUE") || name.equalsIgnoreCase("FALSE") then
               Term(
                 token(0x1d, Vector(if name.equalsIgnoreCase("TRUE") then 1.toByte else 0.toByte))
               )
             else address(name).fold(named(name))(a => refTerm(Ref(None, a, None)))
-      def expr(min: Int, depth: Int): Term =
+      def expr(min: Int, depth: Int, allowUnion: Boolean = false): Term =
         var left = primary(depth)
         var done = false
         while !done do
+          val beforeSpaces = i
           ws()
-          if ch == '(' && left.callable then
+          val intersection = i > beforeSpaces && left.referenceClassAt.nonEmpty && (nameChar(
+            ch
+          ) || ch == '(' || ch == '\'')
+          if ch == '(' && left.callable && !intersection then
             i += 1
             left = invoke(left.as('R'), arguments(depth), "")
           else if ch == '%' && 6 >= min then
@@ -317,30 +365,34 @@ private[xlsb] object XlsbFormulaEncoder:
             left = Term(left.wire ++ token(0x14), childArraySites = left.arraySites)
           else
             val op =
-              if i >= text.length then ""
+              if intersection then " "
+              else if i >= text.length then ""
               else
                 val two = text.slice(i, i + 2)
                 if two == "<>" || two == "<=" || two == ">=" then two else ch.toString
             operator.get(op) match
-              case Some((id, prec)) if op != "," && op != " " && prec >= min =>
-                i += op.length
-                val right = expr(prec + 1, depth + 1)
+              case Some((id, prec)) if (op != "," || allowUnion) && prec >= min =>
+                if op != " " then i += op.length
+                val right = expr(prec + 1, depth + 1, allowUnion)
                 left =
                   if id == 17 then
                     (left.reference, right.reference) match
                       case (Some(a), Some(b))
                           if a.last.isEmpty && b.last.isEmpty && (b.sheet.isEmpty || a.sheet == b.sheet) =>
                         refTerm(a.copy(last = Some(b.first)))
-                      case _ => unsupported("computed range endpoints")
+                      case _ => referenceOp(left, right, id)
+                  else if id == 15 || id == 16 then referenceOp(left, right, id)
                   else
                     Term(
                       left.wire ++ right.wire ++ token(id),
                       childArraySites =
                         left.arraySites ++ right.arraySites.map(_ + left.wire.tokens.size)
                     )
-              case _ => done = true
+              case _ =>
+                if intersection then i = beforeSpaces
+                done = true
         left
-      val wire = expr(1, 0).wire
+      val wire = expr(1, 0, allowUnion = true).wire
       ws()
       if i != text.length then unsupported(s"formula syntax at character $i")
       if wire.tokens.length > maxTokens then fail("formula exceeds token byte limit")
