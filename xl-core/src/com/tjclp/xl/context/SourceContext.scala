@@ -32,6 +32,13 @@ final case class ChartSnapshot(
 enum SourceContent derives CanEqual:
   case OnDisk(path: Path)
   case InMemory(bytes: ArraySeq[Byte])
+  case Xlsb(archive: OnDisk | InMemory, source: XlsbSource)
+
+  /** Physical storage is independent of the package dialect. */
+  def physical: OnDisk | InMemory = this match
+    case p: OnDisk => p
+    case b: InMemory => b
+    case Xlsb(archive, _) => archive
 
 object SourceContent:
   /**
@@ -41,6 +48,12 @@ object SourceContent:
   private[xl] def rawArray(bytes: ArraySeq[Byte]): Array[Byte] = bytes match
     case b: ArraySeq.ofByte => b.unsafeArray
     case other => other.toArray
+
+/**
+ * The source workbook part and the model as decoded before any edits. Sheets and their immutable
+ * cell stores are shared with the model returned to the caller. The baseline has no source context.
+ */
+final case class XlsbSource(workbookPart: String, baseline: Workbook)
 
 /**
  * Captures metadata about the physical XLSX that produced a [[Workbook]]. The context enables
@@ -99,6 +112,10 @@ final case class SourceContext(
   definedNamesAsRead: Option[Vector[DefinedName]] = None,
   preservedSheetNames: Set[SheetName] = Set.empty
 ) derives CanEqual:
+
+  def xlsb: Option[XlsbSource] = content match
+    case SourceContent.Xlsb(_, source) => Some(source)
+    case _ => None
 
   /** True when no workbook modifications have been recorded. */
   def isClean: Boolean = modificationTracker.isClean

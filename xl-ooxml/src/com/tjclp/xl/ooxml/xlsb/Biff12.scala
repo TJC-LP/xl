@@ -11,16 +11,22 @@ import com.tjclp.xl.error.{XLError, XLResult}
 private[xl] object Biff12:
   final class Record(
     val kind: Int,
-    val location: String,
+    path: String,
+    val frameOffset: Int,
     data: ByteBuffer,
-    start: Int,
-    size: Int
+    val payloadOffset: Int,
+    val payloadSize: Int
   ):
+
+    def location: String = s"$path byte $frameOffset (record $kind)"
+    def endOffset: Int = payloadOffset + payloadSize
+    def payloadBytes: Array[Byte] =
+      java.util.Arrays.copyOfRange(data.array(), payloadOffset, endOffset)
 
     def invalid(reason: String): XLError = XLError.ParseError(location, reason)
 
     private def field[A](offset: Int, width: Int)(read: Int => A): XLResult[A] =
-      if offset >= 0 && offset <= size - width then Right(read(start + offset))
+      if offset >= 0 && offset <= payloadSize - width then Right(read(payloadOffset + offset))
       else Left(invalid(s"truncated field at payload byte $offset"))
 
     def int(offset: Int): XLResult[Int] = field(offset, 4)(data.getInt)
@@ -30,18 +36,22 @@ private[xl] object Biff12:
     /** XLWideString counts UTF-16 code units. Check before multiplying or allocating. */
     def string(offset: Int, limit: Int): XLResult[String] =
       int(offset).flatMap { length =>
-        if length < 0 || length > (size - offset - 4) / 2 then
+        if length < 0 || length > (payloadSize - offset - 4) / 2 then
           Left(invalid(s"invalid UTF-16 length $length at payload byte $offset"))
         else if limit > 0 && length > limit then
           Left(XLError.SecurityError(s"$location string length $length exceeds $limit"))
         else
-          Right(new String(data.array(), start + offset + 4, length * 2, StandardCharsets.UTF_16LE))
+          Right(
+            new String(
+              data.array(),
+              payloadOffset + offset + 4,
+              length * 2,
+              StandardCharsets.UTF_16LE
+            )
+          )
       }
 
-  /** Fold one framed part, skipping uninterpreted payloads without copying them. */
-  def fold[A](path: String, bytes: Array[Byte], begin: Int, end: Int, initial: A)(
-    consume: (A, Record) => XLResult[A]
-  ): XLResult[A] =
+  private final class Frames(path: String, bytes: Array[Byte]):
     def invalid(at: Int, reason: String) = XLError.ParseError(s"$path byte $at", reason)
 
     @tailrec
@@ -63,11 +73,39 @@ private[xl] object Biff12:
         _ <- Either.cond(length <= bytes.length - payload, (), invalid(at, "truncated payload"))
       yield new Record(
         kind,
-        s"$path byte $at (record $kind)",
+        path,
+        at,
         data,
         payload,
         length
       ) -> (payload + length)
+
+  /**
+   * Visit physical records including extension envelopes. Used when retaining or inspecting their
+   * exact byte ranges. Part grammar is validated by the semantic fold.
+   */
+  def foldFrames[A](path: String, bytes: Array[Byte], initial: A)(
+    consume: (A, Record) => XLResult[A]
+  ): XLResult[A] =
+    val frames = new Frames(path, bytes)
+    @tailrec
+    def loop(at: Int, state: A): XLResult[A] =
+      if at == bytes.length then Right(state)
+      else
+        frames.recordAt(at) match
+          case Left(error) => Left(error)
+          case Right((record, next)) =>
+            consume(state, record) match
+              case Left(error) => Left(error)
+              case Right(updated) => loop(next, updated)
+    loop(0, initial)
+
+  /** Fold one framed part, skipping uninterpreted payloads without copying them. */
+  def fold[A](path: String, bytes: Array[Byte], begin: Int, end: Int, initial: A)(
+    consume: (A, Record) => XLResult[A]
+  ): XLResult[A] =
+    val frames = new Frames(path, bytes)
+    import frames.{recordAt, invalid}
 
     @tailrec
     def loop(at: Int, state: A, extensionEnds: List[Int]): XLResult[A] =
@@ -87,7 +125,8 @@ private[xl] object Biff12:
               case _ => Left(invalid(at, "unexpected extension end record"))
           case Right((_, next)) if extensionEnds.nonEmpty => loop(next, state, extensionEnds)
           case Right((r, next)) if r.kind == end =>
-            Either.cond(next == bytes.length, state, invalid(at, "data after end record"))
+            if next == bytes.length then consume(state, r)
+            else Left(invalid(at, "data after end record"))
           case Right((r, _)) if at != 0 && r.kind == begin =>
             Left(invalid(at, s"duplicate start record $begin"))
           case Right((r, next)) =>

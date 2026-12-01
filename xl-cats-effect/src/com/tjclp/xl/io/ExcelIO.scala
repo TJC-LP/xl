@@ -143,6 +143,19 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
   ): F[XLResult[Workbook]] =
     Sync[F].blocking(XlsbImport.read(path, config))
 
+  /**
+   * Read ordinary worksheets and retain the original binary package for fidelity-preserving saves.
+   */
+  def readXlsb(
+    path: Path,
+    config: XlsxReader.ReaderConfig = XlsxReader.ReaderConfig.default
+  ): F[XLResult[Workbook]] =
+    Sync[F].blocking(XlsbImport.readPreserving(path, config))
+
+  /** Save the binary package atomically, checking its source fingerprint before publishing. */
+  def writeXlsb(workbook: Workbook, path: Path): F[XLResult[Unit]] =
+    Sync[F].blocking(XlsbFiles.write(workbook, path))
+
   /** Read workbook from XLSX file with custom configuration */
   def readWith(path: Path, config: XlsxReader.ReaderConfig): F[Workbook] =
     Sync[F].delay(XlsxReader.readWithWarnings(path, config)).flatMap {

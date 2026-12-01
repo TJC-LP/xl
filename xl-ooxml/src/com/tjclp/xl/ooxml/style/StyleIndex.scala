@@ -258,7 +258,7 @@ object StyleIndex:
     // Step 1: Parse original styles.xml to get ALL components (byte-perfect preservation).
     // GH-412: the source archive may live on disk or in memory (byte-array reads).
     val originalWorkbookStyles: WorkbookStyles = {
-      val rawStream = ctx.content match
+      val rawStream = ctx.content.physical match
         case SourceContent.OnDisk(path) => new FileInputStream(path.toFile)
         case SourceContent.InMemory(bytes) =>
           new ByteArrayInputStream(SourceContent.rawArray(bytes))
