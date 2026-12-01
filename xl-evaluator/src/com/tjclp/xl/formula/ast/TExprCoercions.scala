@@ -1,5 +1,6 @@
 package com.tjclp.xl.formula.ast
 
+import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.formula.functions.FunctionSpecs
 import com.tjclp.xl.formula.eval.EvalError
 import com.tjclp.xl.formula.functions.EvalContext
@@ -8,6 +9,17 @@ import com.tjclp.xl.cells.CellValue
 import TExpr.*
 
 trait TExprCoercions:
+
+  // #970: one date-aware decoder per kind, shared by every Ref it builds, so two parses of the
+  // same text build equal trees (Ref compares its decoder by identity)
+  private val decodeAsStringInBook: DateAwareDecoder[String] =
+    DateAwareDecoder((c, ds) => decodeAsString(c)(using ds))
+  private val decodeAsDateScalarInBook: DateAwareDecoder[java.time.LocalDate] =
+    DateAwareDecoder((c, ds) => decodeAsDateScalar(c)(using ds))
+  private val decodeAsIntInBook: DateAwareDecoder[Int] =
+    DateAwareDecoder((c, ds) => decodeAsInt(c)(using ds))
+  private val decodeNumericScalarInBook: DateAwareDecoder[BigDecimal] =
+    DateAwareDecoder((c, ds) => decodeNumericScalar(c)(using ds))
   // ===== PolyRef Conversion Helpers =====
 
   /**
@@ -90,11 +102,13 @@ trait TExprCoercions:
    */
   @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
   def asStringExpr(expr: TExpr[?]): TExpr[String] = expr match
-    case PolyRef(at, anchor) => Ref(at, anchor, decodeAsString)
+    case PolyRef(at, anchor) =>
+      Ref(at, anchor, decodeAsStringInBook)
     // GH-374: unary plus is a type-preserving transparent wrapper — push the coercion through
     // so wrapped PolyRefs still resolve (and the node survives for byte-faithful printing)
     case UnaryPlus(inner) => UnaryPlus(asStringExpr(inner))
-    case SheetPolyRef(sheet, at, anchor) => SheetRef(sheet, at, anchor, decodeAsString)
+    case SheetPolyRef(sheet, at, anchor) =>
+      SheetRef(sheet, at, anchor, decodeAsStringInBook)
     // GH-193: LET bindings are Any-typed — coerce totally at evaluation time
     case BindingRef(name) => CoercedBindingRef[String](name, BindingCoercion.Text)
     case TExpr.Lit(value: String) => TExpr.Lit(value)
@@ -118,10 +132,12 @@ trait TExprCoercions:
    */
   @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
   def asDateExpr(expr: TExpr[?]): TExpr[java.time.LocalDate] = expr match
-    case PolyRef(at, anchor) => Ref(at, anchor, decodeAsDateScalar)
+    case PolyRef(at, anchor) =>
+      Ref(at, anchor, decodeAsDateScalarInBook)
     // GH-374: push through the transparent unary-plus wrapper (see asStringExpr)
     case UnaryPlus(inner) => UnaryPlus(asDateExpr(inner))
-    case SheetPolyRef(sheet, at, anchor) => SheetRef(sheet, at, anchor, decodeAsDateScalar)
+    case SheetPolyRef(sheet, at, anchor) =>
+      SheetRef(sheet, at, anchor, decodeAsDateScalarInBook)
     // GH-193: LET bindings are Any-typed — coerce totally at evaluation time (bound dates from
     // cells are stored as Excel serial numbers, which the Date target converts back)
     case BindingRef(name) => CoercedBindingRef[java.time.LocalDate](name, BindingCoercion.Date)
@@ -147,10 +163,12 @@ trait TExprCoercions:
    */
   @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
   def asIntExpr(expr: TExpr[?]): TExpr[Int] = expr match
-    case PolyRef(at, anchor) => Ref(at, anchor, decodeAsInt)
+    case PolyRef(at, anchor) =>
+      Ref(at, anchor, decodeAsIntInBook)
     // GH-374: push through the transparent unary-plus wrapper (see asStringExpr)
     case UnaryPlus(inner) => UnaryPlus(asIntExpr(inner))
-    case SheetPolyRef(sheet, at, anchor) => SheetRef(sheet, at, anchor, decodeAsInt)
+    case SheetPolyRef(sheet, at, anchor) =>
+      SheetRef(sheet, at, anchor, decodeAsIntInBook)
     // GH-193: LET bindings are Any-typed — coerce totally at evaluation time
     case BindingRef(name) => CoercedBindingRef[Int](name, BindingCoercion.Integer)
     case TExpr.Lit(bd: BigDecimal) if bd.isValidInt => TExpr.Lit(bd.toInt)
@@ -185,10 +203,12 @@ trait TExprCoercions:
     // GH-385: scalar numeric positions treat a blank cell as 0 (=A1+1 with blank A1 is 1, like
     // Excel); range FOLDS keep strict decodeNumeric (TExpr.Aggregate, cashflow collection) so
     // MIN/MEDIAN skip blanks and NPV periods don't shift
-    case PolyRef(at, anchor) => Ref(at, anchor, decodeNumericScalar)
+    case PolyRef(at, anchor) =>
+      Ref(at, anchor, decodeNumericScalarInBook)
     // GH-374: push through the transparent unary-plus wrapper (see asStringExpr)
     case UnaryPlus(inner) => UnaryPlus(asNumericExpr(inner))
-    case SheetPolyRef(sheet, at, anchor) => SheetRef(sheet, at, anchor, decodeNumericScalar)
+    case SheetPolyRef(sheet, at, anchor) =>
+      SheetRef(sheet, at, anchor, decodeNumericScalarInBook)
     // GH-193: LET bindings are Any-typed — coerce totally at evaluation time
     case BindingRef(name) => CoercedBindingRef[BigDecimal](name, BindingCoercion.Numeric)
     // GH-307: cross-typed literals coerce at evaluation time (=SQRT("16") → 4, TRUE → 1, and a

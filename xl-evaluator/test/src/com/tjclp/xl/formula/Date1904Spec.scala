@@ -1,0 +1,100 @@
+package com.tjclp.xl.formula
+
+import java.time.LocalDate
+
+import com.tjclp.xl.{*, given}
+import com.tjclp.xl.addressing.SheetName
+import com.tjclp.xl.cells.{CellValue, DateSystem}
+import com.tjclp.xl.sheets.Sheet
+import com.tjclp.xl.workbooks.{Workbook, WorkbookMetadata}
+import munit.FunSuite
+
+/**
+ * #970: in a 1904-system workbook (`<workbookPr date1904="1"/>`) every serial is a 1904 serial, as
+ * in Excel: the file's stored serials, the ones xl computes, and the serial of a date cell, a date
+ * xl returns or date text. 2028-01-01 is 1904 serial 45291 and 1900 serial 46753.
+ */
+class Date1904Spec extends FunSuite:
+
+  private val name = SheetName.unsafe("S")
+  private val jan1Serial1904 = BigDecimal(45291)
+
+  private def date(y: Int, m: Int, d: Int): CellValue =
+    CellValue.DateTime(LocalDate.of(y, m, d).atStartOfDay())
+
+  // the issue's book: A the flows, B1 the file's 1904 serial for 2028-01-01, B2 a date cell
+  private val sheet = Sheet(name)
+    .put(ref"A1", CellValue.Number(BigDecimal(-1000)))
+    .put(ref"A2", CellValue.Number(BigDecimal(1100)))
+    .put(ref"B1", CellValue.Number(jan1Serial1904))
+    .put(ref"B2", date(2028, 12, 31))
+
+  private def book(s: Sheet, date1904: Boolean): Workbook =
+    Workbook(s).copy(metadata = WorkbookMetadata(date1904 = date1904))
+
+  private def eval1904(formula: String, s: Sheet = sheet): XLResult[CellValue] =
+    s.evaluateFormula(formula, workbook = Some(book(s, date1904 = true)))
+
+  private def assertNumber(result: XLResult[CellValue], expected: Double, clue: String): Unit =
+    result match
+      case Right(CellValue.Number(n)) => assertEqualsDouble(n.toDouble, expected, 1e-9, clue)
+      case other => fail(s"$clue: expected $expected, got $other")
+
+  test("the issue: a stored 1904 serial and a date cell are 365 days apart") {
+    assertNumber(eval1904("=B2-B1"), 365, "=B2-B1")
+    assertNumber(eval1904("=XIRR(A1:A2,B1:B2)"), 0.1, "XIRR")
+    assertNumber(eval1904("=XNPV(0.1,A1:A2,B1:B2)"), 0.0, "XNPV")
+    assertNumber(eval1904("=DATEDIF(B1,B2,\"D\")"), 365, "DATEDIF")
+  }
+
+  test("a stored serial reads as its 1904 date in a date slot") {
+    assertNumber(eval1904("=YEAR(B1)"), 2028, "YEAR")
+    assertNumber(eval1904("=MONTH(B1)"), 1, "MONTH")
+    assertNumber(eval1904("=DAY(B1)"), 1, "DAY")
+    assertNumber(eval1904("=YEAR(0)"), 1904, "serial 0 is 1904-01-01")
+  }
+
+  test("dates xl computes are 1904 serials") {
+    assertNumber(eval1904("=DATE(2028,1,1)+0"), 45291, "DATE")
+    assertNumber(eval1904("=DATE(2028,1,1)-B1"), 0, "DATE minus the stored serial")
+    assertNumber(eval1904("=B2+0"), 45656, "a date cell's serial")
+    assertNumber(eval1904("=EDATE(B1,12)-B1"), 366, "EDATE over a stored serial")
+  }
+
+  test("date text is the 1904 serial it spells") {
+    assertNumber(eval1904("=DATEVALUE(\"1/1/2028\")"), 45291, "DATEVALUE")
+    assertNumber(eval1904("=VALUE(\"1/1/2028\")"), 45291, "VALUE")
+    assertNumber(eval1904("=\"1/1/2028\"+0"), 45291, "text in arithmetic")
+    assertNumber(eval1904("=DATEVALUE(\"1/1/1904\")"), 0, "the 1904 epoch")
+  }
+
+  test("criteria compare a date cell by its 1904 serial") {
+    assertNumber(eval1904("=COUNTIF(B1:B2,\">=\"&B1)"), 2, "COUNTIF over mixed dates")
+    assertNumber(eval1904("=COUNTIF(B1:B2,45656)"), 1, "COUNTIF on the date cell's serial")
+  }
+
+  test("a 1900 workbook, or none, keeps the 1900 system") {
+    val in1900 = sheet.put(ref"B1", CellValue.Number(BigDecimal(46753)))
+    assertNumber(
+      in1900.evaluateFormula("=B2-B1", workbook = Some(book(in1900, date1904 = false))),
+      365,
+      "1900 book"
+    )
+    assertNumber(in1900.evaluateFormula("=DATE(2028,1,1)+0"), 46753, "no workbook")
+  }
+
+  test("recalculation caches 1904 serials") {
+    val withFormula = sheet.put(ref"C1", CellValue.Formula("=B1+365", None))
+    val result = book(withFormula, date1904 = true).recalculate()
+    assert(result.isClean, result.errors.map(_.render).mkString("; "))
+    assertEquals(result.evaluated(name)(ref"C1"), CellValue.Number(BigDecimal(45656)))
+  }
+
+  test("DateSystem converts both ways in each system") {
+    val dt = LocalDate.of(2028, 1, 1).atStartOfDay()
+    assertEquals(DateSystem.Excel1904.serial(dt), 45291.0)
+    assertEquals(DateSystem.Excel1900.serial(dt), 46753.0)
+    assertEquals(DateSystem.Excel1904.dateTime(45291.0), dt)
+    assertEquals(DateSystem.Excel1900.dateTime(46753.0), dt)
+    assertEquals(DateSystem.of(date1904 = true), DateSystem.Excel1904)
+  }

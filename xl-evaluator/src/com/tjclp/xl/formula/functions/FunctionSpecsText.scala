@@ -1,5 +1,6 @@
 package com.tjclp.xl.formula.functions
 
+import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.cells.{CellError, CellValue}
 import com.tjclp.xl.display.NumFmtFormatter
 import com.tjclp.xl.formula.ast.{TExpr, ExprValue}
@@ -250,6 +251,7 @@ trait FunctionSpecsText extends FunctionSpecsBase:
       Arity.one,
       flags = FunctionFlags(returnsNumeric = true, lift = ArrayLift.all)
     ) { (textExpr, ctx) =>
+      import ctx.given
       // #953: text that is no number may spell a date, which VALUE reads as its serial
       ctx.evalExpr(textExpr).flatMap { text =>
         parseExcelNumber(text).left.flatMap(err => DateText.serial(text).toRight(err))
@@ -331,6 +333,7 @@ trait FunctionSpecsText extends FunctionSpecsBase:
       Arity.two,
       flags = FunctionFlags(lift = ArrayLift.all)
     ) { (args, ctx) =>
+      import ctx.given
       val (valueExpr, formatExpr) = args
       for
         formatStr <- ctx.evalExpr(formatExpr)
@@ -359,7 +362,7 @@ trait FunctionSpecsText extends FunctionSpecsBase:
    * (#953: `TEXT("12/31/2028","yyyy")` is `2028`, as VALUE reads it); other types pass through the
    * standard toCellValue path.
    */
-  private def exprValueForTextFn(ev: ExprValue): CellValue =
+  private def exprValueForTextFn(ev: ExprValue)(using DateSystem): CellValue =
     ev match
       case ExprValue.Cell(CellValue.Empty) => CellValue.Number(BigDecimal(0))
       case other =>

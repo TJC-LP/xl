@@ -39,6 +39,7 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
       case None => Right(Set.empty)
       case Some(location) =>
         ctx.resolveRange(location).map { case (targetSheet, range) =>
+          import ctx.given
           range.cells
             .map(ref => targetSheet(ref))
             // Blank cells stay SKIPS in range folds — a blank holiday cell must not become a
@@ -151,6 +152,7 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
       flags = FunctionFlags(returnsNumeric = true, lift = ArrayLift.all)
     ) { (textExpr, ctx) =>
       ctx.evalExpr(textExpr).flatMap { text =>
+        import ctx.given
         DateText
           .serial(text)
           .toRight(
@@ -192,6 +194,7 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
       Arity.two,
       flags = FunctionFlags(returnsDate = true, lift = ArrayLift.arraysOnly)
     ) { (args, ctx) =>
+      import ctx.given
       val (startDateExpr, monthsExpr) = args
       for
         date <- ctx.evalExpr(startDateExpr)
@@ -209,6 +212,7 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
       Arity.two,
       flags = FunctionFlags(returnsDate = true, lift = ArrayLift.arraysOnly)
     ) { (args, ctx) =>
+      import ctx.given
       val (startDateExpr, monthsExpr) = args
       for
         date <- ctx.evalExpr(startDateExpr)
@@ -292,6 +296,7 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
       Arity.Range(2, 3),
       flags = FunctionFlags(returnsDate = true, lift = ArrayLift.arraysOnly)
     ) { (args, ctx) =>
+      import ctx.given
       val (startDateExpr, daysExpr, holidaysOpt) = args
       for
         start <- ctx.evalExpr(startDateExpr)
@@ -311,6 +316,7 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
       Arity.Range(2, 3),
       flags = FunctionFlags(returnsNumeric = true, lift = ArrayLift.arraysOnly)
     ) { (args, ctx) =>
+      import ctx.given
       val (startDateExpr, endDateExpr, basisOpt) = args
       val basisValueEither = basisOpt match
         case Some(expr) => evalValue(ctx, expr).flatMap(toIntArg("YEARFRAC", _))

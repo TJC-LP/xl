@@ -1,5 +1,6 @@
 package com.tjclp.xl.formula.functions
 
+import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.formula.ast.{TExpr, BindingCoercion}
 import com.tjclp.xl.formula.eval.{
   EvalError,
@@ -37,6 +38,7 @@ trait FunctionSpecsLogical extends FunctionSpecsBase:
     seed: Boolean,
     combine: (Boolean, Boolean) => Boolean
   ): Either[EvalError, Option[Boolean]] =
+    import ctx.given
     val label = s"$fnName condition"
     // AND's and OR's arguments are Excel's reference class: a bare range arrives whole as a
     // reference and folds by Excel's reference rule; any other expression evaluates in the
@@ -63,7 +65,9 @@ trait FunctionSpecsLogical extends FunctionSpecsBase:
         case scalar => scalarCondition(label, scalar).map(Some(_))
       }
 
-  private def scalarCondition(label: String, scalar: Any): Either[EvalError, Boolean] =
+  private def scalarCondition(label: String, scalar: Any)(using
+    DateSystem
+  ): Either[EvalError, Boolean] =
     ScalarCoercion.coerce(label, scalar, BindingCoercion.Bool).flatMap {
       case b: Boolean => Right(b)
       case other => Left(EvalError.TypeMismatch(label, "boolean", other.toString))
@@ -104,7 +108,7 @@ trait FunctionSpecsLogical extends FunctionSpecsBase:
       case CellValue.Bool(b) => Right(Some(b))
       case CellValue.Number(n) => Right(Some(n.signum != 0))
       // Dates are numbers in Excel's value model: their serial is zero/non-zero like any number
-      case CellValue.DateTime(dt) => Right(Some(CellValue.dateTimeToExcelSerial(dt) != 0.0))
+      case CellValue.DateTime(dt) => Right(Some(DateSystem.Excel1900.serial(dt) != 0.0))
       case CellValue.Error(err) => Left(EvalError.ErrorValue(err, Some(label)))
       case CellValue.Formula(_, Some(cached), _) => rangeLogical(label, cached)
       case _ => Right(None)
@@ -167,6 +171,7 @@ trait FunctionSpecsLogical extends FunctionSpecsBase:
   @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
   val not: FunctionSpec[Boolean] { type Args = UnaryBoolean } =
     FunctionSpec.simple[Boolean, UnaryBoolean]("NOT", Arity.one) { (expr, ctx) =>
+      import ctx.given
       // GH-338: an array condition broadcasts elementwise (Excel NOT is elementwise, not an
       // aggregate); the ArrayResult travels through the erased Boolean slot exactly like
       // comparison results do — cast the Either container, not the value. Scalar conditions

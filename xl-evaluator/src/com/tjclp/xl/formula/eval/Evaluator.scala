@@ -2,7 +2,8 @@ package com.tjclp.xl.formula.eval
 
 import java.util.concurrent.atomic.AtomicLong
 
-import com.tjclp.xl.formula.ast.{BinarySpine, BindingCoercion, TExpr}
+import com.tjclp.xl.cells.DateSystem
+import com.tjclp.xl.formula.ast.{BinarySpine, BindingCoercion, DateAwareDecoder, TExpr}
 import com.tjclp.xl.formula.functions.{
   ArgValue,
   ArrayLift,
@@ -102,6 +103,14 @@ trait Evaluator:
   private[formula] def generationMemo: Option[Evaluator.AggregateMemo] = None
 
 object Evaluator:
+
+  /**
+   * #970: the date system an evaluation over `workbook` converts serials in: the book's own
+   * (`WorkbookMetadata.date1904`), the 1900 system without a workbook.
+   */
+  def dateSystem(workbook: Option[Workbook]): DateSystem =
+    DateSystem.of(workbook.exists(_.metadata.date1904))
+
   /**
    * Default evaluator instance.
    *
@@ -1853,6 +1862,8 @@ private class EvaluatorImpl(
     workbook: Option[Workbook] = None,
     currentCell: Option[ARef] = None
   ): Either[EvalError, A] =
+    // #970: serials and dates convert in the workbook's own date system
+    given DateSystem = Evaluator.dateSystem(workbook)
     // @unchecked: GADT exhaustivity - PolyRef should be resolved before evaluation
     (expr: @unchecked) match
       // ===== PolyRef Handling (Same-Sheet Reference) =====
@@ -2253,7 +2264,7 @@ private class EvaluatorImpl(
     workbook: Option[Workbook],
     currentCell: Option[ARef],
     selectsReference: Boolean
-  ): Either[EvalError, Any] =
+  )(using DateSystem): Either[EvalError, Any] =
     if arrayRangeBounds.isDefined && !call.spec.flags.entersArrayRangeBounds then
       outsideArrayRangeBounds.evalCallNode(
         call,
@@ -2290,7 +2301,7 @@ private class EvaluatorImpl(
     workbook: Option[Workbook],
     currentCell: Option[ARef],
     selectsReference: Boolean
-  ): Either[EvalError, Any] =
+  )(using DateSystem): Either[EvalError, Any] =
     // GH-302: scalar argument positions COLLAPSE ArrayResults (implicit intersection:
     // top-left value, Empty when empty) instead of rejecting them. Typed positions
     // (Coerced/CoercedBindingRef) collapse-then-coerce so the value matches the position's
@@ -2315,7 +2326,7 @@ private class EvaluatorImpl(
       if referenceScalar then shapePreservingInputs
       else if preserveInputArrays && call.spec.flags.selector then ordinaryScalarInputs
       else this
-    def evalArg[A](expr: TExpr[A]): Either[EvalError, A] =
+    def evalArg[A](expr: TExpr[A])(using DateSystem): Either[EvalError, A] =
       val result: Either[EvalError, Any] =
         if referenceScalar then
           scalarEvaluator.eval(expr.asInstanceOf[TExpr[Any]], sheet, clock, workbook, currentCell)
@@ -2375,7 +2386,7 @@ private class EvaluatorImpl(
     def evalArrayArg(
       expr: TExpr[Any],
       bounds: Option[CellRange => CellRange] = arrayRangeBounds
-    ): Either[EvalError, Any] =
+    )(using DateSystem): Either[EvalError, Any] =
       new EvaluatorWithDepth(
         currentDepth,
         allowArrayResults = true,
@@ -2451,13 +2462,16 @@ private class EvaluatorImpl(
     clock: Clock,
     workbook: Option[Workbook],
     currentCell: Option[ARef]
-  ): Either[EvalError, Any] =
-    def whole(location: TExpr.RangeLocation): Either[EvalError, Any] =
+  )(using DateSystem): Either[EvalError, Any] =
+    def whole(location: TExpr.RangeLocation)(using DateSystem): Either[EvalError, Any] =
       Evaluator
         .resolveRangeLocation(location, sheet, workbook, resolvingNames)
         .map((target, range) => RangeOperand(target, range))
-    def cell(at: ARef): TExpr.RangeLocation = TExpr.RangeLocation.Local(CellRange(at, at))
-    def name(definedName: String, scope: Option[SheetName]): Either[EvalError, Any] =
+    def cell(at: ARef)(using DateSystem): TExpr.RangeLocation =
+      TExpr.RangeLocation.Local(CellRange(at, at))
+    def name(definedName: String, scope: Option[SheetName])(using
+      DateSystem
+    ): Either[EvalError, Any] =
       Evaluator.resolveRangeLocation(
         TExpr.RangeLocation.Name(definedName, scope),
         sheet,
@@ -2529,6 +2543,7 @@ private class EvaluatorImpl(
     workbook: Option[Workbook],
     currentCell: Option[ARef]
   )(unlifted: call.spec.Args => Either[EvalError, Any]): Either[EvalError, Any] =
+    import ctx.given
     import ArrayLifting.SlotValue
     val slots = call.spec.argSpec.scalarSlots(call.args).zipWithIndex.map {
       case ((expr, kind), position) => (expr, kind, lift.slots.forall(_.contains(position)))
@@ -2631,7 +2646,7 @@ private class EvaluatorImpl(
     clock: Clock,
     workbook: Option[Workbook],
     currentCell: Option[ARef]
-  ): Either[EvalError, (LiftSlot, ArrayLifting.SlotValue)] =
+  )(using DateSystem): Either[EvalError, (LiftSlot, ArrayLifting.SlotValue)] =
     import ArrayLifting.SlotValue
     val (peeled, peeledKind) = ArrayLifting.peel(expr, kind)
     def readCell(target: Sheet, at: ARef): Either[EvalError, CellValue] =
@@ -2737,8 +2752,8 @@ private class EvaluatorImpl(
     workbook: Option[Workbook],
     currentCell: Option[ARef],
     referenceBody: Boolean = false
-  ): Either[EvalError, Any] =
-    def scoped(env: Map[String, Any]): EvaluatorImpl =
+  )(using DateSystem): Either[EvalError, Any] =
+    def scoped(env: Map[String, Any])(using DateSystem): EvaluatorImpl =
       new EvaluatorWithDepth(
         currentDepth,
         allowArrayResults,
@@ -2861,7 +2876,7 @@ private class EvaluatorImpl(
     workbook: Option[Workbook],
     currentCell: Option[ARef],
     asReference: Boolean = false
-  ): Either[EvalError, Any] =
+  )(using DateSystem): Either[EvalError, Any] =
     workbook match
       case None =>
         Left(
@@ -2927,7 +2942,7 @@ private class EvaluatorImpl(
     workbook: Option[Workbook],
     currentCell: Option[ARef],
     asReference: Boolean
-  ): Either[EvalError, Any] =
+  )(using DateSystem): Either[EvalError, Any] =
     Evaluator.parseNameBody(dn.formula, aggregateMemoOpt) match
       case Left(parseErr) =>
         Left(
@@ -2940,7 +2955,7 @@ private class EvaluatorImpl(
       case Right(target) =>
         // a reference, read by the position: whole in a reference position, else as a
         // value (derefRange: its values in array mode, its intersected cell in a plain cell)
-        def read(target: Sheet, range: CellRange): Either[EvalError, Any] =
+        def read(target: Sheet, range: CellRange)(using DateSystem): Either[EvalError, Any] =
           if asReference then Right(RangeOperand(target, range))
           else derefRange(range, target, clock, workbook, currentCell)
         target match
@@ -3022,7 +3037,7 @@ private class EvaluatorImpl(
     targetSheet: Sheet,
     clock: Clock,
     workbook: Option[Workbook]
-  ): Either[EvalError, BigDecimal] =
+  )(using DateSystem): Either[EvalError, BigDecimal] =
     val readCell = Evaluator.cellValueReader(
       targetSheet,
       clock,
@@ -3092,10 +3107,10 @@ private class EvaluatorImpl(
     cell: Cell,
     decode: Cell => Either[com.tjclp.xl.codec.CodecError, B],
     sheet: Option[SheetName] = None
-  ): Either[EvalError, B] =
+  )(using DateSystem): Either[EvalError, B] =
     def label: String =
       sheet.fold(at.toA1)(s => s"${SheetName.quoteForFormula(s.value)}!${at.toA1}")
-    decode(cell).left.map { codecErr =>
+    DateAwareDecoder.in(decode, summon[DateSystem])(cell).left.map { codecErr =>
       codecErr match
         case ScalarCoercion.RangeRefusal(ScalarCoercion.RangeKind.DateSerial) =>
           ScalarCoercion.dateSerialOutOfRange(label, ScalarCoercion.shownValue(cell.value))
@@ -3145,12 +3160,12 @@ private class EvaluatorImpl(
     clock: Clock,
     workbook: Option[Workbook],
     currentCell: Option[ARef]
-  ): Either[EvalError, Any] =
+  )(using DateSystem): Either[EvalError, Any] =
     val label = "text concatenation"
-    def asArray(value: Any): ArrayResult = value match
+    def asArray(value: Any)(using DateSystem): ArrayResult = value match
       case ar: ArrayResult => ar
       case scalar => ArrayResult.single(ArrayArithmetic.anyToCellValue(scalar))
-    def joined(elements: Vector[CellValue]): Either[EvalError, CellValue] =
+    def joined(elements: Vector[CellValue])(using DateSystem): Either[EvalError, CellValue] =
       Right(
         ArrayArithmetic.concatElement(
           elements.headOption.getOrElse(CellValue.Empty),
@@ -3185,9 +3200,9 @@ private class EvaluatorImpl(
     clock: Clock,
     workbook: Option[Workbook],
     currentCell: Option[ARef]
-  ): Either[EvalError, Any] =
+  )(using DateSystem): Either[EvalError, Any] =
     val label = "date serial"
-    def serialElement(cv: CellValue): CellValue =
+    def serialElement(cv: CellValue)(using DateSystem): CellValue =
       ArrayArithmetic.carriedError(cv) match
         case Some(err) => CellValue.Error(err)
         case None =>
@@ -3207,11 +3222,11 @@ private class EvaluatorImpl(
    * comparison, and text machinery exactly like literals do. DateTime unwraps to its Excel serial
    * number (dates ARE numbers in Excel's value model).
    */
-  private def unwrapBindingValue(value: Any): Any = value match
+  private def unwrapBindingValue(value: Any)(using DateSystem): Any = value match
     case CellValue.Number(n) => n
     case CellValue.Text(s) => s
     case CellValue.Bool(b) => b
-    case CellValue.DateTime(dt) => BigDecimal(CellValue.dateTimeToExcelSerial(dt))
+    case CellValue.DateTime(dt) => summon[DateSystem].serialNumber(dt)
     case CellValue.Empty => BigDecimal(0)
     case CellValue.Formula(_, Some(cached), _) => unwrapBindingValue(cached)
     case other => other
@@ -3235,8 +3250,8 @@ private class EvaluatorImpl(
     workbook: Option[Workbook],
     currentCell: Option[ARef],
     asReference: Boolean = false
-  ): Either[EvalError, Any] =
-    def coerced(value: Any): Either[EvalError, Any] = value match
+  )(using DateSystem): Either[EvalError, Any] =
+    def coerced(value: Any)(using DateSystem): Either[EvalError, Any] = value match
       case arr: ArrayResult
           if !collapse || (preserveInputArrays && (arr.rows != 1 || arr.cols != 1)) =>
         Right(arr)
@@ -3266,7 +3281,7 @@ private class EvaluatorImpl(
     workbook: Option[Workbook],
     currentCell: Option[ARef],
     collapse: Boolean
-  ): Either[EvalError, Any] =
+  )(using DateSystem): Either[EvalError, Any] =
     eval(inner, sheet, clock, workbook, currentCell).flatMap {
       case arr: ArrayResult
           if !collapse || (preserveInputArrays && (arr.rows != 1 || arr.cols != 1)) =>
@@ -3343,7 +3358,7 @@ private class EvaluatorImpl(
     clock: Clock,
     workbook: Option[Workbook],
     currentCell: Option[ARef]
-  ): Either[EvalError, Any] =
+  )(using DateSystem): Either[EvalError, Any] =
     expr match
       // an operand is a value position: a range broadcasts in array mode and is implicitly
       // intersected in a plain cell (derefRange)
@@ -3408,7 +3423,9 @@ private class EvaluatorImpl(
   /**
    * Convert evaluation result to ArrayOperand.
    */
-  private def toOperand(value: Any, sheet: Sheet): Either[EvalError, ArrayArithmetic.ArrayOperand] =
+  private def toOperand(value: Any, sheet: Sheet)(using
+    DateSystem
+  ): Either[EvalError, ArrayArithmetic.ArrayOperand] =
     value match
       case bd: BigDecimal => Right(ArrayArithmetic.ArrayOperand.Scalar(bd))
       case ar: ArrayResult => Right(ArrayArithmetic.ArrayOperand.Array(ar))
@@ -3423,11 +3440,11 @@ private class EvaluatorImpl(
       case ld: java.time.LocalDate =>
         Right(
           ArrayArithmetic.ArrayOperand.Scalar(
-            BigDecimal(CellValue.dateTimeToExcelSerial(ld.atStartOfDay()))
+            summon[DateSystem].serialNumber(ld.atStartOfDay())
           )
         )
       case ldt: java.time.LocalDateTime =>
-        Right(ArrayArithmetic.ArrayOperand.Scalar(BigDecimal(CellValue.dateTimeToExcelSerial(ldt))))
+        Right(ArrayArithmetic.ArrayOperand.Scalar(summon[DateSystem].serialNumber(ldt)))
       // GH-337: a scalar error VALUE (e.g. a carried #N/A) enters array arithmetic as a 1x1
       // error element and broadcasts across the other operand instead of failing the formula.
       case cv @ CellValue.Error(_) =>
@@ -3444,7 +3461,7 @@ private class EvaluatorImpl(
   private def collapseUnlessArrayMode(
     label: String,
     target: BindingCoercion
-  )(arr: ArrayResult): Either[EvalError, Any] =
+  )(arr: ArrayResult)(using DateSystem): Either[EvalError, Any] =
     if allowArrayResults || preserveInputArrays then Right(arr)
     else ScalarCoercion.coerce(label, ScalarCoercion.collapseArray(arr), target)
 
@@ -3467,7 +3484,7 @@ private class EvaluatorImpl(
     clock: Clock,
     workbook: Option[Workbook],
     currentCell: Option[ARef]
-  ): Either[EvalError, Any] =
+  )(using DateSystem): Either[EvalError, Any] =
     for
       xVal <- evalMaybeArray(xExpr, sheet, clock, workbook, currentCell)
       yVal <- evalMaybeArray(yExpr, sheet, clock, workbook, currentCell)
@@ -3501,12 +3518,14 @@ private class EvaluatorImpl(
     clock: Clock,
     workbook: Option[Workbook],
     currentCell: Option[ARef]
-  ): Either[EvalError, Any] =
-    def broadcastToBool(left: ArrayResult, right: ArrayResult): Either[EvalError, Any] =
+  )(using DateSystem): Either[EvalError, Any] =
+    def broadcastToBool(left: ArrayResult, right: ArrayResult)(using
+      DateSystem
+    ): Either[EvalError, Any] =
       ArrayArithmetic
         .broadcastOrderedComparePure(left, right, op)
         .flatMap(collapseUnlessArrayMode("comparison", BindingCoercion.Bool))
-    def single(scalar: Any): ArrayResult =
+    def single(scalar: Any)(using DateSystem): ArrayResult =
       ArrayResult.single(ArrayArithmetic.anyToCellValue(scalar))
     for
       xVal <- evalMaybeArray(xExpr, sheet, clock, workbook, currentCell)
@@ -3541,7 +3560,7 @@ private class EvaluatorImpl(
     clock: Clock,
     workbook: Option[Workbook],
     currentCell: Option[ARef]
-  ): Either[EvalError, Any] =
+  )(using DateSystem): Either[EvalError, Any] =
     for
       xVal <- evalMaybeArray(xExpr.asInstanceOf[TExpr[Any]], sheet, clock, workbook, currentCell)
       yVal <- evalMaybeArray(yExpr.asInstanceOf[TExpr[Any]], sheet, clock, workbook, currentCell)

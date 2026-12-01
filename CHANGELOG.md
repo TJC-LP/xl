@@ -25,6 +25,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Formulas in 1904-date-system workbooks work in the book's own system** (#970). In a book with
+  `<workbookPr date1904="1"/>` the evaluator read the file's stored serials as 1900 serials while
+  date cells, dates xl computed (`=B1+365`, `DATE`) and date text were 1900 serials too, so a
+  formula mixing a stored serial with any of them was 1,462 days off (`=B2-B1` gave 1,827 for a
+  365-day span; XIRR a far smaller rate). Every serial conversion the evaluator makes now uses the
+  workbook's date system, as Excel does: a stored serial, a date cell's serial, a date a function
+  returns, date text (`DATEVALUE`, `VALUE`, the XIRR/XNPV dates range, which no longer refuses date
+  text in a 1904 book) and a date's text form in a criterion. The system comes from the workbook
+  the evaluator is given; a sheet evaluated alone keeps the 1900 system. New `DateSystem` in
+  xl-core names the two systems. API: `ArrayArithmetic`, `CriteriaMatcher.matches`, the
+  `TExpr.decode*` decoders and `DateText.serial` gain a `using DateSystem` parameter defaulting to
+  the 1900 system, so existing callers compile unchanged. Display formatting and typed codec reads
+  still assume the 1900 system (docs/LIMITATIONS.md).
+
 - **`put`, `putf` and `batch` widen a column a formatted number would overflow** (#869). A
   currency, percent or date written into a column too narrow for it opened in Excel as `#####`
   until the column was autofitted. Typing the same value into Excel widens the column, so xl now
