@@ -43,6 +43,81 @@ class NumFmtParsingSpec extends CatsEffectSuite:
     assert(!StyleBuilder.looksLikeFormatCode("percent"))
   }
 
+  test("GH-999: short date and time codes from Excel's Format Cells list are format codes") {
+    List("m/d", "d", "h", "m", "m/yy", "d-mmm", "mmm-yy", "h:mm AM/PM", "h AM/PM", "yyyy", "m/d/y")
+      .foreach(code => assert(StyleBuilder.looksLikeFormatCode(code), s"'$code' must be a code"))
+  }
+
+  test("GH-999: words made partly of date letters are still not codes") {
+    List("medium", "decimal", "curency", "date", "short", "dmy-ish", "/", " ")
+      .foreach(word =>
+        assert(!StyleBuilder.looksLikeFormatCode(word), s"'$word' must not be a code")
+      )
+  }
+
+  test("GH-999: batch put keeps m/d, d and h as format codes, without a warning") {
+    val json =
+      """[{"op":"put","ref":"A1","value":45000.25,"format":"m/d"},
+        | {"op":"put","ref":"A2","value":45000.25,"format":"d"},
+        | {"op":"put","ref":"A3","value":45000.25,"format":"h"}]""".stripMargin
+    BatchParser.parseBatchOperations(json).map { result =>
+      assertEquals(result.warnings, Vector.empty)
+      val formats = result.ops.collect { case BatchParser.BatchOp.Put(_, _, format) => format }
+      assertEquals(formats, Vector("m/d", "d", "h").map(c => Some(NumFmt.Custom(c))))
+    }
+  }
+
+  test("GH-999: batch put of a date string under m/d or yyyy-mm-dd stores a date, not text") {
+    val json =
+      """[{"op":"put","ref":"A1","value":"2025-11-10","format":"m/d"},
+        | {"op":"put","ref":"A2","value":"2025-11-10","format":"yyyy-mm-dd"},
+        | {"op":"put","ref":"A3","value":"not a date","format":"m/d"}]""".stripMargin
+    BatchParser.parseBatchOperations(json).map { result =>
+      val values = result.ops.collect { case BatchParser.BatchOp.Put(_, value, _) => value }
+      assertEquals(values.size, 3)
+      values.take(2).foreach { v =>
+        val isText = v match
+          case CellValue.Text(_) => true
+          case _ => false
+        assert(!isText, s"a date string under a date code must store a date, got $v")
+      }
+      assertEquals(values.lift(2), Some(CellValue.Text("not a date")))
+    }
+  }
+
+  test("GH-999: isDateFormatCode separates date codes from number codes") {
+    List("m/d", "d", "h", "yyyy-mm-dd", "h:mm AM/PM", "d-mmm-yy").foreach(c =>
+      assert(StyleBuilder.isDateFormatCode(c), s"'$c' is a date code")
+    )
+    List("#,##0", "0.00", "\"Yes \";;\"No \"", "0.0x").foreach(c =>
+      assert(!StyleBuilder.isDateFormatCode(c), s"'$c' is not a date code")
+    )
+  }
+
+  test("GH-999: quoted literals, escapes and text sections are not date fields") {
+    List("\"Address: \"@", "\"Odd\"", "@", "\\d\\d", "[Red]\"Summary\"").foreach(c =>
+      assert(!StyleBuilder.isDateFormatCode(c), s"'$c' is not a date code")
+    )
+    List("[h]:mm:ss", "[Red]m/d", "\"Due \"m/d").foreach(c =>
+      assert(StyleBuilder.isDateFormatCode(c), s"'$c' is a date code")
+    )
+  }
+
+  test("GH-999: an ISO date put under a text code stays text") {
+    val json =
+      """[{"op":"put","ref":"A1","value":"2025-11-10","format":"\"Address: \"@"}]"""
+    BatchParser.parseBatchOperations(json).map { result =>
+      result.ops.headOption match
+        case Some(BatchParser.BatchOp.Put(_, value, _)) =>
+          assertEquals(value, CellValue.Text("2025-11-10"))
+        case other => fail(s"expected a Put op, got $other")
+    }
+  }
+
+  test("GH-999: style and batch agree: m/d neither warns on style") {
+    assertEquals(StyleBuilder.numFmtWarning("m/d"), None)
+  }
+
   // ========== numFmtWarning ==========
 
   test("GH-475: a suspect numFmt string warns and names the string") {

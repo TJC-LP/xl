@@ -25,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`batch` keeps short date and time format codes such as `m/d`, `d` and `h`** (#999). The
+  put/putf `format` hint took a string as a format code only when it had a doubled date letter
+  (`yy`, `mm`, …) or a structural character, so `m/d`, `d`, `h` and `m/yy`, all in Excel's Format
+  Cells list, were dropped with `FORMAT_HINT_IGNORED` and the value written as General, while
+  `style --format m/d` applied the same code with a warning. A string made only of date/time
+  letters, `AM/PM` and date separators now counts as a code on both paths; words such as
+  `medium` or `curency` still do not.
+
 - **Formulas in 1904-date-system workbooks work in the book's own system** (#970). In a book with
   `<workbookPr date1904="1"/>` the evaluator read the file's stored serials as 1900 serials while
   date cells, dates xl computed (`=B1+365`, `DATE`) and date text were 1900 serials too, so a
