@@ -190,7 +190,10 @@ private[xl] object XlsbStyles:
     for
       parent <- r.u16(0)
       _ <- Either.cond(parent < masterCount, (), r.invalid(s"missing style XF $parent"))
-      fmt <- r.u16(2)
+      storedFormat <- r.u16(2)
+      // Aspose can put 0xffff on a synthesized XF without declaring a BrtFmt. Keep its
+      // original bytes on a preserving save and expose the General display fallback.
+      fmt = if storedFormat == 0xffff && !formats.contains(storedFormat) then 0 else storedFormat
       numFmt <- formats
         .get(fmt)
         .orElse(NumFmt.fromId(fmt))

@@ -113,3 +113,26 @@ class XlsbStylesSpec extends FunSuite:
     }
     assert(XlsbStyles.read("styles", badCount).isLeft)
   }
+
+  test("an undeclared 0xffff number format from an Aspose pivot sheet falls back to General") {
+    def source(fmt: Int, defined: Boolean) = Biff12Out.encode { o =>
+      def group(start: Int, kind: Int, b: Array[Byte]): Unit =
+        o.record(start, Biff12Out.encode(_.int(1))); o.record(kind, b); o.record(start + 1)
+      o.record(278)
+      if defined then
+        group(615, 44, Biff12Out.encode(p => { p.short(fmt); p.wideString("0.0000") }))
+      group(626, 47, Biff12Out.encode(p => { p.short(0xffff); p.bytes(Array.fill[Byte](14)(0)) }))
+      group(
+        617,
+        47,
+        Biff12Out.encode(p => { p.short(0); p.short(fmt); p.bytes(Array.fill[Byte](12)(0)) })
+      )
+      o.record(279)
+    }
+    val fallback = expect(XlsbStyles.read("styles", source(0xffff, false))).cellStyles(0)
+    assertEquals(fallback.numFmt, NumFmt.General); assertEquals(fallback.numFmtId, Some(0))
+    val custom = expect(XlsbStyles.read("styles", source(0xffff, true))).cellStyles(0)
+    assertEquals(custom.numFmt, NumFmt.Custom("0.0000"));
+    assertEquals(custom.numFmtId, Some(0xffff))
+    assert(XlsbStyles.read("styles", source(0xfffe, false)).isLeft)
+  }
