@@ -17,7 +17,8 @@ private[xl] object XlsbBookExtensions:
   final case class Values(
     path: Option[String] = None,
     chartTracking: Option[Boolean] = None,
-    calcFeatures: Vector[String] = Vector.empty
+    calcFeatures: Vector[String] = Vector.empty,
+    web: Option[XlsbWebPublishing.Settings] = None
   )
 
   private def children(n: Node) = n.child.collect { case e: Elem => e }.toVector
@@ -45,11 +46,13 @@ private[xl] object XlsbBookExtensions:
       children(e).exists(choice) && children(e).forall(c =>
         choice(c) || (c.namespace == mc && c.label == "Fallback" && children(c).isEmpty)
       )
+    case "webPublishing" => XlsbWebPublishing.fromXml(e).isDefined
     case "extLst" =>
       children(e).nonEmpty && children(e).forall(ext => tracking(ext) || calculation(ext))
     case _ => false
 
   def fromXml(root: Elem): XLResult[Values] =
+    val web = children(root).filter(_.label == "webPublishing").flatMap(XlsbWebPublishing.fromXml)
     val locations = children(root)
       .filter(e => e.namespace == mc && e.label == "AlternateContent")
       .flatMap(children)
@@ -64,13 +67,15 @@ private[xl] object XlsbBookExtensions:
       .map(e => e.attribute("chartTrackingRefBase").fold("false")(_.text))
     val groups = children(root).filter(_.label == "extLst").flatMap(children).filter(calculation)
     val features = groups.flatMap(children).flatMap(children).map(_ \@ "name")
-    if locations.size > 1 || flags.size > 1 || groups.size > 1 then
+    if locations.size > 1 || flags.size > 1 || groups.size > 1 || web.size > 1 then
       Left(XLError.InvalidWorkbook("duplicate workbook extension"))
     else
       flags.headOption match
-        case Some("1" | "true") => Right(Values(locations.headOption, Some(true), features))
-        case Some("0" | "false") => Right(Values(locations.headOption, Some(false), features))
-        case None => Right(Values(locations.headOption, None, features))
+        case Some("1" | "true") =>
+          Right(Values(locations.headOption, Some(true), features, web.headOption))
+        case Some("0" | "false") =>
+          Right(Values(locations.headOption, Some(false), features, web.headOption))
+        case None => Right(Values(locations.headOption, None, features, web.headOption))
         case _ => Left(XLError.InvalidWorkbook("invalid chartTrackingRefBase flag"))
 
   def fromBinary(path: String, bytes: Array[Byte]): XLResult[Values] =
@@ -78,6 +83,8 @@ private[xl] object XlsbBookExtensions:
     Biff12
       .foldWithContext[Reading](path, bytes, (Values(), None)) { case ((v, pending), r, blocks) =>
         r.kind match
+          case 553 if blocks.isEmpty =>
+            XlsbWebPublishing.read(r).map(s => v.copy(web = Some(s)) -> pending)
           case 2071 if blocks == List(37) =>
             r.string(0, 32767).map(s => v.copy(path = Some(s)) -> pending)
           case 2091 if blocks == List(35) =>
@@ -137,27 +144,42 @@ private[xl] object XlsbBookExtensions:
       }</xcalcf:calcFeatures></ext>
     }
     val extensions = tracker ++ features.toList
-    if extensions.isEmpty then withPath
+    val withWeb = v.web.fold(withPath) { settings =>
+      val at = withPath.child.indexWhere(n =>
+        Set("fileRecoveryPr", "webPublishObjects", "extLst").contains(n.label)
+      )
+      withPath.copy(child =
+        withPath.child.patch(
+          if at < 0 then withPath.child.size else at,
+          Seq(XlsbWebPublishing.xml(settings, withPath)),
+          0
+        )
+      )
+    }
+    if extensions.isEmpty then withWeb
     else
-      val at = withPath.child.indexWhere(_.label == "extLst")
-      if at < 0 then withPath.copy(child = withPath.child :+ <extLst>{extensions}</extLst>)
+      val at = withWeb.child.indexWhere(_.label == "extLst")
+      if at < 0 then withWeb.copy(child = withWeb.child :+ <extLst>{extensions}</extLst>)
       else
-        withPath.child(at) match
+        withWeb.child(at) match
           case e: Elem =>
-            withPath.copy(child = withPath.child.updated(at, e.copy(child = e.child ++ extensions)))
-          case _ => withPath
+            withWeb.copy(child = withWeb.child.updated(at, e.copy(child = e.child ++ extensions)))
+          case _ => withWeb
 
   def toBinary(path: String, bytes: Array[Byte], v: Values): XLResult[Array[Byte]] =
     if v == Values() then Right(bytes)
     else
       Biff12
-        .fold(path, bytes, 131, 132, (0, 0)) { (s, r) =>
+        .fold(path, bytes, 131, 132, (0, 0, 0)) { (s, r) =>
           r.kind match
-            case 131 | 128 | 153 => Right(r.endOffset -> s._2)
-            case 132 => Right(s._1 -> r.frameOffset)
+            case 131 | 128 | 153 => Right((r.endOffset, s._2, s._3))
+            // Last ordinary owner before BrtWebOpt in the Workbook part grammar.
+            case 144 | 666 | 354 | 39 | 157 | 549 | 397 | 385 | 154 | 598 =>
+              Right((s._1, r.endOffset, s._3))
+            case 132 => Right((s._1, s._2, r.frameOffset))
             case _ => Right(s)
         }
-        .map { (afterProperties, end) =>
+        .map { (afterProperties, afterBookData, end) =>
           val location = v.path.toList.toVector.map { text =>
             val frame = Biff12Out.encode { out =>
               out.record(37, Array[Byte](1, 0, 3, 15, 0, -128))
@@ -190,5 +212,11 @@ private[xl] object XlsbBookExtensions:
             }
             XlsbRecordEdits.Replacement(end, end, frame)
           }
-          XlsbRecordEdits.replace(bytes, location ++ tracking ++ calculation)
+          val web = v.web.map(s =>
+            XlsbRecordEdits.Replacement(afterBookData, afterBookData, XlsbWebPublishing.frame(s))
+          )
+          XlsbRecordEdits.replace(
+            bytes,
+            (location ++ web ++ tracking ++ calculation).sortBy(_.from)
+          )
         }

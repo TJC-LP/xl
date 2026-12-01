@@ -82,7 +82,8 @@ private[io] object ConversionAudit:
     else
       source.part(path).flatMap { bytes =>
         val known =
-          if sheet then sheetRecords ++ Set(535, 537, 678) else bookRecords ++ bookProtection + 154
+          if sheet then sheetRecords ++ Set(535, 537, 678)
+          else bookRecords ++ bookProtection ++ Set(154, 553)
         val unknown = mutable.LinkedHashSet.empty[String]
         Biff12
           .foldWithContext(path, bytes, ()) { (_, r, blocks) =>
