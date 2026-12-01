@@ -476,6 +476,13 @@ object CellStore:
     override def knownSize: Int = store.size
     override def isEmpty: Boolean = store.isEmpty
 
+  /**
+   * Binary bridge for the private companion accessor called by already compiled CellStore clients.
+   */
+  @scala.annotation.targetName("com$tjclp$xl$sheets$CellStore$$$normalized")
+  private[sheets] def normalizedWithoutTrace(root: Entry, height: Int): CellStore =
+    normalized(root, height, None)
+
   private def normalized(root: Entry, height: Int, trace: Option[XlsbGridTrace]): CellStore =
     val (r, h) = Trie.shrink(root, height)
     if r.count == 0 then empty.withGridTrace(trace) else new CellStore(r, h, trace)
