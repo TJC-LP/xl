@@ -259,6 +259,15 @@ class DiffStructureSpec extends CatsEffectSuite:
     assert(md(defaultWidth).contains("  defaultColumnWidth 9.14 -> 12\n"), md(defaultWidth))
   }
 
+  test("GH-1004: a column stamped with its sheet's unsized width is no change, baseColWidth too") {
+    val mac = base.copy(baseColumnWidth = Some(10))
+    val stamped = com.tjclp.xl.sheets.SheetEdits.unsizedColumnFileWidth(mac)
+    val styled = mac.setColumnProperties(col("C"), ColumnProperties(width = Some(stamped)))
+    val diff = diffOf(wb(mac), wb(styled))
+    assertEquals(columnsOf(diff), Vector.empty)
+    assert(diff.identical, md(diff))
+  }
+
   // ========== Sheet properties ==========
 
   test("freezePanes compares the anchor only: scroll state and Remove are not changes") {

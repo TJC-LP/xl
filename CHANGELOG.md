@@ -25,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A styled column with no width no longer opens hidden in Excel** (#1004). A `<col>` that had a
+  style, an outline level or a hidden flag but no width was written without `width`, and Excel
+  reads a missing width as 0, so the column opened hidden (and Excel saved it back as
+  `width="0" hidden="1"`). Every `<col>` now carries a width: an unsized column gets the width it
+  already shows (the sheet's `defaultColWidth`, else the column Excel draws for `baseColWidth`,
+  `9.140625` by default, the value Excel writes), without `customWidth`. Applies to both in-memory
+  writers and the `--stream` `<cols>` rewrite.
+
 - **Formulas in 1904-date-system workbooks work in the book's own system** (#970). In a book with
   `<workbookPr date1904="1"/>` the evaluator read the file's stored serials as 1900 serials while
   date cells, dates xl computed (`=B1+365`, `DATE`) and date text were 1900 serials too, so a
