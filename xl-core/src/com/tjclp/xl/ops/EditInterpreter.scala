@@ -635,10 +635,10 @@ private[xl] object EditInterpreter:
             .flatMap { c =>
               val restore = c.styleId match
                 case Some(id) => Vector(Patch.SetStyle(c.ref, id))
-                // ClearStyle, not Put: a Put would let the new record take its row's or
-                // column's style (GH-1002); ClearStyle stores an empty record with no style
+                // Put then ClearStyle: the Put's new record takes its row's or column's style
+                // (GH-1002), which ClearStyle drops; both desugar back to edits (toEdits)
                 case None if SheetEdits.keepsRecordWhenCleared(existing, c) =>
-                  Vector(Patch.ClearStyle(c.ref))
+                  Vector(Patch.Put(c.ref, CellValue.Empty), Patch.ClearStyle(c.ref))
                 case None => Vector.empty
               Patch.Remove(c.ref) +: restore
             }
@@ -740,7 +740,13 @@ private[xl] object EditInterpreter:
     hint match
       case None => Patch.Put(ref, value)
       case Some(h) =>
-        val style = existing.getCellStyle(ref).getOrElse(CellStyle.default)
+        // the style the written cell has: its own, or for a new cell its row's or column's
+        // (GH-1002), so the lowered patch matches the run path (putHinted)
+        val style = existing
+          .cellWithValue(ref, value)
+          .styleId
+          .flatMap(existing.styleRegistry.get)
+          .getOrElse(CellStyle.default)
         Patch.Batch(Vector(Patch.Put(ref, value), Patch.SetCellStyle(ref, h.resolve(style))))
 
   private def columnPatch(existing: Sheet, cols: ColSpan)(

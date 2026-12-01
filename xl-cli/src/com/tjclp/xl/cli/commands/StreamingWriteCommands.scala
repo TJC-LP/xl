@@ -756,9 +756,17 @@ object StreamingWriteCommands:
         if formattedRefs.nonEmpty then scanExistingStyles(sourcePath, worksheetPath, formattedRefs)
         else Map.empty[ARef, Int]
       // GH-1002: a formatted write onto a position with no cell starts from its row's or column's
-      // default xf, as the in-memory put does
+      // default xf, as the in-memory put does. Only a value write creates a cell that takes its row's or column's style (GH-1002); a
+      // style op on an empty position starts from the default, as the in-memory batch does
+      val valueWriteRefs = plainOps
+        .filter {
+          case _: BatchParser.BatchOp.Style => false
+          case _ => true
+        }
+        .flatMap(formattedTargets)
+        .toSet
       val inheritedStyles =
-        inheritedAxisStyles(sourcePath, worksheetPath, formattedRefs -- existingStyles.keySet)
+        inheritedAxisStyles(sourcePath, worksheetPath, valueWriteRefs -- existingStyles.keySet)
       // GH-935: the cells holding content inside each merged range, read once: a merge whose
       // upper-left cell is empty moves the first of them there and rewrites its readers, which a
       // stream cannot do, so that case is refused rather than diverging from the in-memory merge
