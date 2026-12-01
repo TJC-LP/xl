@@ -29,6 +29,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   include the phantom 1900-02-29, so a span crossing 1900-03-01 is one day longer than the
   calendar count: `DATEDIF(1,367,"D")` is 366, the same as `=367-1`. Later dates are unaffected.
 
+- **Formulas in 1904-date-system workbooks work in the book's own system** (#970). In a book with
+  `<workbookPr date1904="1"/>` the evaluator read the file's stored serials as 1900 serials while
+  date cells, dates xl computed (`=B1+365`, `DATE`) and date text were 1900 serials too, so a
+  formula mixing a stored serial with any of them was 1,462 days off (`=B2-B1` gave 1,827 for a
+  365-day span; XIRR a far smaller rate). Every serial conversion the evaluator makes now uses the
+  workbook's date system, as Excel does: a stored serial, a date cell's serial, a date a function
+  returns, date text (`DATEVALUE`, `VALUE`, the XIRR/XNPV dates range, which no longer refuses date
+  text in a 1904 book) and a date's text form in a criterion. The system comes from the workbook
+  the evaluator is given; a sheet evaluated alone keeps the 1900 system. New `DateSystem` in
+  xl-core names the two systems. `TEXT` prints a 1904 serial as its 1904 date, `DATE` before
+  1904-01-01 and a date serial past 9999-12-31 are `#NUM!` there, and a date cell on 1904-01-01 is
+  FALSE as a condition. API: `ArrayArithmetic`, `CriteriaMatcher.matches` and `DateText.serial`
+  gain a `using DateSystem` parameter defaulting to the 1900 system, and the `TExpr.decode*`
+  decoders are now `DateAwareDecoder` values that read in the book's system when handed to
+  `TExpr.ref`; calling one directly still reads in the 1900 system, so existing callers compile
+  unchanged. `TEXT(date,"General")` prints the 1904 serial. xl's own display reads a 1904 book's
+  date-formatted serials as 1904 dates: the CLI's `view`, `cell`, `search` and the HTML/SVG/raster
+  renders (in memory and under `--stream`), so a recalculated `=B2+1` no longer shows four years
+  early. API: `NumFmtFormatter.formatValue`, `RenderUtils.renderedContent`, `ResolvedCell.apply`,
+  `HtmlRenderer.toHtml` and `SvgRenderer.toSvg` gain overloads taking the `DateSystem`, and
+  `EvaluatingFormulaDisplay.forWorkbook(wb)` displays (and evaluates) in the book's system. The
+  Sheet-only display paths (`sheet.toHtml`, the `excel` interpolator's default strategy) and typed
+  codec reads still assume the 1900 system (docs/LIMITATIONS.md).
+
+- **CLI polish from the 0.28.0 dogfood** (#952):
+  - `xl merge --help` states Excel's merge rules (growth over existing merges, the cut onto an empty
+    upper-left cell, refusals, `#SPILL!`, no-ops), and `unmerge --help` says what it selects.
+  - The `merge` summary names the value the cut moved and the formulas that now read `#REF!`
+    (`Merged: A1:A3; moved A2 to A1; 2 formulas now read #REF!: C1, Other!B1`).
+  - Clearing the middle of a range link writes its one-cell remainders as `ref="A1"`, as Excel
+    does, not `ref="A1:A1"`. A link with a tooltip or display text keeps the range form, because a
+    cell link cannot carry them back on reread.
+  - `name add` and batch `define-name` spell a sheet qualifier as the tab's own name
+    (`data!$B$2` is stored as `Data!$B$2`), as #936 does for formulas.
+  - New warning code `NO_CHANGE` for a `merge` of a single cell or an already merged area, an
+    `unmerge` that finds no merge, and a batch `merge` op of one cell.
+  - `--version --json` reports `verb: "version"` instead of `""`.
+  - `SHEET_AUTOSELECTED` is raised for `batch` only when an op actually lands on the default
+    sheet, not when every op names its own sheet.
+  - Skill and docs: the `recalc --strict` row says what gates, and the scripting reference no
+    longer hard-codes the batch op count.
 - **`put`, `putf` and `batch` widen a column a formatted number would overflow** (#869). A
   currency, percent or date written into a column too narrow for it opened in Excel as `#####`
   until the column was autofitted. Typing the same value into Excel widens the column, so xl now
@@ -113,6 +154,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unused rows hold 0 on a 0 or placeholder date before the first (desktop Excel agrees; `XIRR`
   over the same rows is unchanged). Dates on or after 1900-03-01 in order are unchanged.
 
+- **Streaming batch merge refuses a change that can leave a stale formula cache** (#948).
+  If a merge clears a value and a formula already in the file reads it, or its reads cannot be
+  determined from the streamed input, the batch reports `BATCH_OP_FAILED` before writing the output.
+  The in-memory batch recalculates the formula. Formulas the batch writes (which carry no cache),
+  defined names that resolve to fixed cells or constants, and caches recalculation keeps anyway
+  (data tables, cached add-in calls, closed external workbooks) do not cause a refusal. Neither
+  do a formula with no cached value, a stored `=#REF!` formula, an `OFFSET` whose base is on
+  another sheet (in a value or a criteria range slot), a spill read (`x#`), or a structured
+  reference to a table the merge cannot reach (tables resolve from their parts); `INDIRECT` and an
+  `OFFSET` with a computed base still refuse. Under `--no-recalc` / `--preserve-caches` the check
+  is skipped, since the in-memory batch keeps every cache too.
+
 - **`eval` and `evala` read a formula with whitespace before its `=` as `putf` does** (#929):
   `xl eval " =A1*2"`, `xl eval " A1*2"` and `xl eval "=A1*2 "` evaluate as `=A1*2`, as Excel reads
   ` =A1*2` typed into a cell, and as `putf`, `batch` and `SheetEvaluator.evaluateAt` already did
@@ -170,7 +223,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FunctionSpecs.NpvArgs`, `IrrArgs`, `XnpvArgs` and `XirrArgs` slots for cash flows and dates
   are now `ArgSpec.ValuesArg` (`Range(location)` or `Constant(expr)`), not `TExpr.RangeLocation`;
   the `TExpr.npv`/`irr`/`xnpv`/`xirr` builders keep their signatures.
-
 ## [0.28.1] - 2026-11-28
 
 Excel parity in the evaluator and package-manager-only rasterizer hints. `DATEVALUE` is new, and
@@ -3892,7 +3944,6 @@ ASCII-only, and `RenderUtils.toAwtFont` is removed.
   `BuildInfo` constant compiled into the binary, so every place `xl` prints a version prints the
   build version.
 
-
 ## [0.20.0] "Contract" - 2026-09-07
 
 The agent-first CLI and scripting contract (ADR-017, wave 1): one sheet rule, one error
@@ -5749,7 +5800,6 @@ CI, adversarial reviews, property seeds) surfaced and fixed eight pre-existing b
   (virtually all real files) — previously only sheets with `<pageSetup>`; modelable
   `_xlnm.Print_Area`/`_xlnm.Print_Titles` defined names are lifted into `pageSetup` instead of
   surfacing in `metadata.definedNames`.
-
 
 ### Added (scripting hardening, #252)
 
