@@ -226,6 +226,31 @@ class RenderUtilsSpec extends ScalaCheckSuite:
     assertEquals(hashOverflowText(v, None, 4).map(_.forall(_ == '#')), Some(true))
   }
 
+  test("GH-989: a shrunk General number is rounded once, from the stored value") {
+    // 11 characters round 0.1234567845 to 0.123456785; rounding that again would end in 9
+    val v = CellValue.Number(BigDecimal("0.1234567845"))
+    // the widest column that cannot hold all 11 characters
+    val fits = (1 to 400).find(w => hashOverflowText(v, None, w).isEmpty).getOrElse(fail("no fit"))
+    assertEquals(hashOverflowText(v, None, fits - 1), Some("0.12345678"))
+    assertEquals(NumFmtFormatter.formatGeneralWithin(BigDecimal("1.2449999999"), 4), "1.24")
+  }
+
+  test("GH-989: formatGeneralWithin clamps its width to General's 1..11") {
+    val third = BigDecimal(1) / BigDecimal(3)
+    assertEquals(
+      NumFmtFormatter.formatGeneralWithin(third, 20),
+      NumFmtFormatter.formatGeneralWithin(third, 11)
+    )
+    assertEquals(
+      NumFmtFormatter.formatGeneralWithin(third, Int.MaxValue),
+      NumFmtFormatter.formatGeneralWithin(third, 11)
+    )
+    assertEquals(
+      NumFmtFormatter.formatGeneralWithin(third, Int.MinValue),
+      NumFmtFormatter.formatGeneralWithin(third, 1)
+    )
+  }
+
   test("GH-989: formatGeneralWithin rounds decimals, then uses E form") {
     assertEquals(
       NumFmtFormatter.formatGeneralWithin(BigDecimal("0.10756634324829006"), 10),

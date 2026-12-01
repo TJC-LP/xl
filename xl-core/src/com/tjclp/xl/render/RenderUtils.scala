@@ -381,6 +381,18 @@ object RenderUtils:
     content: RenderedContent,
     style: Option[CellStyle],
     availableWidth: Int
+  ): Option[String] = hashOverflowText(content, style, availableWidth, None)
+
+  /**
+   * [[hashOverflowText]] with the cell's exact number, when it has one: a General number shrinks
+   * from it rather than from the already-rounded 11-character text, so it is rounded once, as Excel
+   * rounds it (GH-989: `0.1234567845` shows `0.12345678` in ten characters, not `0.12345679`).
+   */
+  def hashOverflowText(
+    content: RenderedContent,
+    style: Option[CellStyle],
+    availableWidth: Int,
+    exact: Option[BigDecimal]
   ): Option[String] =
     val wrapText = style.exists(_.align.wrapText)
     if wrapText || availableWidth <= 0 || !hashesOnOverflow(content.kind) then None
@@ -391,7 +403,7 @@ object RenderUtils:
       if text.isEmpty || measureTextWidth(text, font) <= box then None
       else
         // GH-989: a General number shrinks to fit before it hashes, as Excel shows it
-        shrunkGeneral(content, style, font, box).orElse {
+        shrunkGeneral(content, style, font, box, exact).orElse {
           // The marker must itself fit where the text would have gone: bounded by the cell's
           // inner width (both pads) and by the text box (indent, single pad).
           val innerWidth = math.max(0, math.min(box, availableWidth - CellPaddingX * 2))
@@ -413,7 +425,8 @@ object RenderUtils:
     content: RenderedContent,
     style: Option[CellStyle],
     font: Option[Font],
-    box: Int
+    box: Int,
+    exact: Option[BigDecimal]
   ): Option[String] =
     val general = style.map(_.numFmt).forall {
       case NumFmt.General => true
@@ -422,7 +435,7 @@ object RenderUtils:
     }
     if !general || content.kind != RenderedKind.Numeric then None
     else
-      scala.util.Try(BigDecimal(content.text)).toOption.flatMap { n =>
+      exact.orElse(scala.util.Try(BigDecimal(content.text)).toOption).flatMap { n =>
         val unsigned = content.text.stripPrefix("-").length
         (unsigned - 1 to 1 by -1).iterator
           .map(NumFmtFormatter.formatGeneralWithin(n, _))
@@ -436,7 +449,13 @@ object RenderUtils:
     availableWidth: Int
   ): Option[String] =
     val numFmt = style.map(_.numFmt).getOrElse(NumFmt.General)
-    hashOverflowText(renderedContent(value, numFmt), style, availableWidth)
+    hashOverflowText(renderedContent(value, numFmt), style, availableWidth, numberOf(value))
+
+  /** The number a cell displays: its own, or a formula's cached one. */
+  def numberOf(value: CellValue): Option[BigDecimal] = value match
+    case CellValue.Number(n) => Some(n)
+    case CellValue.Formula(_, Some(cached), _) => numberOf(cached)
+    case _ => None
 
   // ========== Escaping ==========
 

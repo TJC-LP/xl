@@ -290,9 +290,11 @@ object NumFmtFormatter:
    * one digit, so a result can still be wider than `width`: the renderer then shows `#` marks.
    */
   def formatGeneralWithin(n: BigDecimal, width: Int): String =
+    // General never shows more than 11 characters, and keeps at least one digit
+    val w = math.max(1, math.min(width, GeneralDisplayWidth))
     if n.signum == 0 then "0"
     else
-      val body = generalDisplayUnsigned(n.bigDecimal.unscaledValue.abs, n.scale.toLong, width)
+      val body = generalDisplayUnsigned(n.bigDecimal.unscaledValue.abs, n.scale.toLong, w)
       if n.signum < 0 then "-" + body else body
 
   /** [[formatGeneral]] of the positive magnitude `digits × 10^-scale`. */
