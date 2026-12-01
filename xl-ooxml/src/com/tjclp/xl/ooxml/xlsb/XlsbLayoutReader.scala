@@ -102,13 +102,13 @@ private[xlsb] object XlsbLayoutReader:
               height <- r.int(28)
               flags <- r.u16(32)
               _ <- Either.cond(
-                scale >= 10 && scale <= 400 && width >= 0 && height >= 0,
+                (scale == 0 || (scale >= 10 && scale <= 400)) && width >= 0 && height >= 0,
                 (),
                 r.invalid("invalid page scaling")
               )
             yield changePage(state)(
               _.copy(
-                scale = scale,
+                scale = if scale == 0 then PageSetup.default.scale else scale,
                 fitToWidth = Some(width),
                 fitToHeight = Some(height),
                 orientation = Option

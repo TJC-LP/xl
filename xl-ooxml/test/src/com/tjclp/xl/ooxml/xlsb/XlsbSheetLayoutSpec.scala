@@ -126,3 +126,22 @@ class XlsbSheetLayoutSpec extends FunSuite:
         .isLeft
     )
   }
+
+  test("zero print scale in LibreOffice and Aspose files means the default print scale") {
+    val bytes = Biff12Out.encode { out =>
+      out.record(129)
+      out.record(
+        478,
+        Biff12Out.encode { p =>
+          Vector(0, 0, 0, 0, 0, 1, 1, 1).foreach(p.int)
+          p.short(0x84)
+          p.int(-1)
+        }
+      )
+      out.record(130)
+    }
+    assertEquals(
+      expect(XlsbSheetLayout.read("sheet.bin", bytes, blank)).pageSetup.map(_.scale),
+      Some(100)
+    )
+  }

@@ -15,7 +15,11 @@ private[xl] object XlsbRichString:
   import XlsbStyleRecords.u16
 
   final case class PhoneticRun(start: Int, baseStart: Int, baseLength: Int, fontId: Int, flags: Int)
-  final case class Phonetics(text: String, runs: Vector[PhoneticRun])
+  final case class Phonetics(
+    text: String,
+    runs: Vector[PhoneticRun],
+    sharedFormat: Option[(Int, Int)] = None
+  )
   final case class Decoded(value: CellValue, phonetics: Option[Phonetics])
 
   private val max = 32767
@@ -79,19 +83,33 @@ private[xl] object XlsbRichString:
       after = offset + 4 + 2 * text.length
       count <- r.int(after)
       _ <- Either.cond(count >= 0 && count <= max, (), r.invalid("invalid phonetic run count"))
+      // Excel writes an array of six-byte run coordinates followed by one font/flags pair.
+      // MS-XLSB also documents ten-byte PhRun records with a separate format per run.
+      startOfRuns = after + 4
+      remaining = r.payloadSize - startOfRuns
+      shared = count != 1 && remaining == 6 * count + 4
+      _ <- Either.cond(
+        shared || remaining == 10 * count,
+        (),
+        r.invalid("invalid phonetic array size")
+      )
+      formatAt = startOfRuns + 6 * count
+      settings <-
+        if shared then (r.u16(formatAt), r.u16(formatAt + 2)).mapN((id, flags) => Some(id -> flags))
+        else Right(None)
       runs <- (0 until count).toVector.traverse { i =>
-        val at = after + 4 + 10 * i
+        val at = startOfRuns + (if shared then 6 else 10) * i
         for
           start <- r.u16(at)
           baseStart <- r.u16(at + 2)
           baseLength <- r.u16(at + 4)
-          font <- r.u16(at + 6)
-          flags <- r.u16(at + 8)
+          font <- settings.fold(r.u16(at + 6))(p => Right(p._1))
+          flags <- settings.fold(r.u16(at + 8))(p => Right(p._2))
           ph = PhoneticRun(start, baseStart, baseLength, font, flags)
           _ <- Either.cond(validRun(ph, text, base, fonts), (), r.invalid("invalid phonetic run"))
         yield ph
       }
-    yield Phonetics(text, runs)
+    yield Phonetics(text, runs, settings)
 
   private def validRun(p: PhoneticRun, phonetic: String, base: String, fontCount: Int): Boolean =
     p.start >= 0 && p.start < phonetic.length && p.baseStart >= 0 && p.baseStart < base.length &&
@@ -134,7 +152,11 @@ private[xl] object XlsbRichString:
         phonetics.forall(ph =>
           ph.text.length <= max && ph.runs.size <= max && ph.runs.forall(
             validRun(_, ph.text, text, fontCount)
-          )
+          ) && ph.sharedFormat.forall { (font, flags) =>
+            font >= 0 && font < fontCount && flags >= 0 && flags <= 65535 && ph.runs.forall(p =>
+              p.fontId == font && p.flags == flags
+            )
+          }
         ),
         (),
         XLError.StyleError("invalid phonetic runs")
@@ -155,8 +177,13 @@ private[xl] object XlsbRichString:
           out.short(p.start)
           out.short(p.baseStart)
           out.short(p.baseLength)
-          out.short(p.fontId)
-          out.short(p.flags)
+          if ph.sharedFormat.isEmpty then
+            out.short(p.fontId)
+            out.short(p.flags)
+        }
+        ph.sharedFormat.foreach { (font, flags) =>
+          out.short(font)
+          out.short(flags)
         }
       }
     }
