@@ -113,6 +113,12 @@ class StyleWholeRowColumnSpec extends CatsEffectSuite:
       assertEquals(cellCount(xml), 3, "only A1, C2 and B5 are written")
       assert(xml.contains("<dimension ref=\"A1:C5\"/>"), xml.take(400))
       assert(xml.contains("<col min=\"3\" max=\"3\""), xml.take(600))
+      // with no width Excel would open the styled column hidden (#1004)
+      assert(
+        """<col [^>]*min="3"[^>]*width="9.140625"""".r.findFirstIn(xml).isDefined ||
+          """<col [^>]*width="9.140625"[^>]*min="3"""".r.findFirstIn(xml).isDefined,
+        xml.take(600)
+      )
       assertEquals(fontOf(colStyle(sheet, Column.from0(2))), Some((true, false)))
       assertEquals(fontOf(styleAt(sheet, ref"C2")), Some((true, false)))
       assertEquals(styleAt(sheet, ref"A1"), None, "a cell outside the column keeps no style")
