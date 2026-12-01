@@ -6,7 +6,7 @@ import scala.collection.mutable
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
 import com.tjclp.xl.error.{XLError, XLException}
 import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
-import com.tjclp.xl.ooxml.xlsb.Biff12Out
+import com.tjclp.xl.ooxml.xlsb.{Biff12, Biff12Out}
 
 /**
  * Rebuild the derived worksheet index, holding the first cell of each 1024-column segment in the
@@ -20,6 +20,7 @@ private[io] object XlsbStreamIndex:
     var grid = false
     var gridBase = 0L
     var row = -1
+    var previous = -1
     var block = -1
     var written = 0L
     var minRow = Int.MaxValue; var maxRow = -1; var minCol = Int.MaxValue; var maxCol = -1
@@ -69,9 +70,9 @@ private[io] object XlsbStreamIndex:
         case 0 if f.semantic && grid =>
           val next = ByteBuffer.wrap(f.prefix(4)).order(std).getInt(0)
           if next <= row || next > Row.MaxIndex0 then bad("invalid row order in index")
-          row = next; f.skip()
-        case n if f.semantic && grid && ((n >= 1 && n <= 11) || n == 62) =>
-          val col = ByteBuffer.wrap(f.prefix(4)).order(std).getInt(0)
+          row = next; previous = -1; f.skip()
+        case n if f.semantic && grid && Biff12.cell(n) =>
+          val col = f.column(previous); previous = col
           if row < 0 || col < 0 || col > Column.MaxIndex0 then bad("invalid coordinate in index")
           if block != row / 32 then
             if block >= 0 then flush(block)

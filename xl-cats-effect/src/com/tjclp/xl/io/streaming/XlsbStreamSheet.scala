@@ -114,6 +114,7 @@ private[io] object XlsbStreamSheet:
       var rowHeader = Option.empty[Biff12.Record]; var prefix = Option.empty[Int]
       var metadata = Vector.empty[(Int, Int, Int)]
       var ext = List.empty[Int]
+      var prev = -1
       val releasedAnchors = mutable.Set.empty[Int]
       val drop = mutable.ArrayBuffer.empty[(Int, Int)]
       ok(Biff12.foldFrames(path, raw, ()) { (_, r) =>
@@ -125,8 +126,11 @@ private[io] object XlsbStreamSheet:
           case 49 | 50 =>
             if prefix.isEmpty then prefix = Some(r.frameOffset)
             metadata :+= ((r.kind, r.frameOffset, r.endOffset))
-          case k if (k >= 1 && k <= 11) || k == 62 =>
-            originals += Old(r, ok(r.int(0)), prefix.getOrElse(r.frameOffset), metadata);
+          case k if Biff12.cell(k) =>
+            val actual = if Biff12.shortCell(k) then prev + 1 else ok(r.int(0))
+            if actual <= prev || actual > Column.MaxIndex0 then fail(s"invalid cell column $actual")
+            prev = actual
+            originals += Old(r, actual, prefix.getOrElse(r.frameOffset), metadata);
             prefix = None; metadata = Vector.empty
           case 426 | 427 | 428 =>
             if checkGroup(r.payloadBytes) then
@@ -173,7 +177,9 @@ private[io] object XlsbStreamSheet:
           case None => canonical
         edit(0, rowHeader.fold(0)(_.endOffset), encoded(0, payload))
       def emit(col: Int, old: Option[Old], action: CellPatch, where: Int): Unit =
-        val h = old.fold(Biff12Out.encode(p => { p.int(col); p.int(0) }))(_.r.payloadBytes.take(8))
+        val logical = old.map(v => ok(v.r.explicitCell(col)))
+        val h =
+          logical.fold(Biff12Out.encode(p => { p.int(col); p.int(0) }))(_.payloadBytes.take(8))
         if h.length < 8 then fail("short cell header")
         val prior = number(h, 4) & 0xffffff
         val (sid, value, styleOnly) = action match
@@ -182,36 +188,56 @@ private[io] object XlsbStreamSheet:
           case CellPatch.SetStyleAndValue(id, v) => (xf(id), v, false)
         val ref = ARef.from0(col, index)
         val c = Cell(ref, value, Option.when(sid != 0)(StyleId(sid)))
-        val frame = ok(
-          XlsbEditedCell.encode(
-            c,
-            Option.when(styleOnly)(c),
-            old.map(_.r),
-            h,
-            sid,
-            styles.fonts,
-            styles.styleAt(sid).map(_.font),
-            context,
-            epoch
+        val frame = old
+          .filter(v => styleOnly && Biff12.shortCell(v.r.kind))
+          .map { v =>
+            val payload = v.r.payloadBytes
+            payload(0) = sid.toByte; payload(1) = (sid >>> 8).toByte;
+            payload(2) = (sid >>> 16).toByte
+            encoded(v.r.kind, payload)
+          }
+          .getOrElse(
+            ok(
+              XlsbEditedCell.encode(
+                c,
+                Option.when(styleOnly)(c),
+                logical,
+                h,
+                sid,
+                styles.fonts,
+                styles.styleAt(sid).map(_.font),
+                context,
+                epoch
+              )
+            )
           )
-        )
         if !styleOnly then
           changedValues = true
           if old.exists(v => v.r.kind >= 8 && v.r.kind <= 11) || value
               .isInstanceOf[CellValue.Formula]
           then changedFormulas = true
-        if old.exists(_.r.kind == 7) && (frame(0) & 255) != 7 then removed += 1
+        if old.exists(v => v.r.kind == 7 || v.r.kind == 18) && frame(0) != 7.toByte && frame(
+            0
+          ) != 18.toByte
+        then removed += 1
         if !styleOnly then
           old.foreach(_.metadata.foreach { (id, a, b) =>
             if id == 50 || releasedAnchors(col) then edit(a, b, Array.emptyByteArray)
           })
         edit(old.fold(where)(_.r.frameOffset), old.fold(where)(_.r.endOffset), frame)
+      var lastEmitted = -1
       def insert(to: Int, where: Int): Unit =
         while additions.hasNext && additions.head < to do
-          val col = additions.next(); emit(col, None, changes(col), where)
+          val col = additions.next(); emit(col, None, changes(col), where); lastEmitted = col
       originals.foreach { v =>
         insert(v.col, v.prefix);
-        changes.get(v.col).foreach(p => emit(v.col, Some(v), p, v.r.frameOffset))
+        changes.get(v.col) match
+          case Some(p) => emit(v.col, Some(v), p, v.r.frameOffset)
+          case None if Biff12.shortCell(v.r.kind) && lastEmitted + 1 != v.col =>
+            val full = ok(v.r.explicitCell(v.col))
+            edit(v.r.frameOffset, v.r.endOffset, encoded(full.kind, full.payloadBytes))
+          case None => ()
+        lastEmitted = v.col
       }
       insert(Int.MaxValue, raw.length)
       var cursor = 0
@@ -246,7 +272,7 @@ private[io] object XlsbStreamSheet:
             row = next; active = Option.when(touched(row))(new ByteArrayOutputStream())
             pending.remove(row)
             f.writeHeader(dest); dest.write(coordinate); f.rest(dest)
-          case k if grid && ((k >= 1 && k <= 11) || k == 62) =>
+          case k if grid && Biff12.cell(k) =>
             cellCount += 1
             if config.maxCellCount > 0 && cellCount > config.maxCellCount then
               throw XLException(XLError.SecurityError(s"$path exceeds cell count limit"))
@@ -256,7 +282,6 @@ private[io] object XlsbStreamSheet:
             val data = f.prefix(16)
             if checkGroup(data) then fail("release has no matching row")
             f.writeHeader(out); out.write(data); f.rest(out)
-          case k if grid && k >= 12 && k <= 18 => fail("unsupported short cell record")
           case 130 if !grid && seenData => merges.finish(out); f.copy(out); ended = true
           case 145 | 146 | 130 => fail("unexpected worksheet boundary")
           case _ => f.copy(dest)

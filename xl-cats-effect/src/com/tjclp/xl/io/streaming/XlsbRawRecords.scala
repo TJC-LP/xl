@@ -42,6 +42,18 @@ private[io] final class XlsbRawRecords(path: String, source: InputStream, config
   final class Frame(val kind: Int, val size: Int, val start: Long, val semantic: Boolean):
     def position: Long = offset
     def left: Int = remaining
+
+    /**
+     * Resolve the implicit column of a compact record. For a regular record this consumes four
+     * payload bytes, leaving the XF/flags word at the beginning in either dialect.
+     */
+    def column(previous: Int): Int =
+      val col =
+        if Biff12.shortCell(kind) then previous + 1
+        else ByteBuffer.wrap(prefix(4)).order(ByteOrder.LITTLE_ENDIAN).getInt()
+      if col <= previous || col < 0 || col > com.tjclp.xl.addressing.Column.MaxIndex0 then
+        bad(s"invalid or out-of-order cell column $col")
+      col
     def writeHeader(out: OutputStream): Unit = out.write(header, 0, headerSize)
     def prefix(n: Int): Array[Byte] =
       if n < 0 || n > remaining then bad("truncated field")

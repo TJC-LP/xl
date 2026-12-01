@@ -305,3 +305,66 @@ class XlsbStreamEditsSpec extends FunSuite:
       }
     }
   }
+
+  test(
+    "short cell headers retain coordinates, styles and shared string identity during streaming edits"
+  ) {
+    temp { (out, spill) =>
+      val src = TestFixtures.copyToTemp("compact-cells.xlsb")
+      val old = read(src).sheets(0)
+      val before = ok(XlsbStreamEdits.scanStyles(src, "Grid", Set(a(2, 1), a(3, 1), a(4, 1))))
+      assertEquals(before.keySet, Set(a(2, 1), a(3, 1), a(4, 1)))
+      val ctx = ok(XlsbStreamEdits.mergeContext(src, "Grid", Vector(CellRange(a(2, 1), a(4, 1)))))
+      assertEquals(ctx.filled, Set(a(2, 1), a(3, 1), a(4, 1)))
+      val patch = SheetPatch(
+        "Grid",
+        Map(
+          a(2, 1) -> CellPatch.SetStyle(0),
+          a(3, 1) -> CellPatch.SetValue(CellValue.Number(23)),
+          a(3, 2) -> CellPatch.SetValue(CellValue.Number(7))
+        )
+      )
+      ok(XlsbStreamEdits(src, out, Vector(patch), spillDir = Some(spill)))
+      val current = read(out).sheets(0)
+      assertEquals(current(a(2, 1)).value, old(a(2, 1)).value)
+      assertEquals(current(a(3, 1)).value, CellValue.Number(23))
+      assertEquals(current(a(4, 1)).value, old(a(4, 1)).value)
+      assertEquals(current(a(5, 1)).value, old(a(5, 1)).value)
+      assertEquals(current(a(2, 2)).value, old(a(2, 2)).value)
+      assertEquals(current(a(3, 2)).value, CellValue.Number(7))
+    }
+  }
+
+  test("unrelated archive/entry comments and vendor extra fields survive a streamed edit") {
+    temp { (out, spill) =>
+      val src = out.resolveSibling("decorated.xlsb")
+      val data = Array[Byte](0xda.toByte, 0xbc.toByte, 3, 0, 1, 2, 3)
+      Using.resource(new java.util.zip.ZipOutputStream(Files.newOutputStream(src))) { z =>
+        z.setComment("archive comment")
+        inZip(sample) { old =>
+          old.entries.asScala.foreach { e =>
+            val fresh = new ZipEntry(e.getName)
+            if e.getName == "xl/theme/theme1.xml" then {
+              fresh.setComment("vendor"); fresh.setExtra(data)
+            }
+            z.putNextEntry(fresh); Using.resource(old.getInputStream(e))(_.transferTo(z));
+            z.closeEntry()
+          }
+        }
+      }
+      ok(
+        XlsbStreamEdits(
+          src,
+          out,
+          Vector(SheetPatch("Sheet1", Map(a(7, 2) -> CellPatch.SetValue(CellValue.Number(2))))),
+          spillDir = Some(spill)
+        )
+      )
+      inZip(out) { z =>
+        assertEquals(z.getComment, "archive comment")
+        val theme = z.getEntry("xl/theme/theme1.xml")
+        assertEquals(theme.getComment, "vendor");
+        assert(theme.getExtra.toVector.containsSlice(data.toVector))
+      }
+    }
+  }

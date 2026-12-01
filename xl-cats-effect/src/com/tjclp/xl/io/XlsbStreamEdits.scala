@@ -28,7 +28,7 @@ import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
 import com.tjclp.xl.ooxml.style.{StyleIndex, WorkbookStyles}
 import com.tjclp.xl.ooxml.xlsb.{XlsbFutureSymbols, XlsbParts, XlsbRecordEdits, XlsbStyles, XlsbTabs}
 import com.tjclp.xl.sheets.{Sheet, ColumnProperties, RowProperties}
-import com.tjclp.xl.ooxml.xlsb.XlsbFormula
+import com.tjclp.xl.ooxml.xlsb.{Biff12, XlsbFormula}
 import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.font.Font
 import com.tjclp.xl.styles.units.StyleId
@@ -87,20 +87,21 @@ private[xl] object XlsbStreamEdits:
         val pkg = ok(XlsbImport.forStream(zip, config));
         val (_, path) = tab(ok(pkg.catalog(model = false)), sheet)
         Using.resource(ok(pkg.openPart(path))) { in =>
-          var row = -1; var grid = false
+          var row = -1; var grid = false; var previous = -1
           new XlsbRawRecords(path, in, config).foreach { f =>
             if f.semantic then
               f.kind match
                 case 145 => grid = true
                 case 146 => grid = false
                 case 0 if grid =>
-                  row = ByteBuffer.wrap(f.prefix(4)).order(ByteOrder.LITTLE_ENDIAN).getInt()
+                  row = ByteBuffer.wrap(f.prefix(4)).order(ByteOrder.LITTLE_ENDIAN).getInt();
+                  previous = -1
                 case k
-                    if grid && ((k >= 2 && k <= 11) || k == 62) && windows
+                    if grid && Biff12.cell(k) && windows
                       .exists(r => row >= r.rowStart.index0 && row <= r.rowEnd.index0) =>
-                  val col = ByteBuffer.wrap(f.prefix(4)).order(ByteOrder.LITTLE_ENDIAN).getInt()
+                  val col = f.column(previous); previous = col
                   val ref = ARef.from0(col, row);
-                  if windows.exists(_.contains(ref)) then filled += ref
+                  if k != 1 && k != 12 && windows.exists(_.contains(ref)) then filled += ref
                 case 426 | 428 | 494 =>
                   val r = binaryRange(f.prefix(16))
                   if windows.exists(_.intersects(r)) then {
@@ -143,7 +144,7 @@ private[xl] object XlsbStreamEdits:
                     dynamic = meta.contains(
                       ByteBuffer.wrap(f.prefix(4)).order(ByteOrder.LITTLE_ENDIAN).getInt()
                     )
-                  case k if grid && ((k >= 1 && k <= 11) || k == 62) =>
+                  case k if grid && Biff12.cell(k) =>
                     master = dynamic && k >= 8 && k <= 11; dynamic = false
                   case 426 if grid && master =>
                     val r = binaryRange(f.prefix(16))
@@ -258,19 +259,19 @@ private[xl] object XlsbStreamEdits:
         val (_, p) = tab(ok(pkg.catalog(model = false)), sheet)
         val targets = refs.groupBy(_.row.index0)
         Using.resource(ok(pkg.openPart(p))) { in =>
-          val result = Map.newBuilder[ARef, Int]; var row = -1; var grid = false
+          val result = Map.newBuilder[ARef, Int]; var row = -1; var grid = false; var previous = -1
           new XlsbRawRecords(p, in, config).foreach { r =>
             if r.semantic && r.kind == 145 then { grid = true; r.skip() }
             else if r.semantic && r.kind == 146 then { grid = false; r.skip() }
-            else if r.semantic && grid && r.kind == 0 then {
-              row = ByteBuffer.wrap(r.prefix(4)).order(ByteOrder.LITTLE_ENDIAN).getInt(0); r.skip()
-            } else if r.semantic && grid && targets.contains(
-                row
-              ) && ((r.kind >= 1 && r.kind <= 11) || r.kind == 62)
-            then
-              val h = ByteBuffer.wrap(r.prefix(8)).order(ByteOrder.LITTLE_ENDIAN);
-              val ref = ARef.from0(h.getInt(0), row)
-              if refs(ref) then result += ref -> (h.getInt(4) & 0xffffff)
+            else if r.semantic && grid && r.kind == 0 then
+              row = ByteBuffer.wrap(r.prefix(4)).order(ByteOrder.LITTLE_ENDIAN).getInt(0);
+              previous = -1; r.skip()
+            else if r.semantic && grid && targets.contains(row) && Biff12.cell(r.kind) then
+              val col = r.column(previous); previous = col
+              val ref = ARef.from0(col, row)
+              val style =
+                ByteBuffer.wrap(r.prefix(4)).order(ByteOrder.LITTLE_ENDIAN).getInt(0) & 0xffffff
+              if refs(ref) then result += ref -> style
               r.skip()
             else r.skip()
           }
@@ -478,11 +479,29 @@ private[xl] object XlsbStreamEdits:
               Using.resource(
                 new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(temp)))
               ) { out =>
+                Option(z.getComment).foreach(out.setComment)
                 def emit(p: String, old: Option[ZipEntry]): Unit =
                   val e = new ZipEntry(p)
                   e.setMethod(old.fold(ZipEntry.DEFLATED)(_.getMethod))
-                  e.setTimeLocal(old.flatMap(v => Option(v.getTimeLocal)).getOrElse(date()))
+                  e.setTimeLocal(
+                    old
+                      .flatMap(v => scala.util.Try(v.getTimeLocal).toOption.flatMap(Option(_)))
+                      .getOrElse(date())
+                  )
                   old.flatMap(v => Option(v.getComment)).foreach(e.setComment)
+                  // java.util.zip regenerates the ZIP64 size/offset metadata for its new archive.
+                  old.flatMap(v => Option(v.getExtra)).foreach { raw =>
+                    val extra = new java.io.ByteArrayOutputStream(raw.length)
+                    var offset = 0
+                    while offset + 4 <= raw.length do
+                      val id = (raw(offset) & 255) | ((raw(offset + 1) & 255) << 8)
+                      val n = (raw(offset + 2) & 255) | ((raw(offset + 3) & 255) << 8)
+                      if n > raw.length - offset - 4 then invalid(s"invalid ZIP extra field in $p")
+                      if id != 1 then extra.write(raw, offset, n + 4)
+                      offset += n + 4
+                    if offset != raw.length then invalid(s"truncated ZIP extra field in $p")
+                    if extra.size() > 0 then e.setExtra(extra.toByteArray)
+                  }
                   val prepared = replacements.get(p)
                   if e.getMethod == ZipEntry.STORED then
                     prepared match

@@ -94,13 +94,14 @@ private[io] object XlsbStreamSst:
             new XlsbRawRecords(p, in, config).foreach { r =>
               if r.semantic && r.kind == 145 then grid = true
               if r.semantic && r.kind == 146 then grid = false
-              if r.semantic && grid && r.kind == 7 then
-                val header = r.prefix(12); val b = le(header); val old = b.getInt(8)
+              if r.semantic && grid && (r.kind == 7 || r.kind == 18) then
+                val at = if r.kind == 18 then 4 else 8
+                val header = r.prefix(at + 4); val b = le(header); val old = b.getInt(at)
                 if old < 0 || old >= unique then fail(p, s"invalid shared string $old")
                 val next = map(old); changed ||= next != old
                 output match
                   case Some(out) =>
-                    b.putInt(8, next); r.writeHeader(out); out.write(header); r.rest(out)
+                    b.putInt(at, next); r.writeHeader(out); out.write(header); r.rest(out)
                   case None => r.skip()
               else output.fold(r.skip())(r.copy)
             }
