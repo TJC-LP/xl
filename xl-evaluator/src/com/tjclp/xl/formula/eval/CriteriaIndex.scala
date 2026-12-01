@@ -2,6 +2,7 @@ package com.tjclp.xl.formula.eval
 
 import scala.collection.immutable.ArraySeq
 
+import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.cells.{CellError, CellValue}
 import com.tjclp.xl.formula.ast.ExprValue
 
@@ -359,7 +360,7 @@ private[formula] object EqIndex:
    * the rows are grouped by key with a counting sort, so each list stays ascending.
    */
   @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-  def build(slice: ColumnSlice): EqIndex =
+  def build(slice: ColumnSlice)(using xlDateSystem: DateSystem = DateSystem.Excel1900): EqIndex =
     val first = slice.firstHeldRow
     val held = slice.heldRows
     val ids = scala.collection.mutable.HashMap.empty[MatchKey, Int]
@@ -509,7 +510,7 @@ private[formula] object OrderIndex:
    * ascending: `O(n log n)` once per slice.
    */
   @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-  def build(slice: ColumnSlice): OrderIndex =
+  def build(slice: ColumnSlice)(using xlDateSystem: DateSystem = DateSystem.Excel1900): OrderIndex =
     val first = slice.firstHeldRow
     val held = slice.heldRows
     val byRow = new Array[Double](held)
