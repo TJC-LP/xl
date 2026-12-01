@@ -27,7 +27,10 @@ class XlsbWriterSpec extends FunSuite:
   )
   private def workbook(cells: Vector[Cell]) = Workbook(
     Vector(Sheet(name, CellStore.from(cells)), Sheet(emptyName, CellStore.empty)),
-    WorkbookMetadata(date1904 = true, sheetStates = Map(emptyName -> Some("veryHidden")))
+    WorkbookMetadata(
+      date1904 = true,
+      sheetStates = Map(name -> Some("visible"), emptyName -> Some("veryHidden"))
+    )
   )
 
   private def unzip(bytes: Array[Byte]): Map[String, Array[Byte]] =
@@ -106,7 +109,7 @@ class XlsbWriterSpec extends FunSuite:
     for content <- Vector(
         CellValue.Number(BigDecimal("1e400")),
         CellValue.Number(BigDecimal("1.000000000000000000001")),
-        CellValue.formula("SUM(A1)", None).fold(e => fail(e.message), identity),
+        CellValue.formula("1+)", None).fold(e => fail(e.message), identity),
         CellValue.Text("x" * 32768)
       )
     do
@@ -221,4 +224,39 @@ class XlsbWriterSpec extends FunSuite:
     val decoded = checked(XlsbLayoutReader.read("sheet", data, Sheet(name)))
     assert(decoded.rowProperties(Row.from0(0)).hidden)
     assertEquals(decoded.rowProperties(Row.from0(3)).height, Some(26.25))
+  }
+
+  test("cross-sheet and defined-name formulas retain their source expressions and numeric caches") {
+    import com.tjclp.xl.macros.ref
+    import com.tjclp.xl.workbooks.DefinedName
+    val f = checked(CellValue.formula("Other!B2*Tax", Some(CellValue.Number(7))))
+    val s = Sheet(name).put(Cell(ref"B3", f))
+    val b = Workbook(
+      Vector(s, Sheet(emptyName)),
+      WorkbookMetadata(definedNames = Vector(DefinedName("Tax", "0.1")))
+    )
+    val files = checked(XlsbWriter.parts(b)).toMap
+    val data = files("xl/worksheets/sheet1.bin")
+    val r = checked(Biff12.fold("sheet", data, 129, 130, Option.empty[XlsbFormula.Decoded]) {
+      (acc, rec) =>
+        if rec.kind != 9 then Right(acc)
+        else
+          for
+            value <- rec.double(8)
+            _ = assertEquals(value, 7.0)
+            len <- rec.int(18)
+            tokens = Array.tabulate(8 + len)(i => checked(rec.byte(18 + i)).toByte)
+            decoded <- XlsbFormula
+              .decode(tokens, ref"B3", XlsbFormula.Context(Map(1 -> "Other"), Map(1 -> "Tax")))
+          yield Some(decoded)
+    })
+    r match
+      case Some(XlsbFormula.Decoded.Expression(expr, _)) => assertEquals(expr, "Other!B2*Tax")
+      case other => fail(s"missing decoded expression: $other")
+    val ids = checked(
+      Biff12.fold("book", files("xl/workbook.bin"), 131, 132, Vector.empty[Int])((seen, r) =>
+        Right(seen :+ r.kind)
+      )
+    )
+    assert(ids.containsSlice(Vector(353, 357, 362, 354, 39, 157)))
   }

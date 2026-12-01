@@ -60,6 +60,8 @@ object XlsbWriter:
   private[xl] def parts(wb: Workbook): XLResult[Vector[(String, Array[Byte])]] =
     for
       _ <- validateBook(wb)
+      calculation = new XlsbCalculation(wb)
+      calculationRecords <- calculation.workbookRecords
       styles = XlsbWriteStyles.from(wb)
       styleBytes <- XlsbStyles.write(styles.index)
       strings <- XlsbWriteStrings.from(wb, styles)
@@ -72,6 +74,7 @@ object XlsbWriter:
           strings,
           styles,
           styles.bySheet.getOrElse(index, Map.empty),
+          calculation.context(Some(index)),
           wb.metadata.date1904,
           links(index),
           drawings.sheetRelAdditions.get(index)
@@ -125,7 +128,7 @@ object XlsbWriter:
       Vector(
         "[Content_Types].xml" -> xml(types.toXml),
         "_rels/.rels" -> xml(rootRels.toXml),
-        workbookPath -> workbookPart(wb),
+        workbookPath -> workbookPart(wb, calculationRecords),
         "xl/styles.bin" -> styleBytes,
         DefaultTheme.path -> DefaultTheme
           .forPalette(wb.metadata.theme)
@@ -146,66 +149,70 @@ object XlsbWriter:
     else if wb.metadata.sheetStates.keySet.diff(names.toSet).nonEmpty then
       Left(XLError.InvalidWorkbook("sheet state refers to an absent sheet"))
     else if wb.metadata.sheetStates.valuesIterator.flatten.exists(s =>
-        s != "hidden" && s != "veryHidden"
+        s != "visible" && s != "hidden" && s != "veryHidden"
       )
     then Left(XLError.InvalidWorkbook("unknown sheet visibility"))
     else if !names
         .lift(wb.activeSheetIndex)
-        .exists(n => wb.metadata.sheetStates.get(n).flatten.isEmpty)
+        .exists(n => wb.metadata.sheetStates.get(n).flatten.forall(_ == "visible"))
     then Left(XLError.InvalidWorkbook("the active XLSB sheet must exist and be visible"))
     else if wb.sheets.exists(_.drawings.exists {
         case Drawing.Preserved(raw) => OoxmlDrawing.hasRelationshipRefs(raw)
         case _ => false
       })
     then Left(unsupported("drawing fragment with unresolved source relationships"))
-    else if wb.metadata.definedNames.nonEmpty then Left(unsupported("defined names"))
-    else if wb.metadata.calcPr.nonEmpty then Left(unsupported("workbook calculation properties"))
     else names.traverse_(n => SheetName(n.value).left.map(XLError.InvalidSheetName(n.value, _)))
 
-  private def workbookPart(wb: Workbook): Array[Byte] = Biff12Out.encode { book =>
-    book.record(131) // BrtBeginBook
-    book.record(
-      153,
-      Biff12Out.encode { p =>
-        p.int(if wb.metadata.date1904 then 1 else 0)
-        p.int(0)
-        p.wideString("")
-      }
-    )
-    book.record(135) // BrtBeginBookViews
-    book.record(
-      158,
-      Biff12Out.encode { p =>
-        p.int(0)
-        p.int(0)
-        p.int(16000)
-        p.int(9000)
-        p.int(600) // tab strip share in thousandths
-        p.int(wb.sheets.indexWhere(s => wb.metadata.sheetStates.get(s.name).flatten.isEmpty))
-        p.int(wb.activeSheetIndex)
-        p.byte(0x78) // scrollbars, sheet tabs and date grouping enabled
-      }
-    )
-    book.record(136)
-    book.record(143) // BrtBeginBundleShs
-    wb.sheets.zipWithIndex.foreach { (sheet, index) =>
-      val state = wb.metadata.sheetStates.get(sheet.name).flatten match
-        case Some("hidden") => 1
-        case Some("veryHidden") => 2
-        case _ => 0
+  private def workbookPart(wb: Workbook, calculationRecords: Array[Byte]): Array[Byte] =
+    Biff12Out.encode { book =>
+      book.record(131) // BrtBeginBook
       book.record(
-        156,
+        153,
         Biff12Out.encode { p =>
-          p.int(state)
-          p.int(index + 1)
-          p.wideString(s"rId${index + 1}")
-          p.wideString(sheet.name.value)
+          p.int(if wb.metadata.date1904 then 1 else 0)
+          p.int(0)
+          p.wideString("")
         }
       )
+      book.record(135) // BrtBeginBookViews
+      book.record(
+        158,
+        Biff12Out.encode { p =>
+          p.int(0)
+          p.int(0)
+          p.int(16000)
+          p.int(9000)
+          p.int(600) // tab strip share in thousandths
+          p.int(
+            wb.sheets.indexWhere(s =>
+              wb.metadata.sheetStates.get(s.name).flatten.forall(_ == "visible")
+            )
+          )
+          p.int(wb.activeSheetIndex)
+          p.byte(0x78) // scrollbars, sheet tabs and date grouping enabled
+        }
+      )
+      book.record(136)
+      book.record(143) // BrtBeginBundleShs
+      wb.sheets.zipWithIndex.foreach { (sheet, index) =>
+        val state = wb.metadata.sheetStates.get(sheet.name).flatten match
+          case Some("hidden") => 1
+          case Some("veryHidden") => 2
+          case _ => 0
+        book.record(
+          156,
+          Biff12Out.encode { p =>
+            p.int(state)
+            p.int(index + 1)
+            p.wideString(s"rId${index + 1}")
+            p.wideString(sheet.name.value)
+          }
+        )
+      }
+      book.record(144)
+      book.bytes(calculationRecords)
+      book.record(132)
     }
-    book.record(144)
-    book.record(132)
-  }
 
   private def writeRange(p: Biff12Out, r: CellRange): Unit =
     p.int(r.rowStart.index0)
@@ -218,6 +225,7 @@ object XlsbWriter:
     sst: XlsbWriteStrings,
     styles: XlsbWriteStyles,
     styleIds: Map[Int, Int],
+    formulaContext: XlsbFormula.Context,
     date1904: Boolean,
     links: Seq[HyperlinkEntry],
     drawing: Option[Relationship]
@@ -227,10 +235,7 @@ object XlsbWriter:
       sheet.tables.nonEmpty -> "tables",
       sheet.conditionalFormats.nonEmpty -> "conditional formats",
       sheet.dataValidations.nonEmpty -> "data validations",
-      sheet.autoFilter.nonEmpty -> "autofilter",
-      sheet.pageSetup.exists(p =>
-        p.printArea.nonEmpty || p.repeatRows.nonEmpty
-      ) -> "defined print ranges"
+      sheet.autoFilter.nonEmpty -> "autofilter"
     )
     unsupportedFeatures.collectFirst { case (true, feature) => feature }.foreach { feature =>
       break(Left(unsupported(s"$feature in '${sheet.name.value}'")))
@@ -268,8 +273,8 @@ object XlsbWriter:
           XlsbSheetLayout.rowHeader(sheet, row, spans, styleIds).fold(e => break(Left(e)), identity)
         out.record(0, hdr)
         batch.foreach { c =>
-          writeCell(out, c, sst, sheet, styles, styleIds, date1904).left.foreach(e =>
-            break(Left(e))
+          writeCell(out, c, sst, sheet, styles, styleIds, formulaContext, date1904).left.foreach(
+            e => break(Left(e))
           )
         }
       out.record(146)
@@ -301,7 +306,7 @@ object XlsbWriter:
       out.record(130)
     })
 
-  private val errorCodes = Map(
+  private[xlsb] val errorCodes = Map(
     CellError.Null -> 0,
     CellError.Div0 -> 7,
     CellError.Value -> 15,
@@ -333,6 +338,7 @@ object XlsbWriter:
     sheet: Sheet,
     styles: XlsbWriteStyles,
     ids: Map[Int, Int],
+    formulaContext: XlsbFormula.Context,
     date1904: Boolean
   ): XLResult[Unit] =
     styles.xf(c, sheet, ids).flatMap { xf =>
@@ -343,6 +349,8 @@ object XlsbWriter:
             .indexOf(c.value, styles.baseFont(xf))
             .toRight(XLError.InvalidWorkbook(s"missing shared string at ${c.toA1}"))
             .map(i => out.record(7, Biff12Out.encode { p => p.bytes(header); p.int(i) }))
+        case f: CellValue.Formula =>
+          XlsbCalculation.formulaRecord(f, c.ref, header, formulaContext, date1904).map(out.bytes)
         case _ => encodeLiteral(c.value, header, date1904, c.toA1).map(out.bytes)
     }
 
