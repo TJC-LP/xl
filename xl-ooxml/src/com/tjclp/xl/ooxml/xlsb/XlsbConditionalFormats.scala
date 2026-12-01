@@ -133,6 +133,7 @@ private[xl] object XlsbConditionalFormats:
                   CfRule.Top10(parameter, (flags & 16) != 0, (flags & 8) != 0, dxf, priority, stop)
                 )
               )
+            case (6, 4) => XlsbIconSets.read(b.rule, b.priorityBase, priority, stop, decode)
             case (3, 2) | (4, 3) => visual(b, typ, priority, decode)
             case _ => Right(None)
     yield result
@@ -160,29 +161,30 @@ private[xl] object XlsbConditionalFormats:
         bars.map(show => CfRule.DataBar(vs(0), vs(1), cs(0), show != 0, priority))
       else None
 
-  private def readValue(r: Biff12.Record, at: ARef, decode: Decode): XLResult[Option[Cfvo]] = for
-    kind <- r.int(0)
-    n <- r.double(4)
-    size <- r.int(20)
-    result <-
-      if size > 0 then
-        formula(r, 24)
-          .flatMap((f, _) => f.traverse(decode(_, at)).map(_.flatten.map(Cfvo.Formula.apply)))
-      else
-        kind match
-          case 2 => Right(Some(Cfvo.Min))
-          case 3 => Right(Some(Cfvo.Max))
-          case 1 | 4 | 5 if n.isFinite =>
-            val v = BigDecimal.decimal(n)
-            Right(
-              Some(
-                if kind == 1 then Cfvo.Num(v)
-                else if kind == 4 then Cfvo.Percent(v)
-                else Cfvo.Percentile(v)
+  private[xlsb] def readValue(r: Biff12.Record, at: ARef, decode: Decode): XLResult[Option[Cfvo]] =
+    for
+      kind <- r.int(0)
+      n <- r.double(4)
+      size <- r.int(20)
+      result <-
+        if size > 0 then
+          formula(r, 24)
+            .flatMap((f, _) => f.traverse(decode(_, at)).map(_.flatten.map(Cfvo.Formula.apply)))
+        else
+          kind match
+            case 2 => Right(Some(Cfvo.Min))
+            case 3 => Right(Some(Cfvo.Max))
+            case 1 | 4 | 5 if n.isFinite =>
+              val v = BigDecimal.decimal(n)
+              Right(
+                Some(
+                  if kind == 1 then Cfvo.Num(v)
+                  else if kind == 4 then Cfvo.Percent(v)
+                  else Cfvo.Percentile(v)
+                )
               )
-            )
-          case _ => Right(None)
-  yield result
+            case _ => Right(None)
+    yield result
 
   private final case class Header(
     typ: Int,
@@ -236,6 +238,9 @@ private[xl] object XlsbConditionalFormats:
     encode: Encode,
     ids: Map[Dxf, Int]
   ): XLResult[Array[Byte]] =
+    lazy val icon = rule match
+      case p: CfRule.Preserved => XlsbIconSets.parse(p)
+      case _ => Left(XLError.InvalidWorkbook("expected a preserved icon rule"))
     val header = rule match
       case CfRule.CellIs(op, f1, f2, d, priority, stop) =>
         val two = op == CfOperator.Between || op == CfOperator.NotBetween
@@ -282,7 +287,7 @@ private[xl] object XlsbConditionalFormats:
       case CfRule.ColorScale(_, _, _, priority) => Right(Header(3, 2, 0, priority))
       case CfRule.DataBar(_, _, _, _, priority) => Right(Header(4, 3, 0, priority))
       case _: CfRule.Preserved =>
-        Left(XLError.InvalidWorkbook("cannot transcode opaque OOXML CF rule"))
+        icon.map(i => Header(6, 4, 0, i.priority, stop = i.stop))
     for
       h <- header
       _ <- Either.cond(
@@ -320,6 +325,7 @@ private[xl] object XlsbConditionalFormats:
             p.record(564, Biff12Out.encode(XlsbStyleWriter.color(_, Some(ink))))
             p.record(468)
           }
+        case _: CfRule.Preserved => icon.flatMap(XlsbIconSets.records(_, base, encode))
         case _ => Right(Array.emptyByteArray)
     yield Biff12Out.encode { out =>
       out.record(
@@ -343,7 +349,7 @@ private[xl] object XlsbConditionalFormats:
       out.record(464)
     }
 
-  private def value(v: Cfvo, at: ARef, encode: Encode): XLResult[Array[Byte]] =
+  private[xlsb] def value(v: Cfvo, at: ARef, encode: Encode): XLResult[Array[Byte]] =
     val (kind, num, f) = v match
       case Cfvo.Min => (2, BigDecimal(0), None)
       case Cfvo.Max => (3, BigDecimal(0), None)
