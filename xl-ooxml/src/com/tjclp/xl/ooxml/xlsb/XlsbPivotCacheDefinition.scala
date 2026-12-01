@@ -41,7 +41,7 @@ private[xl] object XlsbPivotCacheDefinition:
   private val types = Vector("worksheet", "external", "consolidation", "scenario")
 
   private val nanosPerDay = 86400000000000L
-  private def serial(dt: LocalDateTime, date1904: Boolean): Double =
+  private[xlsb] def serial(dt: LocalDateTime, date1904: Boolean): Double =
     CellValue.dateTimeToExcelSerial(
       dt.toLocalDate.atStartOfDay(),
       date1904
@@ -120,6 +120,21 @@ private[xl] object XlsbPivotCacheDefinition:
         c.record.payloadBytes.slice(start, c.offset)
       }
       val prop = Option.when((f & 512) != 0)(c.wide()); c.end()
+      val refs =
+        if s.nextKind != 253 then Vector.empty
+        else
+          val header = s.read(253); val size = header.int(); header.end()
+          if formula.isEmpty || size < 1 || size > n then
+            fail("invalid pivot formula field references")
+          val entries = Vector.fill(size) {
+            val ref = s.read(255); val id = ref.int(); val fn = ref.byte(); val error = ref.byte();
+            ref.end(); s.empty(256)
+            if id < 0 || id >= n || !Set(0, 1, 255)(fn) || (error & 1) != 0 then
+              fail("unsupported pivot formula field reference metadata")
+            id
+          }
+          s.empty(254); entries
+      formula.foreach(bytes => calculated.update(slot, bytes -> refs))
       val shared = Option.when(s.nextKind == 189) {
         val d = s.read(189); val bits = d.word(); val count = d.int()
         if count < 0 || count > 1048576 then fail("invalid pivot dictionary count")
@@ -136,40 +151,7 @@ private[xl] object XlsbPivotCacheDefinition:
               Vector("minValue" -> lo.toString, "maxValue" -> hi.toString)
             else Vector.empty
         d.end()
-        val items = Vector.newBuilder[Elem]; var seen = 0
-        while seen < count do
-          val kind = s.nextKind
-          if kind == 191 then
-            val run = s.read(191);
-            val item = Map(1 -> 21, 2 -> 24, 16 -> 23, 32 -> 25)
-              .getOrElse(run.word(), fail("invalid pivot dictionary run type"));
-            val size = run.int()
-            if size <= 0 || size > count - seen then fail("invalid pivot dictionary run length")
-            for _ <- 0 until size do
-              val (e, next) = get(XlsbPivotValues.read(run.record, run.offset, item));
-              run.offset = next; items += e
-            run.end(); s.empty(192); seen += size
-          else
-            if kind < 20 || kind > 32 || kind == 26 then
-              fail(s"unsupported pivot dictionary item $kind")
-            val item = s.read(kind);
-            val (v, offset) =
-              get(XlsbPivotValues.read(item.record, 0, if kind > 26 then kind - 7 else kind));
-            item.offset = offset
-            val value =
-              if kind <= 25 then v
-              else
-                val flags = item.word()
-                if (flags & 4) != 0 then fail("unsupported OLAP cache item caption")
-                if item.int() != 0 then fail("unsupported pivot item member properties")
-                xml(
-                  v.label,
-                  v.attributes.asAttrMap.toVector ++ Vector(
-                    "u" -> (flags & 1).toString,
-                    "f" -> ((flags >>> 1) & 1).toString
-                  )
-                )
-            item.end(); items += value; seen += 1
+        val items = PivotCacheItems.read(p)(s, count)
         s.empty(190);
         xml(
           "sharedItems",
@@ -177,24 +159,10 @@ private[xl] object XlsbPivotCacheDefinition:
             "longText" -> ((bits >>> 9) & 1).toString,
             "count" -> count.toString
           ),
-          items.result()
+          items
         )
       }
-      val refs =
-        if s.nextKind != 253 then Vector.empty
-        else
-          val header = s.read(253); val size = header.int(); header.end()
-          if formula.isEmpty || size < 1 || size > n then
-            fail("invalid pivot formula field references")
-          val entries = Vector.fill(size) {
-            val ref = s.read(255); val id = ref.int(); val fn = ref.byte(); val error = ref.byte();
-            ref.end(); s.empty(256)
-            if id < 0 || id >= n || !Set(0, 1, 255)(fn) || (error & 1) != 0 then
-              fail("unsupported pivot formula field reference metadata")
-            id
-          }
-          s.empty(254); entries
-      formula.foreach(bytes => calculated.update(slot, bytes -> refs))
+      val group = Option.when(s.nextKind == 219)(PivotCacheGroups.read(p)(s, n, dateText))
       s.empty(184)
       fields += xml(
         "cacheField",
@@ -209,7 +177,7 @@ private[xl] object XlsbPivotCacheDefinition:
           "uniqueList" -> (1 - ((f >>> 1) & 1)).toString,
           "memberPropertyField" -> ((f >>> 4) & 1).toString
         ) ++ caption.map("caption" -> _) ++ prop.map("propertyName" -> _),
-        shared.toList
+        shared.toList ++ group.toList
       )
     s.empty(182)
     val ext = Option.when(s.nextKind == 35) {
@@ -236,6 +204,7 @@ private[xl] object XlsbPivotCacheDefinition:
     )
     val originals = fields.result()
     val fieldNames = originals.map(e => required(e, "name"))
+    PivotCacheGroups.validate(p, originals)
     val resolved = originals.zipWithIndex.map { (e, slot) =>
       calculated.get(slot).fold(e) { (wire, refs) =>
         e % new scala.xml.UnprefixedAttribute(
@@ -345,6 +314,7 @@ private[xl] object XlsbPivotCacheDefinition:
       };
       o.record(186)
       check(fields, Set("count"), Set("cacheField")); val fs = children(fields)
+      PivotCacheGroups.validate(p, fs)
       if fs.isEmpty || fs.size > 16384 then fail("invalid pivot cache field count")
       count(fields, fs.size); emit(181)(_.int(fs.size))
       val allNames = fs.map(f => required(f, "name"))
@@ -365,7 +335,7 @@ private[xl] object XlsbPivotCacheDefinition:
             "propertyName",
             "formula"
           ),
-          Set("sharedItems")
+          Set("sharedItems", "fieldGroup")
         )
         val name = required(f, "name"); val caption = attr(f, "caption");
         val prop = attr(f, "propertyName")
@@ -385,6 +355,11 @@ private[xl] object XlsbPivotCacheDefinition:
           c.int(number(f, "hierarchy")); c.int(number(f, "level")); c.int(0)
           c.wideString(name); caption.foreach(c.wideString); formula.foreach(v => c.bytes(v._1));
           prop.foreach(c.wideString)
+        }
+        formula.map(_._2).filter(_.nonEmpty).foreach { refs =>
+          emit(253)(_.int(refs.size));
+          refs.foreach { id => emit(255) { r => r.int(id); r.byte(1); r.byte(0) }; o.record(256) };
+          o.record(254)
         }
         optional(f, "sharedItems").foreach { d =>
           check(
@@ -424,20 +399,10 @@ private[xl] object XlsbPivotCacheDefinition:
             );
             c.int(items.size); bounds.foreach(c.double)
           }
-          items.foreach { e =>
-            check(e, Set("v", "u", "f"))
-            val (kind, data) = get(XlsbPivotValues.write(e))
-            val mask = (if bool(e, "u") then 1 else 0) | (if bool(e, "f") then 2 else 0)
-            if mask == 0 then o.record(kind, data)
-            else emit(kind + 7) { c => c.bytes(data); c.short(mask); c.int(0) }
-          };
+          PivotCacheItems.write(p)(o, items)
           o.record(190)
         };
-        formula.map(_._2).filter(_.nonEmpty).foreach { refs =>
-          emit(253)(_.int(refs.size));
-          refs.foreach { id => emit(255) { r => r.int(id); r.byte(1); r.byte(0) }; o.record(256) };
-          o.record(254)
-        }
+        optional(f, "fieldGroup").foreach(g => PivotCacheGroups.write(p)(o, g, fs.size, date1904))
         o.record(184)
       };
       o.record(182)
