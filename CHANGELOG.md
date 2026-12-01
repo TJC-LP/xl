@@ -60,9 +60,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   over the same rows is unchanged). Dates on or after 1900-03-01 in order are unchanged.
 
 - **Streaming batch merge refuses a change that can leave a stale formula cache** (#948).
-  If a merge clears a value and a surviving formula reads it, or its reads cannot be determined
-  from the streamed input, the batch reports `BATCH_OP_FAILED` before writing the output.
-  The in-memory batch recalculates the formula.
+  If a merge clears a value and a formula already in the file reads it, or its reads cannot be
+  determined from the streamed input, the batch reports `BATCH_OP_FAILED` before writing the output.
+  The in-memory batch recalculates the formula. Formulas the batch writes (which carry no cache),
+  defined names that resolve to fixed cells or constants, and caches recalculation keeps anyway
+  (data tables, cached add-in calls, closed external workbooks) do not cause a refusal.
 
 - **`eval` and `evala` read a formula with whitespace before its `=` as `putf` does** (#929):
   `xl eval " =A1*2"`, `xl eval " A1*2"` and `xl eval "=A1*2 "` evaluate as `=A1*2`, as Excel reads

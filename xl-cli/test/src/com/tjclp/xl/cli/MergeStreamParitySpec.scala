@@ -387,6 +387,70 @@ class MergeStreamParitySpec extends FunSuite:
     }
   }
 
+  test("GH-948 review: a formula the batch writes has no cache, so it never refuses") {
+    withDir { dir =>
+      val in = dir.resolve("input.xlsx")
+      val out = dir.resolve("out.xlsx")
+      write(Workbook(sheet("A1" -> num(1), "B1" -> num(7))), in)
+      for formula <- List("=B1", "=SUM(INDIRECT(\"B1\"))") do
+        Files.deleteIfExists(out)
+        val ops =
+          s"""[{"op":"merge","range":"A1:B1"},{"op":"putf","ref":"D1","formula":${ujson
+              .write(formula)}}]"""
+        val streamed =
+          runIn(ops, "-f", in.toString, "-o", out.toString, "--stream", "batch", "-")
+        assertEquals(streamed.exit, 0, s"$formula: ${streamed.stderr}")
+        assertEquals(cache(read(out), "D1"), None, formula)
+    }
+  }
+
+  test("GH-948 review: defined names resolve, so a constant name streams and a cell name refuses") {
+    withDir { dir =>
+      val in = dir.resolve("input.xlsx")
+      val out = dir.resolve("out.xlsx")
+      def book(names: DefinedName*): Workbook =
+        Workbook(
+          sheet("A1" -> num(1), "B1" -> num(7)),
+          Sheet("Summary").put(at("C1"), f("Rate*2", Some(num(14))))
+        ).copy(metadata = WorkbookMetadata(definedNames = names.toVector))
+      val ops = """[{"op":"merge","sheet":"Sheet1","range":"A1:B1"}]"""
+
+      write(book(DefinedName("Rate", "0.07")), in)
+      val constant = runIn(ops, "-f", in.toString, "-o", out.toString, "--stream", "batch", "-")
+      assertEquals(constant.exit, 0, constant.stderr)
+
+      Files.deleteIfExists(out)
+      write(book(DefinedName("Rate", "Sheet1!$B$1")), in)
+      val cell = runIn(ops, "-f", in.toString, "-o", out.toString, "--stream", "batch", "-")
+      assert(cell.exit != 0, "a name that reads the cleared cell must refuse")
+      assert(cell.stderr.contains("Summary!C1 reads B1"), cell.stderr)
+      assert(!Files.exists(out))
+
+      Files.deleteIfExists(out)
+      write(book(DefinedName("Rate", "OFFSET(Sheet1!$A$1,0,1)")), in)
+      val computed = runIn(ops, "-f", in.toString, "-o", out.toString, "--stream", "batch", "-")
+      assert(computed.exit != 0, "a name that computes its reference stays opaque")
+      assert(computed.stderr.contains("cannot rule out"), computed.stderr)
+    }
+  }
+
+  test("GH-948 review: a cached add-in call keeps its pinned cache, so it does not refuse") {
+    withDir { dir =>
+      val in = dir.resolve("input.xlsx")
+      val out = dir.resolve("out.xlsx")
+      write(
+        Workbook(
+          sheet("A1" -> num(1), "B1" -> num(7)),
+          Sheet("Feed").put(at("A1"), f("_xll.Addin.FETCH(1)", Some(num(5))))
+        ),
+        in
+      )
+      val ops = """[{"op":"merge","sheet":"Sheet1","range":"A1:B1"}]"""
+      val streamed = runIn(ops, "-f", in.toString, "-o", out.toString, "--stream", "batch", "-")
+      assertEquals(streamed.exit, 0, streamed.stderr)
+    }
+  }
+
   test("GH-935 review 3: a second merge over a cleared cell keeps it cleared in the stream") {
     val p = sheet("A1" -> num(1), "A2" -> num(3), "D1" -> f("""LEN("[")""", Some(num(1))))
     for ops <- List(

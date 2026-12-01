@@ -298,9 +298,19 @@ object DependencyGraph:
 
   /** True when a lightweight scan without a workbook cannot rule out an indirect value read. */
   private[xl] def containsOpaqueReference[A](expr: TExpr[A]): Boolean =
+    containsOpaqueReference(expr, (_, _) => true)
+
+  /**
+   * [[containsOpaqueReference]] with defined names judged by `nameOpaque`: true for a name whose
+   * reads the caller cannot determine (missing, unparseable, or computing its reference).
+   */
+  private[xl] def containsOpaqueReference[A](
+    expr: TExpr[A],
+    nameOpaque: (String, Option[SheetName]) => Boolean
+  ): Boolean =
     referencesMatching(
       expr,
-      (_, _) => true,
+      nameOpaque,
       includeDynamicCalls = true,
       includeTableReferences = true
     )
