@@ -4002,7 +4002,7 @@ EXAMPLES:
     io: CliIO,
     mode: OutputMode
   ): IO[ExitCode] =
-    import com.tjclp.xl.io.{WorkbookConversion, WorkbookFile}
+    import com.tjclp.xl.io.WorkbookConversion
     val policy =
       if allowLoss then WorkbookConversion.Policy.AllowLoss else WorkbookConversion.Policy.Strict
     val config = buildReaderConfig(maxSize)
@@ -4022,24 +4022,15 @@ EXAMPLES:
                   val excel = readerCollecting(collected, MemoryGuard.heapFor(actual), config)
                   for
                     wb <- readWorkbook(excel, actual, config)
-                    report <-
-                      if wb.sourceContext.exists(c => c.xlsb.nonEmpty != name.endsWith(".xlsb"))
-                      then
-                        WorkbookConversion
-                          .write[IO](wb, out, policy)
-                          .flatMap(r =>
-                            IO.fromEither(
-                              r.leftMap(e =>
-                                CliException(
-                                  CliError.fromXLError(e, Some(Location.file(target.toString)))
-                                )
-                              )
-                            )
+                    report <- WorkbookConversion.write[IO](wb, out, policy).flatMap { result =>
+                      IO.fromEither(
+                        result.leftMap(e =>
+                          CliException(
+                            CliError.fromXLError(e, Some(Location.file(target.toString)))
                           )
-                      else
-                        MemoryGuard.writer
-                          .write(wb, out)
-                          .as(WorkbookConversion.Report(Vector.empty, Vector.empty))
+                        )
+                      )
+                    }
                     _ <- WorkbookPasswords.protect(out, secret, io)
                     warnings <- collected.get
                   yield
