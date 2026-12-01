@@ -47,7 +47,11 @@ private[io] object XlsbReads:
       pkg <- XlsbImport.forStream(zip, config)
       c <- pkg.catalog(model = true)
       external <- pkg.externalTabs(c)
-      names <- c.book.tables.definitions(c.book.tabs, external)
+      tables <-
+        if c.book.tables.names.isEmpty then
+          Right(Map.empty[Int, com.tjclp.xl.ooxml.xlsb.XlsbFormula.Table])
+        else pkg.tableCatalog(c)
+      names <- c.book.tables.definitions(c.book.tabs, external, tables)
       sheets <- c.worksheets.traverse { (tab, path) =>
         dimension(pkg, path, config).map(SheetInfo(tab.name, tab.sheetId, tab.visibility, _))
       }
@@ -85,7 +89,7 @@ private[io] object XlsbReads:
               sstPath <- c.rels
                 .findByType(com.tjclp.xl.ooxml.XmlUtil.relTypeSharedStrings)
                 .traverse(pkg.target(c.main, _))
-            yield (pkg, tab._2, c.book.context(tab._1, data.externalTabs), data, sstPath)
+            yield (pkg, tab._2, data.context(c, tab._1), data, sstPath)
           }
           .flatMap(v => Sync[F].fromEither(v.leftMap(XLException(_))))
       )

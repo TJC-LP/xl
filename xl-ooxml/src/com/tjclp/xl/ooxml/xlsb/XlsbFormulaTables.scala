@@ -87,12 +87,16 @@ private[xl] final case class XlsbFormulaTables(
 
   def definitions(
     tabs: Vector[XlsbParts.Tab],
-    externalTabs: Map[String, Vector[String]]
+    externalTabs: Map[String, Vector[String]],
+    tables: Map[Int, XlsbFormula.Table] = Map.empty
   ): XLResult[Vector[DefinedName]] =
     val contexts = names.iterator
       .map(_.scope)
       .toSet
-      .map(scope => scope -> context(tabs, scope, externalTabs))
+      .map(scope =>
+        scope -> context(tabs, scope, externalTabs)
+          .copy(tables = tables, currentSheet = tabs.lift(scope).map(_.name.value))
+      )
       .toMap
     names
       .traverse { n =>

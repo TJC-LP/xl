@@ -14,6 +14,7 @@ import com.tjclp.xl.addressing.{ARef, SheetName}
 import com.tjclp.xl.context.{SourceContext, SourceContent, XlsbSource}
 import com.tjclp.xl.cells.{ArrayMode, CellValue}
 import com.tjclp.xl.ooxml.{SSTEntry, SharedStrings}
+import com.tjclp.xl.io.streaming.XlsbTableCatalog
 import com.tjclp.xl.ooxml.xlsb.{
   XlsbDynamicMetadata,
   XlsbConditionalFormats,
@@ -71,8 +72,12 @@ private[io] object XlsbImport:
     styles: WorkbookStyles,
     sst: Option[SharedStrings],
     dynamic: Map[Int, ArrayMode.Dynamic],
-    externalTabs: Map[String, Vector[String]]
+    externalTabs: Map[String, Vector[String]],
+    tables: Map[Int, XlsbFormula.Table]
   ):
+    def context(c: Catalog, tab: XlsbParts.Tab): XlsbFormula.Context =
+      c.book.context(tab, externalTabs).copy(tables = tables, currentSheet = Some(tab.name.value))
+
     lazy val strings = sst.fold(Vector.empty[CellValue])(t => t.strings.map(t.toCellValue))
     lazy val registry = XlsxReader.buildStyleRegistry(styles)._1
     def rich(r: Biff12.Record, offset: Int, limit: Int): XLResult[CellValue] =
@@ -310,6 +315,31 @@ private[io] object XlsbImport:
         }
         .map(_.toMap)
 
+    /**
+     * Resolve only the column headers needed by PtgList. Table formulas and cached cells are
+     * decoded later with the completed workbook-wide table catalog.
+     */
+    def tableCatalog(c: Catalog): XLResult[Map[Int, XlsbFormula.Table]] =
+      c.worksheets
+        .flatTraverse { (tab, sheetPath) =>
+          val rp = relsPath(sheetPath)
+          if Option(zip.getEntry(rp)).isEmpty then Right(Vector.empty)
+          else
+            for
+              rs <- relationships(rp)
+              entries <- rs.findAllByType(XmlUtil.relTypeTable).toVector.traverse { rel =>
+                for
+                  p <- target(sheetPath, rel)
+                  in <- openPart(p)
+                  entry <- Using.resource(in)(
+                    XlsbTableCatalog.readHeaderOf(p, tab.name.value, _, config)
+                  )
+                yield entry
+              }
+            yield entries
+        }
+        .flatMap(XlsbTableCatalog.index)
+
     def modelData(
       c: Catalog,
       cached: Option[Option[SharedStrings]] = None,
@@ -322,7 +352,8 @@ private[io] object XlsbImport:
           part(p).flatMap(XlsbDynamicMetadata.read(p, _))
         )
         externals <- externalTabs(c)
-      yield ModelData(st, strings, dynamic.getOrElse(Map.empty), externals)
+        catalog <- tableCatalog(c)
+      yield ModelData(st, strings, dynamic.getOrElse(Map.empty), externals, catalog)
 
     private val access = XlsbObjectReader.Access(
       part,
@@ -340,7 +371,7 @@ private[io] object XlsbImport:
           part(p).flatMap(XlsbDxfs.read(p, _))
         )
         sheets <- c.worksheets.traverse { (tab, p) =>
-          val context = c.book.context(tab, data.externalTabs)
+          val context = data.context(c, tab)
           def decode(shared: Boolean)(raw: Array[Byte], at: ARef) =
             XlsbFormula.decode(raw, at, context, shared).map {
               case XlsbFormula.Decoded.Expression(text, _) => Some(text)
@@ -379,7 +410,7 @@ private[io] object XlsbImport:
             validations <- XlsbValidations.read(p, bytes, decode(true))
           yield sheet.copy(conditionalFormats = formats.blocks, dataValidations = validations)
         }
-        names <- c.book.tables.definitions(c.book.tabs, data.externalTabs)
+        names <- c.book.tables.definitions(c.book.tabs, data.externalTabs, data.tables)
         theme <- optionalPart(c.main, c.rels, XmlUtil.relTypeTheme)(p =>
           xmlPart(p).flatMap(x => ThemeParser.parse(x.toString).left.map(XLError.ParseError(p, _)))
         )
