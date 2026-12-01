@@ -129,7 +129,7 @@ object WorkbookDataSourceIO:
       .toRight(XLError.ParseError(part, s"invalid $label"))
   private def rels(pkg: XlsbImport.Package, path: String): XLResult[Relationships] =
     val rp = XlsbImport.relsPath(path)
-    if Option(pkg.zip.getEntry(rp)).isEmpty then Right(Relationships.empty)
+    if pkg.entry(rp).isEmpty then Right(Relationships.empty)
     else pkg.relationships(rp)
   private def imageOf[A](pkg: XlsbImport.Package, path: String)(
     body: InputStream => XLResult[A]
