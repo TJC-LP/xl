@@ -163,7 +163,7 @@ private[xl] object XlsbPivotTable:
         ) ++ Vector("hier" -> h.toString) ++ n ++ cap
       )
     def ext(): Option[Elem] =
-      val start = s.read(35); start.int(); start.end()
+      val start = s.read(35); val version = start.int(); start.end()
       def inner(v: Elem, uri: String) = xml("ext", Vector("uri" -> uri), Vector(v))
       val result = s.nextKind match
         case 1062 =>
@@ -185,12 +185,23 @@ private[xl] object XlsbPivotTable:
               uri14
             )
           )
-        case 1064 =>
-          val c = s.read(1064); if c.int() != 0 then fail("unsupported pivot extension header")
-          val f = c.byte(); c.end(); s.empty(1065);
+        case 1064 | 5000 if s.nextKind == 1064 || version == 0x1103 =>
+          // The published BrtBeginSXView16 uses FRTBlank and three packed flags.
+          // Excel 16.0300 Desktop and Online emit a 0x1103 FRT with one BOOL8 per flag.
+          val kind = s.nextKind
+          val c = s.read(kind)
+          val bits = if kind == 1064 then
+            if c.int() != 0 then fail("unsupported pivot layout extension header")
+            c.byte()
+          else
+            e16.indices.foldLeft(0) { (mask, bit) =>
+              val v = c.byte(); if v > 1 then fail("invalid pivot default layout Boolean")
+              mask | (v << bit)
+            }
+          c.end(); s.empty(kind + 1)
           Some(
             inner(
-              xml("pivotTableDefinition16", flags(e16, f))
+              xml("pivotTableDefinition16", flags(e16, bits))
                 .copy(prefix = "xpdl", scope = NamespaceBinding("xpdl", ns16, TopScope)),
               uri16
             )
@@ -400,8 +411,10 @@ private[xl] object XlsbPivotTable:
                   out.record(1063); out.record(36)
                 case Vector(v)
                     if uri == uri16 && v.namespace == ns16 && v.label == "pivotTableDefinition16" =>
-                  check(v, e16.toSet); emit(35)(_.int(0x1003));
-                  emit(1064) { c => c.int(0); c.byte(mask(v, e16, 3)) }; out.record(1065);
+                  check(v, e16.toSet); emit(35)(_.int(0x1103))
+                  val bits = mask(v, e16, 3)
+                  emit(5000) { c => e16.indices.foreach(i => c.byte((bits >>> i) & 1)) };
+                  out.record(5001);
                   out.record(36)
                 case _ => notes += s"untranslated pivot table extension $uri"
             }

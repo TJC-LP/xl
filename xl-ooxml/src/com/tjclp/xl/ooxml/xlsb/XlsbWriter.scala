@@ -554,10 +554,7 @@ object XlsbWriter:
       case CellValue.Error(e) =>
         errorCodes.get(e).toRight(unsupported(e.toExcel)).flatMap(code => emit(3)(_.byte(code)))
       case CellValue.Number(n) =>
-        val d = n.toDouble
-        if !d.isFinite || BigDecimal.decimal(d) != n then
-          Left(XLError.InvalidWorkbook(s"$location cannot be represented by an XLSB number: $n"))
-        else emit(5)(_.double(d))
+        XlsbNumber.exact(n, location).flatMap(d => emit(5)(_.double(d)))
       case CellValue.Text(s) if s.length > 32767 =>
         Left(XLError.InvalidWorkbook(s"$location exceeds 32767 UTF-16 code units"))
       case CellValue.Text(s) => emit(6)(_.wideString(s))

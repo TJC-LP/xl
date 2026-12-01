@@ -395,7 +395,28 @@ object WorkbookConversion:
           val stripped =
             if donors.contains(s.name.value) then s.copy(drawings = Vector.empty) else s
           val withCells = s.cells.iterator.foldLeft(stripped.cells) { (cells, c) =>
-            c.value match
+            val location = s.name.value + "!" + c.toA1
+            def numeric(value: CellValue, cache: Boolean = false): CellValue = value match
+              case CellValue.Number(n) if binary =>
+                val projection = take(com.tjclp.xl.ooxml.xlsb.XlsbNumber.nearest(n, location))
+                projection.absoluteError.foreach { delta =>
+                  val field = if cache then "formula cache" else "numeric cell"
+                  val amount = delta.round(java.math.MathContext.DECIMAL64).toString
+                  loss(
+                    location,
+                    s"$field rounded to nearest binary64 (absolute error $amount, at most half an ULP)"
+                  )
+                }
+                if n == projection.decimal then value else CellValue.Number(projection.decimal)
+              case v => v
+            val converted = c.value match
+              case f: CellValue.Formula =>
+                f.cachedValue.fold[CellValue](f) { v =>
+                  val next = numeric(v, true)
+                  if next == v then f else f.copy(cachedValue = Some(next))
+                }
+              case value => numeric(value)
+            converted match
               case CellValue.Formula(expression, cache, _)
                   if omittedTabs.referencedBy(expression) =>
                 val replacement = cache.getOrElse(CellValue.Error(CellError.Ref))
@@ -411,7 +432,8 @@ object WorkbookConversion:
               case CellValue.Formula(_, v, o: FormulaKind.OpaqueBinary) if !binary =>
                 loss(s.name.value + "!" + c.toA1, s"untranslated BIFF12 formula: ${o.reason}")
                 cells.updated(c.copy(value = v.getOrElse(CellValue.Empty)))
-              case _ => cells
+              case _ =>
+                if converted == c.value then cells else cells.updated(c.copy(value = converted))
           }
           if !binary then stripped.copy(cells = withCells)
           else

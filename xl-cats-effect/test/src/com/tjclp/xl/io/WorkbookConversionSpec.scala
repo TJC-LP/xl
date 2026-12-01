@@ -688,3 +688,57 @@ class WorkbookConversionSpec extends CatsEffectSuite:
       }
     }
   }
+
+  test(
+    "finite binary rounding is reported for values and formula caches before publishing; overflow never clobbers"
+  ) {
+    import com.tjclp.xl.addressing.SheetName
+    import com.tjclp.xl.cells.{Cell, CellValue}
+    import com.tjclp.xl.macros.ref
+    import com.tjclp.xl.ooxml.XlsxWriter
+    import com.tjclp.xl.sheets.Sheet
+    import com.tjclp.xl.workbooks.Workbook
+    (tmp(".xlsx"), tmp(".xlsb")).tupled.use { (src, dst) =>
+      IO.blocking {
+        val value = CellValue.Number(BigDecimal("70.523399999999995"))
+        val sh = Sheet(SheetName.unsafe("Amounts"))
+          .put(Cell(ref"A1", value))
+          .put(Cell(ref"B1", CellValue.Formula("A1", Some(value))))
+        check(XlsxWriter.write(Workbook(sh), src))
+        Files.writeString(dst, "prior")
+        val strict = WorkbookFile.write(read(src), dst, WriterConfig.default)
+        assert(strict.left.exists(_.message.contains("absolute error")))
+        assertEquals(Files.readString(dst), "prior")
+        val report = check(
+          WorkbookConversion.writeSync(
+            read(src),
+            dst,
+            WorkbookConversion.Policy.AllowLoss,
+            WriterConfig.default
+          )
+        )
+        assertEquals(report.losses.map(_.part).toSet, Set("Amounts!A1", "Amounts!B1"))
+        assert(report.losses.forall(_.feature.contains("half an ULP")))
+        val result = read(dst).sheets(0)
+        val expected = CellValue.Number(BigDecimal.decimal(70.523399999999995d))
+        assertEquals(result(ref"A1").value, expected)
+        assertEquals(
+          result(ref"B1").value.asInstanceOf[CellValue.Formula].cachedValue,
+          Some(expected)
+        )
+        val before = Files.readAllBytes(dst);
+        check(
+          XlsxWriter.write(
+            Workbook(sh.put(Cell(ref"A1", CellValue.Number(BigDecimal("1e309"))))),
+            src
+          )
+        )
+        assert(
+          WorkbookConversion
+            .writeSync(read(src), dst, WorkbookConversion.Policy.AllowLoss, WriterConfig.default)
+            .isLeft
+        )
+        assert(Files.readAllBytes(dst).sameElements(before))
+      }
+    }
+  }

@@ -69,3 +69,34 @@ class XlsbPivotCacheSpec extends FunSuite:
       Vector("'Sales FY'-'Cost'", "SUM('Margin','Sales FY')")
     )
   }
+
+  test(
+    "Excel 16 default pivot layout uses three independent Boolean bytes and accepts the published packed layout"
+  ) {
+    val uri = "{747A6164-185A-40DC-8AA5-F01512510D54}"
+    val xml =
+      <pivotTableDefinition name="Report" cacheId="7" dataCaption="Totals"><location ref="B2:C5" firstHeaderRow="0" firstDataRow="1" firstDataCol="1"/><extLst><ext uri={
+        uri
+      }><xpdl:pivotTableDefinition16 xmlns:xpdl="http://schemas.microsoft.com/office/spreadsheetml/2016/pivotdefaultlayout" EnabledSubtotalsDefault="0" SubtotalsOnTopDefault="1" InsertBlankRowDefault="1"/></ext></extLst></pivotTableDefinition>
+    val (bytes, notes) = ok(XlsbPivotTable.binary("pivot", xml))
+    assertEquals(notes, Vector.empty)
+    val frames =
+      ok(Biff12.foldFrames("pivot", bytes, Vector.empty[Biff12.Record])((v, r) => Right(v :+ r)))
+    val start = frames.find(_.kind == 5000).getOrElse(fail("missing Excel layout"))
+    assertEquals(start.payloadBytes.toVector, Vector[Byte](0, 1, 1))
+    def settings(b: Array[Byte]) = {
+      val (root, losses) = ok(XlsbPivotTable.fromBinary("pivot", b));
+      assertEquals(losses, Vector.empty)
+      (root \\ "pivotTableDefinition16").head.attributes.asAttrMap
+    }
+    val end = frames.find(_.kind == 5001).getOrElse(fail("missing layout end"))
+    val packed = Biff12Out.encode { out =>
+      out.record(1064, Biff12Out.encode(c => { c.int(0); c.byte(6) })); out.record(1065)
+    }
+    assertEquals(
+      settings(bytes),
+      settings(bytes.take(start.frameOffset) ++ packed ++ bytes.drop(end.endOffset))
+    )
+    val bad = bytes.clone(); bad(start.payloadOffset) = 2
+    assert(XlsbPivotTable.fromBinary("pivot", bad).isLeft)
+  }
