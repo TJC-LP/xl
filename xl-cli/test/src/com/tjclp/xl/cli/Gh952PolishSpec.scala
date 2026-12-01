@@ -1,7 +1,7 @@
 package com.tjclp.xl.cli
 
 import java.nio.file.{Files, Path}
-import java.util.zip.ZipFile
+import java.util.zip.{ZipEntry, ZipFile, ZipOutputStream}
 
 import cats.effect.IO
 import cats.syntax.all.*
@@ -255,4 +255,67 @@ class Gh952PolishSpec extends CatsEffectSuite:
       assertEquals(hyperlinkRefs(entryText(out, sheetPart)).sorted, List("A1:A1", "A5:A5"))
       val tips = wb.sheets.head.rangeHyperlinks.toVector.map(_.tooltip).distinct
       assertEquals(tips, Vector(Some("tip")))
+  }
+
+  /** `src` with every `<hyperlink ` in the first sheet rewritten by `edit`. */
+  private def patchedSheet(src: Path, edit: String => String): IO[Path] =
+    val out = tmp("patched")
+    IO.blocking {
+      val in = new ZipFile(src.toFile)
+      val zip = new ZipOutputStream(Files.newOutputStream(out))
+      try
+        in.entries().asIterator().forEachRemaining { e =>
+          val bytes = in.getInputStream(e).readAllBytes()
+          val body =
+            if e.getName != sheetPart then bytes
+            else edit(new String(bytes, "UTF-8")).getBytes("UTF-8")
+          zip.putNextEntry(new ZipEntry(e.getName))
+          zip.write(body)
+          zip.closeEntry()
+        }
+      finally
+        zip.close()
+        in.close()
+      out
+    }
+
+  test("review: a range link with a location next to its r:id keeps A1:A1 and its location") {
+    val linked = tmp("loc-linked")
+    val cleared = tmp("loc-cleared")
+    val again = tmp("loc-again")
+    for
+      src <- written(Workbook(Sheet("Data").put(ref"A1", CellValue.Text("Top"))), "loc")
+      _ <- CliHarness.run(
+        List("-f", src.toString, "-o", linked.toString, "batch", "-"),
+        s"""[{"op":"hyperlink","ref":"A1:A5","target":"$url"}]"""
+      )
+      withLocation <- patchedSheet(
+        linked,
+        _.replace("""<hyperlink ref="A1:A5" """, """<hyperlink ref="A1:A5" location="Sheet2!B3" """)
+      )
+      r <- CliHarness.run(
+        List("-f", withLocation.toString, "-o", cleared.toString, "batch", "-"),
+        """[{"op":"hyperlink","ref":"A2:A4"}]"""
+      )
+      r2 <- CliHarness.run("-f", cleared.toString, "-o", again.toString, "put", "B1", "1")
+    yield
+      assert(entryText(withLocation, sheetPart).contains("location=\"Sheet2!B3\""))
+      assertEquals(r.exit, 0, r.stderr)
+      assertEquals(r2.exit, 0, r2.stderr)
+      assertEquals(hyperlinkRefs(entryText(cleared, sheetPart)).sorted, List("A1:A1", "A5:A5"))
+      val xml = entryText(again, sheetPart)
+      assertEquals(hyperlinkRefs(xml).sorted, List("A1:A1", "A5:A5"))
+      assertEquals("location=\"Sheet2!B3\"".r.findAllMatchIn(xml).size, 2, xml)
+  }
+
+  test("review: a batch op on whole columns or rows announces SHEET_AUTOSELECTED") {
+    for
+      src <- written(Workbook(Sheet("Data").put(ref"A1", CellValue.Text("x"))), "whole")
+      run <- CliHarness.run(
+        List("-f", src.toString, "-o", tmp("whole-out").toString, "--json", "batch", "-"),
+        s"""[{"op":"hyperlink","ref":"A:A","target":"$url"}]"""
+      )
+    yield
+      assertEquals(run.exit, 0, run.stdout)
+      assert(warningCodes(run).contains("SHEET_AUTOSELECTED"), run.stdout)
   }

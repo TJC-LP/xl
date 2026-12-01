@@ -409,9 +409,19 @@ private[ooxml] def collectHyperlinks(
 private def fragmentRef(part: CellRange, annotated: Boolean): String =
   if part.start == part.end && !annotated then part.start.toA1 else part.toA1
 
-/** Whether a source `<hyperlink>` carries a tooltip or display text a cell link cannot hold. */
+/**
+ * Whether a source `<hyperlink>` carries anything the cell-link writer would not rebuild from its
+ * target alone: a cell link writes only `ref` plus one of `r:id` or `location`, so a tooltip, a
+ * display text, a `location` sub-address next to an `r:id`, or any other attribute keeps the range
+ * form (#952 review).
+ */
 private def annotated(e: Elem): Boolean =
-  (e \@ "tooltip").nonEmpty || (e \@ "display").nonEmpty
+  val names = e.attributes.iterator.map {
+    case a: PrefixedAttribute => s"${a.pre}:${a.key}"
+    case a => a.key
+  }.toSet - "ref"
+  val rid = names.exists(_.endsWith(":id"))
+  !(names.isEmpty || (names.size == 1 && (rid || names.contains("location"))))
 
 /**
  * GH-235/GH-895: a sheet's hyperlink targets by rel id, from its rels of type

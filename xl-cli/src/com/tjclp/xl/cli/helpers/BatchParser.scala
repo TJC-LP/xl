@@ -859,10 +859,9 @@ object BatchParser:
    * `unfreeze`, …). `copy` and `chart` judge each of their sides.
    */
   def usesDefaultSheet(scoped: Vector[ScopedOp]): Boolean =
-    def unqualified(ref: String): Boolean = RefType.parse(ref).toOption.exists {
-      case RefType.Cell(_) | RefType.Range(_) => true
-      case _ => false
-    }
+    // #952 review: any ref that names no sheet lands on the default one, whole columns and rows
+    // (`A:A`, `3:3`) included
+    def unqualified(ref: String): Boolean = OpRegistry.qualifiedSheet(ref).isEmpty
     scoped.exists { s =>
       s.sheet.isEmpty && (s.op match
         case _: BatchOp.AddSheet | _: BatchOp.RenameSheet | _: BatchOp.DefineName |
@@ -870,7 +869,7 @@ object BatchParser:
           false
         case BatchOp.CopyRange(source, target, _) => unqualified(source) || unqualified(target)
         case c: BatchOp.AddChart =>
-          (c.data :: c.at :: c.categories.toList).exists(r => OpRegistry.qualifiedSheet(r).isEmpty)
+          (c.data :: c.at :: c.categories.toList).exists(unqualified)
         case op =>
           val refs = OpRegistry.targetRefs(op)
           refs.isEmpty || refs.exists(unqualified))
