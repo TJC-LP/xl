@@ -32,7 +32,11 @@ private[xl] object XlsbSheetLayout:
         .filter(id => id >= 0 && id <= 65429)
         .toRight(XLError.StyleError(s"missing row or column style ${local.value}"))
 
-  def prefix(sheet: Sheet, styleIds: Map[Int, Int]): XLResult[Array[Byte]] =
+  def prefix(
+    sheet: Sheet,
+    styleIds: Map[Int, Int],
+    formulaRanges: Vector[CellRange] = Vector.empty
+  ): XLResult[Array[Byte]] =
     val setup = sheet.pageSetup
     val fit =
       setup.exists(p => p.fitToPage.getOrElse(p.fitToWidth.isDefined || p.fitToHeight.isDefined))
@@ -53,16 +57,17 @@ private[xl] object XlsbSheetLayout:
           p.wideString("")
         }
       )
-      val bounds = (sheet.cells.extent.iterator ++ sheet.mergedRanges.iterator).reduceOption {
-        (a, b) =>
-          CellRange(
-            ARef.from0(
-              a.colStart.index0.min(b.colStart.index0),
-              a.rowStart.index0.min(b.rowStart.index0)
-            ),
-            ARef.from0(a.colEnd.index0.max(b.colEnd.index0), a.rowEnd.index0.max(b.rowEnd.index0))
-          )
-      }
+      val bounds =
+        (sheet.cells.extent.iterator ++ sheet.mergedRanges.iterator ++ formulaRanges.iterator)
+          .reduceOption { (a, b) =>
+            CellRange(
+              ARef.from0(
+                a.colStart.index0.min(b.colStart.index0),
+                a.rowStart.index0.min(b.rowStart.index0)
+              ),
+              ARef.from0(a.colEnd.index0.max(b.colEnd.index0), a.rowEnd.index0.max(b.rowEnd.index0))
+            )
+          }
       out.record(
         148,
         Biff12Out.encode { p => bounds.fold(p.bytes(new Array[Byte](16)))(range(p, _)) }

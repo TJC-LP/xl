@@ -330,3 +330,56 @@ class XlsbWriterSpec extends FunSuite:
       ).contains("../tables/table1.bin")
     )
   }
+
+  test(
+    "dynamic and CSE arrays emit a PtgExp for every member, retain caches, and cover empty rows"
+  ) {
+    import com.tjclp.xl.cells.{ArrayMode, FormulaKind}
+    import com.tjclp.xl.macros.ref
+    val range = ref"B2:C3"
+    for mode <- List(ArrayMode.Legacy, ArrayMode.Dynamic()) do
+      val anchor = CellValue.Formula(
+        "A1*2",
+        Some(CellValue.Number(4)),
+        FormulaKind.ArrayFormula(range, mode = mode)
+      )
+      val sheet = Sheet(name).put(Cell(ref"B2", anchor)).put(Cell(ref"C2", CellValue.Text("saved")))
+      val files = checked(XlsbWriter.parts(Workbook(sheet))).toMap
+      assertEquals(files.contains("xl/metadata.bin"), mode == ArrayMode.Dynamic())
+      assert(
+        !files.contains("xl/sharedStrings.bin"),
+        "a formula's saved text must not inflate the SST count"
+      )
+      val ids = checked(
+        Biff12.fold("sheet", files("xl/worksheets/sheet1.bin"), 129, 130, Vector.empty[Int]) {
+          (seen, r) =>
+            if r.kind == 49 then assertEquals(checked(r.int(0)), 1)
+            if r.kind == 148 then assertEquals(checked(r.int(4)), 2)
+            Right(seen :+ r.kind)
+        }
+      )
+      assertEquals(ids.count(k => k >= 8 && k <= 11), 4)
+      assertEquals(ids.count(_ == 426), 1)
+      assertEquals(ids.count(_ == 49), if mode == ArrayMode.Dynamic() then 1 else 0)
+  }
+
+  test("what-if table writes its input references and retained corner cache") {
+    import com.tjclp.xl.cells.FormulaKind
+    import com.tjclp.xl.macros.ref
+    val kind: FormulaKind.DataTable =
+      FormulaKind.DataTable(ref"C3:D4", dt2D = true, dtr = true, Some(ref"A1"), Some(ref"B1"))
+    val anchor =
+      CellValue.Formula(FormulaKind.displayExpression(kind), Some(CellValue.Number(10)), kind)
+    val sheet = Sheet(name).put(Cell(ref"C3", anchor))
+    val files = checked(XlsbWriter.parts(Workbook(sheet))).toMap
+    val ids =
+      checked(Biff12.fold("sheet", files("xl/worksheets/sheet1.bin"), 129, 130, Vector.empty[Int]) {
+        (seen, r) =>
+          if r.kind == 428 then
+            assertEquals(checked(r.int(20)), 0)
+            assertEquals(checked(r.int(28)), 1)
+            assertEquals(checked(r.byte(32)), 3)
+          Right(seen :+ r.kind)
+      })
+    assert(ids.containsSlice(Vector(5, 428)))
+  }
