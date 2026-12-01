@@ -1062,7 +1062,7 @@ object SheetEvaluator:
    * Empty rather than parse-failing. ArrayFormula kinds are NOT pinned: their text evaluates as an
    * array and the anchor takes element (0,0) (evaluateCellWithEvaluator).
    */
-  private[eval] def pinnedCache(value: CellValue): Option[CellValue] =
+  private[xl] def pinnedCache(value: CellValue): Option[CellValue] =
     pinnedCache(value, FormulaParser.parse)
 
   /** [[pinnedCache]] with the external check's parse supplied ([[pinnedExternalCache]]). */
