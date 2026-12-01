@@ -25,6 +25,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Formulas in 1904-date-system workbooks work in the book's own system** (#970). In a book with
+  `<workbookPr date1904="1"/>` the evaluator read the file's stored serials as 1900 serials while
+  date cells, dates xl computed (`=B1+365`, `DATE`) and date text were 1900 serials too, so a
+  formula mixing a stored serial with any of them was 1,462 days off (`=B2-B1` gave 1,827 for a
+  365-day span; XIRR a far smaller rate). Every serial conversion the evaluator makes now uses the
+  workbook's date system, as Excel does: a stored serial, a date cell's serial, a date a function
+  returns, date text (`DATEVALUE`, `VALUE`, the XIRR/XNPV dates range, which no longer refuses date
+  text in a 1904 book) and a date's text form in a criterion. The system comes from the workbook
+  the evaluator is given; a sheet evaluated alone keeps the 1900 system. New `DateSystem` in
+  xl-core names the two systems. `TEXT` prints a 1904 serial as its 1904 date, `DATE` before
+  1904-01-01 and a date serial past 9999-12-31 are `#NUM!` there, and a date cell on 1904-01-01 is
+  FALSE as a condition. API: `ArrayArithmetic`, `CriteriaMatcher.matches` and `DateText.serial`
+  gain a `using DateSystem` parameter defaulting to the 1900 system, and the `TExpr.decode*`
+  decoders are now `DateAwareDecoder` values that read in the book's system when handed to
+  `TExpr.ref`; calling one directly still reads in the 1900 system, so existing callers compile
+  unchanged. `TEXT(date,"General")` prints the 1904 serial. xl's own display reads a 1904 book's
+  date-formatted serials as 1904 dates: the CLI's `view`, `cell`, `search` and the HTML/SVG/raster
+  renders (in memory and under `--stream`), so a recalculated `=B2+1` no longer shows four years
+  early. API: `NumFmtFormatter.formatValue`, `RenderUtils.renderedContent`, `ResolvedCell.apply`,
+  `HtmlRenderer.toHtml` and `SvgRenderer.toSvg` gain overloads taking the `DateSystem`, and
+  `EvaluatingFormulaDisplay.forWorkbook(wb)` displays (and evaluates) in the book's system. The
+  Sheet-only display paths (`sheet.toHtml`, the `excel` interpolator's default strategy) and typed
+  codec reads still assume the 1900 system (docs/LIMITATIONS.md).
+
 - **CLI polish from the 0.28.0 dogfood** (#952):
   - `xl merge --help` states Excel's merge rules (growth over existing merges, the cut onto an empty
     upper-left cell, refusals, `#SPILL!`, no-ops), and `unmerge --help` says what it selects.
