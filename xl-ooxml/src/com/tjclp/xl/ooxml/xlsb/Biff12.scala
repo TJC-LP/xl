@@ -120,19 +120,56 @@ private[xl] object Biff12:
               case Right(updated) => loop(next, updated)
     loop(0, initial)
 
+  final case class ProductVersion(product: Int, version: Int, laterVersions: Boolean)
+  final case class Extension(kind: Int, offset: Int, targets: Vector[ProductVersion]):
+    def includesExcel: Boolean = targets.exists(_.product == 0)
+
+    def description: String =
+      targets.map(t => s"product ${t.product} version ${t.version}").mkString(", ")
+
+  /**
+   * FRT and AC record identifiers are local to a producer. An unspecified selector leaves the
+   * envelope opaque; the regular BIFF frame bounds and matching end records still apply.
+   */
+  def readExtension(r: Record): XLResult[Extension] =
+    def target(offset: Int): XLResult[ProductVersion] = r.int(offset).map { field =>
+      ProductVersion((field >>> 16) & 0x7fff, field & 0xffff, r.kind == 35 || field < 0)
+    }
+    val targets = r.kind match
+      case 35 if r.payloadSize == 4 => target(0).map(Vector(_))
+      case 37 if r.payloadSize >= 2 =>
+        for
+          low <- r.byte(0)
+          high <- r.byte(1)
+          count = low | (high << 8)
+          values <-
+            if r.payloadSize == 2 + count * 4 then
+              (0 until count).foldLeft[XLResult[Vector[ProductVersion]]](Right(Vector.empty)) {
+                (acc, i) =>
+                  acc.flatMap(items => target(2 + 4 * i).map(items :+ _))
+              }
+            else Right(Vector.empty)
+        yield values
+      case _ => Right(Vector.empty)
+    targets.map(Extension(r.kind, r.frameOffset, _))
+
+  def excelBlock(blocks: List[Extension], kind: Int): Boolean = blocks match
+    case b :: Nil => b.kind == kind && b.includesExcel
+    case _ => false
+
   /**
    * Visit extension payloads with their actual enclosing block identities. BIFF12 explicitly
    * permits codes in a future-record block to coincide with ordinary cell records.
    */
   def foldWithContext[A](path: String, bytes: Array[Byte], initial: A)(
-    f: (A, Record, List[Int]) => XLResult[A]
+    f: (A, Record, List[Extension]) => XLResult[A]
   ): XLResult[A] =
-    foldFrames(path, bytes, (initial, List.empty[Int])) { case ((state, blocks), r) =>
+    foldFrames(path, bytes, (initial, List.empty[Extension])) { case ((state, blocks), r) =>
       r.kind match
-        case 35 | 37 => Right(state -> (r.kind :: blocks))
+        case 35 | 37 => readExtension(r).map(b => state -> (b :: blocks))
         case 36 | 38 =>
           blocks match
-            case start :: rest if start + 1 == r.kind => Right(state -> rest)
+            case start :: rest if start.kind + 1 == r.kind => Right(state -> rest)
             case _ => Left(r.invalid("unexpected extension end"))
         case _ => f(state, r, blocks).map(_ -> blocks)
     }.flatMap { (state, blocks) =>

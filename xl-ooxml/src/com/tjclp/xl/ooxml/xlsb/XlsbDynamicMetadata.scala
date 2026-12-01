@@ -17,6 +17,16 @@ private[xl] object XlsbDynamicMetadata:
    * A new binary workbook has one XLDAPR cell metadata block shared by every spill anchor.
    * BrtEndDynamicArrayPr.fCollapsed is reserved and must be zero in XLSB.
    */
+  // Excel's XLDAPR metadata uses its own FRT producer/version pair. Older XL writers
+  // encoded these words as the single version 0x0202 under product zero.
+  private[xlsb] def producer: Array[Byte] = Biff12Out.encode { out => out.short(2); out.short(2) }
+  private def dynamicBlock(blocks: List[Biff12.Extension]): Boolean = blocks match
+    case block :: Nil if block.kind == 35 =>
+      block.targets.exists(t =>
+        (t.product == 2 && t.version == 2) || (t.product == 0 && t.version == 0x0202)
+      )
+    case _ => false
+
   def part: Array[Byte] = Biff12Out.encode { out =>
     out.record(332)
     out.record(334, Biff12Out.encode(_.int(1)))
@@ -33,7 +43,7 @@ private[xl] object XlsbDynamicMetadata:
     out.record(336)
     out.record(339, Biff12Out.encode { p => p.int(1); p.wideString("XLDAPR") })
     out.record(52)
-    out.record(35, Biff12Out.encode(_.int(0x0202)))
+    out.record(35, producer)
     out.record(4096, Biff12Out.encode(_.int(0)))
     out.record(4097, Biff12Out.encode { p => p.byte(1); p.byte(0) })
     out.record(36)
@@ -61,7 +71,7 @@ private[xl] object XlsbDynamicMetadata:
     private var cellStore = false
     private var futureIndex = -1
     private var activeFuture = false
-    private var extensionDepth = 0
+    private var extensions = List.empty[Biff12.Extension]
     private var dynamicBegin = false
 
     def result: Map[Int, ArrayMode.Dynamic] =
@@ -74,13 +84,16 @@ private[xl] object XlsbDynamicMetadata:
 
     def consume(r: Biff12.Record): XLResult[Unit] =
       r.kind match
-        case 35 | 37 => extensionDepth += 1; Right(())
-        case 36 | 38 => extensionDepth -= 1; Right(())
-        case 4096 if extensionDepth == 1 && activeFuture =>
+        case 35 | 37 => Biff12.readExtension(r).map(b => extensions = b :: extensions)
+        case 36 | 38 =>
+          extensions match
+            case first :: rest if first.kind + 1 == r.kind => extensions = rest; Right(())
+            case _ => Left(r.invalid("mismatched dynamic metadata envelope"))
+        case 4096 if dynamicBlock(extensions) && activeFuture =>
           // Excel also emits the implicit FRTBlank (no payload) on this start marker.
           if r.payloadSize == 0 || r.payloadSize >= 4 then { dynamicBegin = true; Right(()) }
           else Left(r.invalid("invalid dynamic-array property start record"))
-        case 4097 if extensionDepth == 1 && activeFuture && dynamicBegin =>
+        case 4097 if dynamicBlock(extensions) && activeFuture && dynamicBegin =>
           for
             flag <- r.byte(0)
             _ <- r.byte(1) // reserved fCollapsed is ignored on read
@@ -88,7 +101,7 @@ private[xl] object XlsbDynamicMetadata:
           yield
             if flag == 1 then variants.update(futureIndex, ArrayMode.Dynamic())
             dynamicBegin = false
-        case _ if extensionDepth != 0 => Right(())
+        case _ if extensions.nonEmpty => Right(())
         case 334 => typesActive = true; Right(())
         case 335 if typesActive => r.string(8, 255).map(s => { types += s; () })
         case 336 => typesActive = false; Right(())

@@ -62,7 +62,7 @@ private[xl] object XlsbMetadataAppend:
           count(t, typeId); push(typeEnd, one)
         case None => push(afterBegin, frame(334, _.int(1)) ++ one ++ frame(336, _ => ()))
     val item = Biff12Out.encode { out =>
-      out.record(52); out.record(35, Biff12Out.encode(_.int(0x0202)));
+      out.record(52); out.record(35, XlsbDynamicMetadata.producer);
       out.record(4096, Biff12Out.encode(_.int(0)))
       out.record(4097, Array[Byte](1, 0)); out.record(36); out.record(53)
     }

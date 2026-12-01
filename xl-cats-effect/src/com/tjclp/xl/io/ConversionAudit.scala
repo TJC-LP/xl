@@ -111,16 +111,21 @@ private[io] object ConversionAudit:
                 // The predicate reader validates both selectors and both alternatives before
                 // it considers a versioned column representable.
                 case k
-                    if inColumn && (XlsbFilters.modernRecordKinds(k) ||
-                      blocks == List(37) && XlsbFilters.columnRecordKinds(k)) =>
+                    if inColumn && (XlsbFilters
+                      .modernRecordKinds(k) && blocks.forall(_.includesExcel) ||
+                      Biff12.excelBlock(blocks, 37) && XlsbFilters.columnRecordKinds(k)) =>
                   hasCriteria = true
-                case 1024 | 1045 if blocks == List(37) && sheet => ()
-                case 2071 if blocks == List(37) && !sheet => ()
-                case 1117 | 2091 | 5095 | 5096 | 5097 if blocks == List(35) && !sheet => ()
+                case 1024 | 1045 if Biff12.excelBlock(blocks, 37) && sheet => ()
+                case 2071 if Biff12.excelBlock(blocks, 37) && !sheet => ()
+                case 1117 | 2091 | 5095 | 5096 | 5097 if Biff12.excelBlock(blocks, 35) && !sheet =>
+                  ()
                 // MS-XLSB 2.4.769 requires non-Excel consumers to ignore the runtime revision pointer.
-                case 3073 if blocks.nonEmpty && !sheet => ()
-                case 3072 if blocks.nonEmpty => () // optional revision UID
-                case k if blocks.nonEmpty => unknown += s"unconverted BIFF12 extension record $k"
+                case 3073 if Biff12.excelBlock(blocks, 37) && !sheet => ()
+                case 3072 if Biff12.excelBlock(blocks, 37) => () // optional revision UID
+                case k if blocks.nonEmpty =>
+                  val target = blocks.headOption.map(_.description).filter(_.nonEmpty)
+                  unknown += s"unconverted BIFF12 extension record $k" + target
+                    .fold("")(s => s" ($s)")
                 case k if !known(k) => unknown += s"unconverted BIFF12 record $k"
                 case _ => ()
               Right(())

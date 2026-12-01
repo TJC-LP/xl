@@ -95,18 +95,18 @@ private[xl] object XlsbBookExtensions:
         r.kind match
           case 553 if blocks.isEmpty =>
             XlsbWebPublishing.read(r).map(s => v.copy(web = Some(s)) -> pending)
-          case 1117 if blocks == List(35) =>
+          case 1117 if Biff12.excelBlock(blocks, 35) =>
             XlsbImageOptions.read(r).map(s => v.copy(image = Some(s)) -> pending)
-          case 2071 if blocks == List(37) =>
+          case 2071 if Biff12.excelBlock(blocks, 37) =>
             r.string(0, 32767).map(s => v.copy(path = Some(s)) -> pending)
-          case 2091 if blocks == List(35) =>
+          case 2091 if Biff12.excelBlock(blocks, 35) =>
             r.byte(if r.payloadSize >= 5 then 4 else 0)
               .map(b => v.copy(chartTracking = Some((b & 1) != 0)) -> pending)
-          case 5095 if blocks == List(35) =>
+          case 5095 if Biff12.excelBlock(blocks, 35) =>
             if pending.nonEmpty || v.calcFeatures.nonEmpty then
               Left(r.invalid("duplicate calculation features"))
             else Right(v -> Some(Vector.empty))
-          case 5097 if blocks == List(35) =>
+          case 5097 if Biff12.excelBlock(blocks, 35) =>
             for
               prior <- pending.toRight(r.invalid("calculation feature outside its list"))
               blank <- r.int(0)
@@ -118,7 +118,7 @@ private[xl] object XlsbBookExtensions:
                 r.invalid("trailing calculation feature data")
               )
             yield v -> Some(prior :+ name)
-          case 5096 if blocks == List(35) =>
+          case 5096 if Biff12.excelBlock(blocks, 35) =>
             pending
               .filter(_.nonEmpty)
               .toRight(r.invalid("empty or missing calculation feature list"))

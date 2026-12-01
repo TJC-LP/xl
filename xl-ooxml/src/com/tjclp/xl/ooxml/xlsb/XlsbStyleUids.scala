@@ -13,7 +13,7 @@ private[xlsb] object XlsbStyleUids:
 
   def read(path: String, b: Array[Byte], owner: Int = 48): XLResult[Map[Int, Uid]] =
     final case class State(
-      start: Option[Int] = None,
+      blocks: List[Biff12.Extension] = Nil,
       uid: Option[Uid] = None,
       closed: Boolean = false,
       found: Map[Int, Uid] = Map.empty
@@ -21,13 +21,18 @@ private[xlsb] object XlsbStyleUids:
     Biff12
       .foldFrames(path, b, State()) { (s, r) =>
         r.kind match
-          case 37 => Right(State(start = Some(r.frameOffset), found = s.found))
-          case 3072 if s.start.nonEmpty && r.payloadSize == 16 =>
-            text(r).map(v => s.copy(uid = s.start.map(n => Uid(n, v))))
-          case 38 if s.uid.nonEmpty => Right(s.copy(closed = true))
+          case 35 | 37 =>
+            Biff12.readExtension(r).map(b => State(blocks = b :: s.blocks, found = s.found))
+          case 3072 if Biff12.excelBlock(s.blocks, 37) && r.payloadSize == 16 =>
+            text(r).map(id => s.copy(uid = s.blocks.headOption.map(block => Uid(block.offset, id))))
+          case 36 | 38 =>
+            s.blocks match
+              case b :: rest if b.kind + 1 == r.kind =>
+                Right(s.copy(blocks = rest, closed = s.uid.nonEmpty && rest.isEmpty))
+              case _ => Left(r.invalid("unexpected revision metadata envelope end"))
           case kind if kind == owner && s.closed =>
             Right(State(found = s.found ++ s.uid.map(r.frameOffset -> _).toList))
-          case _ => Right(State(found = s.found))
+          case _ => Right(State(blocks = s.blocks, found = s.found))
       }
       .map(_.found)
 

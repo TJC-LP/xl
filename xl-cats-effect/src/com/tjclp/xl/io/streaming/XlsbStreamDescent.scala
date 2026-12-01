@@ -34,7 +34,7 @@ private[io] object XlsbStreamDescent:
 
   def known(path: String, in: InputStream, config: ReaderConfig): Boolean = boundary:
     new XlsbRawRecords(path, in, config).foreach { r =>
-      if r.kind == 1025 && r.enclosing == List(38) then break(true)
+      if r.kind == 1025 && Biff12.excelBlock(r.enclosing, 37) then break(true)
       r.skip()
     }
     false
@@ -52,8 +52,9 @@ private[io] object XlsbStreamDescent:
       if n > 255 then throw XLException(XLError.ParseError(path, "invalid font descent"))
       n
     new XlsbRawRecords(path, in, config).foreach { r =>
-      if r.enclosing == List(38) && r.kind == 1045 && !grid then sheet = Some(value(r))
-      else if r.enclosing == List(38) && r.kind == 1024 && grid then pending = Some(value(r))
+      if Biff12.excelBlock(r.enclosing, 37) && r.kind == 1045 && !grid then sheet = Some(value(r))
+      else if Biff12.excelBlock(r.enclosing, 37) && r.kind == 1024 && grid then
+        pending = Some(value(r))
       else
         if r.semantic then
           r.kind match
@@ -85,12 +86,17 @@ private[io] object XlsbStreamDescent:
       r.copy(bytes); state = n; true
     }
     def consume(r: XlsbRawRecords#Frame, grid: Boolean, out: OutputStream): Boolean =
-      if state == 1 && r.kind == 1024 && r.enclosing == List(38) && r.size == 2 then capture(r, 2)
-      else if state == 2 && r.kind == 38 && r.enclosing == List(38) && r.size == 0 then
+      if state == 1 && r.kind == 1024 && Biff12.excelBlock(r.enclosing, 37) && r.size == 2 then
+        capture(r, 2)
+      else if state == 2 && r.kind == 38 && Biff12.excelBlock(r.enclosing, 37) && r.size == 0 then
         capture(r, 3)
       else if state == 3 && r.kind == 0 && r.semantic && grid then false
       else
         flush(out)
-        if grid && r.kind == 37 && r.enclosing.isEmpty && r.size <= 64 then capture(r, 1) else false
+        if grid && r.kind == 37 && r.enclosing.isEmpty && r.opening.exists(
+            _.includesExcel
+          ) && r.size <= 64
+        then capture(r, 1)
+        else false
     def flush(out: OutputStream): Unit =
       if state != 0 then { bytes.writeTo(out); bytes.reset(); state = 0 }
