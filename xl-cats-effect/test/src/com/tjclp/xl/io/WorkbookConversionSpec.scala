@@ -289,3 +289,14 @@ class WorkbookConversionSpec extends CatsEffectSuite:
       }
     }
   }
+
+  test("read Beta 2 sheet property fields with their original layout during conversion") {
+    tmp(".xlsx").use { out =>
+      val source = TestFixtures.copyToTemp("poi-beta2.xlsb")
+      WorkbookConversion.convert[IO](source, out, WorkbookConversion.Policy.AllowLoss).map {
+        report =>
+          check(report)
+          assertEquals(read(out).sheets.map(_.name.value), Vector("Sheet1", "Sheet2", "Sheet3"))
+      }
+    }
+  }

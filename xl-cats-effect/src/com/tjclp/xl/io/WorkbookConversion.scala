@@ -437,7 +437,10 @@ object WorkbookConversion:
                 Option.empty[String]
               ) { (found, r) =>
                 if r.kind == (if sheet then 147 else 153) then
-                  r.string(if sheet then 19 else 8, 32767).map(s => Option.when(s.nonEmpty)(s))
+                  // Beta 2 predates the two four-byte synchronized scrolling coordinates in WsProp.
+                  val offset =
+                    if !sheet then 8 else if catalog.exists(_.book.legacyBeta2) then 11 else 19
+                  r.string(offset, 32767).map(s => Option.when(s.nonEmpty)(s))
                 else Right(found)
               }
             )
