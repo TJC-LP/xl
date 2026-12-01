@@ -14,7 +14,12 @@ import com.tjclp.xl.ooxml.xlsb.Biff12
  * Reads one BIFF12 framing header at a time. Skipped records are drained through the bounded stream
  * as well, so ignoring an extension or an out-of-range row still enforces inflation limits.
  */
-private[streaming] final class XlsbRecordInput(path: String, in: InputStream, config: ReaderConfig):
+private[streaming] final class XlsbRecordInput(
+  path: String,
+  in: InputStream,
+  config: ReaderConfig,
+  beginKind: Int = 129
+):
   import XlsbRecordInput.Header
 
   private val scratch = new Array[Byte](8192)
@@ -113,10 +118,10 @@ private[streaming] final class XlsbRecordInput(path: String, in: InputStream, co
             break(Left(invalid(offset, "unterminated extension block")))
           break(Right(None))
         case Right(Some(h)) =>
-          if first && h.kind != 129 then
-            break(Left(invalid(h.offset, "missing worksheet start record")))
-          if !first && extensionEnds.isEmpty && h.kind == 129 then
-            break(Left(invalid(h.offset, "duplicate worksheet start")))
+          if first && h.kind != beginKind then
+            break(Left(invalid(h.offset, s"expected start record $beginKind")))
+          if !first && extensionEnds.isEmpty && h.kind == beginKind then
+            break(Left(invalid(h.offset, s"duplicate start record $beginKind")))
           first = false
           h.kind match
             case 35 | 37 => extensionEnds = (h.kind + 1) :: extensionEnds
