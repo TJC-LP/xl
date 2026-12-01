@@ -161,3 +161,22 @@ class OfficeCryptoSpec extends CatsEffectSuite:
       yield assert(!present)
     }
   }
+
+  test("explicit Office 2007-compatible output uses Standard AES and can be read again") {
+    file.use { file =>
+      for
+        written <- OfficeCrypto
+          .writeXlsb[IO](fresh, file, password, OfficeCrypto.Protection.StandardAes128)
+        _ = checked(written)
+        mode <- IO.blocking {
+          Using.resource(new POIFSFileSystem(file.toFile, true)) { fs =>
+            val info = new EncryptionInfo(fs)
+            (info.getEncryptionMode.toString, info.getHeader.getKeySize)
+          }
+        }
+        reopened <- OfficeCrypto.readXlsb[IO](file, password)
+      yield
+        assertEquals(mode, ("standard", 128))
+        assertEquals(checked(reopened).sheets(0)(ref"B2").value, CellValue.Number(1))
+    }
+  }

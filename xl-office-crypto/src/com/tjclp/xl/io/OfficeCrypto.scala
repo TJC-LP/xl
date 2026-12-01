@@ -31,6 +31,13 @@ import com.tjclp.xl.workbooks.Workbook
  * while the effect runs, and is never placed in the Workbook or a diagnostic.
  */
 object OfficeCrypto:
+  /**
+   * New protected files use Agile AES-256 by default. Select Standard AES-128 explicitly for
+   * consumers limited to the Office Standard encryption container.
+   */
+  enum Protection derives CanEqual:
+    case AgileAes256, StandardAes128
+
   private val packageEntry = "EncryptedPackage"
   private val infoEntry = "EncryptionInfo"
 
@@ -68,9 +75,10 @@ object OfficeCrypto:
     }
 
   /**
-   * An authenticated, temporary plaintext package for streaming or metadata operations. The path is
-   * valid only inside Resource.use. Releasing or canceling the consumer removes the file. The
-   * maximum uncompressed size also bounds the decrypted ZIP on disk (zero disables it).
+   * A temporary plaintext package for streaming or metadata operations. Agile payloads are
+   * authenticated before use. The path is valid only inside Resource.use. Releasing or canceling
+   * the consumer removes the file. The maximum uncompressed size also bounds the decrypted ZIP on
+   * disk (zero disables it).
    */
   def decryptedPackage[F[_]: Sync](
     path: Path,
@@ -98,9 +106,19 @@ object OfficeCrypto:
     path: Path,
     password: Array[Char]
   ): F[XLResult[Unit]] =
+    writeXlsb(workbook, path, password, Protection.AgileAes256)
+
+  def writeXlsb[F[_]: Sync](
+    workbook: Workbook,
+    path: Path,
+    password: Array[Char],
+    protection: Protection
+  ): F[XLResult[Unit]] =
     Sync[F].blocking(protect {
       withPlaintextFile { plain =>
-        XlsbFiles.write(workbook, plain).flatMap(_ => encryptFile(plain, path, password))
+        XlsbFiles
+          .write(workbook, plain)
+          .flatMap(_ => encryptFile(plain, path, password, protection))
       }
     })
 
@@ -110,21 +128,47 @@ object OfficeCrypto:
     target: Path,
     password: Array[Char]
   ): F[XLResult[Unit]] =
+    encryptPackage(plain, target, password, Protection.AgileAes256)
+
+  def encryptPackage[F[_]: Sync](
+    plain: Path,
+    target: Path,
+    password: Array[Char],
+    protection: Protection
+  ): F[XLResult[Unit]] =
     Sync[F].blocking(protect {
-      XlsbFiles.withSnapshot(plain)((snapshot, _) => encryptFile(snapshot, target, password))
+      XlsbFiles.withSnapshot(plain)((snapshot, _) =>
+        encryptFile(snapshot, target, password, protection)
+      )
     })
 
-  private def encryptFile(plain: Path, path: Path, password: Array[Char]): XLResult[Unit] =
+  private def encryptFile(
+    plain: Path,
+    path: Path,
+    password: Array[Char],
+    protection: Protection
+  ): XLResult[Unit] =
     XlsbFiles.atomicWrite(path) { staged =>
       Using.resource(new POIFSFileSystem()) { ole =>
-        val info = new EncryptionInfo(
-          EncryptionMode.agile,
-          CipherAlgorithm.aes256,
-          HashAlgorithm.sha512,
-          256,
-          16,
-          ChainingMode.cbc
-        )
+        val info = protection match
+          case Protection.AgileAes256 =>
+            new EncryptionInfo(
+              EncryptionMode.agile,
+              CipherAlgorithm.aes256,
+              HashAlgorithm.sha512,
+              256,
+              16,
+              ChainingMode.cbc
+            )
+          case Protection.StandardAes128 =>
+            new EncryptionInfo(
+              EncryptionMode.standard,
+              CipherAlgorithm.aes128,
+              HashAlgorithm.sha1,
+              128,
+              16,
+              ChainingMode.ecb
+            )
         val enc = info.getEncryptor
         enc.confirmPassword(new String(password))
         Using.resource(enc.getDataStream(ole))(stream => Files.copy(plain, stream))
