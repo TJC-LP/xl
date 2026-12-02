@@ -538,6 +538,62 @@ class MergeStreamParitySpec extends FunSuite:
     }
   }
 
+  test("GH-1069: streamed merge refuses a cache reached through a batch-written formula") {
+    withDir { dir =>
+      val in = dir.resolve("input.xlsx")
+      val mem = dir.resolve("memory.xlsx")
+      val stream = dir.resolve("stream.xlsx")
+      write(
+        Workbook(
+          sheet("A1" -> num(1), "B1" -> num(7), "C1" -> num(14), "E1" -> f("C1+1", Some(num(15))))
+        ),
+        in
+      )
+      val ops =
+        """[{"op":"putf","ref":"C1","formula":"=B1*2"},{"op":"merge","range":"A1:B1"}]"""
+      val inMemory = runIn(ops, "-f", in.toString, "-o", mem.toString, "batch", "-")
+      assertEquals(inMemory.exit, 0, inMemory.stderr)
+      assertEquals(cache(read(mem), "E1"), Some(num(1)))
+
+      val streamed =
+        runIn(ops, "-f", in.toString, "-o", stream.toString, "--stream", "batch", "-")
+      assert(streamed.exit != 0, "a cache reached through a batch-written bridge must refuse")
+      assert(streamed.stderr.contains("BATCH_OP_FAILED"), streamed.stderr)
+      assert(streamed.stderr.contains("drop --stream"), streamed.stderr)
+      assert(!Files.exists(stream))
+    }
+  }
+
+  test("GH-1069: streamed merge refuses a cache reached through an uncached file formula") {
+    withDir { dir =>
+      val in = dir.resolve("input.xlsx")
+      val mem = dir.resolve("memory.xlsx")
+      val stream = dir.resolve("stream.xlsx")
+      write(
+        Workbook(
+          sheet(
+            "A1" -> num(1),
+            "B1" -> num(7),
+            "C1" -> f("B1*2"),
+            "E1" -> f("C1+1", Some(num(15)))
+          )
+        ),
+        in
+      )
+      val ops = """[{"op":"merge","range":"A1:B1"}]"""
+      val inMemory = runIn(ops, "-f", in.toString, "-o", mem.toString, "batch", "-")
+      assertEquals(inMemory.exit, 0, inMemory.stderr)
+      assertEquals(cache(read(mem), "E1"), Some(num(1)))
+
+      val streamed =
+        runIn(ops, "-f", in.toString, "-o", stream.toString, "--stream", "batch", "-")
+      assert(streamed.exit != 0, "a cache reached through an uncached bridge must refuse")
+      assert(streamed.stderr.contains("BATCH_OP_FAILED"), streamed.stderr)
+      assert(streamed.stderr.contains("drop --stream"), streamed.stderr)
+      assert(!Files.exists(stream))
+    }
+  }
+
   test("GH-948 review: OFFSET, INDEX and range operators in a criteria range slot") {
     withDir { dir =>
       val in = dir.resolve("input.xlsx")
