@@ -1188,3 +1188,97 @@ class WorkbookConversionSpec extends CatsEffectSuite:
       }
     }
   }
+
+  test("a clipboard workbook keeps its embedded range and both row measurements") {
+    import com.tjclp.xl.ooxml.xlsb.{XlsbBookExtensions, XlsbFontMetrics}
+    (tmp(".xlsx"), tmp(".xlsb")).tupled.use { (xml, binary) =>
+      IO.blocking {
+        val src = TestFixtures.copyToTemp("xlsb-interoperability/ClipboardBiff12.xlsb")
+        val book = "xl/workbook.bin"
+        val sheet = "xl/worksheets/sheet1.bin"
+        val input = zipParts(src)
+        val original = check(XlsbFontMetrics.fromBinary(sheet, input(sheet)))
+        assertEquals(original.default, None)
+        assertEquals(original.rows, Map(10 -> BigDecimal(6), 11 -> BigDecimal(6)))
+        check(WorkbookFile.write(read(src), xml, WriterConfig.default))
+        val output = zipParts(xml)
+        val root = check(
+          com.tjclp.xl.ooxml.XmlSecurity
+            .parseSafe(new String(output("xl/workbook.xml"), UTF_8), "book")
+        )
+        assertEquals((root \ "oleSize").map(_ \@ "ref").toVector, Vector("G11:H12"))
+        Files.writeString(binary, "existing")
+        assert(WorkbookFile.write(read(xml), binary, WriterConfig.default).isLeft)
+        assertEquals(Files.readString(binary), "existing")
+        val report = check(
+          WorkbookConversion.writeSync(
+            read(xml),
+            binary,
+            WorkbookConversion.Policy.AllowLoss,
+            WriterConfig.default
+          )
+        )
+        assertEquals(
+          report.losses.map(_.feature),
+          Vector("missing sheet-format descent set to the measured row value of 6 pixels")
+        )
+        val restored = zipParts(binary)
+        assertEquals(
+          check(XlsbFontMetrics.fromBinary(sheet, restored(sheet))),
+          original.copy(default = Some(BigDecimal(6)))
+        )
+        assertEquals(
+          check(XlsbBookExtensions.fromBinary(book, restored(book))).embeddedRange,
+          check(XlsbBookExtensions.fromBinary(book, input(book))).embeddedRange
+        )
+      }
+    }
+  }
+
+  test(
+    "the package thumbnail retains its registered content type, relationship and exact image in both formats"
+  ) {
+    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx")).tupled.use { (source, binary, xml) =>
+      IO.blocking {
+        val initial = com.tjclp.xl.workbooks.Workbook(com.tjclp.xl.sheets.Sheet("Preview"))
+        check(com.tjclp.xl.ooxml.XlsxWriter.write(initial, source))
+        val raw = zipParts(source)
+        val rel = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"
+        val thumb = "docProps/preview.png"
+        val image = java.util.Base64.getDecoder.decode(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jG4UAAAAASUVORK5CYII="
+        )
+        def insert(part: String, closing: String, node: String) = new String(raw(part), UTF_8)
+          .replace(closing, node + closing)
+          .getBytes(UTF_8)
+        val rels = insert(
+          "_rels/.rels",
+          "</Relationships>",
+          s"""<Relationship Id="thumb" Type="$rel" Target="$thumb"/>"""
+        )
+        val types = insert(
+          "[Content_Types].xml",
+          "</Types>",
+          s"""<Override PartName="/$thumb" ContentType="image/png"/>"""
+        )
+        write(
+          source,
+          raw ++ Map(thumb -> image, "_rels/.rels" -> rels, "[Content_Types].xml" -> types)
+        )
+        check(WorkbookFile.write(read(source), binary, WriterConfig.default))
+        check(WorkbookFile.write(read(binary), xml, WriterConfig.default))
+        for result <- List(binary, xml) do
+          val entries = zipParts(result)
+          assertEquals(entries(thumb).toVector, image.toVector)
+          val root = check(
+            com.tjclp.xl.ooxml.XmlSecurity
+              .parseSafe(new String(entries("_rels/.rels"), UTF_8), "_rels/.rels")
+          )
+          assertEquals(
+            (root \ "Relationship").filter(_ \@ "Type" == rel).map(_ \@ "Target").toVector,
+            Vector(thumb)
+          )
+          assert(new String(entries("[Content_Types].xml"), UTF_8).contains("image/png"))
+      }
+    }
+  }

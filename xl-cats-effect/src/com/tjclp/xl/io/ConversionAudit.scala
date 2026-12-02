@@ -3,7 +3,13 @@ package com.tjclp.xl.io
 import scala.collection.mutable
 import com.tjclp.xl.error.XLResult
 import com.tjclp.xl.ooxml.xlsb.XlsbSlicerRefs
-import com.tjclp.xl.ooxml.xlsb.{Biff12, XlsbBookExtensions, XlsbCompatibilityVersion, XlsbFilters}
+import com.tjclp.xl.ooxml.xlsb.{
+  Biff12,
+  XlsbBookExtensions,
+  XlsbCompatibilityVersion,
+  XlsbFilters,
+  XlsbSheetSettings
+}
 
 /** Inventory unrepresented features of the source workbook or worksheet before publishing. */
 private[io] object ConversionAudit:
@@ -109,7 +115,9 @@ private[io] object ConversionAudit:
                 ) =>
             "unconverted worksheet extension"
           case e: scala.xml.Elem
-              if !known(e.label) && !(sheet && e.label == "extLst") && (sheet || !supported(
+              if !known(e.label) && !(sheet && XlsbSheetSettings.recognized(
+                e
+              )) && !(sheet && e.label == "extLst") && (sheet || !supported(
                 e
               )) && !(e.label == "workbookProtection" && e.attributes.isEmpty && e.child.isEmpty) =>
             s"unconverted ${e.label} element"
@@ -118,8 +126,8 @@ private[io] object ConversionAudit:
     else
       source.part(path).flatMap { bytes =>
         val known =
-          if sheet then sheetRecords ++ Set(535, 537, 678)
-          else bookRecords ++ bookProtection ++ Set(154, 553)
+          if sheet then sheetRecords ++ Set(535, 537, 648, 649, 650, 663, 678)
+          else bookRecords ++ bookProtection ++ Set(154, 549, 553)
         val unknown = mutable.LinkedHashSet.empty[String]
         var inFilter = false
         var hasCriteria = false

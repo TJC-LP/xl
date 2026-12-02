@@ -1,6 +1,7 @@
 package com.tjclp.xl.ooxml.xlsb
 
 import scala.xml.{Elem, Node}
+import com.tjclp.xl.addressing.CellRange
 import com.tjclp.xl.error.{XLError, XLResult}
 
 /**
@@ -20,7 +21,8 @@ private[xl] object XlsbBookExtensions:
     calcFeatures: Vector[String] = Vector.empty,
     web: Option[XlsbWebPublishing.Settings] = None,
     image: Option[XlsbImageOptions.Settings] = None,
-    compatibility: Option[XlsbCompatibilityVersion.Settings] = None
+    compatibility: Option[XlsbCompatibilityVersion.Settings] = None,
+    embeddedRange: Option[CellRange] = None
   )
 
   private def children(n: Node) = n.child.collect { case e: Elem => e }.toVector
@@ -43,11 +45,17 @@ private[xl] object XlsbBookExtensions:
   private def choice(e: Elem): Boolean =
     e.namespace == mc && e.label == "Choice" && children(e).size == 1 && children(e).forall(abs)
 
+  private def embedded(e: Elem): Option[CellRange] =
+    if e.label == "oleSize" && children(e).isEmpty && e.attributes.asAttrMap.keySet == Set("ref")
+    then CellRange.parse(e \@ "ref").toOption.map(r => CellRange(r.start, r.end))
+    else None
+
   def recognizedXml(e: Elem): Boolean = e.label match
     case "AlternateContent" if e.namespace == mc =>
       children(e).exists(choice) && children(e).forall(c =>
         choice(c) || (c.namespace == mc && c.label == "Fallback" && children(c).isEmpty)
       )
+    case "oleSize" => embedded(e).nonEmpty
     case "webPublishing" => XlsbWebPublishing.fromXml(e).isDefined
     case "extLst" =>
       children(e).nonEmpty && children(e).forall(ext =>
@@ -58,6 +66,7 @@ private[xl] object XlsbBookExtensions:
     case _ => false
 
   def fromXml(root: Elem): XLResult[Values] =
+    val embeddedRanges = children(root).flatMap(embedded)
     val web = children(root).filter(_.label == "webPublishing").flatMap(XlsbWebPublishing.fromXml)
     val locations = children(root)
       .filter(e => e.namespace == mc && e.label == "AlternateContent")
@@ -74,7 +83,15 @@ private[xl] object XlsbBookExtensions:
       .map(e => e.attribute("chartTrackingRefBase").fold("false")(_.text))
     val groups = extensions.filter(calculation)
     val features = groups.flatMap(children).flatMap(children).map(_ \@ "name")
-    if Seq(locations.size, flags.size, groups.size, web.size, images.size, versions.size).exists(
+    if Seq(
+        locations.size,
+        flags.size,
+        groups.size,
+        web.size,
+        images.size,
+        versions.size,
+        embeddedRanges.size
+      ).exists(
         _ > 1
       )
     then Left(XLError.InvalidWorkbook("duplicate workbook extension"))
@@ -91,7 +108,8 @@ private[xl] object XlsbBookExtensions:
           features,
           web.headOption,
           images.headOption,
-          versions.headOption
+          versions.headOption,
+          embeddedRanges.headOption
         )
       )
 
@@ -105,6 +123,13 @@ private[xl] object XlsbBookExtensions:
               Left(r.invalid("duplicate workbook compatibility version"))
             else
               XlsbCompatibilityVersion.read(r).map(s => v.copy(compatibility = Some(s)) -> pending)
+          case 549 if blocks.isEmpty =>
+            if v.embeddedRange.isDefined || r.payloadSize != 16 then
+              Left(r.invalid("invalid embedded workbook range"))
+            else
+              XlsbSheetObjects
+                .range(r, 0)
+                .map(range => v.copy(embeddedRange = Some(range)) -> pending)
           case 553 if blocks.isEmpty =>
             XlsbWebPublishing.read(r).map(s => v.copy(web = Some(s)) -> pending)
           case 1117 if Biff12.excelBlock(blocks, 35) =>
@@ -171,14 +196,31 @@ private[xl] object XlsbBookExtensions:
       v.image.toList.map(XlsbImageOptions.xml) ++ tracker ++ features.toList ++ v.compatibility.map(
         XlsbCompatibilityVersion.xml
       )
-    val withWeb = v.web.fold(withPath) { settings =>
-      val at = withPath.child.indexWhere(n =>
+    val withRange = v.embeddedRange.fold(withPath) { r =>
+      val later = Set(
+        "customWorkbookViews",
+        "pivotCaches",
+        "smartTagPr",
+        "smartTagTypes",
+        "webPublishing",
+        "fileRecoveryPr",
+        "webPublishObjects",
+        "extLst"
+      )
+      val at = withPath.child.indexWhere(n => later(n.label))
+      val item = (<oleSize ref={r.toA1}/>).copy(scope = withPath.scope)
+      withPath.copy(child =
+        withPath.child.patch(if at < 0 then withPath.child.size else at, Seq(item), 0)
+      )
+    }
+    val withWeb = v.web.fold(withRange) { settings =>
+      val at = withRange.child.indexWhere(n =>
         Set("fileRecoveryPr", "webPublishObjects", "extLst").contains(n.label)
       )
-      withPath.copy(child =
-        withPath.child.patch(
-          if at < 0 then withPath.child.size else at,
-          Seq(XlsbWebPublishing.xml(settings, withPath)),
+      withRange.copy(child =
+        withRange.child.patch(
+          if at < 0 then withRange.child.size else at,
+          Seq(XlsbWebPublishing.xml(settings, withRange)),
           0
         )
       )
@@ -196,23 +238,35 @@ private[xl] object XlsbBookExtensions:
   def toBinary(path: String, bytes: Array[Byte], v: Values): XLResult[Array[Byte]] =
     if v == Values() then Right(bytes)
     else
+      final case class Positions(
+        properties: Int = 0,
+        calculation: Int = 0,
+        web: Int = 0,
+        end: Int = 0
+      )
       Biff12
-        .fold(path, bytes, 131, 132, (0, 0, 0)) { (s, r) =>
+        .fold(path, bytes, 131, 132, Positions()) { (s, r) =>
           r.kind match
-            case 131 | 128 | 153 => Right((r.endOffset, s._2, s._3))
-            // Last ordinary owner before BrtWebOpt in the Workbook part grammar.
-            case 144 | 666 | 354 | 39 | 157 | 549 | 397 | 385 | 154 | 598 =>
-              Right((s._1, r.endOffset, s._3))
-            case 132 => Right((s._1, s._2, r.frameOffset))
+            case 131 | 128 | 153 => Right(s.copy(properties = r.endOffset))
+            case 144 | 666 | 354 | 39 | 157 =>
+              Right(s.copy(calculation = r.endOffset, web = r.endOffset))
+            case 549 | 397 | 385 | 154 | 598 => Right(s.copy(web = r.endOffset))
+            case 132 => Right(s.copy(end = r.frameOffset))
             case _ => Right(s)
         }
-        .map { (afterProperties, afterBookData, end) =>
+        .map { positions =>
+          val end = positions.end
+          val embeddedSize = v.embeddedRange.map { range =>
+            val frame =
+              Biff12Out.encode(_.record(549, Biff12Out.encode(XlsbWriter.writeRange(_, range))))
+            XlsbRecordEdits.Replacement(positions.calculation, positions.calculation, frame)
+          }
           val location = v.path.toList.toVector.map { text =>
             val frame = Biff12Out.encode { out =>
               out.record(37, Array[Byte](1, 0, 3, 15, 0, -128))
               out.record(2071, Biff12Out.encode(_.wideString(text))); out.record(38)
             }
-            XlsbRecordEdits.Replacement(afterProperties, afterProperties, frame)
+            XlsbRecordEdits.Replacement(positions.properties, positions.properties, frame)
           }
           val images =
             v.image.map(s => XlsbRecordEdits.Replacement(end, end, XlsbImageOptions.frame(s)))
@@ -244,10 +298,11 @@ private[xl] object XlsbBookExtensions:
           val compatibility = v.compatibility
             .map(s => XlsbRecordEdits.Replacement(end, end, XlsbCompatibilityVersion.frame(s)))
           val web = v.web.map(s =>
-            XlsbRecordEdits.Replacement(afterBookData, afterBookData, XlsbWebPublishing.frame(s))
+            XlsbRecordEdits.Replacement(positions.web, positions.web, XlsbWebPublishing.frame(s))
           )
           XlsbRecordEdits.replace(
             bytes,
-            (location ++ web ++ images ++ tracking ++ calculation ++ compatibility).sortBy(_.from)
+            (location ++ embeddedSize ++ web ++ images ++ tracking ++ calculation ++ compatibility)
+              .sortBy(_.from)
           )
         }

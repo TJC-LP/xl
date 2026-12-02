@@ -371,7 +371,8 @@ object WorkbookConversion:
         val tail = r.`type`.split('/').lastOption.getOrElse("")
         if Set("core-properties", "extended-properties", "custom-properties", "ui/extensibility")(
             tail
-          ) || r.`type`.endsWith("/ui/extensibility")
+          ) || r.`type`.endsWith("/ui/extensibility") || (r.targetMode.forall(_ == "Internal") &&
+            r.`type` == "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail")
         then assets += (("", r.`type`, dest("", r)))
         else loss("_rels/.rels", s"root relationship ${r.`type`}")
       }
@@ -731,6 +732,15 @@ object WorkbookConversion:
         )
       val metricParts = fresh.sheets.zipWithIndex.flatMap { (s, i) =>
         tabs.get(s.name.value).map(p => p -> s"xl/worksheets/sheet${i + 1}.$destExt")
+      }
+      metricParts.foreach { (from, to) =>
+        val codec = com.tjclp.xl.ooxml.xlsb.XlsbSheetSettings
+        val settings =
+          if sourceBinary then take(codec.fromBinary(from, take(source.part(from))))
+          else take(codec.fromXml(from, take(source.xmlPart(from))))
+        if settings != codec.Values() then
+          if binary then take(out.editBinary(to)(bytes => codec.toBinary(to, bytes, settings)))
+          else take(out.editXml(to)(codec.toXml(_, settings)))
       }
       val dialogs = nonGrid.filter(_.dialog).map(_.path).toSet
       take(

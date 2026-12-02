@@ -64,10 +64,12 @@ private[xl] object XlsbAxisWorksheet:
       n
     val anchored =
       if local then ok(XlsbSparklineGrid.removeDestinations(path, source, edit)) else source
+    val withIgnoredTargets =
+      if local then ok(XlsbSheetSettings.moveIgnoredTargets(path, anchored, area)) else anchored
     val future = ok(
       XlsbFutureHeaders(
         path,
-        anchored,
+        withIgnoredTargets,
         Some(owner.value),
         edit,
         context,

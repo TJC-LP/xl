@@ -48,7 +48,19 @@ private[io] object ConversionFontMetrics:
           val participating =
             all.filter((path, _, data) => data.present || (measuredGrid && !dialogs(path)))
           val encoded = participating.traverse { (from, to, v) =>
-            out.binaryPart(to).flatMap(b => XlsbFontMetrics.sheetBinary(from, b, v)).map(to -> _)
+            // Clipboard workbooks can supply the same descent for every measured row
+            // without specifying a default. Keep the row measurements in lossy output.
+            val inferred = v.default match
+              case None =>
+                v.rows.valuesIterator.toSet.toList match
+                  case value :: Nil => Some(value)
+                  case _ => None
+              case Some(_) => None
+            val metrics = v.copy(default = v.default.orElse(inferred))
+            out
+              .binaryPart(to)
+              .flatMap(b => XlsbFontMetrics.sheetBinary(from, b, metrics))
+              .map(bytes => (from, to, bytes, inferred))
           }
           encoded match
             case Left(XLError.UnsupportedCapability(_, where, reason)) =>
@@ -65,6 +77,13 @@ private[io] object ConversionFontMetrics:
                       XlsbFontMetrics.styleBinary("xl/styles.bin", _)
                     )
                   else Right(())
-                _ <- parts.traverse_((to, b) => out.editBinary(to)(_ => Right(b)))
-              yield ()
+                _ <- parts.traverse_((_, to, b, _) => out.editBinary(to)(_ => Right(b)))
+              yield parts.foreach { (from, _, _, inferred) =>
+                inferred.foreach(n =>
+                  loss(
+                    from,
+                    s"missing sheet-format descent set to the measured row value of $n pixels"
+                  )
+                )
+              }
     yield ()
