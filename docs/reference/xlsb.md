@@ -17,6 +17,12 @@ An ordinary binary read retains formula expressions, their stored results and th
 
 For a values snapshot, `Excel.readXlsbValues(path)` returns an `XLResult[Workbook]`. Formulas become their stored results, formatted dates remain serial numbers, and the result can be exported as a fresh XLSX. Use this API when those are the desired conversion semantics.
 
+## Formula caches and recalculation
+
+Every native XLSB formula record carries a stored result. When a model formula has `cachedValue = None`, XL writes a provisional empty string and sets `GrbitFmla.fAlwaysCalc` to request recalculation. A reader opened before Excel recalculates therefore sees `Some(CellValue.Text(""))` and the formula’s recalculation flag. A values-only read returns the stored empty string.
+
+A formula such as `IF(FALSE,1,"")` can also have a genuine empty-string result, including when the source workbook requests recalculation. XL preserves that stored value. The flag tells a consumer to recalculate. A genuine empty result and a provisional result can have identical native bytes.
+
 ## Streaming
 
 ```scala
