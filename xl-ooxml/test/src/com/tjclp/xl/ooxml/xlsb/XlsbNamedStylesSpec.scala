@@ -211,3 +211,45 @@ class XlsbNamedStylesSpec extends FunSuite:
         .formatCode(ok(XlsbStyles.read("source", src)).cellStyles(1).numFmt)
     )
   }
+
+  test(
+    "calamine's native format 56 is reported once and its code survives a strict return to XLSB"
+  ) {
+    val src = Using.resource(
+      getClass.getResourceAsStream("/fixtures/calamine-short-cell-styles.bin")
+    )(_.readAllBytes())
+    val original = ok(XlsbStyles.read("calamine styles", src))
+    val code = original.customNumFmts.toMap.apply(56)
+    assert(original.cellStyles.forall(!_.numFmtId.contains(56)))
+    val fresh = xml(plain)
+    val declaration = <numFmts count="1"><numFmt numFmtId="56" formatCode={
+      com.tjclp.xl.styles.numfmt.NumFmt.formatCode(code)
+    }/></numFmts>
+    val touched =
+      fresh.copy(child = declaration +: fresh.child.filterNot(_.label == "numFmts").map {
+        case xs: Elem if xs.label == "cellXfs" || xs.label == "cellStyleXfs" =>
+          xs.copy(child = xs.child.map {
+            case x: Elem if x.label == "xf" =>
+              x % new scala.xml.UnprefixedAttribute("numFmtId", "56", scala.xml.Null);
+            case other => other
+          })
+        case e => e
+      })
+    Vector(plain, touched.toString.getBytes(StandardCharsets.UTF_8)).foreach { target =>
+      val out = ok(XlsbNamedStyles.transcode("calamine styles", src, true, target))
+      val slot = out.numFmtForSource(56); assert(slot >= 164 && slot <= 382)
+      assert(
+        out.losses.exists(_.contains("source XLSB declares nonstandard built-in number format 56"))
+      )
+      val transferred = xml(out.bytes)
+      assert(!(transferred \\ "xf").exists(x => (x \@ "numFmtId") == "56"))
+      assert(!(transferred \ "numFmts" \ "numFmt").exists(x => (x \@ "numFmtId") == "56"))
+      val back = ok(XlsbNamedStyles.transcode("XML", out.bytes, false, native))
+      assertEquals(back.losses, Vector.empty)
+      assertEquals(
+        ok(XlsbStyles.read("returned native styles", back.bytes)).customNumFmts.toMap
+          .get(back.numFmtForSource(slot)),
+        Some(code)
+      )
+    }
+  }

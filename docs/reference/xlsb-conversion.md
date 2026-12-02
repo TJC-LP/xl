@@ -50,6 +50,8 @@ Worksheet AutoFilters retain their range and selected values, custom comparisons
 
 Cell and named-style XFs retain the source built-in number-format ID, including locale-sensitive accounting slots. An explicitly declared built-in code keeps its reserved slot even if an ordinary custom format has the same code. An XML override at a reserved ID that BIFF12 cannot declare is identified during strict conversion. AllowLoss assigns that code a legal custom slot. BIFF12 permits localized declarations at IDs 5–8, 23–26, 41–44 and 63–66. [Microsoft BIFF12 number-format record](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xlsb/32f76a5f-828c-4ebb-ace8-e1f11c2101d1)
 
+Some producers also place localized declarations at reserved IDs outside the BIFF12 ranges in the original XLSB. When converting these files to XML, AllowLoss records the source ID and carries the precise code in a legal custom slot. That resulting XML can be converted back to XLSB without a second format-ID loss.
+
 ## Diagonal borders
 
 `Border.withDiagonal` sets a shared line style and color for the rising, falling or crossed lines of a cell. For example, `Border.none.withDiagonal(DiagonalBorder.both(BorderSide(BorderStyle.Thin, Color.Rgb(0xff287799))))` applies a blue cross. `withoutDiagonal` clears that line and its direction flags. Both workbook formats retain their four edge borders independently. HTML and SVG render active lines, including on blank styled cells and merged cells.
@@ -57,5 +59,7 @@ Cell and named-style XFs retain the source built-in number-format ID, including 
 ## Workbook compatibility version
 
 Converting an Excel workbook preserves its saved compatibility version and its minimum version for warnings. Both fields use unsigned 32-bit values. A future record with a different producer at the same record number is reported as an unknown extension. [Microsoft workbook compatibility schema](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/294f537a-8085-415a-82ad-979e2912c316)
+
+## PivotTable slicers
 
 A tabular PivotTable slicer keeps its source field, ordered cache items, selected items, connected PivotTables, caption, layout and drawing anchor through XLSB/XLSX conversion. The converter follows the workbook and sheet relationships and remaps physical tab IDs when the destination renumbers sheets. Missing pivot bindings or unrecognized slicer data are reported before a strict write. Explicit lossy conversion drops orphaned slicer controls with their drawing anchors.

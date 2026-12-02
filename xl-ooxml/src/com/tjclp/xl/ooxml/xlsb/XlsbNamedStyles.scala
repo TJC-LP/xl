@@ -203,7 +203,18 @@ private[xl] object XlsbNamedStyles:
       val f = intern(fonts, source(fonts).map(palette));
       val g = intern(fills, source(fills).map(palette))
       val b = intern(borders, source(borders).map(palette))
-      val fmts = mutable.ArrayBuffer.from(target(formats))
+      // Some producers write localized IDs outside the BrtFmt ranges. Preserve the code in a
+      // portable custom slot on import so the XML output can subsequently be written as valid BIFF12.
+      val nonportableNative =
+        if source.bin.isEmpty then Set.empty[Int]
+        else
+          source(formats).iterator
+            .map(e => value(id(e, "numFmtId")))
+            .filter(i => i < 164 && !XlsbStyleWriter.permitsBuiltInDeclaration(i))
+            .toSet
+      val (temporary, portable) =
+        target(formats).partition(e => nonportableNative(value(id(e, "numFmtId"))))
+      val fmts = mutable.ArrayBuffer.from(portable)
       val declared = mutable.Map.from(
         fmts.map(e =>
           value(id(e, "numFmtId")) -> prop(e, "formatCode").getOrElse(
@@ -220,22 +231,43 @@ private[xl] object XlsbNamedStyles:
           prop(e, "formatCode").foreach(code => customByCode.getOrElseUpdate(code, slot))
       }
       val limit = if binaryTarget then 382 else 65535
-      def internCustom(fmt: Elem, sourceId: Int, code: String): Int = customByCode.getOrElseUpdate(
-        code, {
+      def internCustom(fmt: Elem, sourceId: Int, code: String, cap: Int = limit): Int =
+        customByCode.get(code).filter(_ <= cap).getOrElse {
           val n =
-            if sourceId >= 164 && sourceId <= limit && !declared.contains(sourceId) then sourceId
+            if sourceId >= 164 && sourceId <= cap && !declared.contains(sourceId) then sourceId
             else
-              (164 to limit)
+              (164 to cap)
                 .find(i => !declared.contains(i))
                 .getOrElse(error("too many custom number formats"))
-          fmts += set(fmt, "numFmtId", n.toString); declared.update(n, code); n
+          fmts += set(fmt, "numFmtId", n.toString)
+          declared.update(n, code); customByCode.update(code, n); n
         }
-      )
+      // The fresh XML writer can already have materialized this same low declaration and referenced
+      // it from a cell or master XF. Rehome it without moving either XF table's slots.
+      val temporaryIds = temporary.map { e =>
+        val i = value(id(e, "numFmtId"));
+        val code = prop(e, "formatCode").getOrElse(error("missing target format code"))
+        i -> internCustom(e, i, code, 382)
+      }.toMap
+      if temporaryIds.nonEmpty then
+        Vector(masters, cells).foreach { section =>
+          result.update(
+            section,
+            result.getOrElse(section, Vector.empty).map { e =>
+              temporaryIds
+                .get(value(id(e, "numFmtId")))
+                .fold(e)(n => set(e, "numFmtId", n.toString))
+            }
+          )
+        }
       val declaredFormats = source(formats).map { fmt =>
         val i = value(id(fmt, "numFmtId"));
         val code = prop(fmt, "formatCode").getOrElse(error("missing source format code"))
         val slot =
           if i >= 164 then internCustom(fmt, i, code)
+          else if nonportableNative(i) then
+            losses += s"source XLSB declares nonstandard built-in number format $i; its exact code was assigned a portable custom format"
+            internCustom(fmt, i, code, 382)
           else if binaryTarget && !XlsbStyleWriter.permitsBuiltInDeclaration(i) then
             losses += s"XLSB cannot declare a localized override at built-in number format $i; its code was assigned a custom format"
             internCustom(fmt, i, code)
