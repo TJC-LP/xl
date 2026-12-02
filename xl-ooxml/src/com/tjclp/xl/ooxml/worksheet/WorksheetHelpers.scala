@@ -750,7 +750,12 @@ private def applyViewAttrs(sheetView: Elem, view: SheetView): Elem =
     "zoomScaleSheetLayoutView",
     view.zoomScaleSheetLayoutView.map(_.toString)
   )
-  val withTopLeft = setOrRemove(withZoomLayout, "topLeftCell", view.topLeftCell.map(_.toA1))
+  val withPageLayout = setOrRemove(
+    withZoomLayout,
+    "zoomScalePageLayoutView",
+    view.zoomScalePageLayoutView.map(_.toString)
+  )
+  val withTopLeft = setOrRemove(withPageLayout, "topLeftCell", view.topLeftCell.map(_.toA1))
   view.tabSelected match
     case Some(selected) =>
       withTopLeft % new UnprefixedAttribute("tabSelected", if selected then "1" else "0", Null)

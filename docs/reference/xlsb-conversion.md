@@ -42,6 +42,10 @@ A cell's `RichText.phonetics` holds its pronunciation, base-text ranges and phon
 
 BIFF12 permits a reading for the whole string without individual ranges. XL writes that as a whole-string `rPh` range in SpreadsheetML. Strings with phonetic settings and no reading retain their `phoneticPr`. A reading without local settings inherits its worksheet default when the workbook is loaded. The one-pass row stream returns each string’s declared settings as it encounters the cell data. When native runs have different display settings, strict conversion identifies the affected cell. AllowLoss retains its readings and ranges and selects a single style for the XML string. A native read and save preserves the separate run settings. Strict conversion also identifies reading text preceding the first mapped segment when XML has no base range for it. When converting to XLSB, AllowLoss reports empty XML ruby segments and keeps the segments that contain reading characters.
 
+## Worksheet zoom
+
+`SheetView` keeps the active zoom and the zoom remembered for Normal, Page Break Preview, and Page Layout views. Some Excel 2013 exports contain an out-of-range value in an inactive zoom cache. XL reads the active view and preserves that cache on native saves until its setting is edited. Cross-format conversion reports the affected view and its source percentage.
+
 ## Worksheet filters
 
 Worksheet AutoFilters retain their range and selected values, custom comparisons, date groups, top-ten and dynamic conditions, colors and icons. An Office 2010 alternate-content column exposes its modern condition and its older Excel fallback as `FilterCriteria.Alternate`. Strict conversion reports unrecognized criteria with their column IDs. An explicit lossy conversion can retain the other columns, and a native source-backed edit preserves untouched column records.

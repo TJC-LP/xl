@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Retain each worksheet’s Page Layout zoom when rebuilding or converting workbooks. Fresh XML output now includes the original `zoomScalePageLayoutView` percentage. XLSB reads retain a valid active zoom when an Excel export contains an out-of-range cached view percentage.
+
 - Preserve the source built-in number-format slot when writing or converting locale-sensitive cell styles. Detached workbooks keep native accounting formats and separately allocate genuine custom codes. The named-style fixture now emits its original built-in accounting ID 43 in both XML backends.
 
 - Add `xl -f source.xlsx -o target.xlsb convert` for workbook format conversion. Strict conversion protects the destination on unsupported features. `--allow-loss` publishes the converted workbook and reports each omitted feature.
