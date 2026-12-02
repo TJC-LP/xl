@@ -34,7 +34,15 @@ private[xl] object XlsbQueryTable:
 
   def read(path: String, b: Array[Byte]): XLResult[Elem] = boundary:
     val p = new PivotPart(path, e => break(Left(e))); import p.*
-    val s = new Stream(b); val h = s.read(447); val raw = h.int(); val flagsWord = raw ^ (1 << 9)
+    val s = new Stream(b)
+    val uid = Option.when(s.nextKind == 37) {
+      val owner = get(Biff12.readExtension(s.read(37).record))
+      if !Biff12.excelBlock(List(owner), 37) then fail("unsupported query table extension producer")
+      val id = get(XlsbStyleUids.text(s.read(3072).record))
+      s.empty(38)
+      id
+    }
+    val h = s.read(447); val raw = h.int(); val flagsWord = raw ^ (1 << 9)
     val growth = grow.lift((raw >>> 6) & 3).getOrElse(fail("invalid query-table growth mode"))
     val fmt = h.word(); val id = h.unsigned(); val name = h.wide(255); h.end()
     val attrs = flags(bools, flagsWord).filter(_._1.nonEmpty) ++ Vector(
@@ -83,18 +91,18 @@ private[xl] object XlsbQueryTable:
       )
     }
     s.empty(448); s.eof()
-    Right(
-      xml("queryTable", attrs, refresh.toList).copy(scope =
-        (<queryTable xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>).scope
-      )
+    val root = xml("queryTable", attrs, refresh.toList).copy(scope =
+      (<queryTable xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>).scope
     )
+    Right(uid.fold(root)(id => XlsbStyleUids.withRevision16(root, id, root = true)))
 
   def write(path: String, x: Elem): XLResult[Array[Byte]] = boundary:
     val p = new PivotPart(path, e => break(Left(e))); import p.*
     if x.label != "queryTable" then fail("expected queryTable")
     check(
       x,
-      bools.toSet ++ Set("growShrinkType", "autoFormatId", "connectionId", "name"),
+      bools.toSet ++ Set("growShrinkType", "autoFormatId", "connectionId", "name") ++ XlsbStyleUids
+        .revision16Keys(x),
       Set("queryTableRefresh")
     )
     if children(x).size > 1 then fail("duplicate queryTableRefresh")
@@ -104,6 +112,8 @@ private[xl] object XlsbQueryTable:
     if name.isEmpty || name.length > 255 then fail("invalid query-table name")
     Right(Biff12Out.encode { out =>
       def emit(k: Int)(f: Biff12Out => Unit) = out.record(k, Biff12Out.encode(f))
+      val uid = x.attribute(XlsbStyleUids.revision16, "uid").map(_.text)
+      out.bytes(get(XlsbStyleUids.prefixValue(uid, 0x1105)))
       emit(447) { c =>
         c.int((mask(x, bools, default) ^ (1 << 9)) | (growth << 6));
         c.short(number(x, "autoFormatId", max = 20)); c.int(number(x, "connectionId", min = 1));
