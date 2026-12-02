@@ -221,13 +221,13 @@ private[io] object XlsbImport:
         .toRight(XLError.ParseError(path, "missing XLSB part"))
         .map(entry => ZipEntryGuard.open(zip, entry, config))
 
-    def xmlPart(path: String): XLResult[scala.xml.Elem] =
-      part(path).flatMap(bytes =>
-        Try {
-          val parser = XmlSecurity.secureSaxParserFactory().newSAXParser()
-          scala.xml.XML.withSAXParser(parser).load(new ByteArrayInputStream(bytes))
-        }.toEither.left.map(e => XLError.ParseError(path, e.toString))
-      )
+    def xmlPart(path: String): XLResult[scala.xml.Elem] = part(path).flatMap(xmlBytes(path, _))
+
+    def xmlBytes(path: String, bytes: Array[Byte]): XLResult[scala.xml.Elem] =
+      Try {
+        val parser = XmlSecurity.secureSaxParserFactory().newSAXParser()
+        scala.xml.XML.withSAXParser(parser).load(new ByteArrayInputStream(bytes))
+      }.toEither.left.map(e => XLError.ParseError(path, e.toString))
 
     def relationships(path: String): XLResult[Relationships] =
       for

@@ -2,7 +2,7 @@ package com.tjclp.xl.context
 
 import scala.annotation.{experimental, unroll}
 
-import com.tjclp.xl.addressing.{ARef, SheetName}
+import com.tjclp.xl.addressing.{ARef, Column, GridAxisShift, Row, SheetName}
 import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.charts.Chart
 import com.tjclp.xl.drawings.Drawing
@@ -52,10 +52,37 @@ object SourceContent:
     case b: ArraySeq.ofByte => b.unsafeArray
     case other => other.toArray
 
-/**
- * The source workbook part and the model as decoded before any edits. Sheets and their immutable
- * cell stores are shared with the model returned to the caller. The baseline has no source context.
- */
+/** A checked row or column edit used to relocate source XML cell references. */
+final case class WorksheetGridEdit(rows: Boolean, first: Int, delta: Int) derives CanEqual
+
+object WorksheetGridEdit:
+  /**
+   * Apply the recorded edits in order, distinguishing a deleted anchor from an invalid insertion.
+   */
+  private[xl] def anchor(
+    edits: Vector[WorksheetGridEdit],
+    ref: ARef
+  ): com.tjclp.xl.error.XLResult[Option[ARef]] =
+    edits.foldLeft[com.tjclp.xl.error.XLResult[Option[ARef]]](Right(Some(ref))) { (result, e) =>
+      result.flatMap {
+        case None => Right(None)
+        case Some(cell) =>
+          val index = if e.rows then cell.row.index0 else cell.col.index0
+          val limit = if e.rows then Row.MaxIndex0 else Column.MaxIndex0
+          val moved = GridAxisShift
+            .point(index, e.first, e.delta, limit)
+            .map(i =>
+              if e.rows then ARef.from0(cell.col.index0, i) else ARef.from0(i, cell.row.index0)
+            )
+          Either.cond(
+            moved.nonEmpty || e.delta < 0,
+            moved,
+            com.tjclp.xl.error.XLError
+              .InvalidRange(cell.toA1, "annotation displaced outside worksheet")
+          )
+      }
+    }
+
 final case class XlsbAxisStep(
   part: String,
   rows: Boolean,
@@ -161,7 +188,8 @@ final case class SourceContext(
     Option[com.tjclp.xl.protection.WorkbookProtection]
   ] = None,
   @experimental @unroll fileSharingAsRead: Option[Option[com.tjclp.xl.protection.FileSharing]] =
-    None
+    None,
+  @experimental @unroll xmlGridEdits: Map[String, Vector[WorksheetGridEdit]] = Map.empty
 ) derives CanEqual:
 
   def xlsb: Option[XlsbSource] = content match
@@ -187,6 +215,17 @@ final case class SourceContext(
               SourceContent.Xlsb(
                 archive,
                 src.copy(axisSteps = src.axisSteps :+ XlsbAxisStep(p, rows, at, delta))
+              )
+            )
+          )
+      case SourceContent.OnDisk(_) | SourceContent.InMemory(_) if delta != 0 =>
+        sheetPathMapping
+          .get(sheet)
+          .fold(this)(p =>
+            copy(xmlGridEdits =
+              xmlGridEdits.updated(
+                p,
+                xmlGridEdits.getOrElse(p, Vector.empty) :+ WorksheetGridEdit(rows, at, delta)
               )
             )
           )

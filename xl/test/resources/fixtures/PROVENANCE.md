@@ -23,3 +23,7 @@ SHA-256 `8ded1fa7d5b503a93f4c992743966f0c5a281fc3fccc77b27023298b3963dc60`
 ### SheetJS sparse shared formulas
 
 `sheetjs-sparse-shared.xlsb` is the unmodified Excel 2013 conversion of Apache POI’s `ex45046-21984.xls`. Its shared formula has master G5 inside the bounding range F5:N6. The library reads the formula records and does not run the embedded VBA. The original and its Excel derivative use the Apache License 2.0. SHA-256 `b4ee24b4731508568adbf04c4d6fa4ec3a57c7e91e704a08d7ba87ac42e0b886`. [Pinned source](https://github.com/warpech/test_files/blob/ca82570ee1d5bb23aa3cf48ff47f6b8f70d5a2d2/2013/apachepoi_ex45046-21984.xls.xlsb)
+
+## Threaded conversations
+
+The LibreOffice threaded-comment workbook contains a two-message conversation at A2 and a workbook-level person record. It is covered by the MPL 2.0 license accompanying the LibreOffice fixtures in xl-ooxml/test/resources/fixtures/xlsb-interoperability/COPYING.MPL. [Upstream fixture](https://github.com/LibreOffice/core/blob/31e2c176d08559cb9a16c2d23055699e8eaf7a6f/sc/qa/unit/data/xlsx/threadedComment.xlsx)

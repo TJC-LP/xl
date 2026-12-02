@@ -2367,6 +2367,35 @@ object XlsxWriter:
       else Set.empty
     val livePreservableParts = preservableParts -- removalOrphans -- droppedCalcChain
 
+    val movedConversations = sourceContext
+      .filter(_.xmlGridEdits.nonEmpty)
+      .map { ctx =>
+        withSourceZip(ctx.content) { archive =>
+          ctx.xmlGridEdits.iterator.flatMap { (owner, edits) =>
+            val rels = parseOptionalEntry(archive, partRelsPathOf(owner))(Relationships.fromXml)
+            rels.toList
+              .flatMap(_.findAllByType(ThreadedCommentsXml.threadRel))
+              .filter(_.targetMode.forall(_ == "Internal"))
+              .flatMap(r => resolveRelTarget(owner, r.target))
+              .filter(livePreservableParts)
+              .flatMap { part =>
+                archive
+                  .withEntry(part) { (_, in) =>
+                    val root = scala.xml.XML
+                      .withSAXParser(XmlSecurity.secureSaxParserFactory().newSAXParser())
+                      .load(in)
+                    val updated = ThreadedCommentsXml
+                      .move(part, root, com.tjclp.xl.context.WorksheetGridEdit.anchor(edits, _))
+                      .fold(e => throw com.tjclp.xl.error.XLException(e), identity)
+                    Option.unless(updated eq root)(part -> updated)
+                  }
+                  .flatten
+              }
+          }.toMap
+        }
+      }
+      .getOrElse(Map.empty[String, Elem])
+
     val sharedStringsInOutput = sourceHasSharedStrings || regenerateSharedStrings
     // Regenerated sheets ALWAYS encode against whatever SST ships in the output — preserved,
     // combined, or freshly generated. The old `if regenerateSharedStrings then sst else None`
@@ -3175,7 +3204,10 @@ object XlsxWriter:
             vmlPathsToSkip.contains(path) || drawingPlan.skipPaths.contains(path) ||
               appendedMetadataPath.contains(path)
 
-          if !shouldSkip then copyPreservedPart(ctx.content, path, zip)
+          if !shouldSkip then
+            movedConversations.get(path) match
+              case Some(updated) => writePart(zip, path, updated, config)
+              case None => copyPreservedPart(ctx.content, path, zip)
         }
       }
 
