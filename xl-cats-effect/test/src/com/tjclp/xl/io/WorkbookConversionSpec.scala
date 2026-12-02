@@ -1460,3 +1460,57 @@ class WorkbookConversionSpec extends CatsEffectSuite:
       }
     }
   }
+
+  test("drawing shape links to cells within the same workbook keep their target fragments") {
+    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx")).tupled.use { (src, bin, back) =>
+      IO.blocking {
+        val original = zipParts(TestFixtures.copyToTemp("chart-bar.xlsx"))
+        val drawing = "xl/drawings/drawing1.xml"
+        val rels = ConversionPackage.relsPath(drawing)
+        val bookmark = "#'Cash Dashboard'!A1"
+        val originalRels = new String(original(rels), UTF_8)
+        val hyperlink =
+          "<Relationship Id=\"go\" Type=\"" + com.tjclp.xl.ooxml.XmlUtil.relTypeHyperlink + "\" Target=\"" + bookmark + "\"/>"
+        val updated =
+          originalRels.replace("</Relationships>", hyperlink + "</Relationships>").getBytes(UTF_8)
+        // Add a real click target to the chart's drawing properties; anchor XML is a portable asset.
+        val drawable = scala.xml.XML.loadString(new String(original(drawing), UTF_8))
+        def bind(n: scala.xml.Node): scala.xml.Node = n match
+          case e: scala.xml.Elem if e.label == "cNvPr" =>
+            e.copy(child =
+              e.child :+ <a:hlinkClick xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="go"/>
+            )
+          case e: scala.xml.Elem => e.copy(child = e.child.map(bind))
+          case other => other
+        val raw = bind(drawable).toString.getBytes(UTF_8)
+        val chart = "xl/charts/chart1.xml"
+        val book = "xl/workbook.xml"
+        val wb = new String(original(book), UTF_8)
+          .replace("name=\"ChartData\"", "name=\"Cash Dashboard\"")
+          .getBytes(UTF_8)
+        val chartXml = new String(original(chart), UTF_8)
+          .replace("'ChartData'!", "'Cash Dashboard'!")
+          .getBytes(UTF_8)
+        write(
+          src,
+          original
+            .updated(rels, updated)
+            .updated(drawing, raw)
+            .updated(book, wb)
+            .updated(chart, chartXml)
+        )
+        check(WorkbookFile.write(read(src), bin, WriterConfig.default))
+        check(WorkbookFile.write(read(bin), back, WriterConfig.default))
+        Vector(bin, back).foreach { file =>
+          val parts = zipParts(file)
+          assert(parts(rels).sameElements(updated))
+          assert(parts(drawing).sameElements(raw))
+        }
+        // The same text still cannot serve as the internal target of a chart part.
+        val bad = originalRels.replace("/xl/charts/chart1.xml", bookmark).getBytes(UTF_8)
+        write(src, original.updated(rels, bad)); Files.writeString(bin, "existing")
+        assert(WorkbookFile.write(read(src), bin, WriterConfig.default).isLeft)
+        assertEquals(Files.readString(bin), "existing")
+      }
+    }
+  }
