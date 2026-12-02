@@ -33,13 +33,21 @@ private[xl] object XlsbSheetObjects:
         case 494 =>
           for
             target <- range(r, 0)
-            relationship <- r.string(16, 255)
-            next = 20 + relationship.length * 2
+            encoded <- XlsbRuleFields.nullable(r, 16, 255)
+            (relationship, next) = encoded
             loc <- r.string(next, 2083)
+            // Some native producers use the null RelID sentinel for a workbook-local link.
+            _ <- Either.cond(
+              relationship.isDefined || loc.nonEmpty,
+              (),
+              r.invalid("null hyperlink relationship without a local destination")
+            )
             tipAt = next + 4 + 2 * loc.length
             tip <- r.string(tipAt, 255)
             caption <- r.string(tipAt + 4 + 2 * tip.length, 32767)
-          yield state.copy(links = state.links :+ Link(target, relationship, loc, tip, caption))
+          yield state.copy(links =
+            state.links :+ Link(target, relationship.getOrElse(""), loc, tip, caption)
+          )
         case 550 =>
           for
             id <- r.string(0, 255)

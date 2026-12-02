@@ -139,3 +139,48 @@ class XlsbSheetObjectsSpec extends FunSuite:
     assertEquals(parsed.table.columns(1).totalsRowFunction, Some(TotalsRowFunction.Sum))
     assert(parsed.table.showTotalsRow)
   }
+
+  test("native local hyperlinks accept the producer's null ID only with a destination") {
+    // These are the location, label and null ID of the financial controlbook's Sheet2!L2 link.
+    def source(location: String) = Biff12Out.encode { out =>
+      out.record(129)
+      out.record(
+        494,
+        Biff12Out.encode { p =>
+          rect(p, 1, 1, 11, 11); p.int(-1)
+          p.wideString(location); p.wideString(""); p.wideString("🏠  Summary")
+        }
+      )
+      out.record(130)
+    }
+    val input = source("Summary!A1")
+    val refs = expect(XlsbSheetObjects.references("s", input))
+    assertEquals(refs.links.map(r => (r.relId, r.location)), Vector(("", "Summary!A1")))
+    val sheet = expect(
+      XlsbSheetObjects.withHyperlinks(
+        "s",
+        Sheet(SheetName.unsafe("Detail")),
+        refs,
+        Relationships.empty
+      )
+    )
+    val cell = ARef.from0(11, 1)
+    assertEquals(sheet.hyperlinkAt(cell).map(_.target), Some("Summary!A1"))
+    val untouched =
+      expect(XlsbHyperlinkOverlay.patch("s", input, sheet, sheet, Relationships.empty))
+    assert(untouched.bytes.sameElements(input))
+    val changed =
+      sheet.setHyperlink(CellRange(cell, cell), com.tjclp.xl.cells.Hyperlink("Summary!B1"))
+    val edited = expect(XlsbHyperlinkOverlay.patch("s", input, sheet, changed, Relationships.empty))
+    assertEquals(
+      expect(XlsbSheetObjects.references("s", edited.bytes)).links.map(_.location),
+      Vector("Summary!B1")
+    )
+    val id = expect(
+      Biff12.fold("s", edited.bytes, 129, 130, 0)((old, r) =>
+        if r.kind == 494 then r.int(16) else Right(old)
+      )
+    )
+    assertEquals(id, 0)
+    assert(XlsbSheetObjects.references("s", source("")).isLeft)
+  }
