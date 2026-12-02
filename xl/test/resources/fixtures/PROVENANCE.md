@@ -35,3 +35,7 @@ The LibreOffice threaded-comment workbook contains a two-message conversation at
 ### Excel XML mappings
 
 `sheetjs-xml-mapped-tables.xlsb` is the unmodified Excel 2013 binary derivative of Apache POI’s `CustomXMLMappings-complex-type.xlsx`. It contains two mapped ListObjects and a separate single-cell XPath binding at Foglio2!H3. The original and derivative use the Apache License 2.0. SHA-256 `ed624b6f2ad80a65e6343dcc80c8389e7f367f9d915ab57e143ecf3bf719af60`. [Pinned source](https://github.com/warpech/test_files/blob/ca82570ee1d5bb23aa3cf48ff47f6b8f70d5a2d2/2013/apachepoi_CustomXMLMappings-complex-type.xlsx.xlsb)
+
+### Excel defined names calling user functions
+
+`sheetjs-defined-udf.xlsb` is the unmodified Excel 2013 XLSB derivative of Apache POI’s `30070.xls`. Its worksheet-scoped `sales_1` name calls the `Commission` macro procedure with a sheet-qualified cell reference. The source and derivative use the Apache License 2.0. SHA-256 `5df3fd554b2cb978687137116791462f9bd57cf9408cc0c8a72e1ecc17035824`. [Pinned source](https://github.com/warpech/test_files/blob/ca82570ee1d5bb23aa3cf48ff47f6b8f70d5a2d2/2013/apachepoi_30070.xls.xlsb)

@@ -107,6 +107,17 @@ private[xl] trait XlsbAxisFormulaSyntax:
     delta: Int
   ): (String, ARef, ARef) => Option[String]
 
+  /** Named ranges use an A1 origin and may be workbook-scoped without an owning sheet. */
+  def forNames(
+    before: Workbook,
+    positioned: Vector[Sheet],
+    owner: Option[SheetName],
+    target: SheetName,
+    rows: Boolean,
+    first: Int,
+    delta: Int
+  ): String => Option[String] = _ => None
+
 /**
  * Only binary-backed sheet stores carry this provenance. The epoch orders local edits around
  * workbook-wide edits; ordinary cell writes share the same immutable trace.
