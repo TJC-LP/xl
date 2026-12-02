@@ -6,7 +6,7 @@ import scala.collection.mutable
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
 import com.tjclp.xl.error.{XLError, XLException}
 import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
-import com.tjclp.xl.ooxml.xlsb.{Biff12, Biff12Out}
+import com.tjclp.xl.ooxml.xlsb.{Biff12, Biff12Out, XlsbParts}
 
 /**
  * Rebuild the derived worksheet index, holding the first cell of each 1024-column segment in the
@@ -64,7 +64,12 @@ private[io] object XlsbStreamIndex:
     frames.foreach { f =>
       f.kind match
         case 148 if f.semantic =>
-          if f.size != 16 then bad("invalid dimension size"); dimension = Some(f.position); f.skip()
+          val at = f.position
+          XlsbParts
+            .checkDimensionSize(f.size, why => XLError.ParseError(s"$path byte ${f.start}", why))
+            .fold(e => throw XLException(e), identity)
+          XlsbParts.dimension(f.record()).fold(e => throw XLException(e), identity)
+          dimension = Some(at)
         case 145 if f.semantic => grid = true; gridBase = f.start; f.skip()
         case 146 if f.semantic => grid = false; f.skip()
         case 0 if f.semantic && grid =>

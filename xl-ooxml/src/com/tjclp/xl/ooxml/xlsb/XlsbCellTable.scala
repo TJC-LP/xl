@@ -132,7 +132,7 @@ private[xl] object XlsbCellTable:
 
     read(Biff12.fold(path, original, 129, 130, ()) { (_, r) =>
       r.kind match
-        case 148 => dimension = Some(r)
+        case 148 => read(XlsbParts.dimension(r)); dimension = Some(r)
         case 145 => inside = true
         case 0 if inside =>
           val insertAt = rowPrefixes.starts.getOrElse(r.frameOffset, r.frameOffset)
