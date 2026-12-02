@@ -95,7 +95,8 @@ private[xl] object XlsbTableOverlay:
     after: TableSpec,
     id: Long,
     context: XlsbFormula.Context,
-    steps: Vector[XlsbAxisStep] = Vector.empty
+    steps: Vector[XlsbAxisStep] = Vector.empty,
+    queryPlan: Option[XlsbQueryTableAxis.Plan] = None
   ): XLResult[Array[Byte]] =
     // A table-only resize does not tell us where its old sort keys went. An explicit
     // structural edit supplies the mapping, including the stable identity of each surviving column.
@@ -143,7 +144,9 @@ private[xl] object XlsbTableOverlay:
             table = true
           )
         )
-    bytes.flatMap(patchMapped(path, _, before, after, id, context, checked))
+    bytes
+      .flatMap(patchMapped(path, _, before, after, id, context, checked, queryPlan.isDefined))
+      .flatMap(b => queryPlan.fold[XLResult[Array[Byte]]](Right(b))(_.bind(path, b)))
 
   private def patchMapped(
     path: String,
@@ -152,7 +155,8 @@ private[xl] object XlsbTableOverlay:
     after: TableSpec,
     id: Long,
     context: XlsbFormula.Context,
-    checked: Boolean
+    checked: Boolean,
+    queryPlanned: Boolean
   ): XLResult[Array[Byte]] =
     if before == after then Right(source)
     else
@@ -170,7 +174,8 @@ private[xl] object XlsbTableOverlay:
         orderChanged = before.columns.map(_.id) != after.columns.map(_.id)
         shapeChanged = before.range != after.range || orderChanged
         _ <- Either.cond(
-          !shapeChanged || (tpe == 0 && (checked || !original.visible.exists(_.kind == 530))),
+          !shapeChanged || (tpe == 0 && (checked || !original.visible
+            .exists(_.kind == 530))) || (tpe == 3 && checked && queryPlanned),
           (),
           XLError.UnsupportedCapability(
             "resize source table",

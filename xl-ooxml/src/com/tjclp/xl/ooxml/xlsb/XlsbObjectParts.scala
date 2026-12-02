@@ -25,7 +25,8 @@ private[xl] object XlsbObjectParts:
     incoming: Map[String, Set[String]],
     tableIds: Map[String, Long],
     pivotCacheDefinitions: Vector[String] = Vector.empty,
-    axisSteps: Map[String, Vector[com.tjclp.xl.context.XlsbAxisStep]] = Map.empty
+    axisSteps: Map[String, Vector[com.tjclp.xl.context.XlsbAxisStep]] = Map.empty,
+    connectionParts: Vector[String] = Vector.empty
   ):
     def exclusive(part: String, owner: String): Boolean = incoming.get(part).contains(Set(owner))
     def reserve(plan: Plan): Catalog = copy(paths = paths ++ plan.parts.keySet -- plan.removed)
@@ -87,7 +88,15 @@ private[xl] object XlsbObjectParts:
       paths,
       all.groupMap(_._3)(_._1).view.mapValues(_.toSet).toMap,
       tables.toMap,
-      all.collect { case (_, t, p) if t.endsWith("/pivotCacheDefinition") => p }.distinct.sorted
+      all.collect { case (_, t, p) if t.endsWith("/pivotCacheDefinition") => p }.distinct.sorted,
+      connectionParts = all
+        .collect {
+          case (_, t, p)
+              if t == "http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections" =>
+            p
+        }
+        .distinct
+        .sorted
     )
 
   def patch(
@@ -179,6 +188,25 @@ private[xl] object XlsbObjectParts:
     removal: (Long, String) => XLResult[Unit],
     schema: (Long, TableSpec, TableSpec) => XLResult[Unit]
   ): XLResult[Plan] =
+    lazy val connectionIds: XLResult[Set[Long]] = catalog.connectionParts
+      .flatTraverse { p =>
+        access
+          .bytes(p)
+          .flatMap(b =>
+            Biff12.foldWithContext(p, b, Vector.empty[Long]) { (ids, r, blocks) =>
+              if blocks.isEmpty && r.kind == 201 then
+                r.int(18).map(id => ids :+ Integer.toUnsignedLong(id))
+              else Right(ids)
+            }
+          )
+      }
+      .flatMap(ids =>
+        Either.cond(
+          ids.distinct.size == ids.size,
+          ids.toSet,
+          XLError.InvalidWorkbook("duplicate workbook connection ID")
+        )
+      )
     val src = initial.sheet
     val oldModel = before.tables.values.map(t => key(t) -> t).toMap
     val current = after.tables.values.toVector.sortBy(key)
@@ -245,7 +273,12 @@ private[xl] object XlsbObjectParts:
           "table part also belongs to another source part"
         )
       )
-      removed = deleted.flatMap(t => Vector(t.path, relsPath(t.path)).filter(catalog.paths)).toSet
+      removedQueries <- deleted.flatTraverse(t =>
+        XlsbQueryTableAxis.removeOwned(t.path, access, catalog)
+      )
+      removed = deleted
+        .flatMap(t => Vector(t.path, relsPath(t.path)).filter(catalog.paths))
+        .toSet ++ removedQueries
       cleanRels = Relationships(
         initial.relationships.relationships.filterNot(r => deleted.exists(_.rel.id == r.id))
       )
@@ -254,17 +287,33 @@ private[xl] object XlsbObjectParts:
         source match
           case Some(o) if t == o.spec => Right(plan -> (ids :+ o.rel.id))
           case Some(o) =>
-            XlsbTableOverlay
-              .patch(
+            val steps = catalog.axisSteps.getOrElse(path, Vector.empty)
+            for
+              query <- XlsbQueryTableAxis.prepare(
+                o.path,
+                o.bytes,
+                o.spec,
+                t,
+                steps,
+                access,
+                catalog,
+                connectionIds
+              )
+              bytes <- XlsbTableOverlay.patch(
                 o.path,
                 o.bytes,
                 o.spec,
                 t,
                 o.id,
                 context,
-                catalog.axisSteps.getOrElse(path, Vector.empty)
+                steps,
+                query
               )
-              .map(b => plan.copy(parts = plan.parts.updated(o.path, b)) -> (ids :+ o.rel.id))
+              parts = plan.parts.updated(o.path, bytes) ++ query
+                .filter(_.changed)
+                .map(q => q.part -> q.bytes)
+                .toList
+            yield plan.copy(parts = parts) -> (ids :+ o.rel.id)
           case None =>
             val ordinal = allNames.sorted.indexOf(key(t))
             val tid = catalog.tableIds.values.maxOption.getOrElse(0L) + 1 + ordinal

@@ -22,3 +22,5 @@ Cross-format conversion carries classic pivot views and their cache definitions,
 Database and web connections carry provider settings and prompt, literal and cell-bound parameters. Text imports carry their delimiters, column types and supported code pages. A query table stays attached to its worksheet or ListObject, together with the fields used during refresh. Conversion reads this information from the package without refreshing any data source.
 
 The standard conversion policy reports an unsupported extension or provider before replacing the destination. With `WorkbookConversion.Policy.AllowLoss`, the report identifies each omitted feature or dependent object by part name.
+
+A checked row or column edit can move a query-backed ListObject and its saved sort ranges. The table keeps its query and connection relationships. Inserting a column inside the table allocates a user field. Deleting a uniquely named provider field records that name in the query’s deleted-field list. A missing or ambiguous binding yields an error before the destination is replaced.
