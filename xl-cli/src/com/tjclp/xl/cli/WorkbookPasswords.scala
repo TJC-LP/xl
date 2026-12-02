@@ -29,32 +29,33 @@ private[cli] object WorkbookPasswords:
   def input[A](path: Path, io: CliIO, config: ReaderConfig)(
     use: (Path, Option[Array[Char]]) => IO[A]
   ): IO[A] =
-    io.environment("XL_INPUT_PASSWORD") match
-      case None => use(path, None)
-      case Some(secret) =>
-        IO.blocking(
-          Files.isRegularFile(path) && Using.resource(Files.newInputStream(path))(in =>
-            Arrays.equals(in.readNBytes(8), signature)
+    IO.blocking(
+      Files.isRegularFile(path) && Using.resource(Files.newInputStream(path))(in =>
+        Arrays.equals(in.readNBytes(8), signature)
+      )
+    ).flatMap {
+      case false => use(path, None)
+      case true =>
+        def inputError(message: String): IO[A] = IO.raiseError(
+          CliException(
+            CliError(ErrorCode.IO_READ, message, location = Some(Location.file(path.toString)))
           )
-        ).flatMap {
-          case false => use(path, None)
-          case true =>
+        )
+        io.environment("XL_INPUT_PASSWORD") match
+          case None =>
+            OfficeCrypto.hasEncryptedPackage[IO](path).flatMap {
+              case true =>
+                inputError("This workbook is encrypted. Set XL_INPUT_PASSWORD to open it.")
+              case false => use(path, None)
+            }
+          case Some(secret) =>
             chars(secret).use { password =>
               OfficeCrypto.decryptedPackage[IO](path, password, config).use {
                 case Right(plain) => use(plain, Some(password))
-                case Left(e) =>
-                  IO.raiseError(
-                    CliException(
-                      CliError(
-                        ErrorCode.IO_READ,
-                        e.message,
-                        location = Some(Location.file(path.toString))
-                      )
-                    )
-                  )
+                case Left(e) => inputError(e.message)
               }
             }
-        }
+    }
 
   /** The caller owns a private staging file and publishes it only after encryption succeeds. */
   def protect(staged: Path, sourcePassword: Option[Array[Char]], io: CliIO): IO[Unit] =

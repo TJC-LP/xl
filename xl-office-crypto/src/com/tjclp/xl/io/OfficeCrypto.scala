@@ -41,6 +41,15 @@ object OfficeCrypto:
   private val packageEntry = "EncryptedPackage"
   private val infoEntry = "EncryptionInfo"
 
+  /** Whether an OLE compound file contains the two Office encrypted-package streams. */
+  private[xl] def hasEncryptedPackage[F[_]: Sync](path: Path): F[Boolean] =
+    Sync[F].blocking {
+      Using(new POIFSFileSystem(path.toFile, true)) { file =>
+        val root = file.getRoot
+        root.hasEntry(infoEntry) && root.hasEntry(packageEntry)
+      }.getOrElse(false)
+    }
+
   /**
    * Decrypt and read the workbook. The model owns the decrypted package bytes required for
    * subsequent surgical saves. `config.maxUncompressedSize` also bounds this in-memory ZIP.

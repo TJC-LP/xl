@@ -90,3 +90,33 @@ class XlsbPasswordCliSpec extends CatsEffectSuite:
         assertEquals(after, before)
     }
   }
+
+  test("a missing input password identifies a protected workbook before publishing output") {
+    val src = TestFixtures.copyToTemp("poi-sample.xlsb")
+    file.use { encrypted =>
+      file.use { dst =>
+        val sentinel = Array[Byte](1, 3, 5)
+        for
+          status <- OfficeCrypto.encryptPackage[IO](src, encrypted, "test credential".toCharArray)
+          _ = assertEquals(status, Right(()))
+          _ <- IO.blocking(Files.write(dst, sentinel))
+          result <- run(
+            Map.empty,
+            "-f",
+            encrypted.toString,
+            "-s",
+            "Sheet1",
+            "-o",
+            dst.toString,
+            "put",
+            "B1",
+            "900"
+          )
+          bytes <- IO.blocking(Files.readAllBytes(dst))
+        yield
+          assertEquals(result._1, 3)
+          assert(result._3.contains("XL_INPUT_PASSWORD"), result._3)
+          assertEquals(bytes.toVector, sentinel.toVector)
+      }
+    }
+  }
