@@ -29,6 +29,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   include the phantom 1900-02-29, so a span crossing 1900-03-01 is one day longer than the
   calendar count: `DATEDIF(1,367,"D")` is 366, the same as `=367-1`. Later dates are unaffected.
 
+- **Number-to-text paths are bounded for extreme exponents** (#797). The `RowCodec` header text,
+  the CLI's JSON number lexemes (`view --format json`, `cell`), the implicit-intersection hint and
+  `inspect` wrote a cell number in full, so `1E+999999999` built a string of a billion characters
+  and `100E+2147483647` threw. They now share `NumberText.canonical` (xl-core, the #780 rule):
+  plain without trailing zeros within a scale of ±400, scientific (`1E+999999999`) past it.
+  Output for ordinary numbers is unchanged.
+
 - **Formulas in 1904-date-system workbooks work in the book's own system** (#970). In a book with
   `<workbookPr date1904="1"/>` the evaluator read the file's stored serials as 1900 serials while
   date cells, dates xl computed (`=B1+365`, `DATE`) and date text were 1900 serials too, so a
