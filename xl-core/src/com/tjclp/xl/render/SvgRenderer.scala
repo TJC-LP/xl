@@ -11,7 +11,7 @@ import com.tjclp.xl.styles.alignment.{HAlign, VAlign}
 import com.tjclp.xl.styles.border.{Border, BorderSide, BorderStyle}
 import com.tjclp.xl.styles.color.{Color, ThemePalette}
 import com.tjclp.xl.styles.fill.Fill
-import com.tjclp.xl.styles.font.{Font, Underline}
+import com.tjclp.xl.styles.font.{Font, FontScript, Underline}
 
 /**
  * Renders Excel sheets to SVG images with styled cells.
@@ -801,7 +801,7 @@ object SvgRenderer:
 
         // ALWAYS include font size (don't rely on CSS defaults) - convert pt to px (pt * 4/3)
         val fontSizePx = sizePx.getOrElse((style.font.sizePt * 4.0 / 3.0).toInt)
-        attrs += s"""font-size="${fontSizePx}px""""
+        attrs += scriptFontSize(style.font, fontSizePx)
 
         // ALWAYS include font family (even if default) - unquoted in SVG attributes (GH-255)
         attrs += s"""font-family="${svgFontFamily(style.font.name)}""""
@@ -812,6 +812,13 @@ object SvgRenderer:
         // No style - use explicit defaults for exact fidelity
         """ fill="#000000" font-size="15px" font-family="Calibri""""
       }
+
+  private def scriptFontSize(font: Font, px: Int): String = font.script match
+    case FontScript.Baseline => s"""font-size="${px}px""""
+    case FontScript.Superscript =>
+      s"""font-size="${scriptSize(font, px.toDouble)}px" baseline-shift="super""""
+    case FontScript.Subscript =>
+      s"""font-size="${scriptSize(font, px.toDouble)}px" baseline-shift="sub""""
 
   /**
    * Convert a TextRun to SVG tspan style attributes.
@@ -852,7 +859,7 @@ object SvgRenderer:
 
         // Font size - always include for exact fidelity - convert pt to px (pt * 4/3)
         val fontSizePx = sizePx.getOrElse((f.sizePt * 4.0 / 3.0).toInt)
-        attrs += s"""font-size="${fontSizePx}px""""
+        attrs += scriptFontSize(f, fontSizePx)
 
         // Font family - always include for exact fidelity - unquoted in SVG attributes (GH-255)
         attrs += s"""font-family="${svgFontFamily(f.name)}""""

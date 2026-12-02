@@ -42,7 +42,10 @@ final case class StyleOverlay(
   @scala.annotation.experimental @scala.annotation.unroll private[xl] val borderSourceXml: Option[
     String
   ] = None,
-  @scala.annotation.experimental @scala.annotation.unroll strike: Option[Boolean] = None
+  @scala.annotation.experimental @scala.annotation.unroll strike: Option[Boolean] = None,
+  @scala.annotation.experimental @scala.annotation.unroll script: Option[
+    com.tjclp.xl.styles.font.FontScript
+  ] = None
 ) derives CanEqual:
 
   /** Right-biased merge: `other`'s set fields win. */
@@ -53,6 +56,7 @@ final case class StyleOverlay(
       bold = other.bold.orElse(bold),
       italic = other.italic.orElse(italic),
       strike = other.strike.orElse(strike),
+      script = other.script.orElse(script),
       underline = other.underline.orElse(underline),
       fontColor = other.fontColor.orElse(fontColor),
       fill = other.fill.orElse(fill),
@@ -81,6 +85,7 @@ final case class StyleOverlay(
       bold = bold.getOrElse(f.bold),
       italic = italic.getOrElse(f.italic),
       strike = strike.getOrElse(f.strike),
+      script = script.getOrElse(f.script),
       underline = underline.getOrElse(f.underline),
       color = fontColor.orElse(f.color)
     )
@@ -132,6 +137,7 @@ object StyleOverlay:
       bold = Some(style.font.bold),
       italic = Some(style.font.italic),
       strike = Some(style.font.strike),
+      script = Some(style.font.script),
       underline = Some(style.font.underline),
       fontColor = style.font.color,
       fill = Some(style.fill),

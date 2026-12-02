@@ -670,9 +670,16 @@ object XmlUtil:
       bold = bold,
       italic = italic,
       strike = on("strike"),
+      script = fontScript(rPrElem),
       underline = underline,
       color = color
     )
+
+  private[xl] def fontScript(e: Elem): com.tjclp.xl.styles.font.FontScript =
+    import com.tjclp.xl.styles.font.FontScript
+    (e \ "vertAlign").headOption
+      .flatMap(n => FontScript.fromToken(n \@ "val"))
+      .getOrElse(FontScript.Baseline)
 
   /**
    * Parse text runs (<r> elements) to RichText.

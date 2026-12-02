@@ -1,5 +1,7 @@
 package com.tjclp.xl.ooxml
 
+import com.tjclp.xl.styles.font.FontScript
+
 import scala.xml.*
 import XmlUtil.*
 import SaxSupport.*
@@ -315,6 +317,8 @@ object OoxmlComments extends XmlReadable[OoxmlComments]:
         if f.bold then props += elem("b")()
         if f.italic then props += elem("i")()
         if f.strike then props += elem("strike")()
+        if f.script != FontScript.Baseline then
+          props += elem("vertAlign", "val" -> f.script.token)()
         f.underline match
           case Underline.None => ()
           case Underline.Single => props += elem("u")()

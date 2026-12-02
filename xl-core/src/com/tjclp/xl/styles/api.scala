@@ -21,7 +21,7 @@ object api:
   export fill.{PatternType, Fill}
 
   // Font types
-  export font.{Font, Underline}
+  export font.{Font, FontScript, Underline}
 
   // Number format type
   export numfmt.NumFmt

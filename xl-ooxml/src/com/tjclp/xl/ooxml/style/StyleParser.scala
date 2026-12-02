@@ -178,7 +178,16 @@ object WorkbookStyles:
     val color =
       (fontElem \ "color").headOption.collect { case e: Elem => e }.flatMap(parseColor(_, palette))
     val strike = (fontElem \ "strike").headOption.exists(n => !Set("0", "false")(n \@ "val"))
-    Font(name, size, bold, italic, underline, color, strike)
+    Font(
+      name,
+      size,
+      bold,
+      italic,
+      underline,
+      color,
+      strike,
+      com.tjclp.xl.ooxml.XmlUtil.fontScript(fontElem)
+    )
 
   private def parseFills(root: Elem, palette: IndexedPalette): Vector[Fill] =
     (root \ "fills").headOption match

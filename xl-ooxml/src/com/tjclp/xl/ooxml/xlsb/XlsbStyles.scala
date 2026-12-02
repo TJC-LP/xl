@@ -9,7 +9,7 @@ import com.tjclp.xl.styles.alignment.{Align, HAlign, VAlign}
 import com.tjclp.xl.styles.border.{Border, BorderSide, BorderStyle}
 import com.tjclp.xl.styles.color.{Color, ThemePalette}
 import com.tjclp.xl.styles.fill.{Fill, PatternType}
-import com.tjclp.xl.styles.font.{Font, Underline}
+import com.tjclp.xl.styles.font.{Font, FontScript, Underline}
 import com.tjclp.xl.styles.numfmt.NumFmt
 
 /**
@@ -129,6 +129,7 @@ private[xl] object XlsbStyles:
       twips <- r.u16(0)
       flags <- r.u16(2)
       weight <- r.u16(4)
+      script <- r.u16(6)
       u <- r.byte(8)
       underline <- underlines.get(u).toRight(r.invalid(s"invalid underline $u"))
       ink <- color(r, 12, palette)
@@ -145,7 +146,8 @@ private[xl] object XlsbStyles:
       (flags & 2) != 0,
       underline,
       ink,
-      (flags & 8) != 0
+      (flags & 8) != 0,
+      scripts.lift(script).getOrElse(FontScript.Baseline)
     )
 
   private def fill(r: Biff12.Record, palette: Vector[Color.Rgb]): XLResult[Fill] =
@@ -340,6 +342,8 @@ private[xlsb] object XlsbStyleRecords:
     BorderStyle.MediumDashDotDot,
     BorderStyle.SlantDashDot
   )
+  val scripts = Vector(FontScript.Baseline, FontScript.Superscript, FontScript.Subscript)
+
   val underlines = Map(
     0 -> Underline.None,
     1 -> Underline.Single,

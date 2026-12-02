@@ -1,5 +1,7 @@
 package com.tjclp.xl.ooxml.style
 
+import com.tjclp.xl.styles.font.FontScript
+
 import scala.xml.*
 
 import com.tjclp.xl.api.Workbook
@@ -414,6 +416,9 @@ final case class OoxmlStyles(
       if font.bold then Some(elem("b")()) else None,
       if font.italic then Some(elem("i")()) else None,
       if font.strike then Some(elem("strike")()) else None,
+      if font.script != FontScript.Baseline then
+        Some(elem("vertAlign", "val" -> font.script.token)())
+      else None,
       underlineToXml(font.underline),
       font.color.map(colorToXml)
     ).flatten
@@ -568,6 +573,10 @@ final case class OoxmlStyles(
       writer.endElement()
     if font.strike then
       writer.startElement("strike")
+      writer.endElement()
+    if font.script != FontScript.Baseline then
+      writer.startElement("vertAlign")
+      writer.writeAttribute("val", font.script.token)
       writer.endElement()
     if font.underline != Underline.None then
       writer.startElement("u")

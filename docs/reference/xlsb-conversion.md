@@ -62,6 +62,10 @@ Some producers also place localized declarations at reserved IDs outside the BIF
 
 Cell formatting can refer to the workbook’s hyperlink and followed-hyperlink colors through `ThemeSlot.Hyperlink` and `ThemeSlot.FollowedHyperlink`. Both formats retain the slot and tint, so changing the workbook theme changes the rendered color.
 
+## Superscript and subscript
+
+`Font.withScript(FontScript.Superscript)` raises text and `FontScript.Subscript` lowers it. Use `FontScript.Baseline` to restore ordinary text. Cell fonts and rich-text runs retain these settings in both formats.
+
 ## Strikethrough
 
 `Font.withStrike()` applies a line through text and `Font.withStrike(false)` clears it. Cell fonts and rich-text runs retain this setting in both file formats. A conditional format can override it for display.

@@ -1,5 +1,7 @@
 package com.tjclp.xl.io.streaming
 
+import com.tjclp.xl.styles.font.FontScript
+
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream, InputStream, OutputStream}
 import org.xml.sax.{Attributes, InputSource}
 import org.xml.sax.helpers.DefaultHandler
@@ -216,6 +218,10 @@ object StreamingTransform:
               writer.endElement()
             if font.strike then
               writer.startElement("strike")
+              writer.endElement()
+            if font.script != FontScript.Baseline then
+              writer.startElement("vertAlign")
+              writer.writeAttribute("val", font.script.token)
               writer.endElement()
             if font.underline != Underline.None then
               writer.startElement("u")

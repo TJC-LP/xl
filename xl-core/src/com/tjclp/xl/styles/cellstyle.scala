@@ -63,12 +63,12 @@ final case class CellStyle(
    * in styles.xml. Computed once and cached for performance.
    */
   lazy val canonicalKey: String =
+    val decoration = if font.strike then ",strike" else ""
+    val position =
+      if font.script == com.tjclp.xl.styles.font.FontScript.Baseline then ""
+      else "," + font.script.token
     val fontKey =
-      s"F:${font.name},${font.sizePt},${font.bold},${font.italic},${font.underline},${font.color}" + (if font.strike
-                                                                                                      then
-                                                                                                        ",strike"
-                                                                                                      else
-                                                                                                        "")
+      s"F:${font.name},${font.sizePt},${font.bold},${font.italic},${font.underline},${font.color}$decoration$position"
     val fillKey = s"FL:${fill}"
     val borderKey =
       s"B:${border.left},${border.right},${border.top},${border.bottom}" +

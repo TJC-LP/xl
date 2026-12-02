@@ -187,7 +187,7 @@ private[xlsb] object XlsbStyleWriter:
                                                                          else 0)
       )
       p.short(if font.bold then 700 else 400)
-      p.short(0) // normal escapement
+      p.short(scripts.indexOf(font.script)) // BrtFont.sss
       p.byte(underlineIds(font.underline))
       p.byte(0) // family, character set, reserved
       p.short(0)

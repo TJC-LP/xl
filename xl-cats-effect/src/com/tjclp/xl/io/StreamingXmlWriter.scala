@@ -1,5 +1,7 @@
 package com.tjclp.xl.io
 
+import com.tjclp.xl.styles.font.FontScript
+
 import fs2.Stream
 import fs2.data.xml.*
 import fs2.data.xml.XmlEvent.*
@@ -412,6 +414,11 @@ object StreamingXmlWriter:
             if f.bold then selfClosing("b")
             if f.italic then selfClosing("i")
             if f.strike then selfClosing("strike")
+            if f.script != FontScript.Baseline then
+              selfClosing(
+                "vertAlign",
+                List(Attr(QName("val"), List(XmlString(f.script.token, false))))
+              )
             f.underline match
               case Underline.None => ()
               case Underline.Single => selfClosing("u")

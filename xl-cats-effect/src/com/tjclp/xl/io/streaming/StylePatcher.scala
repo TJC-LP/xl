@@ -1,5 +1,7 @@
 package com.tjclp.xl.io.streaming
 
+import com.tjclp.xl.styles.font.FontScript
+
 import scala.xml.*
 import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.border.{Border, BorderSide, BorderStyle}
@@ -113,6 +115,9 @@ object StylePatcher:
       bold = overlay.font.bold || existing.font.bold,
       italic = overlay.font.italic || existing.font.italic,
       strike = overlay.font.strike || existing.font.strike,
+      script =
+        if overlay.font.script != FontScript.Baseline then overlay.font.script
+        else existing.font.script,
       underline =
         if overlay.font.underline != Underline.None then overlay.font.underline
         else existing.font.underline,
@@ -401,6 +406,7 @@ object StylePatcher:
     if font.bold then children += <b/>
     if font.italic then children += <i/>
     if font.strike then children += <strike/>
+    if font.script != FontScript.Baseline then children += <vertAlign val={font.script.token}/>
     font.underline match
       case Underline.None => ()
       case Underline.Single => children += <u/>

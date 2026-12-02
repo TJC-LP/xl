@@ -1,5 +1,7 @@
 package com.tjclp.xl.ooxml.worksheet
 
+import com.tjclp.xl.styles.font.FontScript
+
 import scala.xml.*
 
 import com.tjclp.xl.addressing.ARef
@@ -162,6 +164,10 @@ case class OoxmlCell(
     if font.strike then
       writer.startElement("strike")
       writer.endElement()
+    if font.script != FontScript.Baseline then
+      writer.startElement("vertAlign")
+      writer.writeAttribute("val", font.script.token)
+      writer.endElement()
     if font.underline != Underline.None then
       writer.startElement("u")
       if font.underline != Underline.Single then
@@ -247,6 +253,8 @@ case class OoxmlCell(
                 if f.bold then fontProps += elem("b")()
                 if f.italic then fontProps += elem("i")()
                 if f.strike then fontProps += elem("strike")()
+                if f.script != FontScript.Baseline then
+                  fontProps += elem("vertAlign", "val" -> f.script.token)()
                 f.underline match
                   case Underline.None => ()
                   case Underline.Single => fontProps += elem("u")()
