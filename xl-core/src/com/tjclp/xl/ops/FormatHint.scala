@@ -26,9 +26,9 @@ enum FormatHint derives CanEqual:
   /**
    * The style the hint yields on top of `existing` (the cell's current style, or the default).
    * `inherited` says `existing` is the row or column style a new cell starts from (GH-1002): there
-   * an inferred date, time or percent also replaces a numFmt of another kind, as Excel switches a
-   * currency column's new cell to a date when one is typed. A cell that already exists keeps the
-   * General-only rule.
+   * an inferred date, time, percent or currency also replaces a numFmt of another kind, as Excel
+   * switches a currency column's new cell to a date when one is typed. A cell that already exists
+   * keeps the General-only rule.
    */
   def resolve(existing: CellStyle, inherited: Boolean = false): CellStyle = this match
     case Explicit(f) => existing.withNumFmt(f)
@@ -40,15 +40,18 @@ object FormatHint:
 
   /**
    * Whether an inferred format `inferred` replaces `current` (ADR-017 invariant 4): onto General
-   * always; onto an inherited axis numFmt also when the value is a date/time or a percent and the
-   * axis format is not of that kind (GH-1002).
+   * always; onto an inherited axis numFmt also when the value is a date/time, a percent or a
+   * currency amount and the axis format is not of that kind (GH-1002). A plain number (`Decimal`
+   * from a `BigDecimal`) never displaces an axis format: `100` typed into a currency column stays
+   * currency.
    */
   private[xl] def inferredApplies(current: NumFmt, inferred: NumFmt, inherited: Boolean): Boolean =
     inferred != NumFmt.General && (
       current == NumFmt.General ||
         inherited && (
           (isTemporal(inferred) && !isTemporal(current)) ||
-            (isPercent(inferred) && !isPercent(current))
+            (isPercent(inferred) && !isPercent(current)) ||
+            (isCurrency(inferred) && !isCurrency(current))
         )
     )
 
@@ -60,6 +63,27 @@ object FormatHint:
   private def isPercent(fmt: NumFmt): Boolean = fmt match
     case NumFmt.Percent | NumFmt.PercentDecimal => true
     case NumFmt.Custom(code) => FormatCodeParser.parse(code).exists(_.positive.pattern.hasPercent)
+    case _ => false
+
+  private val currencySymbols = Set('$', '€', '£', '¥')
+
+  /**
+   * A currency format: the built-in, or a custom code whose positive section carries a currency
+   * symbol, quoted (`"$"#,##0.00`) or in a locale tag (`[$€-407]`; a bare `[$-409]` is not one).
+   */
+  private def isCurrency(fmt: NumFmt): Boolean = fmt match
+    case NumFmt.Currency => true
+    case NumFmt.Custom(code) =>
+      FormatCodeParser.parse(code).exists { parsed =>
+        val section = parsed.positive
+        section.conditions.exists {
+          case FormatCodeParser.Condition.Locale(_, Some(symbol)) => symbol.exists(currencySymbols)
+          case _ => false
+        } || section.pattern.tokens.exists {
+          case FormatCodeParser.FormatToken.Literal(text) => text.exists(currencySymbols)
+          case _ => false
+        }
+      }
     case _ => false
 
 /**
