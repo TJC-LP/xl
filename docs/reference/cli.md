@@ -1595,6 +1595,7 @@ xl -f in.xlsx -s Model -o out.xlsx sheet-view --gridlines off --zoom 85
 # Tab colors: named, #hex, rgb(r,g,b), or theme:<slot>[:<tint>]
 xl -f in.xlsx -s Model -o out.xlsx tab-color "#1F4E79"
 xl -f in.xlsx -s Model -o out.xlsx tab-color theme:accent2:0.25
+xl -f in.xlsb -s Model -o out.xlsb tab-color theme:followedhyperlink
 xl -f in.xlsx -s Model -o out.xlsx tab-color --clear     # clears a modeled color only
 
 # Landscape, fit to one page wide and tall
