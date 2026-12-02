@@ -25,6 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Number-to-text paths are bounded for extreme exponents** (#797). The `RowCodec` header text,
+  the CLI's JSON number lexemes (`view --format json`, `cell`), the implicit-intersection hint and
+  `inspect` wrote a cell number in full, so `1E+999999999` built a string of a billion characters
+  and `100E+2147483647` threw. They now share `NumberText.canonical` (xl-core, the #780 rule):
+  plain without trailing zeros within a scale of ±400, scientific (`1E+999999999`) past it.
+  Output for ordinary numbers is unchanged.
+
 - **Formulas in 1904-date-system workbooks work in the book's own system** (#970). In a book with
   `<workbookPr date1904="1"/>` the evaluator read the file's stored serials as 1900 serials while
   date cells, dates xl computed (`=B1+365`, `DATE`) and date text were 1900 serials too, so a
@@ -3940,7 +3947,6 @@ ASCII-only, and `RenderUtils.toAwtFont` is removed.
   `BuildInfo` constant compiled into the binary, so every place `xl` prints a version prints the
   build version.
 
-
 ## [0.20.0] "Contract" - 2026-09-07
 
 The agent-first CLI and scripting contract (ADR-017, wave 1): one sheet rule, one error
@@ -5797,7 +5803,6 @@ CI, adversarial reviews, property seeds) surfaced and fixed eight pre-existing b
   (virtually all real files) — previously only sheets with `<pageSetup>`; modelable
   `_xlnm.Print_Area`/`_xlnm.Print_Titles` defined names are lifted into `pageSetup` instead of
   surfacing in `metadata.definedNames`.
-
 
 ### Added (scripting hardening, #252)
 
