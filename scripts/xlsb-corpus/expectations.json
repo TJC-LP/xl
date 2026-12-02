@@ -13,11 +13,6 @@
   "ExcelDataReader/ExcelDataReader/src/TestData/HyperlinksPassword.xlsb": {
     "encrypted": true
   },
-  "ExcelDataReader/ExcelDataReader/src/TestData/Issue486.xlsb": {
-    "forward": [
-      "xl/workbook.bin macro procedure name '_xlfn.SINGLE' replaced with #REF!"
-    ]
-  },
   "ExcelDataReader/ExcelDataReader/src/TestData/Issue635.xlsb": {
     "reverse": [
       "xl/worksheets/sheet1.xml missing sheet-format descent set to the measured row value of 6 pixels"
@@ -61,16 +56,6 @@
   },
   "tafia/calamine/tests/empty_wb_prop_record.xlsb": {
     "refusal": "truncated field"
-  },
-  "tafia/calamine/tests/formula_error_values.xlsb": {
-    "forward": [
-      "xl/workbook.bin macro procedure name '_xlfn.SINGLE' replaced with #REF!"
-    ]
-  },
-  "tafia/calamine/tests/formula_reference_operators.xlsb": {
-    "forward": [
-      "xl/workbook.bin macro procedure name '_xlfn.SINGLE' replaced with #REF!"
-    ]
   },
   "tafia/calamine/tests/password_protected.xlsb": {
     "refusal": "password"
@@ -141,6 +126,9 @@
   "tafia/calamine/tests/short_formula_record.xlsb": {
     "refusal": "truncated field"
   },
+  "tafia/calamine/tests/short_ws_dim_record.xlsb": {
+    "refusal": "BrtWsDim requires 16 payload bytes, found 8"
+  },
   "tafia/calamine/tests/truncated_name_record.xlsb": {
     "refusal": "overlong record header"
   },
@@ -149,10 +137,5 @@
   },
   "tafia/calamine/tests/unmatched_workbook_record_does_not_panic.xlsb": {
     "refusal": "invalid sheet id"
-  },
-  "tafia/calamine/tests/zip_local_header_mismatch.xlsb": {
-    "forward": [
-      "xl/workbook.bin macro procedure name '_xlfn.SINGLE' replaced with #REF!"
-    ]
   }
 }
