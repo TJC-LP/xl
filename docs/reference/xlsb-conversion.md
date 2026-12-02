@@ -36,6 +36,8 @@ Rich text in cells, shared strings and notes uses the workbook’s indexed font 
 
 Strict conversion identifies an unsupported run property and its cell or note location. AllowLoss records that property in the conversion report and retains its supported siblings.
 
+Excel 2013 sometimes stores a final formatting marker immediately after a string’s last character. XL reads it as an empty styled run and preserves it on source-backed binary saves. SpreadsheetML can store an empty styled run. Conversion to a conforming XLSB reports its location because native format runs must start on a character.
+
 ## Phonetic guides
 
 A cell's `RichText.phonetics` holds its pronunciation, base-text ranges and phonetic display settings. Offsets count UTF-16 code units. `RichText.toPlainText` returns the visible cell text. For example, `RichText.plain("日本").withPhonetics(PhoneticText.ruby(0, 2, "ニホン"))` attaches a reading across both base characters.

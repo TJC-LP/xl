@@ -40,7 +40,7 @@ private[xl] object XlsbRichString:
       first = offset + 5 + 2 * text.length
       count <- if (flags & 1) != 0 then r.int(first) else Right(0)
       _ <- Either.cond(
-        count >= 0 && count <= text.length,
+        count >= 0 && count <= math.min(max, text.length + 1),
         (),
         r.invalid(s"invalid rich run count $count")
       )
@@ -52,7 +52,9 @@ private[xl] object XlsbRichString:
           id <- r.u16(pos + 2)
           font <- fonts.lift(id).toRight(r.invalid(s"missing rich text font $id"))
           _ <- Either.cond(
-            at < text.length,
+            // Some Excel 2013 resaves include a final formatting marker immediately after the
+            // last UTF-16 code unit. It projects to an empty run and formats no visible text.
+            at < text.length || (at == text.length && i == count - 1),
             (),
             r.invalid(s"rich run starts outside string at $at")
           )

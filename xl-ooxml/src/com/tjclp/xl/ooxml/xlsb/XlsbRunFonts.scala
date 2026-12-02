@@ -28,13 +28,21 @@ private[xl] object XlsbRunFonts:
 
   def of(
     wb: Workbook,
-    storedNotes: Map[Int, com.tjclp.xl.ooxml.OoxmlComments] = Map.empty
+    storedNotes: Map[Int, com.tjclp.xl.ooxml.OoxmlComments] = Map.empty,
+    auditEmptyRuns: Boolean = false
   ): XLResult[Prepared] =
-    prepare(wb.sheets.iterator.zipWithIndex.flatMap { (sheet, index) =>
+    val omitted = Vector.newBuilder[(String, String)]
+    def sources(at: String, text: com.tjclp.xl.richtext.RichText): Iterator[(String, String)] =
+      if auditEmptyRuns && text.runs.exists(r =>
+          r.text.isEmpty && (r.font.nonEmpty || r.rawRPrXml.nonEmpty)
+        )
+      then
+        omitted += at -> "zero-width rich-text formatting cannot be encoded as a BIFF12 character run"
+      text.fontSources.flatMap(_._2).map(s => at -> s)
+    val properties = wb.sheets.iterator.zipWithIndex.flatMap { (sheet, index) =>
       val cells = sheet.cells.iterator.flatMap { c =>
         c.value match
-          case CellValue.RichText(rt) =>
-            rt.fontSources.flatMap(_._2).map(s => (s"${sheet.name.value}!${c.toA1}", s))
+          case CellValue.RichText(rt) => sources(s"${sheet.name.value}!${c.toA1}", rt)
           case _ => Iterator.empty
       }
       val noteText = storedNotes.get(index) match
@@ -42,12 +50,15 @@ private[xl] object XlsbRunFonts:
         case None => sheet.comments.toVector.map((ref, c) => ref -> c.text)
       val notes =
         noteText.sortBy((r, _) => (r.row.index0, r.col.index0)).iterator.flatMap { (r, text) =>
-          text.fontSources
-            .flatMap(_._2)
-            .map(s => (s"${sheet.name.value}!${r.toA1} note", s))
+          sources(s"${sheet.name.value}!${r.toA1} note", text)
         }
       cells ++ notes
-    })
+    }
+    prepare(properties).map { prepared =>
+      val emptyRuns = omitted.result()
+      if emptyRuns.isEmpty then prepared
+      else prepared.copy(losses = (prepared.losses ++ emptyRuns).distinct)
+    }
 
   def prepare(items: Iterator[(String, String)]): XLResult[Prepared] =
     val unique = mutable.LinkedHashMap.empty[String, String]
