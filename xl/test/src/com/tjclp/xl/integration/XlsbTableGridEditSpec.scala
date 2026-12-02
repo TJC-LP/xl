@@ -4,16 +4,18 @@ import java.nio.file.{Files, FileSystems, Path}
 import java.util.zip.ZipFile
 import scala.util.Using
 import scala.jdk.CollectionConverters.*
+import cats.effect.IO
+import cats.effect.unsafe.implicits.global
 import munit.FunSuite
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
 import com.tjclp.xl.cells.{Cell, CellValue}
 import com.tjclp.xl.error.XLResult
-import com.tjclp.xl.io.Excel
+import com.tjclp.xl.io.{Excel, WorkbookConversion}
 import com.tjclp.xl.formula.eval.StructuralEditor
 import com.tjclp.xl.ooxml.xlsb.{Biff12, Biff12Out, XlsbFormula}
 import com.tjclp.xl.sheets.{CellStore, Sheet}
 import com.tjclp.xl.tables.{TableColumn, TableSpec}
-import com.tjclp.xl.workbooks.Workbook
+import com.tjclp.xl.workbooks.{DefinedName, Workbook, WorkbookMetadata}
 
 class XlsbTableGridEditSpec extends FunSuite:
   private def ok[A](r: XLResult[A]) = r.fold(e => fail(e.message), identity)
@@ -78,6 +80,41 @@ class XlsbTableGridEditSpec extends FunSuite:
         })
         assertEquals(formula, Some("Rates!A4*2")); assertEquals(sort, Some(2 -> 5))
       }
+    finally
+      Using.resource(Files.walk(dir))(
+        _.iterator.asScala.toVector.reverse.foreach(Files.deleteIfExists)
+      )
+  }
+
+  test("table-backed workbook names survive checked edits and strict conversion") {
+    val dir = Files.createTempDirectory("xlsb-structured-name-")
+    try
+      val source = dir.resolve("source.xlsb")
+      val edited = dir.resolve("edited.xlsb")
+      val converted = dir.resolve("converted.xlsx")
+      val restored = dir.resolve("restored.xlsb")
+      val sheet = Sheet(SheetName.unsafe("Data")).withTable(
+        TableSpec(
+          "Sales",
+          "Sales",
+          CellRange(ARef.from0(0, 0), ARef.from0(1, 2)),
+          Vector(TableColumn(1, "Band"), TableColumn(2, "Profit"))
+        )
+      )
+      val names =
+        Vector(DefinedName("AllSales", "Sales[#All]"), DefinedName("Revenue", "Sales[Profit]"))
+      val authored = Workbook(Vector(sheet), WorkbookMetadata(definedNames = names))
+      ok(Excel.writeXlsb(authored, source.toString))
+      val loaded = Excel.read(source.toString)
+      assertEquals(loaded.metadata.definedNames, names)
+      val shifted = ok(StructuralEditor.insertRowsChecked(loaded, sheet.name, 0, 2))
+      ok(Excel.writeXlsb(shifted, edited.toString))
+      assertEquals(Excel.read(edited.toString).metadata.definedNames, names)
+      for (from, to) <- Vector(edited -> converted, converted -> restored) do
+        val conversion =
+          WorkbookConversion.convert[IO](from, to, WorkbookConversion.Policy.Strict).unsafeRunSync()
+        assert(conversion.isRight, conversion.toString)
+        assertEquals(Excel.read(to.toString).metadata.definedNames, names)
     finally
       Using.resource(Files.walk(dir))(
         _.iterator.asScala.toVector.reverse.foreach(Files.deleteIfExists)
