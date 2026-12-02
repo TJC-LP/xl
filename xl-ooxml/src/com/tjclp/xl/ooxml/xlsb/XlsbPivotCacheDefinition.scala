@@ -61,13 +61,7 @@ private[xl] object XlsbPivotCacheDefinition:
         fail("pivot cache date bound cannot be represented to nanosecond precision")
       java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(dt)
     val s = new Stream(bytes)
-    val uid = Option.when(s.nextKind == 37) {
-      val ac = s.read(37);
-      if ac.word() != 1 || ac.word() != 0x1000 || ac.word() != 0x8000 then
-        fail("unsupported pivot cache alternate content");
-      ac.end()
-      val id = get(XlsbStyleUids.text(s.read(3072).record)); s.empty(38); XlsbStyleUids.Uid(0, id)
-    }
+    val uid = s.revisionUid()
     val h = s.read(179)
     val versions = Vector("refreshedVersion", "minRefreshableVersion", "createdVersion").map(
       _ -> h.byte().toString

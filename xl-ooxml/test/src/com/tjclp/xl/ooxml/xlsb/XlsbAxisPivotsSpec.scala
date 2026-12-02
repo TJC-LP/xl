@@ -87,3 +87,29 @@ class XlsbAxisPivotsSpec extends FunSuite:
     assertEquals((ok(next.int(16)), ok(next.int(20)), ok(next.int(24))), (5, 6, 2))
     assert(XlsbAxisPivots.report("report", original, Vector(move(true, 4, -1))).isLeft)
   }
+
+  test("cache and view root revision prefixes retain their original bytes and edit offsets") {
+    def prefix(owner: Int) = Biff12Out.encode { out =>
+      out.record(37, Array[Byte](1, 0, 0, 16, owner.toByte, -128))
+      out.record(3072, (1 to 16).map(_.toByte).toArray)
+      out.record(38)
+    }
+    val uid = prefix(0)
+    val source = cache(17, input)
+    val edit = Vector(move(true, 0, 1))
+    val bare = ok(XlsbAxisPivots.cache("cache", source, edit, noName))
+    val withId = ok(XlsbAxisPivots.cache("cache", uid ++ source, edit, noName))
+    assertEquals(withId.toVector, (uid ++ bare).toVector)
+    val view = Biff12Out.encode { out =>
+      out.record(280, Array.fill[Byte](12)(16))
+      out.record(314, Biff12Out.encode(q => Vector(2, 6, 0, 3, 3, 4, 1, 0, 0).foreach(q.int)))
+      out.record(315)
+    }
+    val moved = ok(XlsbAxisPivots.report("report", view, edit))
+    assertEquals(
+      ok(XlsbAxisPivots.report("report", uid ++ view, edit)).toVector,
+      (uid ++ moved).toVector
+    )
+    assert(XlsbAxisPivots.cache("cache", prefix(88) ++ source, edit, noName).isLeft)
+    assert(XlsbAxisPivots.cache("cache", uid ++ uid ++ source, edit, noName).isLeft)
+  }

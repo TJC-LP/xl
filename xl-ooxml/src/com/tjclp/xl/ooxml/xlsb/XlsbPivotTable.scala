@@ -74,13 +74,7 @@ private[xl] object XlsbPivotTable:
     import p.*
     val props = new PivotViewProperties(p); val s = new Stream(bytes)
     val notes = Vector.newBuilder[String]
-    val uid = Option.when(s.nextKind == 37) {
-      val ac = s.read(37);
-      if ac.word() != 1 || ac.word() != 0x1000 || ac.word() != 0x8000 then
-        fail("unsupported pivot table alternate content")
-      ac.end(); val id = get(XlsbStyleUids.text(s.read(3072).record)); s.empty(38);
-      XlsbStyleUids.Uid(0, id)
-    }
+    val uid = s.revisionUid()
     val root = props.readView(s.read(280))
     def enumValue(choices: Vector[String], id: Int): String =
       choices.lift(id).getOrElse(fail(s"unknown pivot enumeration $id"))
