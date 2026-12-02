@@ -88,15 +88,15 @@ private[xl] object XlsbAxisWorksheet:
         case k if inside && Biff12.cell(k) =>
           col = oldColumn(r, col)
           if k >= 8 && k <= 11 then
-            val start = ok(XlsbSourceGroups.formulaStart(r))
-            if r.payloadSize - start == 17 && ok(r.int(start)) == 5 && ok(
-                r.byte(start + 4)
-              ) == 1 && ok(r.int(start + 9)) == 4
-            then
-              val anchor = ARef.from0(ok(r.int(start + 13)), ok(r.int(start + 5)))
+            ok(XlsbSourceGroups.pointer(r)).foreach { anchor =>
               members.getOrElseUpdate(anchor, mutable.ArrayBuffer.empty) += ARef.from0(col, row)
+            }
         case 426 | 427 | 428 if inside =>
-          val range = ok(XlsbSheetObjects.range(r, 0)); groups.update(range.start, r -> range)
+          val range = ok(XlsbSheetObjects.range(r, 0))
+          val anchor = if r.kind == 427 then ARef.from0(col, row) else range.start
+          if !range.contains(anchor) || groups.contains(anchor) then
+            bad("invalid formula group master")
+          groups.update(anchor, r -> range)
         case _ => ()
       Right(())
     })
@@ -234,17 +234,18 @@ private[xl] object XlsbAxisWorksheet:
           metadata = Vector.empty
         case 426 | 427 | 428 if inside && nextRow.nonEmpty =>
           val old = ok(XlsbSheetObjects.range(r, 0))
-          if move(old.start).isEmpty || area(old).isEmpty then
+          val master = if r.kind == 427 then ARef.from0(previous, oldRow) else old.start
+          if move(master).isEmpty || area(old).isEmpty then
             cuts += Replacement(r.frameOffset, r.endOffset, Array.emptyByteArray)
           else
-            for range <- area(old); dest <- move(old.start) do
+            for range <- area(old); dest <- move(master) do
               val fields = r.payloadBytes
               val b = ByteBuffer.wrap(fields).order(ByteOrder.LITTLE_ENDIAN)
               b.putInt(0, range.rowStart.index0); b.putInt(4, range.rowEnd.index0);
               b.putInt(8, range.colStart.index0); b.putInt(12, range.colEnd.index0)
               val payload = r.kind match
                 case 427 =>
-                  fields.take(16) ++ sharedDefinitions.getOrElse(old.start, fields.drop(16))
+                  fields.take(16) ++ sharedDefinitions.getOrElse(master, fields.drop(16))
                 case 426 => fields.take(17) ++ translate(fields.drop(17), old.start, dest)
                 case _ =>
                   val flags = ok(r.byte(32))

@@ -287,7 +287,9 @@ private[xl] object XlsbParts:
           case 49 if state.inside && groups.isDefined =>
             r.int(0).map(index => state.copy(metadataIndex = index))
           case 426 | 427 | 428 if state.inside =>
-            groups.fold[XLResult[Rows]](Right(state))(_.group(r).map(_ => state))
+            groups.fold[XLResult[Rows]](Right(state))(
+              _.group(r, state.row, state.lastColumn).map(_ => state)
+            )
           case k if Biff12.cell(k) =>
             for
               _ <- Either.cond(
