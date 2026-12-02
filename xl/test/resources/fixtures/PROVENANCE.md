@@ -27,3 +27,7 @@ SHA-256 `8ded1fa7d5b503a93f4c992743966f0c5a281fc3fccc77b27023298b3963dc60`
 ## Threaded conversations
 
 The LibreOffice threaded-comment workbook contains a two-message conversation at A2 and a workbook-level person record. It is covered by the MPL 2.0 license accompanying the LibreOffice fixtures in xl-ooxml/test/resources/fixtures/xlsb-interoperability/COPYING.MPL. [Upstream fixture](https://github.com/LibreOffice/core/blob/31e2c176d08559cb9a16c2d23055699e8eaf7a6f/sc/qa/unit/data/xlsx/threadedComment.xlsx)
+
+### SheetJS DDE market data
+
+`sheetjs-market-data.xlsb` is the original Excel 2013 XLSB derivative of Apache POI’s `49219.xls`. It carries two DDE suppliers with 604 named items and 1,399 worksheet references to their stored market quotes. The source and its Excel derivative use the Apache License 2.0. SHA-256 `472ce08a5cc58ad5cf364c4d8b341edee8b43134b25a6e468eeeee30a885214c`. [Pinned source](https://github.com/warpech/test_files/blob/ca82570ee1d5bb23aa3cf48ff47f6b8f70d5a2d2/2013/apachepoi_49219.xls.xlsb)

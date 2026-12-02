@@ -34,18 +34,35 @@ class XlsbExternalHeaderSpec extends FunSuite:
     )
     assert(bytes.length - in.available() <= 16384)
   }
-  test("DDE and OLE cache records never become workbook external name declarations") {
-    Vector(1, 2).foreach { typ =>
-      val bytes = Biff12Out.encode { p =>
-        p.record(
-          360,
-          Biff12Out.encode(q => { q.short(typ); q.wideString("opaque"); q.wideString("topic") })
-        )
-        p.record(577, Biff12Out.encode(_.wideString("opaque-item"))); p.record(588)
-      }
-      assertEquals(
-        XlsbExternalHeader.read("link", new ByteArrayInputStream(bytes), ReaderConfig.default),
-        Right(XlsbExternalNames.Symbols(Vector.empty, Vector.empty))
+  test("OLE cache records never become workbook external name declarations") {
+    val bytes = Biff12Out.encode { p =>
+      p.record(
+        360,
+        Biff12Out.encode(q => { q.short(2); q.wideString("opaque"); q.wideString("topic") })
       )
+      p.record(577, Biff12Out.encode(_.wideString("opaque-item"))); p.record(588)
     }
+    assertEquals(
+      XlsbExternalHeader.read("link", new ByteArrayInputStream(bytes), ReaderConfig.default),
+      Right(XlsbExternalNames.Symbols(Vector.empty, Vector.empty))
+    )
+  }
+
+  test("DDE catalogs retain case-sensitive item slots while skipping the cached values") {
+    val bytes = Biff12Out.encode { p =>
+      p.record(
+        360,
+        Biff12Out.encode(q => { q.short(1); q.wideString("MTX"); q.wideString("DATA") })
+      )
+      for name <- Vector("Spot", "SPOT") do
+        p.record(577, Biff12Out.encode(_.wideString(name)))
+        p.record(586, Array[Byte](2, 0, 0, 0, 0, 0, 1)); p.record(587)
+      p.record(588)
+    }
+    assertEquals(
+      XlsbExternalHeader.read("link", new ByteArrayInputStream(bytes), ReaderConfig.default),
+      Right(
+        XlsbExternalNames.Symbols(Vector.empty, Vector("Spot" -> None, "SPOT" -> None), dde = true)
+      )
+    )
   }

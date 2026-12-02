@@ -37,7 +37,14 @@ private[xl] object XlsbExternalNames:
         })
       )
       out.record(587)
-  final case class Symbols(tabs: Vector[String], names: Vector[(String, Option[Int])]):
+  final case class Symbols(
+    tabs: Vector[String],
+    names: Vector[(String, Option[Int])],
+    dde: Boolean = false
+  ):
+    lazy val exactItems: Map[String, Int] =
+      if dde then names.zipWithIndex.reverseIterator.map((n, i) => n._1 -> (i + 1)).toMap
+      else Map.empty
     lazy val byTab: Map[String, Int] =
       tabs.zipWithIndex.map((n, i) => n.toUpperCase(Locale.ROOT) -> i).toMap
     lazy val byName: Map[(String, Option[Int]), Int] = names.zipWithIndex.reverseIterator.map {

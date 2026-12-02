@@ -75,7 +75,7 @@ object XlsbFormula:
               )
               .getOrElse(-1)
             key = n._1.toUpperCase(java.util.Locale.ROOT)
-            if symbols.byName.get(key -> n._2).contains(id)
+            if symbols.dde || symbols.byName.get(key -> n._2).contains(id)
             qualifier <- n._2 match
               case Some(local) =>
                 symbols.tabs
@@ -87,7 +87,8 @@ object XlsbFormula:
                   )) =>
                 Some(s"[$book]")
               case None => linked.map(com.tjclp.xl.addressing.SheetName.quoteForFormula)
-          yield qualifier + "!" + n._1
+          yield qualifier + "!" + (if symbols.dde then "'" + n._1.replace("'", "''") + "'"
+                                   else n._1)
         }
     private[xlsb] def externalNameIndex(qualifier: String, name: String): Option[(Int, Int)] =
       val end = qualifier.indexOf(']')
@@ -102,7 +103,9 @@ object XlsbFormula:
             if scope.isEmpty then externalGlobalIndices.get(book)
             else externalSheetIndices.get(qualifier.toUpperCase(java.util.Locale.ROOT))
           key = name.toUpperCase(java.util.Locale.ROOT)
-          id <- (if tab < 0 then None else info.byName.get(key -> Some(tab)))
+          id <- info.exactItems
+            .get(name)
+            .orElse(if tab < 0 then None else info.byName.get(key -> Some(tab)))
             .orElse(info.byName.get(key -> None))
         yield (xti, id)
 

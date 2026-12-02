@@ -23,12 +23,13 @@ private[io] object XlsbExternalHeader:
       boundary:
         def get[A](r: XLResult[A]): A = r.fold(e => break(Left(e)), identity)
         def bad(s: String): Nothing = break(Left(XLError.ParseError(path, s)))
+        var dde = false
         var began = false; var sawTabs = false; var tabNames = Vector.empty[String]
         val names = Vector.newBuilder[(String, Option[Int])]
         var pending = Option.empty[String]; var stage = 0
         def finish(): Nothing =
           if !began || !sawTabs || stage != 0 then bad("incomplete external name catalog")
-          break(Right(XlsbExternalNames.Symbols(tabNames, names.result())))
+          break(Right(XlsbExternalNames.Symbols(tabNames, names.result(), dde = dde)))
         new XlsbRawRecords(path, in, config).foreach { f =>
           if !f.semantic then f.skip()
           else
@@ -36,11 +37,27 @@ private[io] object XlsbExternalHeader:
               case 360 if !began =>
                 val typ =
                   ByteBuffer.wrap(f.prefix(2)).order(ByteOrder.LITTLE_ENDIAN).getShort().toInt
-                if typ == 1 || typ == 2 then
-                  break(Right(XlsbExternalNames.Symbols(Vector.empty, Vector.empty)))
-                if typ != 0 then bad("unknown external link type")
+                if typ == 2 then break(Right(XlsbExternalNames.Symbols(Vector.empty, Vector.empty)))
+                if typ != 0 && typ != 1 then bad("unknown external link type")
+                dde = typ == 1; sawTabs = dde
                 began = true; f.skip()
               case _ if !began => bad("missing external link header")
+              case 577 if dde && stage == 0 =>
+                if f.size > 514 then bad("invalid DDE item length")
+                val item = get(f.record().string(0, 255));
+                if item.isEmpty then bad("empty DDE item")
+                names += item -> None; stage = 1
+              case 586 if dde && stage == 1 =>
+                if f.size != 7 then bad("invalid DDE item flags")
+                stage = 2; f.skip()
+              case 578 if dde && stage == 2 =>
+                if f.size != 8 then bad("invalid DDE value dimensions")
+                stage = 3; f.skip()
+              case k if dde && stage == 3 && k >= 580 && k <= 584 => f.skip()
+              case 579 if dde && stage == 3 => stage = 4; f.skip()
+              case 587 if dde && (stage == 2 || stage == 4) => stage = 0; f.skip()
+              case 588 if dde => finish()
+              case k if dde => bad(s"misordered DDE item record $k")
               case 359 if !sawTabs =>
                 if f.size > 4 + 66 * 65535 then bad("excessive external tab list")
                 val r = f.record(); val n = get(r.int(0))

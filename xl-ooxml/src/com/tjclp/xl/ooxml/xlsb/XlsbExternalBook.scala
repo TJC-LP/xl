@@ -16,14 +16,19 @@ private[xl] final case class XlsbExternalBook(
   tabs: Vector[String],
   caches: Vector[XlsbExternalBook.Cache],
   unknown: Vector[String],
-  names: Vector[XlsbExternalNames.Name] = Vector.empty
+  names: Vector[XlsbExternalNames.Name] = Vector.empty,
+  dde: Option[XlsbDdeLink] = None
 ):
   import XlsbExternalBook.*
 
   def symbols: XlsbExternalNames.Symbols =
-    XlsbExternalNames.Symbols(tabs, names.map(n => n.spelling -> n.scope))
+    dde.fold(XlsbExternalNames.Symbols(tabs, names.map(n => n.spelling -> n.scope)))(d =>
+      XlsbExternalNames.Symbols(Vector.empty, d.items.map(i => i.name -> None), dde = true)
+    )
 
-  def xml: Elem =
+  def xml: Elem = dde.fold(workbookXml)(_.xml)
+
+  private def workbookXml: Elem =
     val table =
       if caches.isEmpty then Seq.empty
       else
@@ -59,7 +64,9 @@ private[xl] final case class XlsbExternalBook(
       id
     }>{children}</externalBook></externalLink>
 
-  def binary: XLResult[Array[Byte]] = boundary:
+  def binary: XLResult[Array[Byte]] = dde.fold(workbookBinary)(d => Right(d.binary))
+
+  private def workbookBinary: XLResult[Array[Byte]] = boundary:
     Right(Biff12Out.encode { out =>
       out.record(360, Biff12Out.encode { p => p.short(0); p.wideString(id); p.int(-1) })
       out.record(359, Biff12Out.encode { p => p.int(tabs.size); tabs.foreach(p.wideString) })
@@ -106,10 +113,20 @@ private[xl] object XlsbExternalBook:
   )
 
   def fromXml(path: String, root: Elem): XLResult[XlsbExternalBook] =
+    root.child.collect { case e: Elem => e } match
+      case Seq(d) if d.label == "ddeLink" =>
+        XlsbDdeLink
+          .fromXml(path, d)
+          .map(link =>
+            XlsbExternalBook("", Vector.empty, Vector.empty, Vector.empty, dde = Some(link))
+          )
+      case _ => workbookFromXml(path, root)
+
+  private def workbookFromXml(path: String, root: Elem): XLResult[XlsbExternalBook] =
     def attr(e: scala.xml.Node, name: String): String = e.attribute(name).fold("")(_.text)
     def invalid(s: String) = XLError.ParseError(path, s)
     (root \ "externalBook").headOption
-      .toRight(invalid("unsupported DDE or OLE external link"))
+      .toRight(invalid("unsupported external link type"))
       .flatMap { b =>
         val unsupported = b.child.collect {
           case e: Elem if !Set("sheetNames", "sheetDataSet", "definedNames")(e.label) => e.label
@@ -180,6 +197,7 @@ private[xl] object XlsbExternalBook:
     val other = mutable.LinkedHashSet.empty[String]
     val names = new XlsbExternalNames.Reader(path)
     var id = ""
+    var dde = Option.empty[XlsbDdeLink.Reader]
     var tabs = Vector.empty[String]
     var sheet = -1
     var failed = false
@@ -192,13 +210,12 @@ private[xl] object XlsbExternalBook:
             for
               t <- r.byte(0)
               hi <- r.byte(1)
-              _ <- Either.cond(
-                t == 0 && hi == 0,
-                (),
-                r.invalid("unsupported DDE or OLE external link")
-              )
-              rid <- r.string(2, 255)
-            yield id = rid
+              _ <- (t, hi) match
+                case (0, 0) => r.string(2, 255).map(s => id = s)
+                case (1, 0) => XlsbDdeLink.start(r).map(d => dde = Some(d))
+                case _ => Left(r.invalid("unsupported external link type"))
+            yield ()
+          case _ if dde.isDefined => dde.fold[XLResult[Unit]](Right(()))(_.accept(r))
           case 359 =>
             r.int(0).flatMap { n =>
               if n < 0 || n > 65535 then Left(r.invalid("invalid sheet count"))
@@ -262,5 +279,12 @@ private[xl] object XlsbExternalBook:
       }
       .flatMap(_ => names.finish())
       .map(_ =>
-        XlsbExternalBook(id, tabs, tables.result(), other.toVector ++ names.unknown, names.records)
+        XlsbExternalBook(
+          id,
+          tabs,
+          tables.result(),
+          other.toVector ++ names.unknown,
+          names.records,
+          dde.map(_.result)
+        )
       )
