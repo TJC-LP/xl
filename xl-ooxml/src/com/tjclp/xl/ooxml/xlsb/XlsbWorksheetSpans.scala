@@ -41,6 +41,25 @@ private[xlsb] object XlsbWorksheetSpans:
     161, 530, 495, 422, 177, 537, 461, 573, 494, 477, 476, 478, 479, 392, 394, 625, 605, 648, 594,
     550, 551, 552, 562, 638, 643, 554, 660, 130).zipWithIndex.toMap
 
+  private def uidTriple(records: Vector[Biff12.Record]): Boolean = records match
+    case Vector(begin, id, end)
+        if begin.kind == 37 && id.kind == 3072 && id.payloadSize == 16 && end.kind == 38 && end.payloadSize == 0 =>
+      Biff12.readExtension(begin).toOption.exists(_.includesExcel)
+    case _ => false
+
+  /**
+   * An ACUID attaches a GUID to its following worksheet object. Identical record IDs under another
+   * producer and AC blocks with additional payloads have different semantics.
+   */
+  def onlyUid(path: String, bytes: Array[Byte]): XLResult[Boolean] =
+    if bytes.isEmpty then Right(false)
+    else
+      Biff12
+        .foldFrames(path, bytes, Vector.empty[Biff12.Record])((found, r) =>
+          Right(if found.size < 4 then found :+ r else found)
+        )
+        .map(uidTriple)
+
   final class SheetRecords(val records: Vector[Biff12.Record], val tail: Int, source: Array[Byte]):
     private lazy val previousEnd = records.iterator
       .zip(records.iterator.drop(1))
@@ -60,7 +79,7 @@ private[xlsb] object XlsbWorksheetSpans:
           )
           .toOption
           .flatMap {
-            case Vector(a, b, c) if a.kind == 37 && b.kind == 3072 && c.kind == 38 =>
+            case records @ Vector(a, b, c) if uidTriple(records) =>
               Some(prev + a.frameOffset)
             case _ => None
           }

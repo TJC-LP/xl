@@ -326,7 +326,8 @@ private[io] object XlsbPackageEdits:
     workbook: Workbook,
     objects: Option[XlsbFeatureEdits.Objects],
     newSheetDescent: Option[Int],
-    dynamicIndex: Int
+    dynamicIndex: Int,
+    axisSteps: Vector[com.tjclp.xl.context.XlsbAxisStep]
   ): XLResult[(Map[String, Array[Byte]], Int, XlsbAnnotationParts.Plan)] =
     for
       source <-
@@ -384,7 +385,8 @@ private[io] object XlsbPackageEdits:
         reserved,
         workbook,
         objects,
-        rawFontIds = styles.runFonts
+        rawFontIds = styles.runFonts,
+        axisSteps = axisSteps
       )
       rels = XlsbImport.relsPath(d.path)
       indexParts <-
@@ -651,7 +653,8 @@ private[io] object XlsbPackageEdits:
                   workbook,
                   objectCatalog,
                   newSheetDescent,
-                  dynamic._1
+                  dynamic._1,
+                  binary.axisSteps.filter(_.part == d.path)
                 ).map(done :+ _)
             }
           }
