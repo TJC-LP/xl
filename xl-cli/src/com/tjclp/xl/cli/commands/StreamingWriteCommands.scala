@@ -1258,16 +1258,20 @@ object StreamingWriteCommands:
       case CellPatch.SetStyle(_) => None
 
   /**
-   * GH-948: a streamed write cannot refresh a formula cache. Scan surviving formulas across all
-   * sheets only when a merge cleared a value. Later writes can change the same precedent without
-   * refreshing its cache. An opaque reference can reach any cleared cell.
+   * GH-948 / GH-1069: a streamed write cannot refresh a formula cache. Scan surviving formulas
+   * across all sheets only when a merge cleared a value. Later writes can change the same
+   * precedent without refreshing its cache. An opaque reference can reach any cleared cell.
    *
-   * Formulas the batch writes carry no cache, so only the file's own cached formulas are scanned,
-   * and none under `--no-recalc`, where memory keeps every cache as well. Defined
-   * names resolve from the workbook's metadata: a name reads what its definition reads, and only a
-   * name that is missing, does not parse, or computes its reference is opaque. A formula whose cache
-   * the in-memory recalculation pins (a data table, a cached add-in call, a closed external
-   * workbook) keeps the same cache either way, so it is skipped.
+   * Formulas the batch writes, and file formulas with no `<v>`, carry no cache of their own, so
+   * they are not refused — but a cached formula can still go stale through them. A skipped formula
+   * that reads a cleared cell (or is opaque) is treated as cleared too; the set grows to a
+   * fixpoint (batch-written formulas in memory, bounded by the batch; uncached file formulas by
+   * re-streaming, storing only the refs that hit). Cached readers are then checked against the
+   * grown set. None of this runs under `--no-recalc`, where memory keeps every cache as well.
+   * Defined names resolve from the workbook's metadata: a name reads what its definition reads,
+   * and only a name that is missing, does not parse, or computes its reference is opaque. A
+   * formula whose cache the in-memory recalculation pins (a data table, a cached add-in call, a
+   * closed external workbook) keeps the same cache either way, so it is skipped.
    */
   private def refuseStaleMergeCaches(
     path: Path,
@@ -1281,10 +1285,20 @@ object StreamingWriteCommands:
         case None => IO.unit
         case Some(firstClear) =>
           sheetTables(path, meta).flatMap { tables =>
+          // ref → (root cleared by the merge, its op). Grown with skipped formulas that hit.
+          val effectiveClears = mutable.Map.from(
+            mergeClears.iterator.map((ref, op) => ref -> (ref, op))
+          )
+
           def hits(range: CellRange): Option[(ARef, ScopedOp)] =
-            if range.cellCount <= mergeClears.size then
-              range.cells.flatMap(ref => mergeClears.get(ref).map(ref -> _)).nextOption()
-            else mergeClears.iterator.find((ref, _) => range.contains(ref))
+            if range.cellCount <= effectiveClears.size then
+              range.cells
+                .flatMap(ref => effectiveClears.get(ref).map { case (root, op) => root -> op })
+                .nextOption()
+            else
+              effectiveClears.iterator.collectFirst {
+                case (ref, (root, op)) if range.contains(ref) => root -> op
+              }
 
           // A skeleton workbook carries the sheet order, names and tables that resolution needs
           val nameBook = Workbook(
@@ -1328,7 +1342,9 @@ object StreamingWriteCommands:
               case "ANCHORARRAY" => false
               case "OFFSET" =>
                 val base = call.spec.argSpec.toValues(call.args).headOption.flatMap {
-                  case ArgValue.Expr(TExpr.Ref(_, _, _) | TExpr.PolyRef(_, _) | TExpr.RangeRef(_, _)) =>
+                  case ArgValue.Expr(
+                        TExpr.Ref(_, _, _) | TExpr.PolyRef(_, _) | TExpr.RangeRef(_, _)
+                      ) =>
                     Some(home)
                   case ArgValue.Expr(TExpr.SheetRef(sheet, _, _, _)) => Some(sheet)
                   case ArgValue.Expr(TExpr.SheetPolyRef(sheet, _, _)) => Some(sheet)
@@ -1344,13 +1360,13 @@ object StreamingWriteCommands:
           // whose master it has not seen; the original XML survives the transform, so what that
           // cell reads is unknown here. A stored `#REF!` formula parses as an error that reads
           // nothing.
-          def refusal(
+          def impact(
             reader: ValueDependencies.Reader,
             sheet: SheetName,
             ref: ARef,
             formula: String,
             sharedRef: Boolean = false
-          ): Option[CliException] =
+          ): Option[(ARef, ScopedOp, Boolean)] =
             val parsed =
               if sharedRef then None
               else FormulaParser.parse(formula).toOption
@@ -1367,7 +1383,16 @@ object StreamingWriteCommands:
               if opaque then Some(firstClear)
               else
                 parsed.iterator.flatMap(reader.readRanges(_, Some(ref))).flatMap(hits).nextOption()
-            hit.map { (cleared, op) =>
+            hit.map { (cleared, op) => (cleared, op, opaque) }
+
+          def refusal(
+            reader: ValueDependencies.Reader,
+            sheet: SheetName,
+            ref: ARef,
+            formula: String,
+            sharedRef: Boolean = false
+          ): Option[CliException] =
+            impact(reader, sheet, ref, formula, sharedRef).map { (cleared, op, opaque) =>
               val why =
                 if opaque then s"cannot rule out a read of ${cleared.toA1}"
                 else s"reads ${cleared.toA1}"
@@ -1387,58 +1412,132 @@ object StreamingWriteCommands:
           val excel = ExcelIO.instance[IO]
           val editedReader =
             ValueDependencies.Reader(None, Some(editedSheet), names = Some(names))
-          fs2.Stream
-            .emits(meta.sheets)
-            .covary[IO]
-            .flatMap { info =>
-              val isEdited = info.name == editedSheet
-              val reader =
-                if isEdited then editedReader
+
+          // GH-1069: batch-written formulas are bounded by the batch; grow the cleared set with
+          // those that hit (or are opaque) before scanning the file.
+          @annotation.tailrec
+          def growBatchWritten(): Unit =
+            val newly = patches.iterator
+              .flatMap { (ref, patch) =>
+                if effectiveClears.contains(ref) then None
                 else
-                  ValueDependencies.Reader(
-                    None,
-                    Some(editedSheet),
-                    localReads = false,
-                    names = Some(names),
-                    current = Some(info.name)
-                  )
-              // A #REF! text is the shared-formula placeholder only on a sheet with shared
-              // formulas; that sheet's XML is scanned once, and only if such a text turns up.
-              fs2.Stream.eval(sharesFormulas(path, info.name).memoize).flatMap { shared =>
-                // Formula text does not depend on shared strings, even with a text-valued cache.
-                excel
-                  .readSheetStream(path, info.name.value, None)
-                  .flatMap { row =>
-                    fs2.Stream.fromIterator[IO](
-                      row.cells.iterator.flatMap {
-                        // A formula without a cache has none to leave stale
-                        case (col, formula @ CellValue.Formula(text, Some(_), _)) =>
-                          val ref = ARef.from1(col + 1, row.rowIndex)
-                          if isEdited && patches.get(ref).flatMap(writtenValue).isDefined then None
-                          else if SheetEvaluator.pinnedCache(formula).isDefined then None
-                          else if text == "#REF!" then Some(Left(ref))
-                          else refusal(reader, info.name, ref, text).map(Right(_))
-                        case _ => None
-                      },
-                      1
-                    )
-                  }
-                  .evalMapFilter {
-                    case Right(error) => IO.pure(Some(error))
-                    case Left(ref) =>
-                      shared.map { placeholder =>
-                        refusal(reader, info.name, ref, "#REF!", sharedRef = placeholder)
+                  writtenValue(patch) match
+                    case Some(CellValue.Formula(text, _, _)) =>
+                      impact(editedReader, editedSheet, ref, text).map { (root, op, _) =>
+                        ref -> (root, op)
                       }
-                  }
+                    case _ => None
               }
+              .toVector
+            if newly.nonEmpty then
+              newly.foreach { (ref, hit) => effectiveClears.update(ref, hit) }
+              growBatchWritten()
+
+          growBatchWritten()
+
+          // One sheet-stream pass: grow from uncached file formulas that hit; refuse on a cached
+          // hit against the grown set. Re-run while growth continues (a bridge may sit after its
+          // reader in sheet order).
+          enum Outcome:
+            case Grow(ref: ARef, root: ARef, op: ScopedOp)
+            case Refuse(error: CliException)
+            case SharedGrow(ref: ARef, reader: ValueDependencies.Reader, sheet: SheetName)
+            case SharedRefuse(ref: ARef, reader: ValueDependencies.Reader, sheet: SheetName)
+
+          def markGrown(ref: ARef, root: ARef, op: ScopedOp): Boolean =
+            if effectiveClears.contains(ref) then false
+            else
+              effectiveClears.update(ref, (root, op))
+              true
+
+          def onePass: IO[(Option[CliException], Boolean)] =
+            IO.ref(false).flatMap { grownRef =>
+              fs2.Stream
+                .emits(meta.sheets)
+                .covary[IO]
+                .flatMap { info =>
+                  val isEdited = info.name == editedSheet
+                  val reader =
+                    if isEdited then editedReader
+                    else
+                      ValueDependencies.Reader(
+                        None,
+                        Some(editedSheet),
+                        localReads = false,
+                        names = Some(names),
+                        current = Some(info.name)
+                      )
+                  // A #REF! text is the shared-formula placeholder only on a sheet with shared
+                  // formulas; that sheet's XML is scanned once, and only if such a text turns up.
+                  fs2.Stream.eval(sharesFormulas(path, info.name).memoize).flatMap { shared =>
+                    excel
+                      .readSheetStream(path, info.name.value, None)
+                      .flatMap { row =>
+                        fs2.Stream.fromIterator[IO](
+                          row.cells.iterator.flatMap {
+                            case (col, formula @ CellValue.Formula(text, cache, _)) =>
+                              val ref = ARef.from1(col + 1, row.rowIndex)
+                              if isEdited && patches.get(ref).flatMap(writtenValue).isDefined then
+                                None
+                              else if SheetEvaluator.pinnedCache(formula).isDefined then None
+                              else
+                                cache match
+                                  case None if effectiveClears.contains(ref) => None
+                                  case None if text == "#REF!" =>
+                                    Some(Outcome.SharedGrow(ref, reader, info.name))
+                                  case None =>
+                                    impact(reader, info.name, ref, text).map {
+                                      (root, op, _) => Outcome.Grow(ref, root, op)
+                                    }
+                                  case Some(_) if text == "#REF!" =>
+                                    Some(Outcome.SharedRefuse(ref, reader, info.name))
+                                  case Some(_) =>
+                                    refusal(reader, info.name, ref, text).map(Outcome.Refuse(_))
+                            case _ => None
+                          },
+                          1
+                        )
+                      }
+                      .evalMap {
+                        case Outcome.Refuse(error) => IO.pure(Some(error))
+                        case Outcome.Grow(ref, root, op) =>
+                          IO.delay(markGrown(ref, root, op)).flatMap { added =>
+                            grownRef.set(true).whenA(added).as(None)
+                          }
+                        case Outcome.SharedGrow(ref, reader, sheet) =>
+                          shared.flatMap { placeholder =>
+                            if !placeholder then IO.pure(None)
+                            else
+                              impact(reader, sheet, ref, "#REF!", sharedRef = true) match
+                                case Some((root, op, _)) =>
+                                  IO.delay(markGrown(ref, root, op)).flatMap { added =>
+                                    grownRef.set(true).whenA(added).as(None)
+                                  }
+                                case None => IO.pure(None)
+                          }
+                        case Outcome.SharedRefuse(ref, reader, sheet) =>
+                          shared.map { placeholder =>
+                            refusal(reader, sheet, ref, "#REF!", sharedRef = placeholder)
+                          }
+                      }
+                      .unNone
+                  }
+                }
+                .take(1)
+                .compile
+                .last
+                .flatMap(error => grownRef.get.map(grown => (error, grown)))
             }
-            .take(1)
-            .compile
-            .last
-            .flatMap {
-              case Some(error) => IO.raiseError(error)
-              case None => IO.unit
+
+          def loop: IO[Unit] =
+            onePass.flatMap {
+              case (Some(error), _) => IO.raiseError(error)
+              case (None, true) =>
+                IO.delay(growBatchWritten()) *> loop
+              case (None, false) => IO.unit
             }
+
+          loop
           }
     }
 

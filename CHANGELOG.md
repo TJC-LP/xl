@@ -25,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Streaming batch merge refuses a stale cache reached through an uncached formula** (#1069).
+  `refuseStaleMergeCaches` (from #1010 / #948) only matched cells the merge cleared, so a cached
+  formula whose only read was a batch-written or uncached file formula that itself read a cleared
+  cell kept its old `<v>`. Skipped formulas that hit a cleared cell (or are opaque) are now treated
+  as cleared too, fixpointed (batch-written in memory; uncached file formulas by re-streaming), and
+  cached readers are checked against the grown set. An uncached formula with no cached dependent
+  still streams, as before.
+
 - **Number-to-text paths are bounded for extreme exponents** (#797). The `RowCodec` header text,
   the CLI's JSON number lexemes (`view --format json`, `cell`), the implicit-intersection hint and
   `inspect` wrote a cell number in full, so `1E+999999999` built a string of a billion characters
