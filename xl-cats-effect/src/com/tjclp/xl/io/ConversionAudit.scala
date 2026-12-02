@@ -2,7 +2,7 @@ package com.tjclp.xl.io
 
 import scala.collection.mutable
 import com.tjclp.xl.error.XLResult
-import com.tjclp.xl.ooxml.xlsb.{Biff12, XlsbBookExtensions, XlsbFilters}
+import com.tjclp.xl.ooxml.xlsb.{Biff12, XlsbBookExtensions, XlsbCompatibilityVersion, XlsbFilters}
 
 /** Inventory unrepresented features of the source workbook or worksheet before publishing. */
 private[io] object ConversionAudit:
@@ -116,6 +116,10 @@ private[io] object ConversionAudit:
                       Biff12.excelBlock(blocks, 37) && XlsbFilters.columnRecordKinds(k)) =>
                   hasCriteria = true
                 case 1024 | 1045 if Biff12.excelBlock(blocks, 37) && sheet => ()
+                case 5135 if !sheet && XlsbCompatibilityVersion.owns(blocks) => ()
+                // This empty supplier marker establishes an index in the formula lookup table.
+                // Its placeholder-name records are audited separately.
+                case 667 if !sheet && blocks.isEmpty && r.payloadSize == 0 => ()
                 case 2071 if Biff12.excelBlock(blocks, 37) && !sheet => ()
                 case 1117 | 2091 | 5095 | 5096 | 5097 if Biff12.excelBlock(blocks, 35) && !sheet =>
                   ()

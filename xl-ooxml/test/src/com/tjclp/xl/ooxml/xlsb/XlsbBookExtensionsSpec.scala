@@ -109,3 +109,47 @@ class XlsbBookExtensionsSpec extends FunSuite:
     assertEquals(XlsbBookExtensions.fromXml(root), Right(state))
     assert(XlsbBookExtensions.recognizedXml(<extLst>{ext}</extLst>))
   }
+
+  test("compatibility versions are unsigned, ordered and owned by a specific producer") {
+    val ext =
+      <ext uri="{D14903EA-33C4-47F7-8F05-3474C54BE107}"><version xmlns="http://schemas.microsoft.com/office/spreadsheetml/2024/workbookCompatibilityVersion" setVersion="4294967295"/></ext>
+    val settings = XlsbCompatibilityVersion.fromXml(ext).getOrElse(fail("expected version"))
+    assertEquals(settings.warnBelow, 0L)
+    assertEquals(settings.version, 0xffffffffL)
+    def binary(
+      product: Int = 2,
+      length: Int = 12,
+      lower: Int = 0,
+      version: Int = -1,
+      count: Int = 1,
+      header: Int = 0
+    ): Array[Byte] = Biff12Out.encode { out =>
+      out.record(131)
+      out.record(35, Array[Byte](77, 0, product.toByte, 0))
+      val fields = Biff12Out.encode { data => data.int(header); data.int(lower); data.int(version) }
+      (0 until count).foreach(_ => out.record(5135, fields.take(length)))
+      out.record(36)
+      out.record(132)
+    }
+    val value = XlsbBookExtensions.Values(compatibility = Some(settings))
+    assertEquals(XlsbBookExtensions.fromBinary("book", binary()), Right(value))
+    val skeleton = Biff12Out.encode { out => out.record(131); out.record(132) }
+    assertEquals(
+      XlsbBookExtensions.toBinary("book", skeleton, value).map(_.toVector),
+      Right(binary().toVector)
+    )
+    assertEquals(
+      XlsbBookExtensions.fromBinary("book", binary(product = 1)),
+      Right(XlsbBookExtensions.Values())
+    )
+    Seq(binary(length = 11), binary(lower = -1, version = 2), binary(count = 2), binary(header = 2))
+      .foreach { bad =>
+        assert(XlsbBookExtensions.fromBinary("book", bad).isLeft)
+      }
+    val list = <extLst>{ext}</extLst>
+    assert(XlsbBookExtensions.recognizedXml(list))
+    assert(!XlsbBookExtensions.recognizedXml(<extLst>{
+      ext.copy(child = ext.child ++ <vendor/>)
+    }</extLst>))
+    assert(XlsbBookExtensions.fromXml(<workbook><extLst>{ext}{ext}</extLst></workbook>).isLeft)
+  }
