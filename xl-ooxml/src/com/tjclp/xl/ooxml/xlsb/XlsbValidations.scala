@@ -87,12 +87,16 @@ private[xl] object XlsbValidations:
       (a, pos) <- formula(r, after)
       (b, end) <- formula(r, pos)
       _ <- Either.cond(end == r.payloadSize, (), r.invalid("trailing validation formula data"))
-      f1 <- a.traverse(decode(_, base)).map(_.flatten)
-      f2 <- b.traverse(decode(_, base)).map(_.flatten)
+      typ = flags & 15
+      usesSecond = typ != 0 && typ != 3 && typ != 7 && ((flags >>> 20) & 15) < 2
+      // Some Excel conversions retain a numeric zero in the unused formula slot. Frame-check
+      // both fields but project and evaluate only the bounds defined by the validation operator.
+      f1 <- a.filter(_ => typ != 0).traverse(decode(_, base)).map(_.flatten)
+      f2 <- b.filter(_ => usesSecond).traverse(decode(_, base)).map(_.flatten)
       severity <- errors
         .lift((flags >>> 4) & 7)
         .toRight(r.invalid("invalid validation error style"))
-      kind <- flags & 15 match
+      kind <- typ match
         case 0 => Right(Some(DvKind.AnyValue))
         case 3 => Right(f1.map(DvKind.List.apply))
         case 7 => Right(f1.map(DvKind.Custom.apply))
@@ -107,7 +111,7 @@ private[xl] object XlsbValidations:
               (),
               r.invalid("missing validation bound")
             )
-          yield f1.filter(_ => b.isEmpty || f2.nonEmpty).map(DvKind.Bounded(typ, op, _, f2))
+          yield f1.filter(_ => !usesSecond || f2.nonEmpty).map(DvKind.Bounded(typ, op, _, f2))
     yield kind.filter(_ => ((flags >>> 10) & 255) == 0).map { k =>
       DataValidation.Rules(
         ranges,
