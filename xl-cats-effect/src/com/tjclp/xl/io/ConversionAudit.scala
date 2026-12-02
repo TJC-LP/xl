@@ -2,6 +2,7 @@ package com.tjclp.xl.io
 
 import scala.collection.mutable
 import com.tjclp.xl.error.XLResult
+import com.tjclp.xl.ooxml.xlsb.XlsbSlicerRefs
 import com.tjclp.xl.ooxml.xlsb.{Biff12, XlsbBookExtensions, XlsbCompatibilityVersion, XlsbFilters}
 
 /** Inventory unrepresented features of the source workbook or worksheet before publishing. */
@@ -51,8 +52,13 @@ private[io] object ConversionAudit:
     source: XlsbImport.Package,
     path: String,
     binary: Boolean,
-    sheet: Boolean
+    sheet: Boolean,
+    registerSlicers: Vector[String] => Unit = _ => ()
   ): XLResult[Vector[String]] =
+    def inventory(ids: XLResult[Vector[String]]): Vector[String] = ids match
+      case Left(error) => Vector(error.message)
+      case Right(found) => if found.nonEmpty then registerSlicers(found); Vector.empty
+
     if !binary then
       source.xmlPart(path).map { root =>
         val sparklineLosses =
@@ -63,6 +69,16 @@ private[io] object ConversionAudit:
               .toVector
           else Vector.empty
         val known = if sheet then sheetXml else bookXml
+        val slicers = inventory(XlsbSlicerRefs.fromXml(path, root, !sheet))
+        def supported(e: scala.xml.Elem): Boolean =
+          if e.label != "extLst" then !sheet && XlsbBookExtensions.recognizedXml(e)
+          else
+            val children = e.child.collect { case x: scala.xml.Elem => x }
+            val other = children.filterNot(XlsbSlicerRefs.isExtension(_, !sheet))
+            children.nonEmpty && (other.isEmpty || !sheet && XlsbBookExtensions.recognizedXml(
+              e.copy(child = other)
+            ))
+
         val extraFilters =
           if sheet then
             (root \ "autoFilter")
@@ -87,15 +103,17 @@ private[io] object ConversionAudit:
           case e: scala.xml.Elem
               if sheet && e.label == "extLst" && e.child
                 .collect { case ext: scala.xml.Elem => ext }
-                .exists(ext => !com.tjclp.xl.ooxml.SparklineXml.matches(ext)) =>
+                .exists(ext =>
+                  !com.tjclp.xl.ooxml.SparklineXml.matches(ext) && !XlsbSlicerRefs
+                    .isExtension(ext, false)
+                ) =>
             "unconverted worksheet extension"
           case e: scala.xml.Elem
-              if !known(e.label) && !(sheet && e.label == "extLst") && (sheet || !XlsbBookExtensions
-                .recognizedXml(
-                  e
-                )) && !(e.label == "workbookProtection" && e.attributes.isEmpty && e.child.isEmpty) =>
+              if !known(e.label) && !(sheet && e.label == "extLst") && (sheet || !supported(
+                e
+              )) && !(e.label == "workbookProtection" && e.attributes.isEmpty && e.child.isEmpty) =>
             s"unconverted ${e.label} element"
-        }.toVector ++ extraFilters ++ sparklineLosses
+        }.toVector ++ extraFilters ++ sparklineLosses ++ slicers
       }
     else
       source.part(path).flatMap { bytes =>
@@ -106,6 +124,7 @@ private[io] object ConversionAudit:
         var inFilter = false
         var hasCriteria = false
         var inColumn = false
+        var hasSlicers = false
         var inSparklines = false
         Biff12
           .foldWithContext(path, bytes, ()) { (_, r, blocks) =>
@@ -116,6 +135,7 @@ private[io] object ConversionAudit:
               }
             else
               r.kind match
+                case k if XlsbSlicerRefs.record(k, blocks, !sheet) => hasSlicers = true
                 case 161 if sheet && blocks.isEmpty => inFilter = true
                 case 162 if sheet && blocks.isEmpty => inFilter = false
                 case 163 if inFilter && blocks.isEmpty => inColumn = true; hasCriteria = true
@@ -161,6 +181,7 @@ private[io] object ConversionAudit:
               Right(())
           }
           .flatMap { _ =>
+            if hasSlicers then unknown ++= inventory(XlsbSlicerRefs.fromBinary(path, bytes, !sheet))
             if hasCriteria then
               XlsbFilters
                 .read(path, bytes)
