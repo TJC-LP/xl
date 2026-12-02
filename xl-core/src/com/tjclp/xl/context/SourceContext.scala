@@ -2,7 +2,8 @@ package com.tjclp.xl.context
 
 import scala.annotation.{experimental, unroll}
 
-import com.tjclp.xl.addressing.SheetName
+import com.tjclp.xl.addressing.{ARef, SheetName}
+import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.charts.Chart
 import com.tjclp.xl.drawings.Drawing
 import com.tjclp.xl.ooxml.PartManifest
@@ -64,6 +65,22 @@ final case class XlsbAxisStep(
 )
 
 /**
+ * Optional pure support for moving file-native formula syntax outside the evaluator registry.
+ * Construct one rewriter per participating sheet, from the current model and its shifted table
+ * geometry.
+ */
+private[xl] trait XlsbAxisFormulaSyntax:
+  def forSheet(
+    before: Workbook,
+    positioned: Vector[Sheet],
+    owner: SheetName,
+    target: SheetName,
+    rows: Boolean,
+    first: Int,
+    delta: Int
+  ): (String, ARef, ARef) => Option[String]
+
+/**
  * Only binary-backed sheet stores carry this provenance. The epoch orders local edits around
  * workbook-wide edits; ordinary cell writes share the same immutable trace.
  */
@@ -71,7 +88,8 @@ private[xl] final case class XlsbGridTrace(
   fingerprint: SourceFingerprint,
   part: String,
   epoch: Int = 0,
-  pending: Vector[(Int, XlsbAxisStep)] = Vector.empty
+  pending: Vector[(Int, XlsbAxisStep)] = Vector.empty,
+  syntax: Option[XlsbAxisFormulaSyntax] = None
 )
 
 final case class XlsbSource(

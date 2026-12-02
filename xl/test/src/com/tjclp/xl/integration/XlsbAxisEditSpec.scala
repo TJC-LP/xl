@@ -306,3 +306,106 @@ class XlsbAxisEditSpec extends FunSuite:
       assertEquals(expr, form("B2", 9))
     }
   }
+
+  test(
+    "pandas chartsheet formulas follow a checked row insertion in memory and in the native scalar and shared tokens"
+  ) {
+    temp { (src, out) =>
+      Using.resource(
+        Option(getClass.getResourceAsStream("/fixtures/pandas-chartsheet.xlsb"))
+          .getOrElse(fail("missing pandas fixture"))
+      )(in => Files.copy(in, src))
+      val original = Excel.read(src.toString)
+      val s = original.sheets.find(_.name.value == "Sheet1").getOrElse(fail("missing source grid"))
+      val next = ok(
+        StructuralEditor.insertRowsChecked(
+          original,
+          s.name,
+          0,
+          1,
+          StructuralCachePolicy.CarryForward
+        )
+      )
+      val formulaRows = s.cells.iterator.collect {
+        case Cell(at, f: CellValue.Formula, _, _) if f.expression.startsWith("SIN(") =>
+          at.row.index1
+      }.toVector
+      assertEquals(formulaRows.size, 101)
+      def checkExpressions(w: Workbook): Unit =
+        val ws = w.sheets.find(_.name == s.name).getOrElse(fail("missing edited worksheet"))
+        formulaRows.foreach { old =>
+          val r = old + 1
+          ws.cells.valueAt(a(2, r)) match
+            case f: CellValue.Formula => assertEquals(f.expression, s"SIN(A$r)*EXP(-A$r/2)")
+            case v => fail(s"missing moved formula in B$r: $v")
+        }
+      checkExpressions(next)
+      Excel.write(next, out.toString)
+      checkExpressions(Excel.read(out.toString))
+      val expected = java.util.HexFormat
+        .of()
+        .parseHex("1a000000440200000000c0410f00440200000000c0131e0200064115000500000000")
+        .toVector
+      def wire(p: Path): (Vector[Byte], Vector[(Int, Int, Vector[Byte])]) =
+        Using.resource(new ZipFile(p.toFile)) { z =>
+          val bytes = Using.resource(z.getInputStream(z.getEntry("xl/worksheets/sheet1.bin")))(
+            _.readAllBytes()
+          )
+          var row = -1; var scalar = Vector.empty[Byte];
+          val groups = Vector.newBuilder[(Int, Int, Vector[Byte])]
+          ok(Biff12.foldFrames("sheet", bytes, ()) { (_, r) =>
+            if r.kind == 0 then row = ok(r.int(0))
+            if 8 <= r.kind && r.kind <= 11 && ok(r.int(0)) == 1 && row == 2 then
+              scalar = r.payloadBytes.takeRight(expected.size).toVector
+            if r.kind == 427 then
+              groups += ((ok(r.int(0)), ok(r.int(4)), r.payloadBytes.drop(16).toVector))
+            Right(())
+          })
+          (scalar, groups.result())
+        }
+      val (scalar, newGroups) = wire(out)
+      assertEquals(scalar, expected)
+      val oldGroups = wire(src)._2
+      assertEquals(oldGroups.size, 2)
+      assertEquals(
+        newGroups,
+        oldGroups.map((first, last, definition) => (first + 1, last + 1, definition))
+      )
+    }
+  }
+
+  test(
+    "checked grid fallback uses actual authored text and respects a later explicit restore of an old formula"
+  ) {
+    temp { (src, out) =>
+      val base = Workbook(
+        Vector(
+          sheet(
+            data,
+            cell(1, 2, CellValue.Number(2)),
+            cell(2, 2, form("SIN(A2)", 1)),
+            cell(3, 2, form("SIN(A2)+1", 2))
+          ),
+          sheet(summary, cell(1, 1, form("SIN(Data!$A$2)", 1)))
+        )
+      )
+      Excel.write(base, src.toString)
+      val read = Excel.read(src.toString)
+      val prior = read.put(read.sheets(0).put(a(2, 2), form("SIN(A7)", 4)))
+      val moved = ok(
+        StructuralEditor.insertRowsChecked(prior, data, 0, 1, StructuralCachePolicy.CarryForward)
+      )
+      def expr(w: Workbook, s: Int, c: Int, r: Int) = dataRef(w, s, c, r) match
+        case f: CellValue.Formula => f.expression
+        case v => fail(s"missing formula, got $v")
+      assertEquals(expr(moved, 0, 2, 3), "SIN(A8)")
+      assertEquals(expr(moved, 0, 3, 3), "SIN(A3)+1")
+      assertEquals(expr(moved, 1, 1, 1), "SIN(Data!$A$3)")
+      val finalEdit = moved.put(moved.sheets(0).put(a(3, 3), form("SIN(A2)+1", 2)))
+      Excel.write(finalEdit, out.toString)
+      val reopened = Excel.read(out.toString)
+      assertEquals(expr(reopened, 0, 2, 3), "SIN(A8)")
+      assertEquals(expr(reopened, 0, 3, 3), "SIN(A2)+1")
+      assertEquals(expr(reopened, 1, 1, 1), "SIN(Data!$A$3)")
+    }
+  }

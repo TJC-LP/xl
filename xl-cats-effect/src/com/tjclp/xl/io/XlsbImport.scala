@@ -88,7 +88,8 @@ private[io] object XlsbImport:
     workbook: Workbook,
     workbookPart: String,
     sheetPaths: Map[SheetName, String],
-    preservedTabs: Set[SheetName]
+    preservedTabs: Set[SheetName],
+    syntax: Option[com.tjclp.xl.context.XlsbAxisFormulaSyntax]
   )
 
   /** Parse exactly the archive that is fingerprinted, even if the source pathname changes. */
@@ -106,7 +107,11 @@ private[io] object XlsbImport:
             loaded.sheetPaths.get(sheet.name).fold(sheet) { part =>
               sheet.copy(cells =
                 sheet.cells
-                  .withGridTrace(Some(com.tjclp.xl.context.XlsbGridTrace(fingerprint, part)))
+                  .withGridTrace(
+                    Some(
+                      com.tjclp.xl.context.XlsbGridTrace(fingerprint, part, syntax = loaded.syntax)
+                    )
+                  )
               )
             }
           })
@@ -520,7 +525,13 @@ private[io] object XlsbImport:
         workbook,
         c.main,
         c.worksheets.map((t, p) => t.name -> p).toMap,
-        c.tabs.filter(_.kind.nonEmpty).map(_.tab.name).toSet
+        c.tabs.filter(_.kind.nonEmpty).map(_.tab.name).toSet,
+        Option.when(preserve)(
+          new com.tjclp.xl.ooxml.xlsb.XlsbStructuralFormulaSyntax(
+            c.book,
+            c.tabs.flatMap(t => t.path.map(t.tab.relId -> _)).toMap
+          )
+        )
       )
 
   def relsPath(owner: String): String =

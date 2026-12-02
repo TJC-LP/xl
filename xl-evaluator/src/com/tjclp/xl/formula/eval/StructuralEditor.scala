@@ -399,21 +399,31 @@ object StructuralEditor:
       case StructuralCachePolicy.CarryForward => q => blindCaches.contains(q)
       case StructuralCachePolicy.Invalidate | StructuralCachePolicy.PreserveUntouched =>
         q => staleCaches.contains(q)
-    val updatedSheets = wb.sheets.map { s =>
+    val positioned = wb.sheets.map { s =>
       // 1. Pure cell/merge/property shift — only on the edited sheet. Its own typed charts
       //    (anchors + same-sheet data refs) are handled INSIDE the shift (GH-222).
-      val shifted =
-        if s.name == target then
-          (isRow, delta >= 0) match
-            case (true, true) => s.insertRows(at, delta)
-            case (true, false) => releaseDeletedAnchors(s, isRow, at, delta).deleteRows(at, -delta)
-            case (false, true) => s.insertColumns(at, delta)
-            case (false, false) =>
-              releaseDeletedAnchors(s, isRow, at, delta).deleteColumns(at, -delta)
-        else
-          // GH-222: typed charts on OTHER sheets track the edited sheet's geometry (no
-          // double-shift: the edited sheet's charts were already shifted above).
-          s.shiftChartRefs(editedName, isRow, at, delta)
+      if s.name == target then
+        (isRow, delta >= 0) match
+          case (true, true) => s.insertRows(at, delta)
+          case (true, false) => releaseDeletedAnchors(s, isRow, at, delta).deleteRows(at, -delta)
+          case (false, true) => s.insertColumns(at, delta)
+          case (false, false) =>
+            releaseDeletedAnchors(s, isRow, at, delta).deleteColumns(at, -delta)
+      else
+        // GH-222: typed charts on OTHER sheets track the edited sheet's geometry (no
+        // double-shift: the edited sheet's charts were already shifted above).
+        s.shiftChartRefs(editedName, isRow, at, delta)
+    }
+    lazy val sourceSyntax = wb.sourceContext
+      .flatMap(_.xlsb)
+      .flatMap(
+        _.baseline.sheets.iterator
+          .flatMap(_.cells.gridTrace.iterator.flatMap(_.syntax.iterator))
+          .nextOption()
+      )
+    val updatedSheets = wb.sheets.zip(positioned).map { (s, shifted) =>
+      lazy val native =
+        sourceSyntax.map(_.forSheet(wb, positioned, s.name, target, isRow, at, delta))
       // 2. Rewrite formula references on every sheet (local refs only on the edited sheet;
       //    sheet-qualified refs to the edited sheet on all sheets).
       val rewritten = rewriteFormulas(
@@ -424,7 +434,8 @@ object StructuralEditor:
         at,
         delta,
         stale = r => withdrawn(QualifiedRef(s.name, r)),
-        policy
+        policy,
+        (text, old, next) => native.flatMap(_(text, old, next))
       )
       // The low-level shift above was part of this coordinated operation. Keep only the
       // independently requested sheet edits, in their order relative to workbook operations.
@@ -474,7 +485,8 @@ object StructuralEditor:
     at: Int,
     delta: Int,
     stale: ARef => Boolean,
-    policy: StructuralCachePolicy
+    policy: StructuralCachePolicy,
+    native: (String, ARef, ARef) => Option[String]
   ): Sheet =
     // GH-455 follow-up: a non-participating formula keeps its TEXT byte-identical, but a cached
     // value that transitively reads the edited sheet is stale and must drop (the writer would
@@ -582,16 +594,23 @@ object StructuralEditor:
                     if untouched then f.cachedValue else None
                   case StructuralCachePolicy.CarryForward => carriedForward(ref, f)
                 (ref, cell.copy(value = CellValue.Formula(newStr, carried, newKind)))
-              // Preserve unparseable text rather than guessing at a rewrite, but invalidate its
-              // cache too: the edit may have moved the cell or changed a dynamically-read value.
-              // Under CarryForward the same cell is a GH-507 blind reader (the parser rejected
-              // it), so the closure withdraws it — unless its cache is a pinned external one.
+              // Native Excel syntax can exceed the evaluator's function registry. Relocate
+              // the current authored expression before another caller can inspect or overwrite it.
               case Left(_) =>
                 val carried = policy match
                   case StructuralCachePolicy.CarryForward => carriedForward(ref, f)
                   case StructuralCachePolicy.Invalidate | StructuralCachePolicy.PreserveUntouched =>
                     None
-                (ref, cell.copy(value = f.copy(cachedValue = carried)))
+                val updated =
+                  native(formulaStr, preEditRef(ref), ref).fold(f.copy(cachedValue = carried)) {
+                    text =>
+                      f.copy(
+                        expression = text,
+                        cachedValue = carried,
+                        kind = shiftedArrayKind(kind, shiftLocal, isRow, at, delta)
+                      )
+                  }
+                (ref, cell.copy(value = updated))
         case _ => (ref, cell)
     }
     sheet.copy(
