@@ -6,7 +6,7 @@ import com.tjclp.xl.cells.{CellValue, Comment, Hyperlink}
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.ooxml.{OoxmlComment, OoxmlComments, Relationships, XmlUtil, XlsxReader}
 import com.tjclp.xl.richtext.RichText
-import com.tjclp.xl.sheets.Sheet
+import com.tjclp.xl.sheets.{RangeHyperlink, Sheet}
 import com.tjclp.xl.styles.font.Font
 
 /**
@@ -80,7 +80,19 @@ private[xl] object XlsbSheetObjects:
               if link.location.isEmpty then r.target
               else r.target.takeWhile(_ != '#') + "#" + link.location
             )
-      target.map(t => s.setHyperlink(link.range, Hyperlink(t)))
+      target.map { t =>
+        val h = Hyperlink(t)
+        if link.range.start == link.range.end then s.setHyperlink(link.range, h)
+        else
+          val cleared = s.removeHyperlinks(link.range)
+          val ranged = RangeHyperlink(
+            link.range,
+            h,
+            Option.when(link.tooltip.nonEmpty)(link.tooltip),
+            Option.when(link.display.nonEmpty)(link.display)
+          )
+          cleared.copy(rangeHyperlinks = cleared.rangeHyperlinks :+ ranged)
+      }
     }
 
   private[xlsb] def range(r: Biff12.Record, offset: Int): XLResult[CellRange] = for

@@ -89,7 +89,8 @@ private[io] object XlsbFeatureEdits:
         packageAccess,
         p => reserved(p) || pkg.entry(p).isDefined,
         fonts,
-        rawFontIds
+        rawFontIds,
+        axisSteps
       )
       changes <-
         if before.tables == after.tables && before.drawings == after.drawings then Right(notes)

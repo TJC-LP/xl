@@ -1,9 +1,11 @@
 package com.tjclp.xl.ooxml.xlsb
 
 import java.util.Arrays
+import java.nio.{ByteBuffer, ByteOrder}
 
 import cats.syntax.all.*
 import com.tjclp.xl.addressing.{ARef, CellRange}
+import com.tjclp.xl.context.XlsbAxisStep
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.ooxml.{Relationship, Relationships, XmlUtil}
 import com.tjclp.xl.ooxml.worksheet.{HyperlinkEntry, collectHyperlinks}
@@ -29,13 +31,15 @@ private[xl] object XlsbHyperlinkOverlay:
     bytes: Array[Byte],
     before: Sheet,
     after: Sheet,
-    rels: Relationships
+    rels: Relationships,
+    axis: Vector[XlsbAxisStep] = Vector.empty
   ): XLResult[Result] =
     val oldModel = collectHyperlinks(before)
     val model = collectHyperlinks(after, rels.relationships.iterator.map(_.id).toSet)
     def values(entries: Seq[HyperlinkEntry]) =
       entries.map(h => (h.ref, h.target, h.tooltip, h.display))
-    if values(oldModel) == values(model) then Right(Result(bytes, rels))
+    if values(oldModel) == values(model) && (axis.isEmpty || oldModel.isEmpty) then
+      Right(Result(bytes, rels))
     else
       for
         frames <- collect(path, bytes)
@@ -54,9 +58,16 @@ private[xl] object XlsbHyperlinkOverlay:
                 )
           resolved.map(t => Source(h.range, t, h, r))
         }
-        byKey = source.map(s => (s.range, s.target) -> s).toMap
+        moved = source.flatMap { s =>
+          axis
+            .foldLeft(Option(s.range))((r, e) =>
+              r.flatMap(Sheet.shiftRange(_, e.rows, e.first, math.abs(e.delta), e.delta < 0))
+            )
+            .map(_ -> s)
+        }
+        byKey = moved.map((range, s) => (range, s.target) -> s).toMap
         byTarget = source.distinctBy(_.target).map(s => s.target -> s).toMap
-        byRange = source.map(s => s.range -> s).toMap
+        byRange = moved.toMap
         desired <- model.toVector.traverse { h =>
           val ref = CellRange.parse(h.ref).orElse(ARef.parse(h.ref).map(r => CellRange(r, r)))
           ref.left.map(e => XLError.InvalidRange(h.ref, e)).flatMap { range =>
@@ -66,14 +77,13 @@ private[xl] object XlsbHyperlinkOverlay:
             )
             exact match
               case Some(s) =>
-                Right(
-                  (
-                    range,
-                    Arrays.copyOfRange(bytes, s.record.frameOffset, s.record.endOffset),
-                    s.link.relId,
-                    None
-                  )
-                )
+                val frame = Arrays.copyOfRange(bytes, s.record.frameOffset, s.record.endOffset)
+                if range != s.range then
+                  val dest = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN)
+                  dest.position(s.record.payloadOffset - s.record.frameOffset)
+                  dest.putInt(range.rowStart.index0).putInt(range.rowEnd.index0)
+                  dest.putInt(range.colStart.index0).putInt(range.colEnd.index0)
+                Right((range, frame, s.link.relId, None))
               case None =>
                 // A range split inherits the original external relation, tooltip and display text.
                 val src = original.orElse(byTarget.get(h.target))
@@ -92,9 +102,12 @@ private[xl] object XlsbHyperlinkOverlay:
           }
         }
         assignments = desired.map((range, b, _, _) => range -> b).toMap
-        overlap = source.map(_.range).toSet
+        overlap = byRange.keySet
+        replacements = byRange.flatMap((range, s) =>
+          assignments.get(range).map(b => s.record.frameOffset -> b)
+        )
         patches = source.flatMap { s =>
-          val replacement = assignments.getOrElse(s.range, Array.emptyByteArray)
+          val replacement = replacements.getOrElse(s.record.frameOffset, Array.emptyByteArray)
           Option.unless(
             replacement.length == s.record.endOffset - s.record.frameOffset &&
               Arrays.equals(

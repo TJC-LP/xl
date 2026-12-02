@@ -317,14 +317,20 @@ final case class Sheet(
     // edge (GH-428) and drop it when it collapses into a deletion or is pushed fully past the
     // edge. Used by merged ranges, conditional-format envelopes, data validations, print areas,
     // tables, and the autoFilter range — every sqref-shaped structure must shift identically.
-    val axisMax = if rowAxis then Row.MaxIndex0 else Column.MaxIndex0
     def shiftRangeOnAxis(range: CellRange): Option[CellRange] =
-      Sheet
-        .shiftSpan(axisOf(range.start), axisOf(range.end), at, count, deleting, axisMax)
-        .map((ns, ne) => CellRange(rebuild(range.start, ns), rebuild(range.end, ne)))
+      Sheet.shiftRange(range, rowAxis, at, count, deleting)
 
     // Merged ranges: clamp the active-axis span; drop if it collapses entirely into the deletion.
     val newMerges = mergedRanges.flatMap(shiftRangeOnAxis)
+    val shiftedLinks = rangeHyperlinks.links.flatMap { link =>
+      shiftRangeOnAxis(link.range).flatMap { range =>
+        val excluded = link.excluded.flatMap(shiftRangeOnAxis)
+        if range == link.range && excluded == link.excluded then Some(link)
+        else
+          val shifted = link.copy(range = range, excluded = excluded)
+          Option.when(excluded.isEmpty || shifted.coverage.nonEmpty)(shifted)
+      }
+    }
 
     // Freeze pane: shift/clamp BOTH the anchor and the scroll target on the active axis
     // (clamp a deleted ref to `at`) — dropping scrolledTo here would silently unscroll the
@@ -473,6 +479,9 @@ final case class Sheet(
       rowProperties = newRowProps,
       columnProperties = newColProps,
       mergedRanges = newMerges,
+      rangeHyperlinks =
+        if shiftedLinks == rangeHyperlinks.links then rangeHyperlinks
+        else RangeHyperlinks.from(shiftedLinks),
       freezePane = newFreeze,
       drawings = newDrawings,
       sparklineGroups = com.tjclp.xl.charts.SparklineGroup
@@ -1458,6 +1467,24 @@ object Sheet extends SheetFactories:
         if ref.contains(':') then XLError.InvalidRange(ref, reason)
         else XLError.InvalidCellRef(ref, reason)
     )
+
+  private[xl] def shiftRange(
+    range: CellRange,
+    rows: Boolean,
+    at: Int,
+    count: Int,
+    deleting: Boolean
+  ): Option[CellRange] =
+    if rows then
+      shiftSpan(range.rowStart.index0, range.rowEnd.index0, at, count, deleting, Row.MaxIndex0)
+        .map((a, b) =>
+          CellRange(ARef.from0(range.colStart.index0, a), ARef.from0(range.colEnd.index0, b))
+        )
+    else
+      shiftSpan(range.colStart.index0, range.colEnd.index0, at, count, deleting, Column.MaxIndex0)
+        .map((a, b) =>
+          CellRange(ARef.from0(a, range.rowStart.index0), ARef.from0(b, range.rowEnd.index0))
+        )
 
   /**
    * Span algebra shared by every range-shaped structure a structural edit moves: merged ranges,
