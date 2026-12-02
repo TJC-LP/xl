@@ -42,7 +42,7 @@ private[io] object ConversionSlicers:
     sourceBinary: Boolean,
     binary: Boolean,
     sheets: Vector[Sheet],
-    declarations: Map[String, Vector[String]],
+    declarations: Map[String, Vector[XlsbSlicerRefs.Ref]],
     owners: Set[String],
     date1904: Boolean,
     numFmtIds: Map[Int, Int],
@@ -56,27 +56,30 @@ private[io] object ConversionSlicers:
       val p = relsPath(owner)
       if source.entry(p).nonEmpty then { used += p; take(source.relationships(p)) }
       else Relationships.empty
-    def refs(owner: String, book: Boolean): Vector[String] =
+    def refs(owner: String, book: Boolean): Vector[XlsbSlicerRefs.Ref] =
       val kind = if book then XlsbSlicerRefs.cacheRel else XlsbSlicerRefs.viewRel
       val r = rels(owner); val ids = declarations.getOrElse(owner, Vector.empty);
-      val active = ids.toSet
+      val active = ids.map(_.id).toSet
       r.findAllByType(kind)
         .filterNot(x => active(x.id))
         .foreach(x => loss(owner, "unregistered slicer relationship " + x.id))
       ids.flatMap { id =>
-        r.findById(id).filter(x => x.`type` == kind && !x.targetMode.contains("External")) match
-          case None => loss(owner, "unresolved slicer reference " + id); None
+        r.findById(id.id).filter(x => x.`type` == kind && !x.targetMode.contains("External")) match
+          case None => loss(owner, "unresolved slicer reference " + id.id); None
           case Some(x) =>
             val part = take(source.target(owner, x)); used += part
             if rels(part).relationships.nonEmpty then {
               loss(part, "unsupported slicer part relationships"); None
-            } else Some(part)
+            } else Some(id.copy(id = part))
       }
-    def appendRefs(owner: String, book: Boolean, ids: Vector[String]): Unit =
-      if ids.nonEmpty then
-        if binary then
-          take(out.editBinary(owner)(b => XlsbSlicerRefs.withBinary(owner, b, book, ids)))
-        else take(out.editXml(owner)(r => XlsbSlicerRefs.withXml(r, book, ids)))
+    def appendRefs(owner: String, book: Boolean, entries: Vector[XlsbSlicerRefs.Ref]): Unit =
+      Vector(false, true).foreach { table =>
+        val ids = entries.collect { case XlsbSlicerRefs.Ref(id, t) if t == table => id }
+        if ids.nonEmpty then
+          if binary then
+            take(out.editBinary(owner)(b => XlsbSlicerRefs.withBinary(owner, b, book, ids, table)))
+          else take(out.editXml(owner)(r => XlsbSlicerRefs.withXml(r, book, ids, table)))
+      }
     def allocate(stem: String, i: Int): String =
       val suffix = if binary then ".bin" else ".xml"
       Iterator
@@ -153,12 +156,16 @@ private[io] object ConversionSlicers:
     lazy val tableBindings =
       ConversionSlicerTables.index(source, out, sheets, sourceBinary, binary, palette)
     val known = mutable.Set.empty[String]
-    val cacheRels = refs(main, true).zipWithIndex.flatMap { (path, idx) =>
+    val listNames = mutable.Set.empty[String]
+    val cacheRels = refs(main, true).zipWithIndex.flatMap { (reference, idx) =>
+      val path = reference.id
       val parsed =
         if sourceBinary then source.part(path).flatMap(XlsbSlicers.cacheFromBinary(path, _))
         else source.xmlPart(path).flatMap(XlsbSlicers.cacheFromXml(path, _))
       val adjusted = parsed match
         case Left(e) => loss(path, e.message); None
+        case Right(_: XlsbSlicers.Cache) if reference.table =>
+          loss(path, "table-slicer collection refers to a pivot cache"); None
         case Right(c: XlsbSlicers.Cache) =>
           val selected = pivotIds.get(c.pivotCacheId)
           val capacity = selected.flatMap(_.fields.get(key(c.field)))
@@ -186,7 +193,10 @@ private[io] object ConversionSlicers:
             if binary then take(XlsbSlicers.cacheBinary(target, c))
             else xmlBytes(XlsbSlicers.cacheXml(c))
           out.add(target, bytes, slicerMime("slicerCache", binary))
-          Some(take(out.attach(destMain, XlsbSlicerRefs.cacheRel, target)))
+          c match
+            case _: XlsbSlicers.ListCache => listNames += key(c.name)
+            case _: XlsbSlicers.Cache => ()
+          Some(reference.copy(id = take(out.attach(destMain, XlsbSlicerRefs.cacheRel, target))))
       }
     }
     palette.flush()
@@ -195,39 +205,38 @@ private[io] object ConversionSlicers:
     sheets.zipWithIndex.foreach { (sh, index) =>
       val registered = declarations.contains(sh.source) || owners.contains(sh.source)
       if registered then
-        val views = refs(sh.source, false).flatMap { p =>
-          val v =
+        val keep = mutable.Set.empty[String]
+        val groups = refs(sh.source, false).flatMap { registration =>
+          val p = registration.id
+          val parsed =
             if sourceBinary then source.part(p).flatMap(XlsbSlicers.viewsFromBinary(p, _))
             else source.xmlPart(p).flatMap(XlsbSlicers.viewsFromXml(p, _))
-          v match
-            case Left(e) => loss(p, e.message); Vector.empty
+          parsed match
+            case Left(e) => loss(p, e.message); None
             case Right(items) =>
-              items.filter { x =>
-                if !known(key(x.cache)) then {
-                  loss(p, "slicer view refers to an omitted or missing cache"); false
-                } else if !viewNames.add(key(x.name)) then {
-                  loss(p, "duplicate workbook slicer name"); false
-                } else true
+              val shown = items.flatMap { x =>
+                if !known(key(x.cache)) || registration.table && !listNames(key(x.cache)) then
+                  loss(p, "slicer view refers to an omitted, missing or mismatched cache"); None
+                else if !viewNames.add(key(x.name)) then
+                  loss(p, "duplicate workbook slicer name"); None
+                else
+                  keep += key(x.name)
+                  x.style match
+                    case Some(style) if !XlsbSlicerDefaults.builtIn(style) =>
+                      loss(sh.source, "untranslated custom slicer style " + style);
+                      Some(x.copy(style = None))
+                    case _ => Some(x)
+              }
+              Option.when(shown.nonEmpty) {
+                val target = allocate("xl/slicers/slicer", index + 1)
+                val bytes =
+                  if binary then take(XlsbSlicers.viewsBinary(target, shown))
+                  else xmlBytes(XlsbSlicers.viewsXml(shown))
+                out.add(target, bytes, slicerMime("slicer", binary))
+                registration.copy(id = take(out.attach(sh.target, XlsbSlicerRefs.viewRel, target)))
               }
         }
-        val shown = views.map { v =>
-          v.style match
-            case Some(style) if !XlsbSlicerDefaults.builtIn(style) =>
-              loss(sh.source, "untranslated custom slicer style " + style); v.copy(style = None)
-            case _ => v
-        }
-        if shown.nonEmpty then
-          val target = allocate("xl/slicers/slicer", index + 1)
-          val bytes =
-            if binary then take(XlsbSlicers.viewsBinary(target, shown))
-            else xmlBytes(XlsbSlicers.viewsXml(shown))
-          out.add(target, bytes, slicerMime("slicer", binary))
-          appendRefs(
-            sh.target,
-            false,
-            Vector(take(out.attach(sh.target, XlsbSlicerRefs.viewRel, target)))
-          )
-        val keep = views.map(v => key(v.name)).toSet
+        appendRefs(sh.target, false, groups)
         // A removed slicer must not leave a dangling interactive object in the copied drawing.
         take(out.relations(sh.target)).findAllByType(XmlUtil.relTypeDrawing).foreach { r =>
           val path = dest(sh.target, r.target); val drawing = take(out.xml(path))

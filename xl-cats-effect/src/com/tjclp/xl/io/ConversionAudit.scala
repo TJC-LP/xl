@@ -59,9 +59,9 @@ private[io] object ConversionAudit:
     path: String,
     binary: Boolean,
     sheet: Boolean,
-    registerSlicers: Vector[String] => Unit = _ => ()
+    registerSlicers: Vector[XlsbSlicerRefs.Ref] => Unit = _ => ()
   ): XLResult[Vector[String]] =
-    def inventory(ids: XLResult[Vector[String]]): Vector[String] = ids match
+    def inventory(ids: XLResult[Vector[XlsbSlicerRefs.Ref]]): Vector[String] = ids match
       case Left(error) => Vector(error.message)
       case Right(found) => if found.nonEmpty then registerSlicers(found); Vector.empty
 
@@ -75,7 +75,7 @@ private[io] object ConversionAudit:
               .toVector
           else Vector.empty
         val known = if sheet then sheetXml else bookXml
-        val slicers = inventory(XlsbSlicerRefs.fromXml(path, root, !sheet))
+        val slicers = inventory(XlsbSlicerRefs.refsXml(path, root, !sheet))
         def supported(e: scala.xml.Elem): Boolean =
           if e.label != "extLst" then !sheet && XlsbBookExtensions.recognizedXml(e)
           else
@@ -189,7 +189,7 @@ private[io] object ConversionAudit:
               Right(())
           }
           .flatMap { _ =>
-            if hasSlicers then unknown ++= inventory(XlsbSlicerRefs.fromBinary(path, bytes, !sheet))
+            if hasSlicers then unknown ++= inventory(XlsbSlicerRefs.refsBinary(path, bytes, !sheet))
             if hasCriteria then
               XlsbFilters
                 .read(path, bytes)

@@ -183,7 +183,7 @@ object WorkbookConversion:
         )
       )
       consumed += main
-      val slicerIds = mutable.Map.empty[String, Vector[String]]
+      val slicerIds = mutable.Map.empty[String, Vector[com.tjclp.xl.ooxml.xlsb.XlsbSlicerRefs.Ref]]
       val slicerOwners = mutable.Set.empty[String]
       take(
         ConversionAudit.parts(

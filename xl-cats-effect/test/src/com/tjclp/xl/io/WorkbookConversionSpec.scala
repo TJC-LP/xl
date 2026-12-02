@@ -1406,3 +1406,57 @@ class WorkbookConversionSpec extends CatsEffectSuite:
       }
     }
   }
+
+  test("Excel 2013 table slicer references round-trip at their source version") {
+    import com.tjclp.xl.ooxml.xlsb.XlsbSlicerRefs
+    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx")).tupled.use { (src, bin, back) =>
+      IO.blocking {
+        val source = zipParts(TestFixtures.copyToTemp("slicer-interop/Sales.xlsx"))
+        def change(part: String, book: Boolean) =
+          val old = new String(source(part), UTF_8)
+          (if book then
+             old
+               .replace(
+                 "{BBE1A952-AA13-448e-AADC-164F8A28A991}",
+                 "{46BE6895-7355-4A93-B00E-2C351335B9C9}"
+               )
+               .replace(
+                 "<x14:slicerCaches>",
+                 "<x15:slicerCaches xmlns:x15=\"http://schemas.microsoft.com/office/spreadsheetml/2010/11/main\">"
+               )
+               .replace("</x14:slicerCaches>", "</x15:slicerCaches>")
+           else
+             old.replace(
+               "{A8765BA9-456A-4dab-B4F3-ACF838C121DE}",
+               "{3A4CF648-6AED-40F4-86FF-DC5316D8AED3}"
+             )
+          ).getBytes(UTF_8)
+        val book = "xl/workbook"; val sheet = "xl/worksheets/sheet1"
+        write(
+          src,
+          source
+            .updated(book + ".xml", change(book + ".xml", true))
+            .updated(sheet + ".xml", change(sheet + ".xml", false))
+        )
+        check(WorkbookFile.write(read(src), bin, WriterConfig.default))
+        check(WorkbookFile.write(read(bin), back, WriterConfig.default))
+        val b = zipParts(bin); val x = zipParts(back)
+        for (p, w) <- Vector(book -> true, sheet -> false) do
+          assertEquals(
+            check(XlsbSlicerRefs.refsBinary(p, b(p + ".bin"), w)).map(_.table),
+            Vector(true)
+          )
+          assertEquals(
+            check(
+              XlsbSlicerRefs.refsXml(
+                p,
+                scala.xml.XML.loadString(new String(x(p + ".xml"), UTF_8)),
+                w
+              )
+            ).map(_.table),
+            Vector(true)
+          )
+        assert(b("xl/drawings/drawing1.xml").sameElements(source("xl/drawings/drawing1.xml")))
+      }
+    }
+  }

@@ -73,3 +73,65 @@ class XlsbSlicersSpec extends FunSuite:
     val v = XlsbSlicers.View("Region", "C", None, 0, 1, 0, 100, None, true, false, None)
     assert(XlsbSlicers.viewsBinary("views", Vector(v, v.copy(name = "REGION"))).isLeft)
   }
+
+  test(
+    "Office 2013 table slicer registrations coexist with Office 2010 PivotTable registrations and keep their namespaces"
+  ) {
+    val path = "refs"
+    for book <- Vector(true, false) do
+      val empty = Biff12Out.encode { o =>
+        o.record(if book then 131 else 129); o.record(if book then 132 else 130)
+      }
+      val pivot = ok(XlsbSlicerRefs.withBinary(path, empty, book, Vector("rId5")))
+      val both = ok(XlsbSlicerRefs.withBinary(path, pivot, book, Vector("rId7"), table = true))
+      val expected = Vector(XlsbSlicerRefs.Ref("rId5", false), XlsbSlicerRefs.Ref("rId7", true))
+      assertEquals(ok(XlsbSlicerRefs.refsBinary(path, both, book)), expected)
+      val all = ok(Biff12.foldFrames(path, both, Vector.empty[(Int, Int)]) { (a, r) =>
+        Right(a :+ (r.kind -> (if r.kind == 35 then ok(r.int(0)) else 0)))
+      })
+      assertEquals(all.collect { case (35, v) => v }, Vector(0x0e02, 0x0f03))
+      assertEquals(
+        all.filterNot(v => Set(35, 36)(v._1)).map(_._1),
+        if book then Vector(131, 1070, 1072, 1073, 1071, 2075, 2076, 132)
+        else Vector(129, 1079, 1081, 1082, 1080, 1079, 1081, 1082, 1080, 130)
+      )
+      val root =
+        if book then
+          <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>
+        else <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>
+      val ext = XlsbSlicerRefs.withXml(
+        XlsbSlicerRefs.withXml(root, book, Vector("rId5")),
+        book,
+        Vector("rId7"),
+        table = true
+      )
+      assertEquals(ok(XlsbSlicerRefs.refsXml(path, ext, book)), expected)
+      val children = (ext \ "extLst" \ "ext").flatMap(_.child.collect { case e: scala.xml.Elem =>
+        e
+      })
+      assertEquals(
+        children.map(_.namespace).toVector,
+        Vector(
+          XlsbSlicers.ns,
+          if book then "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"
+          else XlsbSlicers.ns
+        )
+      )
+      assert(XlsbSlicerRefs.withBinary(path, both, book, Vector("rId8"), table = true).isLeft)
+      assert(XlsbSlicerRefs.withBinary(path, pivot, book, Vector("rId5"), table = true).isLeft)
+  }
+
+  test("slicer registrations precede the final worksheet revision UID and workbook data model") {
+    val uid = ok(XlsbStyleUids.prefixValue(Some("{00000001-0000-0000-0000-000000000001}")))
+    val original = Biff12Out.encode(o => { o.record(129); o.bytes(uid); o.record(130) })
+    val sheet =
+      ok(XlsbSlicerRefs.withBinary("sheet", original, false, Vector("rId5"), table = true))
+    def ids(b: Array[Byte]) =
+      ok(Biff12.foldFrames("parent", b, Vector.empty[Int])((xs, r) => Right(xs :+ r.kind)))
+    assert(ids(sheet).indexOf(1079) < ids(sheet).indexOf(37))
+    val withModel = Biff12Out.encode(o => {
+      o.record(131); o.record(2121); o.record(2122); o.record(132)
+    })
+    val book = ok(XlsbSlicerRefs.withBinary("book", withModel, true, Vector("rId8"), table = true))
+    assert(ids(book).indexOf(2075) < ids(book).indexOf(2121))
+  }
