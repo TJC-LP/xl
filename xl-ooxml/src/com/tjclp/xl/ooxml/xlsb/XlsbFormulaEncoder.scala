@@ -290,15 +290,24 @@ private[xlsb] object XlsbFormulaEncoder:
               address(id).fold(named(sheet + "!" + id))(a => refTerm(Ref(Some(sheet), a, None)))
 
       def named(s: String): Term =
-        indexOf(context.names, s) match
-          case Some(id) if id > 0 => Term(token(0x43, le32(id)), referenceClassAt = Some(0))
-          case _ =>
-            indexOf(context.externalNames, s).orElse(for
-              xti <- context.selfGlobalXtis.minOption; id <- indexOf(context.selfNames, s)
-            yield (xti, id)) match
-              case Some((xti, id)) if xti >= 0 && xti <= 65535 && id > 0 =>
-                Term(token(0x59, le16(xti) ++ le32(id)), referenceClassAt = Some(0))
-              case _ => unsupported(s"unresolved defined name '$s'")
+        if s.startsWith("[0]!") then
+          val id = indexOf(context.selfNames, s).getOrElse(
+            unsupported(s"unresolved workbook-defined name '$s'")
+          )
+          context.selfGlobalXtis.minOption match
+            case Some(xti) =>
+              Term(token(0x59, le16(xti) ++ le32(id)), referenceClassAt = Some(0), callable = true)
+            case None => Term(token(0x43, le32(id)), referenceClassAt = Some(0), callable = true)
+        else
+          indexOf(context.names, s) match
+            case Some(id) if id > 0 => Term(token(0x43, le32(id)), referenceClassAt = Some(0))
+            case _ =>
+              indexOf(context.externalNames, s).orElse(for
+                xti <- context.selfGlobalXtis.minOption; id <- indexOf(context.selfNames, s)
+              yield (xti, id)) match
+                case Some((xti, id)) if xti >= 0 && xti <= 65535 && id > 0 =>
+                  Term(token(0x59, le16(xti) ++ le32(id)), referenceClassAt = Some(0))
+                case _ => unsupported(s"unresolved defined name '$s'")
 
       def invoke(fn: Wire, args: Vector[Term], name: String): Term =
         if args.size > 254 then fail("too many arguments")
