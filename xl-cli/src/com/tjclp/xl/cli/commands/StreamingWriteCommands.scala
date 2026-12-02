@@ -867,12 +867,15 @@ object StreamingWriteCommands:
        * it, else its xf in the file — which is what the in-memory arms see when they read
        * `getCellStyle` after the ops before them have applied.
        */
-      def currentStyleOf(ref: ARef): CellStyle =
+      def currentStyleOf(ref: ARef): CellStyle = currentStyleIdOf(ref)._2
+
+      /** [[currentStyleOf]] with the xf id it came from, if any. */
+      def currentStyleIdOf(ref: ARef): (Option[Int], CellStyle) =
         def byId(id: Int): CellStyle = addedStyles.getOrElse(id, fileStyleById(id))
         cellPatches.get(ref) match
-          case Some(StreamingTransform.CellPatch.SetStyle(id)) => byId(id)
-          case Some(StreamingTransform.CellPatch.SetStyleAndValue(id, _)) => byId(id)
-          case _ => existingStyleOf(ref)._2
+          case Some(StreamingTransform.CellPatch.SetStyle(id)) => (Some(id), byId(id))
+          case Some(StreamingTransform.CellPatch.SetStyleAndValue(id, _)) => (Some(id), byId(id))
+          case _ => existingStyleOf(ref)
 
       def registerStyle(cellStyle: CellStyle): Int =
         addedStyleIds.getOrElseUpdate(
@@ -893,9 +896,13 @@ object StreamingWriteCommands:
        * General cell and otherwise leaves the cell's xf as it is (`Sheet.put`'s merge rule).
        */
       def formattedStyleId(ref: ARef, numFmt: NumFmt, hint: FormatHint): Int =
-        val (existingId, existingStyle) = existingStyleOf(ref)
-        // GH-1002: a new cell's row/column style yields to a typed date or percent
-        val inherited = !existingStyles.contains(ref) && inheritedStyles.contains(ref)
+        val (existingId, existingStyle) = currentStyleIdOf(ref)
+        // GH-1002: a new cell's row/column style yields to a typed date, percent or currency. A
+        // cell an earlier op of this batch wrote already exists, with the style that op gave it,
+        // as it does in memory.
+        val inherited =
+          !existingStyles.contains(ref) && !cellPatches.contains(ref) &&
+            inheritedStyles.contains(ref)
         (hint, existingId) match
           case (FormatHint.Inferred, Some(id))
               if !com.tjclp.xl.ops.FormatHint.inferredApplies(

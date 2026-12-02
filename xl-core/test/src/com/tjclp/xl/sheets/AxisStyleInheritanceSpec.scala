@@ -218,6 +218,39 @@ class AxisStyleInheritanceSpec extends FunSuite:
     assertEquals(styleAt(typed, ref"C10").map(_.numFmt), Some(NumFmt.Date))
   }
 
+  test("GH-1002: a currency amount typed into a new cell of a date or percent column is currency") {
+    // Excel shows $100 typed into a date column as $100.00, not as a 1900 date (nor 10000%)
+    val money = com.tjclp.xl.formatted.Formatted(CellValue.Number(BigDecimal(100)), NumFmt.Currency)
+    for axis <- List(
+        NumFmt.Date,
+        NumFmt.Custom("d-mmm-yy"),
+        NumFmt.Percent,
+        NumFmt.Custom("0.0%")
+      )
+    do
+      val s = Sheet("Data").withColumnStyle(ref"C1".col, CellStyle.default.withNumFmt(axis))
+      assertEquals(
+        styleAt(s.put(ref"C7", money), ref"C7").map(_.numFmt),
+        Some(NumFmt.Currency),
+        axis.toString
+      )
+  }
+
+  test(
+    "GH-1002: a plain number or a custom currency column is not displaced by currency or Decimal"
+  ) {
+    // BigDecimal infers Decimal: a plain number keeps the currency column's format
+    assertEquals(
+      styleAt(base.put(ref"C9", BigDecimal("5.25")), ref"C9").map(_.numFmt),
+      Some(NumFmt.Currency)
+    )
+    val money = com.tjclp.xl.formatted.Formatted(CellValue.Number(BigDecimal(100)), NumFmt.Currency)
+    for code <- List("\"$\"#,##0.00", "[$€-407]#,##0.00", "_(\"$\"* #,##0.00_)") do
+      val custom = CellStyle.default.withNumFmt(NumFmt.Custom(code))
+      val s = Sheet("Data").withColumnStyle(ref"C1".col, custom).put(ref"C7", money)
+      assertEquals(styleAt(s, ref"C7"), Some(custom), code)
+  }
+
   test("GH-1002: a date typed into a date column keeps the column's date format") {
     val dMmmYy = CellStyle.default.withNumFmt(NumFmt.Custom("d-mmm-yy"))
     val s =
