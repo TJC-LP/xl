@@ -64,7 +64,11 @@ final case class CellStyle(
    */
   lazy val canonicalKey: String =
     val fontKey =
-      s"F:${font.name},${font.sizePt},${font.bold},${font.italic},${font.underline},${font.color}"
+      s"F:${font.name},${font.sizePt},${font.bold},${font.italic},${font.underline},${font.color}" + (if font.strike
+                                                                                                      then
+                                                                                                        ",strike"
+                                                                                                      else
+                                                                                                        "")
     val fillKey = s"FL:${fill}"
     val borderKey =
       s"B:${border.left},${border.right},${border.top},${border.bottom}" +

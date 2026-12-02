@@ -314,6 +314,7 @@ object OoxmlComments extends XmlReadable[OoxmlComments]:
 
         if f.bold then props += elem("b")()
         if f.italic then props += elem("i")()
+        if f.strike then props += elem("strike")()
         f.underline match
           case Underline.None => ()
           case Underline.Single => props += elem("u")()

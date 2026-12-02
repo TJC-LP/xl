@@ -767,13 +767,13 @@ object RenderUtils:
           else resolved.content
         resolved.copy(style = Some(style), content = content)
 
-  /** Whether a paint strikes the text through: strike is a dxf attribute `Font` cannot carry. */
-  private[render] def strikes(paint: Option[CfPaint]): Boolean =
-    paint.exists(_.dxf.font.flatMap(_.strike).contains(true))
-
   /** Whether a paint hides the cell's value: a data bar drawn with `showValue = false`. */
   private[render] def hidesValue(paint: Option[CfPaint]): Boolean =
     paint.flatMap(_.bar).exists(!_.showValue)
+
+  /** Whether the conditional format itself explicitly requests strikethrough. */
+  private[render] def strikes(paint: Option[CfPaint]): Boolean =
+    paint.exists(_.dxf.font.flatMap(_.strike).contains(true))
 
   /** The `text-decoration` an underline and a strike draw, when either is on. */
   private[render] def textDecoration(underline: Boolean, strike: Boolean): Option[String] =

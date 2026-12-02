@@ -123,6 +123,7 @@ final case class SharedStrings(
 
                 if f.bold then fontProps += elem("b")()
                 if f.italic then fontProps += elem("i")()
+                if f.strike then fontProps += elem("strike")()
                 f.underline match
                   case Underline.None => ()
                   case Underline.Single => fontProps += elem("u")()
@@ -234,6 +235,9 @@ final case class SharedStrings(
       writer.endElement()
     if font.italic then
       writer.startElement("i")
+      writer.endElement()
+    if font.strike then
+      writer.startElement("strike")
       writer.endElement()
     if font.underline != Underline.None then
       writer.startElement("u")

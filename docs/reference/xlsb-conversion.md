@@ -56,6 +56,10 @@ Some producers also place localized declarations at reserved IDs outside the BIF
 
 Cell formatting can refer to the workbook’s hyperlink and followed-hyperlink colors through `ThemeSlot.Hyperlink` and `ThemeSlot.FollowedHyperlink`. Both formats retain the slot and tint, so changing the workbook theme changes the rendered color.
 
+## Strikethrough
+
+`Font.withStrike()` applies a line through text and `Font.withStrike(false)` clears it. Cell fonts and rich-text runs retain this setting in both file formats. A conditional format can override it for display.
+
 ## Diagonal borders
 
 `Border.withDiagonal` sets a shared line style and color for the rising, falling or crossed lines of a cell. For example, `Border.none.withDiagonal(DiagonalBorder.both(BorderSide(BorderStyle.Thin, Color.Rgb(0xff287799))))` applies a blue cross. `withoutDiagonal` clears that line and its direction flags. Both workbook formats retain their four edge borders independently. HTML and SVG render active lines, including on blank styled cells and merged cells.

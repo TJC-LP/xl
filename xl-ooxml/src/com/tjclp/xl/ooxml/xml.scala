@@ -669,6 +669,7 @@ object XmlUtil:
       sizePt = sizePt,
       bold = bold,
       italic = italic,
+      strike = on("strike"),
       underline = underline,
       color = color
     )

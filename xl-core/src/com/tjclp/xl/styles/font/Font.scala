@@ -9,7 +9,8 @@ final case class Font(
   bold: Boolean = false,
   italic: Boolean = false,
   underline: Underline = Underline.None,
-  color: Option[Color] = None
+  color: Option[Color] = None,
+  @scala.annotation.experimental @scala.annotation.unroll strike: Boolean = false
 ):
   require(sizePt > 0, s"Font size must be positive, got: $sizePt")
   require(name.nonEmpty, "Font name cannot be empty")
@@ -17,6 +18,7 @@ final case class Font(
   def withName(n: String): Font = copy(name = n)
   def withSize(size: Double): Font = copy(sizePt = size)
   def withBold(b: Boolean = true): Font = copy(bold = b)
+  def withStrike(value: Boolean = true): Font = copy(strike = value)
   def withItalic(i: Boolean = true): Font = copy(italic = i)
   def withUnderline(u: Underline): Font = copy(underline = u)
   def withColor(c: Color): Font = copy(color = Some(c))

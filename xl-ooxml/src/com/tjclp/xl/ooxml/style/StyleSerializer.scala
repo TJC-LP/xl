@@ -413,6 +413,7 @@ final case class OoxmlStyles(
       Some(elem("sz", "val" -> OoxmlStyles.fontSizeToken(font.sizePt))()),
       if font.bold then Some(elem("b")()) else None,
       if font.italic then Some(elem("i")()) else None,
+      if font.strike then Some(elem("strike")()) else None,
       underlineToXml(font.underline),
       font.color.map(colorToXml)
     ).flatten
@@ -564,6 +565,9 @@ final case class OoxmlStyles(
       writer.endElement()
     if font.italic then
       writer.startElement("i")
+      writer.endElement()
+    if font.strike then
+      writer.startElement("strike")
       writer.endElement()
     if font.underline != Underline.None then
       writer.startElement("u")

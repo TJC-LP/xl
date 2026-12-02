@@ -411,6 +411,7 @@ object StreamingXmlWriter:
             // Font style properties
             if f.bold then selfClosing("b")
             if f.italic then selfClosing("i")
+            if f.strike then selfClosing("strike")
             f.underline match
               case Underline.None => ()
               case Underline.Single => selfClosing("u")

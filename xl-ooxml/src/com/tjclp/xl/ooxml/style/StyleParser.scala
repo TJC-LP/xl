@@ -177,7 +177,8 @@ object WorkbookStyles:
       case None => Underline.None
     val color =
       (fontElem \ "color").headOption.collect { case e: Elem => e }.flatMap(parseColor(_, palette))
-    Font(name, size, bold, italic, underline, color)
+    val strike = (fontElem \ "strike").headOption.exists(n => !Set("0", "false")(n \@ "val"))
+    Font(name, size, bold, italic, underline, color, strike)
 
   private def parseFills(root: Elem, palette: IndexedPalette): Vector[Fill] =
     (root \ "fills").headOption match

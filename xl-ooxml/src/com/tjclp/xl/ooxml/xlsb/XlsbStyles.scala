@@ -138,7 +138,15 @@ private[xl] object XlsbStyles:
         (),
         r.invalid("invalid font name or height")
       )
-    yield Font(name, twips / 20.0, weight >= 700, (flags & 2) != 0, underline, ink)
+    yield Font(
+      name,
+      twips / 20.0,
+      weight >= 700,
+      (flags & 2) != 0,
+      underline,
+      ink,
+      (flags & 8) != 0
+    )
 
   private def fill(r: Biff12.Record, palette: Vector[Color.Rgb]): XLResult[Fill] =
     for

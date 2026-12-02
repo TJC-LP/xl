@@ -71,3 +71,10 @@ class PublishedCoreCompatibilitySpec extends FunSuite:
     assertEquals(AutoFilterState.Remove.ordinal, 1)
     assertEquals(AutoFilterState.fromOrdinal(1), AutoFilterState.Remove)
   }
+
+  test("published font and style overlay signatures preserve a newly applied strike") {
+    import com.tjclp.xl.styles.font.Font
+    import com.tjclp.xl.ops.StyleOverlay
+    check(Font.default, Font.default.withStrike(), 6)
+    check(StyleOverlay.empty, StyleOverlay.empty.copy(strike = Some(true)), 17)
+  }

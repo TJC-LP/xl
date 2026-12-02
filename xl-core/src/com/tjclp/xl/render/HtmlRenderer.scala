@@ -221,7 +221,7 @@ object HtmlRenderer:
                   val spills = includeStyles && span.spills
 
                   val style =
-                    if includeStyles then cellStyleToInlineCss(resolved, strikes(paint), theme)
+                    if includeStyles then cellStyleToInlineCss(resolved, theme)
                     else ""
                   val cellStyle = resolved.style
                   val diagonal =
@@ -427,6 +427,7 @@ $headerRow$tableRows
           html = s"""<span style="font-family: '${escapeCss(f.name)}'">$html</span>"""
 
         // Apply bold/italic/underline as outermost wrappers
+        if f.strike then html = s"<s>$html</s>"
         if f.underline != Underline.None then html = s"<u>$html</u>"
         if f.italic then html = s"<i>$html</i>"
         if f.bold then html = s"<b>$html</b>"
@@ -454,7 +455,6 @@ $headerRow$tableRows
    */
   private def cellStyleToInlineCss(
     cell: ResolvedCell,
-    strike: Boolean,
     theme: ThemePalette
   ): String =
     val styleOpt = cell.style
@@ -464,7 +464,7 @@ $headerRow$tableRows
       // Font properties (apply only if not default)
       if style.font.bold then css += "font-weight: bold"
       if style.font.italic then css += "font-style: italic"
-      textDecoration(style.font.underline != Underline.None, strike).foreach { d =>
+      textDecoration(style.font.underline != Underline.None, style.font.strike).foreach { d =>
         css += s"text-decoration: $d"
       }
       style.font.color.foreach(c => css += s"color: ${colorToHex(c, theme)}")

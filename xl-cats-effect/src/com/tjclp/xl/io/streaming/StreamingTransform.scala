@@ -214,6 +214,9 @@ object StreamingTransform:
             if font.italic then
               writer.startElement("i")
               writer.endElement()
+            if font.strike then
+              writer.startElement("strike")
+              writer.endElement()
             if font.underline != Underline.None then
               writer.startElement("u")
               if font.underline != Underline.Single then

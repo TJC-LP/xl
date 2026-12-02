@@ -407,7 +407,7 @@ object SvgRenderer:
   ): String =
     val out = new StringBuilder
     val resolved = drawn.resolved
-    val strike = strikes(drawn.paint)
+    val strike = resolved.style.exists(_.font.strike)
     // An unstyled cell's text is 15px, and a CF font on it (colour, weight) must not resize it
     val inheritedPx = Option.when(drawn.unstyledBase)(UnstyledFontPx)
     val cell = resolved.cell
@@ -846,7 +846,9 @@ object SvgRenderer:
         if f.italic then attrs += """font-style="italic""""
 
         // Underline (SVG uses text-decoration)
-        if f.underline != Underline.None then attrs += """text-decoration="underline""""
+        textDecoration(f.underline != Underline.None, f.strike).foreach(d =>
+          attrs += s"""text-decoration="$d""""
+        )
 
         // Font size - always include for exact fidelity - convert pt to px (pt * 4/3)
         val fontSizePx = sizePx.getOrElse((f.sizePt * 4.0 / 3.0).toInt)

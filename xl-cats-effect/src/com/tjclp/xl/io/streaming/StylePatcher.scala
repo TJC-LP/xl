@@ -112,6 +112,7 @@ object StylePatcher:
         else existing.font.sizePt,
       bold = overlay.font.bold || existing.font.bold,
       italic = overlay.font.italic || existing.font.italic,
+      strike = overlay.font.strike || existing.font.strike,
       underline =
         if overlay.font.underline != Underline.None then overlay.font.underline
         else existing.font.underline,
@@ -399,6 +400,7 @@ object StylePatcher:
     val children = scala.collection.mutable.ListBuffer[Elem]()
     if font.bold then children += <b/>
     if font.italic then children += <i/>
+    if font.strike then children += <strike/>
     font.underline match
       case Underline.None => ()
       case Underline.Single => children += <u/>
