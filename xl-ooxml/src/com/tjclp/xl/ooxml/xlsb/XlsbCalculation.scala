@@ -93,6 +93,14 @@ private[xl] final class XlsbCalculation(
   private def localSymbols = generatedNames.filterNot(XlsbCalculation.isAddin)
   private def addinSymbols = generatedNames.filter(XlsbCalculation.isAddin)
 
+  private val selfGlobalIndex = qualified.size + tableBookXtis.size
+  private val qualifiedLocalNames = names.flatMap { (id, n) =>
+    n.localSheetId.flatMap(sheets.get).map { owner =>
+      id -> (com.tjclp.xl.addressing.SheetName.quoteForFormula(owner) + "!" + n.name)
+    }
+  }.toMap
+  private val addinIndex = selfGlobalIndex + (if qualifiedLocalNames.isEmpty then 0 else 1)
+
   def context(scope: Option[Int]): XlsbFormula.Context =
     // A sheet-scoped name shadows the workbook name at the same spelling.
     val visible = names.filter(_._2.localSheetId.isEmpty) ++ scope.toList.flatMap(i =>
@@ -107,8 +115,10 @@ private[xl] final class XlsbCalculation(
         resolved.contains(n.toLowerCase(Locale.ROOT))
       ),
       addinSymbols.zipWithIndex
-        .map((n, i) => (qualified.size + tableBookXtis.size, i + 1) -> n)
+        .map((n, i) => (addinIndex, i + 1) -> n)
         .toMap,
+      selfGlobalXtis = if qualifiedLocalNames.isEmpty then Set.empty else Set(selfGlobalIndex),
+      selfNames = qualifiedLocalNames,
       tables = tableSymbols,
       currentSheet = scope.flatMap(sheets.get),
       externalBooks = externalXtiBooks,
@@ -136,10 +146,7 @@ private[xl] final class XlsbCalculation(
         out.record(
           362,
           Biff12Out.encode { p =>
-            p.int(
-              sheets.size + extXtis.size + tableBookXtis.size + (if addinSymbols.nonEmpty then 1
-                                                                 else 0)
-            )
+            p.int(addinIndex + (if addinSymbols.nonEmpty then 1 else 0))
             wb.sheets.indices.foreach { i =>
               p.int(0) // BrtSupSelf is the first supporting book
               p.int(i)
@@ -147,6 +154,7 @@ private[xl] final class XlsbCalculation(
             }
             extXtis.foreach((book, tab, _) => { p.int(book); p.int(tab); p.int(tab) })
             booksWithoutTabs.foreach(book => { p.int(book); p.int(-2); p.int(-2) })
+            if qualifiedLocalNames.nonEmpty then { p.int(0); p.int(-2); p.int(-2) }
             if addinSymbols.nonEmpty then { p.int(1 + externalBooks.size); p.int(-2); p.int(-2) }
           }
         )

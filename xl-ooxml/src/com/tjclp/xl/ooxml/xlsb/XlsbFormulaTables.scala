@@ -96,6 +96,22 @@ private[xl] final case class XlsbFormulaTables(
       else
         localNames.lift(n.scope).map(s => (i + 1) -> (SheetName.quoteForFormula(s) + "!" + n.name))
     }.toMap
+    val selfGlobal = xtis.zipWithIndex.collect {
+      case (x, i)
+          if suppliers.lift(x.supplier).contains(Supplier.Self) && x.first == -2 && x.last == -2 =>
+        i
+    }.toSet
+    // Excel uses PtgNameX via a self-workbook XTI to explicitly qualify local names. Keep the
+    // workbook's name directory shared across all equivalent XTIs.
+    val selfNames =
+      if selfGlobal.isEmpty then Map.empty[Int, String]
+      else
+        names.zipWithIndex.flatMap { (n, j) =>
+          val spelling =
+            if n.scope < 0 then nameIndex.get(j + 1)
+            else localNames.lift(n.scope).map(s => SheetName.quoteForFormula(s) + "!" + n.name)
+          spelling.map(s => (j + 1) -> s)
+        }.toMap
     val externalNames = xtis.zipWithIndex.flatMap { (x, i) =>
       placeholders.getOrElse(x.supplier, Vector.empty).zipWithIndex.map((s, j) => (i, j + 1) -> s)
     }.toMap
@@ -126,6 +142,8 @@ private[xl] final case class XlsbFormulaTables(
       externalBooks = externalBooks,
       externalDefinitions = definitions,
       externalBookScopes = global,
+      selfGlobalXtis = selfGlobal,
+      selfNames = selfNames,
       deletedXtis = deleted
     )
 

@@ -37,7 +37,9 @@ object XlsbFormula:
     externalBooks: Map[Int, Int] = Map.empty,
     externalDefinitions: Map[Int, XlsbExternalNames.Symbols] = Map.empty,
     externalBookScopes: Set[Int] = Set.empty,
-    deletedXtis: Set[Int] = Set.empty
+    deletedXtis: Set[Int] = Set.empty,
+    selfGlobalXtis: Set[Int] = Set.empty,
+    selfNames: Map[Int, String] = Map.empty
   ):
     private[xlsb] lazy val bookXtis: Map[Int, Int] =
       sheets.flatMap((i, s) =>
@@ -58,33 +60,35 @@ object XlsbFormula:
       .toVector
       .groupMapReduce(_._1)(_._2)(math.min)
     private[xlsb] def externalName(xti: Int, id: Int): Option[String] =
-      externalNames.get((xti, id)).orElse {
-        for
-          book <- bookXtis.get(xti)
-          symbols <- externalDefinitions.get(book)
-          n <- symbols.names.lift(id - 1)
-          linked = sheets.get(xti)
-          if externalBookScopes(xti) || linked.nonEmpty
-          tab = linked
-            .flatMap(s =>
-              symbols.byTab.get(s.stripPrefix(s"[$book]").toUpperCase(java.util.Locale.ROOT))
-            )
-            .getOrElse(-1)
-          key = n._1.toUpperCase(java.util.Locale.ROOT)
-          if symbols.byName.get(key -> n._2).contains(id)
-          qualifier <- n._2 match
-            case Some(local) =>
-              symbols.tabs
-                .lift(local)
-                .map(s => com.tjclp.xl.addressing.SheetName.quoteForFormula(s"[$book]$s"))
-            case None
-                if externalBookScopes(xti) || (tab >= 0 && symbols.byName.contains(
-                  key -> Some(tab)
-                )) =>
-              Some(s"[$book]")
-            case None => linked.map(com.tjclp.xl.addressing.SheetName.quoteForFormula)
-        yield qualifier + "!" + n._1
-      }
+      if selfGlobalXtis(xti) then selfNames.get(id)
+      else
+        externalNames.get((xti, id)).orElse {
+          for
+            book <- bookXtis.get(xti)
+            symbols <- externalDefinitions.get(book)
+            n <- symbols.names.lift(id - 1)
+            linked = sheets.get(xti)
+            if externalBookScopes(xti) || linked.nonEmpty
+            tab = linked
+              .flatMap(s =>
+                symbols.byTab.get(s.stripPrefix(s"[$book]").toUpperCase(java.util.Locale.ROOT))
+              )
+              .getOrElse(-1)
+            key = n._1.toUpperCase(java.util.Locale.ROOT)
+            if symbols.byName.get(key -> n._2).contains(id)
+            qualifier <- n._2 match
+              case Some(local) =>
+                symbols.tabs
+                  .lift(local)
+                  .map(s => com.tjclp.xl.addressing.SheetName.quoteForFormula(s"[$book]$s"))
+              case None
+                  if externalBookScopes(xti) || (tab >= 0 && symbols.byName.contains(
+                    key -> Some(tab)
+                  )) =>
+                Some(s"[$book]")
+              case None => linked.map(com.tjclp.xl.addressing.SheetName.quoteForFormula)
+          yield qualifier + "!" + n._1
+        }
     private[xlsb] def externalNameIndex(qualifier: String, name: String): Option[(Int, Int)] =
       val end = qualifier.indexOf(']')
       if !qualifier.startsWith("[") || end < 2 then None
