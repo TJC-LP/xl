@@ -15,3 +15,7 @@ SHA-256 `f1a5f7813e153f4723e37fa1ff20b21f4486c996bf6c3da89f215100a53efa0f`
 `exceldatareader-issue486.xlsb` is the unmodified ExcelDataReader/ExcelDataReader regression fixture for cached formula errors. It includes an independently authored SINGLE future-function placeholder. [Original workbook](https://github.com/ExcelDataReader/ExcelDataReader/blob/f66cb156dd483723127e3b701366c895c8d3951c/src/TestData/Issue486.xlsb) · [License](exceldatareader-LICENSE.txt)
 
 SHA-256 `6638c25a474a6274ab7836a19ad00cd6bd742da9f63e73cbe5f19a82a1a9f21d`
+
+`calamine-local-name-mismatch.xlsb` is the unmodified Calamine fixture for a ZIP local header with a different name from the central directory. The test treats the embedded VBA project as opaque bytes. [Original workbook](https://github.com/tafia/calamine/blob/b256767cf7528313f386b1f468fdc9090941529f/tests/zip_local_header_mismatch_vba.xlsb) · [License](calamine-LICENSE.txt)
+
+SHA-256 `8ded1fa7d5b503a93f4c992743966f0c5a281fc3fccc77b27023298b3963dc60`
