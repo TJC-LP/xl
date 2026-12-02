@@ -300,16 +300,28 @@ private[xlsb] object XlsbStyleExtension:
     border: Border,
     encoded: Array[Byte]
   ): Array[Byte] =
+    val flags = original(0) & 255
+    val down =
+      if old.diagonal.down == border.diagonal.down then flags
+      else if border.diagonal.down then flags | 1
+      else flags & ~1
+    val up =
+      if old.diagonal.up == border.diagonal.up then down
+      else if border.diagonal.up then down | 2
+      else down & ~2
+    original(0) = up.toByte
     Vector(
       (old.top, border.top, 1),
       (old.bottom, border.bottom, 11),
       (old.left, border.left, 21),
-      (old.right, border.right, 31)
-    )
-      .foreach { (before, after, at) =>
-        if before.style != after.style then put16(original, at, u16(encoded, at))
-        if before.color != after.color then System.arraycopy(encoded, at + 2, original, at + 2, 8)
-      }
+      (old.right, border.right, 31),
+      (old.diagonal.side, border.diagonal.side, 41)
+    ).foreach { (before, after, at) =>
+      // Blxf.dg is one byte. Retain its neighboring reserved byte, and the original BrtColor
+      // bytes (including cached RGB) when changing only the line style.
+      if before.style != after.style then original(at) = encoded(at)
+      if before.color != after.color then System.arraycopy(encoded, at + 2, original, at + 2, 8)
+    }
     original
 
   private final case class Patch(start: Int, end: Int, replacement: Array[Byte])

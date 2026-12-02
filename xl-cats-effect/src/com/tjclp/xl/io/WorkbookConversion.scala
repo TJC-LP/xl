@@ -597,7 +597,7 @@ object WorkbookConversion:
               runFonts = Some(rich),
               storedNotes = storedNotes,
               externalDefinitions = externalDefinitions,
-              remapUnsupportedFormatIds = true
+              conversionStyleMapping = true
             )
           )
         else ConversionPackage.unzip(take(XlsxWriter.writeToBytes(fresh, config)))

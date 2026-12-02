@@ -220,44 +220,7 @@ object WorkbookStyles:
       case Some(_) => Vector(Border.none)
       case None => Vector(Border.none)
 
-  private def parseBorder(borderElem: Elem): Border =
-    Border(
-      left = parseBorderSide(borderElem, "left"),
-      right = parseBorderSide(borderElem, "right"),
-      top = parseBorderSide(borderElem, "top"),
-      bottom = parseBorderSide(borderElem, "bottom")
-    )
-
-  private def parseBorderSide(borderElem: Elem, side: String): BorderSide =
-    (borderElem \ side).headOption match
-      case Some(sideElem: Elem) =>
-        val style = sideElem
-          .attribute("style")
-          .flatMap(attr => parseBorderStyle(attr.text))
-          .getOrElse(BorderStyle.None)
-        val color =
-          (sideElem \ "color").headOption.collect { case e: Elem => e }.flatMap(parseColor)
-        BorderSide(style, color)
-      case Some(_) => BorderSide.none
-      case None => BorderSide.none
-
-  private def parseBorderStyle(value: String): Option[BorderStyle] =
-    value.toLowerCase match
-      case "none" => Some(BorderStyle.None)
-      case "thin" => Some(BorderStyle.Thin)
-      case "medium" => Some(BorderStyle.Medium)
-      case "thick" => Some(BorderStyle.Thick)
-      case "dashed" => Some(BorderStyle.Dashed)
-      case "dotted" => Some(BorderStyle.Dotted)
-      case "double" => Some(BorderStyle.Double)
-      case "hair" => Some(BorderStyle.Hair)
-      case "dashdot" => Some(BorderStyle.DashDot)
-      case "dashdotdot" => Some(BorderStyle.DashDotDot)
-      case "slantdashdot" => Some(BorderStyle.SlantDashDot)
-      case "mediumdashed" => Some(BorderStyle.MediumDashed)
-      case "mediumdashdot" => Some(BorderStyle.MediumDashDot)
-      case "mediumdashdotdot" => Some(BorderStyle.MediumDashDotDot)
-      case _ => None
+  private def parseBorder(borderElem: Elem): Border = BorderXml.read(borderElem)
 
   private def parseCellXfs(
     root: Elem,

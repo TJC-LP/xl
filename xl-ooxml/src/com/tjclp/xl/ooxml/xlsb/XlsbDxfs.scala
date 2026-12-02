@@ -94,7 +94,7 @@ private[xl] object XlsbDxfs:
               case _ => font(_.copy(color = v))
           )
         )
-      case id if id >= 6 && id <= 9 =>
+      case id if id >= 6 && id <= 10 =>
         for
           _ <- exact(10)
           value <- c
@@ -107,8 +107,21 @@ private[xl] object XlsbDxfs:
             case 6 => b.withTop(side)
             case 7 => b.withBottom(side)
             case 8 => b.withLeft(side)
-            case _ => b.withRight(side)
+            case 9 => b.withRight(side)
+            case _ => b.withDiagonal(b.diagonal.copy(side = side))
           s.copy(dxf = s.dxf.copy(border = Some(border)))
+      case 13 | 14 =>
+        exact(1).flatMap(_ =>
+          r.byte(at).flatMap {
+            case 0 => Right(s.copy(opaque = true))
+            case 1 =>
+              val b = s.dxf.border.getOrElse(Border.none)
+              val diag =
+                if typ == 13 then b.diagonal.copy(up = true) else b.diagonal.copy(down = true)
+              Right(s.copy(dxf = s.dxf.copy(border = Some(b.withDiagonal(diag)))))
+            case v => Left(r.invalid(s"invalid differential diagonal flag $v"))
+          }
+        )
       case 25 => exact(2).flatMap(_ => r.u16(at).map(v => font(_.copy(bold = Some(v >= 700)))))
       case 26 =>
         for
@@ -140,7 +153,8 @@ private[xl] object XlsbDxfs:
       properties += id -> Biff12Out.encode(write); ()
     }
     def color(id: Int, c: Option[Color]): Unit = prop(id)(XlsbStyleWriter.color(_, c))
-    val border = d.border.toList.flatMap(b => Vector(b.top, b.bottom, b.left, b.right))
+    val border =
+      d.border.toList.flatMap(b => Vector(b.top, b.bottom, b.left, b.right, b.diagonal.side))
     val fillColors = d.fill.toList.flatMap {
       case Fill.None => Vector.empty
       case Fill.Solid(ink) => Vector(ink)
@@ -175,6 +189,10 @@ private[xl] object XlsbDxfs:
           XlsbStyleWriter.color(p, s.color)
           p.short(lines.indexOf(s.style))
         }
+      }
+      d.border.foreach { b =>
+        if b.diagonal.up then prop(13)(_.byte(1))
+        if b.diagonal.down then prop(14)(_.byte(1))
       }
       d.numFmt.foreach { fmt =>
         NumFmt.builtInId(fmt) match

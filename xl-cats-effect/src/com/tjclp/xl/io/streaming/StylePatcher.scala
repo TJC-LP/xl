@@ -154,18 +154,7 @@ object StylePatcher:
       protection = overlay.protection.orElse(existing.protection)
     )
 
-  private def mergeBorders(existing: Border, overlay: Border): Border =
-    def mergeSide(e: BorderSide, o: BorderSide): BorderSide =
-      if o.style != BorderStyle.None then o
-      else if e.style != BorderStyle.None then e
-      else BorderSide.none
-
-    Border(
-      left = mergeSide(existing.left, overlay.left),
-      right = mergeSide(existing.right, overlay.right),
-      top = mergeSide(existing.top, overlay.top),
-      bottom = mergeSide(existing.bottom, overlay.bottom)
-    )
+  private def mergeBorders(existing: Border, overlay: Border): Border = existing.merge(overlay)
 
   private def addStyleToElem(root: Elem, newStyle: CellStyle): (String, Int) =
     // Extract existing component collections
@@ -437,31 +426,7 @@ object StylePatcher:
           Elem(null, "patternFill", pfAttrs, TopScope, minimizeEmpty = pf.isEmpty, pf.toSeq*)
         <fill>{pfElem}</fill>
 
-  private def borderToXml(border: Border): Elem =
-    def sideToXml(label: String, side: BorderSide): Elem =
-      if side.style == BorderStyle.None then Elem(null, label, Null, TopScope, minimizeEmpty = true)
-      else
-        val styleStr = side.style.toString.toLowerCase(Locale.ROOT)
-        val styleAttr = new UnprefixedAttribute("style", styleStr, Null)
-        val colorChild = side.color.map(colorElem("color", _))
-        Elem(
-          null,
-          label,
-          styleAttr,
-          TopScope,
-          minimizeEmpty = colorChild.isEmpty,
-          colorChild.toList*
-        )
-
-    val sides = Seq(
-      sideToXml("left", border.left),
-      sideToXml("right", border.right),
-      sideToXml("top", border.top),
-      sideToXml("bottom", border.bottom),
-      sideToXml("diagonal", BorderSide.none) // OOXML requires diagonal element
-    )
-
-    <border>{sides}</border>
+  private def borderToXml(border: Border): Elem = com.tjclp.xl.ooxml.style.BorderXml.write(border)
 
   private def alignmentToXml(align: Align): Elem =
     val attrs = scala.collection.mutable.ListBuffer[(String, String)]()
@@ -558,31 +523,9 @@ object StylePatcher:
       .getOrElse(Fill.None)
 
   private def extractBorder(root: Elem, borderId: Int): Border =
-    val borders = (root \ "borders" \ "border")
-    borders
+    (root \ "borders" \ "border")
       .lift(borderId)
-      .map { b =>
-        def extractSide(name: String): BorderSide =
-          val side = (b \ name)
-          if side.isEmpty then BorderSide.none
-          else
-            val style = (side \ "@style").text match
-              case "thin" => BorderStyle.Thin
-              case "medium" => BorderStyle.Medium
-              case "thick" => BorderStyle.Thick
-              case "dashed" => BorderStyle.Dashed
-              case "dotted" => BorderStyle.Dotted
-              case "double" => BorderStyle.Double
-              case _ => BorderStyle.None
-            val color = extractColor(side \ "color")
-            BorderSide(style, color)
-        Border(
-          left = extractSide("left"),
-          right = extractSide("right"),
-          top = extractSide("top"),
-          bottom = extractSide("bottom")
-        )
-      }
+      .collect { case e: Elem => com.tjclp.xl.ooxml.style.BorderXml.read(e) }
       .getOrElse(Border.none)
 
   private def extractNumFmt(root: Elem, numFmtId: Int): NumFmt =

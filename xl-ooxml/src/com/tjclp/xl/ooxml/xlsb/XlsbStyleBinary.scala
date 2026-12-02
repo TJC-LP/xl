@@ -20,7 +20,10 @@ private[xlsb] object XlsbStyleBinary:
       def bad(reason: String): Nothing = break(Left(XLError.ParseError(path, reason)))
       def unsupported(reason: String): Unit = { losses += s"${s.xml}: $reason"; () }
       def kids(x: Elem): Vector[Elem] = x.child.collect { case c: Elem => c }.toVector
-      def child(x: Elem, tag: String) = kids(x).find(_.label == tag)
+      def spreadsheet(e: Elem): Boolean = Option(e.namespace).forall(ns =>
+        ns.isEmpty || ns == com.tjclp.xl.ooxml.XmlUtil.nsSpreadsheetML || ns == "http://purl.oclc.org/ooxml/spreadsheetml/main"
+      )
+      def child(x: Elem, tag: String) = kids(x).find(c => c.label == tag && spreadsheet(c))
       def attr(x: Elem, k: String) = x.attribute(k).map(_.text)
       def string(x: Elem, k: String, default: String = "") = attr(x, k).getOrElse(default)
       def integer(x: Elem, k: String, default: Int = 0, hi: Int = 65535): Int =
@@ -41,8 +44,12 @@ private[xlsb] object XlsbStyleBinary:
           .filterNot(attrs)
           .foreach(a => unsupported(s"${x.label}/@$a"))
         kids(x)
-          .filterNot(n => children(n.label))
-          .foreach(n => unsupported(s"${x.label}/${n.label}"))
+          .filterNot(n => children(n.label) && spreadsheet(n))
+          .foreach(n =>
+            unsupported(
+              s"${x.label}/${if spreadsheet(n) then n.label else s"{${n.namespace}}${n.label}"}"
+            )
+          )
       def argb(v: String): Int =
         val raw = v.stripPrefix("#")
         val full = if raw.length == 6 then "FF" + raw else raw

@@ -67,7 +67,13 @@ final case class CellStyle(
       s"F:${font.name},${font.sizePt},${font.bold},${font.italic},${font.underline},${font.color}"
     val fillKey = s"FL:${fill}"
     val borderKey =
-      s"B:${border.left},${border.right},${border.top},${border.bottom}"
+      s"B:${border.left},${border.right},${border.top},${border.bottom}" +
+        Option
+          .when(border.diagonal != com.tjclp.xl.styles.border.DiagonalBorder.none)(
+            s"|D:${border.diagonal}"
+          )
+          .getOrElse("") +
+        border.sourceXml.fold("")(x => s"|BX${x.length}:$x")
     // A built-in slot is formatting data: for example IDs 5–8 all project to Currency but
     // have distinct locale-sensitive presentations. Custom declaration IDs remain interchangeable.
     val builtIn = numFmtId.filter(i =>

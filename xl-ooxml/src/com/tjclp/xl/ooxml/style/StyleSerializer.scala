@@ -431,21 +431,7 @@ final case class OoxmlStyles(
           )
         )
 
-  private def borderToXml(border: Border): Elem =
-    elem("border")(
-      borderSideToXml("left", border.left),
-      borderSideToXml("right", border.right),
-      borderSideToXml("top", border.top),
-      borderSideToXml("bottom", border.bottom)
-    )
-
-  private def borderSideToXml(side: String, borderSide: BorderSide): Elem =
-    if borderSide.style == BorderStyle.None then elem(side)()
-    else
-      val children = borderSide.color.map { color =>
-        colorToXml(color) // Use colorToXml to preserve theme colors in borders
-      }.toList
-      elem(side, "style" -> OoxmlStyles.borderStyleToken(borderSide.style))(children*)
+  private def borderToXml(border: Border): Elem = BorderXml.write(border)
 
   private def colorToXml(color: Color): Elem =
     color match
@@ -609,26 +595,7 @@ final case class OoxmlStyles(
     writer.endElement()
 
   private def writeBorderSax(writer: SaxWriter, border: Border): Unit =
-    writer.startElement("border")
-    writeBorderSideSax(writer, "left", border.left)
-    writeBorderSideSax(writer, "right", border.right)
-    writeBorderSideSax(writer, "top", border.top)
-    writeBorderSideSax(writer, "bottom", border.bottom)
-    writer.endElement()
-
-  private def writeBorderSideSax(writer: SaxWriter, side: String, borderSide: BorderSide): Unit =
-    if borderSide.style == BorderStyle.None then
-      writer.startElement(side)
-      writer.endElement()
-    else
-      writer.startElement(side)
-      writer.writeAttribute("style", OoxmlStyles.borderStyleToken(borderSide.style))
-      borderSide.color.foreach { color =>
-        writer.startElement("color")
-        writeColorAttributes(writer, color)
-        writer.endElement()
-      }
-      writer.endElement()
+    writer.writeElem(BorderXml.write(border))
 
   private def writeColorAttributes(writer: SaxWriter, color: Color): Unit =
     color match

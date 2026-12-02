@@ -179,7 +179,7 @@ object api:
   export styles.alignment.{HAlign, VAlign, Align}
 
   // Style types - border
-  export styles.border.{BorderStyle, BorderSide, Border}
+  export styles.border.{BorderStyle, BorderSide, Border, DiagonalBorder}
 
   // Style types - color
   export styles.color.{ThemeSlot, Color, ThemePalette}
