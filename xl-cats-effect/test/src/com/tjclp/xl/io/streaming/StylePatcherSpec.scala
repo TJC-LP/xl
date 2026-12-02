@@ -221,7 +221,9 @@ class StylePatcherSpec extends FunSuite:
     ThemeSlot.Accent3 -> 6,
     ThemeSlot.Accent4 -> 7,
     ThemeSlot.Accent5 -> 8,
-    ThemeSlot.Accent6 -> 9
+    ThemeSlot.Accent6 -> 9,
+    ThemeSlot.Hyperlink -> 10,
+    ThemeSlot.FollowedHyperlink -> 11
   )
 
   /** A style using `color` in the font, a solid fill, a textured fill's background and a border. */
