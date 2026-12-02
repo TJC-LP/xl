@@ -110,11 +110,16 @@ private[xl] object XlsbRecordEdits:
    * calculation mode and iteration settings. For a missing record, use its workbook ABNF position.
    */
   def recalculate(path: String, bytes: Array[Byte]): XLResult[Array[Byte]] =
-    final case class Calc(existing: Option[Biff12.Record] = None, afterNames: Int = 0)
+    final case class Calc(
+      existing: Option[Biff12.Record] = None,
+      afterNames: Int = 0,
+      beta2: Boolean = false
+    )
     Biff12
       .fold(path, bytes, 131, 132, Calc()) { (c, r) =>
         r.kind match
-          case 157 => r.byte(25).map(_ => c.copy(existing = Some(r)))
+          case 128 => Right(c.copy(beta2 = XlsbParts.isBeta2Version(r)))
+          case 157 => XlsbParts.calculationFlags(r, c.beta2).map(_ => c.copy(existing = Some(r)))
           case 144 | 666 | 354 | 39 => Right(c.copy(afterNames = r.endOffset))
           case _ => Right(c)
       }
@@ -128,7 +133,8 @@ private[xl] object XlsbRecordEdits:
             Right(out)
           case None if c.afterNames > 0 =>
             val payload = Biff12Out.encode { p =>
-              p.int(0); p.int(1); p.int(100); p.double(0.001); p.int(1); p.short(0x79)
+              p.int(0); p.int(1); p.int(100); p.double(0.001); p.int(1)
+              if c.beta2 then p.byte(0x79) else p.short(0x79)
             }
             val rec = Biff12Out.encode(_.record(157, payload))
             Right(replace(bytes, Vector(Replacement(c.afterNames, c.afterNames, rec))))

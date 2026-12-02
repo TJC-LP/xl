@@ -206,6 +206,24 @@ class XlsbModelFormulaSpec extends FunSuite:
       def part(p: String) = Using.resource(zip.getInputStream(zip.getEntry(p)))(_.readAllBytes())
       val book = ok(XlsbParts.workbook("book", part("xl/workbook.bin"), model = true))
       assert(book.legacyBeta2)
+      val original = part("xl/workbook.bin")
+      val edited = ok(XlsbRecordEdits.recalculate("book", original))
+      val before = ok(Biff12.fold("book", original, 131, 132, Vector.empty[Biff12.Record]) {
+        (rows, r) => Right(rows :+ r)
+      })
+      val calc = before.find(_.kind == 157).getOrElse(fail("missing source calculation properties"))
+      assertEquals(calc.payloadSize, 25)
+      val expected = original.clone()
+      ByteBuffer.wrap(expected).order(ByteOrder.LITTLE_ENDIAN).putInt(calc.payloadOffset, 0)
+      expected(calc.payloadOffset + 24) = (calc.payloadBytes(24) | 0x11).toByte
+      assertEquals(edited.toVector, expected.toVector)
+      assertEquals(
+        ok(XlsbParts.workbook("book", edited, model = true)).calcPr.flatMap(_.calcId),
+        Some(0)
+      )
+      val modernTruncation = rec(131) ++ rec(157, calc.payloadBytes) ++ rec(132)
+      assert(XlsbRecordEdits.recalculate("book", modernTruncation).isLeft)
+      assert(XlsbParts.workbook("book", modernTruncation, model = true).isLeft)
       assertEquals(
         book.tabs.map(t => t.name.value -> t.relId),
         Vector("Sheet1" -> "rId1", "Sheet2" -> "rId2", "Sheet3" -> "rId3")
