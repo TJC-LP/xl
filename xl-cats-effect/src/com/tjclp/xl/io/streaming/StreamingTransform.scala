@@ -225,7 +225,10 @@ object StreamingTransform:
                 case com.tjclp.xl.styles.Color.Rgb(argb) =>
                   writer.writeAttribute("rgb", f"$argb%08X")
                 case com.tjclp.xl.styles.Color.Theme(slot, tint) =>
-                  writer.writeAttribute("theme", slot.ordinal.toString)
+                  writer.writeAttribute(
+                    "theme",
+                    com.tjclp.xl.ooxml.style.ColorHelpers.themeSlotToIndex(slot).toString
+                  )
                   writer.writeAttribute("tint", tint.toString)
               writer.endElement()
             }
