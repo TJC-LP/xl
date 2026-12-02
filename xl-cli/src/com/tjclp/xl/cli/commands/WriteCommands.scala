@@ -1139,22 +1139,8 @@ object WriteCommands:
         borderLeft,
         borderColor
       )
-      // Apply style to each cell, either replacing or merging
-      updatedSheet =
-        if replace then
-          // Replace mode: apply style uniformly to all cells
-          styleSyntax.withRangeStyle(targetSheet)(range, newStyle)
-        else
-          // Merge mode: merge with each cell's existing style
-          range.cells.foldLeft(targetSheet) { (sheet, ref) =>
-            val existingStyle = sheet.cells
-              .get(ref)
-              .flatMap(_.styleId)
-              .flatMap(sheet.styleRegistry.get)
-              .getOrElse(CellStyle.default)
-            val mergedStyle = StyleBuilder.mergeStyles(existingStyle, newStyle)
-            styleSyntax.withRangeStyle(sheet)(CellRange(ref, ref), mergedStyle)
-          }
+      // Replace or merge into each cell; a whole row or column sets its default style (GH-1000)
+      updatedSheet = StyleBuilder.styleRange(targetSheet, range, newStyle, replace)
       updatedWb = wb.put(updatedSheet)
       _ <- writeWorkbook(updatedWb, outputPath, config, stream)
       appliedList = StyleBuilder.buildStyleDescription(

@@ -38,6 +38,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   column style; an explicit style or detected format merges over it, and existing cells keep their
   own. To write an unstyled record into a styled row or column, put a `Cell` with `styleId = None`.
   Merging a number format into a style read from a file also stops writing it as General.
+- **A styled column with no width no longer opens hidden in Excel** (#1004). A `<col>` that had a
+  style, an outline level or a hidden flag but no width was written without `width`, and Excel
+  reads a missing width as 0, so the column opened hidden (and Excel saved it back as
+  `width="0" hidden="1"`). Every `<col>` now carries a width: an unsized column gets the width it
+  already shows (the sheet's `defaultColWidth`, else the column Excel draws for `baseColWidth`,
+  `9.140625` by default, the value Excel writes), without `customWidth`. Applies to both in-memory
+  writers and the `--stream` `<cols>` rewrite.
+
 - **Formulas in 1904-date-system workbooks work in the book's own system** (#970). In a book with
   `<workbookPr date1904="1"/>` the evaluator read the file's stored serials as 1900 serials while
   date cells, dates xl computed (`=B1+365`, `DATE`) and date text were 1900 serials too, so a
@@ -146,6 +154,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for exponents no double holds (`1E+999999999` is 12 characters, not a billion digits; the
   writer's site of #797). **Behaviour change:** `<v>` text for numbers below `1E-20` or at or
   above `1E+21` in magnitude, in cells, cached formula results and chart caches.
+- **`style` on a whole row or column sets a row or column style** (#1000): `style C:C` sets
+  the column's `<col style>` and `style 5:5` the row's `<row s customFormat="1">`, the way Excel
+  formats a whole column or row, and restyles only the cells already there. **Behaviour change:**
+  `style C:C --bold` on an empty sheet wrote 1,048,576 empty bold cells (a 5 MB file whose used
+  range was C1:C1048576) and `style 5:5` 16,384; both now write none. An empty cell where a styled
+  row crosses the column (or a styled column crosses a newly styled row) is written with both
+  formats, since a row style would otherwise hide the column's. `style A:XFD` (the whole sheet)
+  sets every column's style and restyles existing row styles instead of building 17 billion cells.
+  The batch `style` op and `--stream style` still refuse whole-column and whole-row ranges.
 
 - **`XIRR` and `XNPV` refuse a first date that is not the earliest, and count days as Excel
   serials** (#963): a date that precedes the first date in the dates range makes `XIRR` and
