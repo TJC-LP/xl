@@ -193,3 +193,48 @@ class NewCellAxisStyleSpec extends FunSuite:
         assertEquals(streamed.numFmt, inMemory.numFmt, value)
     }
   }
+
+  test(
+    "GH-1002: a currency put into a new cell of a percent column is currency, in memory and streamed"
+  ) {
+    val pct = CellStyle.default.withNumFmt(NumFmt.Percent)
+    val src = Files.createTempFile("axis-style-pct", ".xlsx")
+    val out = Files.createTempFile("axis-style-pct-out", ".xlsx")
+    try
+      ExcelIO
+        .instance[IO]
+        .write(Workbook(Sheet("Data").withColumnStyle(ref"D1".col, pct)), src)
+        .unsafeRunSync()
+      val wb = readWb(src)
+      WriteCommands.put(wb, wb.sheets.headOption, "D7", List("$100"), out, config).unsafeRunSync()
+      assertEquals(styleAt(out, ref"D7").map(_.numFmt), Some(NumFmt.Currency), "in memory")
+      StreamingWriteCommands.put(src, out, Some("Data"), "D7", List("$100")).unsafeRunSync()
+      assertEquals(styleAt(out, ref"D7").map(_.numFmt), Some(NumFmt.Currency), "streamed")
+    finally
+      Files.deleteIfExists(src)
+      Files.deleteIfExists(out)
+  }
+
+  test("GH-1002: --stream batch writing one new cell twice matches in memory") {
+    // The second write lands on the cell the first created (a date), not on the column's currency
+    withFiles { (src, out) =>
+      val json =
+        """[{"op":"put","ref":"C7","value":"2026-03-15"},{"op":"put","ref":"C7","value":"$5"}]"""
+      val ops = Files.createTempFile("axis-style-ops", ".json")
+      try
+        Files.writeString(ops, json)
+        val wb = readWb(src)
+        WriteCommands
+          .batch(wb, wb.sheets.headOption, ops.toString, out, config)
+          .unsafeRunSync()
+        val inMemory = styleAt(out, ref"C7").map(_.numFmt)
+        StreamingWriteCommands.batch(src, out, Some("Data"), "-", IO.pure(json)).unsafeRunSync()
+        val streamed = styleAt(out, ref"C7").map(_.numFmt)
+        assert(
+          inMemory.exists(_ != NumFmt.Currency),
+          s"in memory kept the column's currency: $inMemory"
+        )
+        assertEquals(streamed, inMemory)
+      finally Files.deleteIfExists(ops)
+    }
+  }
