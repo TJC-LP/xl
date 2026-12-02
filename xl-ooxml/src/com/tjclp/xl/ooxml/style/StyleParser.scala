@@ -164,8 +164,8 @@ object WorkbookStyles:
       .flatMap(v => v.text.toDoubleOption)
       .filter(_ > 0)
       .getOrElse(Font.default.sizePt)
-    val bold = (fontElem \ "b").nonEmpty
-    val italic = (fontElem \ "i").nonEmpty
+    val bold = com.tjclp.xl.ooxml.XmlUtil.fontFlag(fontElem, "b")
+    val italic = com.tjclp.xl.ooxml.XmlUtil.fontFlag(fontElem, "i")
     // u@val per ST_UnderlineValues (GH-423): bare <u/> means single (the schema default);
     // unknown tokens from malformed files stay lenient and read as Single (the pre-typed
     // truthy behavior for any present <u>)
