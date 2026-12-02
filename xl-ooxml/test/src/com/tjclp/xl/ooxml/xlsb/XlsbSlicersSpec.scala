@@ -19,7 +19,9 @@ class XlsbSlicersSpec extends FunSuite:
   ) {
     val cache = "xl/slicerCaches/slicerCache1"; val view = "xl/slicers/slicer1"
     val raw = part("xlsb", cache + ".bin")
-    val c = ok(XlsbSlicers.cacheFromBinary(cache, raw))
+    val c = ok(XlsbSlicers.cacheFromBinary(cache, raw)) match
+      case c: XlsbSlicers.Cache => c
+      case _ => fail("expected pivot slicer cache")
     assertEquals(
       c,
       ok(

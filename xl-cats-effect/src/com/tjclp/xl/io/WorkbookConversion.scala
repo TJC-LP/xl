@@ -982,6 +982,7 @@ object WorkbookConversion:
             slicerIds.toMap,
             slicerOwners.toSet,
             fresh.metadata.date1904,
+            pivotFormats,
             loss
           )
         )

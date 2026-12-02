@@ -45,6 +45,7 @@ private[io] object ConversionSlicers:
     declarations: Map[String, Vector[String]],
     owners: Set[String],
     date1904: Boolean,
+    numFmtIds: Map[Int, Int],
     loss: (String, String) => Unit
   ): XLResult[Set[String]] = boundary:
     import ConversionPackage.*
@@ -139,14 +140,26 @@ private[io] object ConversionSlicers:
         (sheet.originalId, key(e \@ "name")) -> (sheet.id, (e \@ "cacheId").toLongOption)
       }
     }.toMap
+    val palette = new ConversionStylePalette(
+      source,
+      out,
+      main,
+      destMain,
+      sourceBook,
+      sourceBinary,
+      binary,
+      numFmtIds
+    )
+    lazy val tableBindings =
+      ConversionSlicerTables.index(source, out, sheets, sourceBinary, binary, palette)
     val known = mutable.Set.empty[String]
     val cacheRels = refs(main, true).zipWithIndex.flatMap { (path, idx) =>
       val parsed =
         if sourceBinary then source.part(path).flatMap(XlsbSlicers.cacheFromBinary(path, _))
         else source.xmlPart(path).flatMap(XlsbSlicers.cacheFromXml(path, _))
-      parsed match
+      val adjusted = parsed match
         case Left(e) => loss(path, e.message); None
-        case Right(c) =>
+        case Right(c: XlsbSlicers.Cache) =>
           val selected = pivotIds.get(c.pivotCacheId)
           val capacity = selected.flatMap(_.fields.get(key(c.field)))
           if capacity.isEmpty || c.items.exists(i => i.index >= capacity.getOrElse(0)) then
@@ -160,15 +173,23 @@ private[io] object ConversionSlicers:
                   loss(path, "slicer binding refers to an omitted or mismatched PivotTable"); None
             }
             if c.pivots.nonEmpty && bound.isEmpty then None
-            else
-              val adjusted = c.copy(pivots = bound)
-              val target = allocate("xl/slicerCaches/slicerCache", idx + 1)
-              val bytes =
-                if binary then take(XlsbSlicers.cacheBinary(target, adjusted))
-                else xmlBytes(XlsbSlicers.cacheXml(adjusted))
-              out.add(target, bytes, slicerMime("slicerCache", binary)); known += key(c.name)
-              Some(take(out.attach(destMain, XlsbSlicerRefs.cacheRel, target)))
+            else Some(c.copy(pivots = bound))
+        case Right(c: XlsbSlicers.ListCache) =>
+          tableBindings.flatMap(_(c)) match
+            case Right(value) => Some(value)
+            case Left(err) => loss(path, err.message); None
+      adjusted.flatMap { c =>
+        if !known.add(key(c.name)) then { loss(path, "duplicate slicer cache name"); None }
+        else
+          val target = allocate("xl/slicerCaches/slicerCache", idx + 1)
+          val bytes =
+            if binary then take(XlsbSlicers.cacheBinary(target, c))
+            else xmlBytes(XlsbSlicers.cacheXml(c))
+          out.add(target, bytes, slicerMime("slicerCache", binary))
+          Some(take(out.attach(destMain, XlsbSlicerRefs.cacheRel, target)))
+      }
     }
+    palette.flush()
     appendRefs(destMain, true, cacheRels)
     val viewNames = mutable.Set.empty[String]
     sheets.zipWithIndex.foreach { (sh, index) =>

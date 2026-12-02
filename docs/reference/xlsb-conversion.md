@@ -64,9 +64,9 @@ Cell formatting can refer to the workbook’s hyperlink and followed-hyperlink c
 
 Converting an Excel workbook preserves its saved compatibility version and its minimum version for warnings. Both fields use unsigned 32-bit values. A future record with a different producer at the same record number is reported as an unknown extension. [Microsoft workbook compatibility schema](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/294f537a-8085-415a-82ad-979e2912c316)
 
-## PivotTable slicers
+## Slicers
 
-A tabular PivotTable slicer keeps its source field, ordered cache items, selected items, connected PivotTables, caption, layout and drawing anchor through XLSB/XLSX conversion. The converter follows the workbook and sheet relationships and remaps physical tab IDs when the destination renumbers sheets. Missing pivot bindings or unrecognized slicer data are reported before a strict write. Explicit lossy conversion drops orphaned slicer controls with their drawing anchors.
+A tabular PivotTable slicer keeps its source field, ordered cache items, selected items, connected PivotTables, caption, layout and drawing anchor through XLSB/XLSX conversion. The converter follows the workbook and sheet relationships and remaps physical tab IDs when the destination renumbers sheets. Missing pivot bindings or unrecognized slicer data are reported before a strict write. Explicit lossy conversion drops orphaned slicer controls with their drawing anchors. A ListObject slicer retains the table and column it filters, its sort options, its drawing, and the table's filter predicates. Source and destination table IDs may differ. An unresolved or ambiguous binding is reported on conversion.
 
 ## Workbook palettes
 

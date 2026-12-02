@@ -1110,7 +1110,9 @@ class WorkbookConversionSpec extends CatsEffectSuite:
         )
         check(WorkbookFile.write(read(src), dst, WriterConfig.default))
         val p = "xl/slicerCaches/slicerCache1.bin";
-        val model = check(XlsbSlicers.cacheFromBinary(p, zipParts(dst)(p)))
+        val model = check(XlsbSlicers.cacheFromBinary(p, zipParts(dst)(p))) match
+          case c: XlsbSlicers.Cache => c
+          case _ => fail("expected pivot slicer cache")
         assertEquals(model.pivots, Vector(XlsbSlicers.Pivot(1, "RegionalSales")))
       }
     }
@@ -1279,6 +1281,128 @@ class WorkbookConversionSpec extends CatsEffectSuite:
             Vector(thumb)
           )
           assert(new String(entries("[Content_Types].xml"), UTF_8).contains("image/png"))
+      }
+    }
+  }
+
+  test(
+    "table slicer rebinds a nonsequential source ListObject and retains its filter and drawing"
+  ) {
+    import com.tjclp.xl.ooxml.xlsb.{XlsbListSlicerSource, XlsbSlicers}
+    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx")).tupled.use { (src, bin, back) =>
+      IO.blocking {
+        val orig = zipParts(TestFixtures.copyToTemp("slicer-interop/Sales.xlsx"))
+        val table = "xl/tables/table1"; val cache = "xl/slicerCaches/slicerCache1"
+        def fixed(p: String, a: String, b: String) =
+          new String(orig(p), UTF_8).replace(a, b).getBytes(UTF_8)
+        write(
+          src,
+          orig
+            .updated(
+              table + ".xml",
+              fixed(
+                table + ".xml",
+                " id=\"1\" name=\"ActualSales\"",
+                " id=\"47\" name=\"ActualSales\""
+              )
+            )
+            .updated(cache + ".xml", fixed(cache + ".xml", "tableId=\"1\"", "tableId=\"47\""))
+        )
+        val f = check(XlsbListSlicerSource.filter(table, orig(table + ".xml"), false))
+        assert(f.isDefined)
+        check(WorkbookFile.write(read(src), bin, WriterConfig.default))
+        check(WorkbookFile.write(read(bin), back, WriterConfig.default))
+        val raw = zipParts(bin); val out = zipParts(back)
+        val c = check(XlsbSlicers.cacheFromBinary(cache, raw(cache + ".bin"))) match
+          case c: XlsbSlicers.ListCache => c
+          case _ => fail("expected table slicer")
+        assertEquals(
+          (c.name, c.field, c.tableId, c.columnId),
+          ("Slicer_Country", "Country", 1L, 1L)
+        )
+        assertEquals(check(XlsbListSlicerSource.filter(table, raw(table + ".bin"), true)), f)
+        assertEquals(check(XlsbListSlicerSource.filter(table, out(table + ".xml"), false)), f)
+        assert(raw("xl/drawings/drawing1.xml").sameElements(orig("xl/drawings/drawing1.xml")))
+        assert(out("xl/drawings/drawing1.xml").sameElements(orig("xl/drawings/drawing1.xml")))
+        val independent = zipParts(TestFixtures.copyToTemp("slicer-interop/Sales.xlsb"))
+        assertEquals(check(XlsbSlicers.cacheFromBinary(cache, independent(cache + ".bin"))), c)
+        assert(raw(cache + ".bin").sameElements(independent(cache + ".bin")))
+      }
+    }
+  }
+
+  test("unresolved table slicer field fails atomically and is reported on lossy export") {
+    (tmp(".xlsx"), tmp(".xlsb")).tupled.use { (source, dest) =>
+      IO.blocking {
+        val original = zipParts(TestFixtures.copyToTemp("slicer-interop/Sales.xlsx"))
+        val cache = "xl/slicerCaches/slicerCache1.xml"
+        write(
+          source,
+          original.updated(
+            cache,
+            new String(original(cache), UTF_8)
+              .replace(" column=\"1\"", " column=\"7\"")
+              .getBytes(UTF_8)
+          )
+        )
+        Files.writeString(dest, "existing")
+        val w = read(source)
+        assert(
+          WorkbookFile
+            .write(w, dest, WriterConfig.default)
+            .left
+            .exists(_.message.contains("unknown table slicer column ID"))
+        )
+        assertEquals(Files.readString(dest), "existing")
+        val report = check(
+          WorkbookConversion.writeSync(
+            w,
+            dest,
+            WorkbookConversion.Policy.AllowLoss,
+            WriterConfig.default
+          )
+        )
+        assert(report.losses.exists(_.part == cache))
+        assert(!zipParts(dest).contains("xl/slicerCaches/slicerCache1.bin"))
+      }
+    }
+  }
+
+  test(
+    "independent BIFF12 ListObject and table slicer retain the actual column predicate on export"
+  ) {
+    import com.tjclp.xl.ooxml.xlsb.XlsbListSlicerSource
+    (tmp(".xlsx"), tmp(".xlsb")).tupled.use { (out, back) =>
+      IO.blocking {
+        val source = TestFixtures.copyToTemp("slicer-interop/Sales.xlsb")
+        val target = check(
+          WorkbookConversion.writeSync(
+            read(source),
+            out,
+            WorkbookConversion.Policy.AllowLoss,
+            WriterConfig.default
+          )
+        )
+        assert(
+          target.losses.forall(x => x.part == "xl/styles.bin" && x.feature.contains("65535")),
+          target.losses.toString
+        )
+        check(WorkbookFile.write(read(out), back, WriterConfig.default))
+        val p = "xl/tables/table1"
+        val original = check(XlsbListSlicerSource.filter(p, zipParts(source)(p + ".bin"), true))
+        assertEquals(
+          check(XlsbListSlicerSource.filter(p, zipParts(out)(p + ".xml"), false)),
+          original
+        )
+        assertEquals(
+          check(XlsbListSlicerSource.filter(p, zipParts(back)(p + ".bin"), true)),
+          original
+        )
+        assert(
+          zipParts(back)("xl/slicerCaches/slicerCache1.bin").sameElements(
+            zipParts(source)("xl/slicerCaches/slicerCache1.bin")
+          )
+        )
       }
     }
   }
