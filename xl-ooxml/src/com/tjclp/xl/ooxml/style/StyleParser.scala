@@ -62,9 +62,11 @@ object WorkbookStyles:
 
   def fromXml(elem: Elem): Either[String, WorkbookStyles] =
     val numFmts = parseNumFmts(elem)
-    val fonts = parseFonts(elem)
-    val fills = parseFills(elem)
-    val borders = parseBorders(elem)
+    val preserved = PreservedStyleParts.fromXml(elem)
+    val palette = IndexedPalette.fromColors(preserved.colors)
+    val fonts = parseFonts(elem, palette)
+    val fills = parseFills(elem, palette)
+    val borders = parseBorders(elem, palette)
     val phoneticFonts = (elem \ "fonts" \ "font").collect { case f: Elem =>
       val extra = f.child
         .collect { case c: Elem => c }
@@ -90,7 +92,7 @@ object WorkbookStyles:
         dxfs = dxfs,
         normalFont = parseNormalFont(elem, fonts),
         xfIds = parseXfIds(elem),
-        preserved = PreservedStyleParts.fromXml(elem),
+        preserved = preserved,
         richRunProperties =
           if phoneticFonts.exists(_.isDefined) then phoneticFonts else Vector.empty
       )
@@ -141,15 +143,15 @@ object WorkbookStyles:
       case Some(_) => Map.empty
       case None => Map.empty
 
-  private def parseFonts(root: Elem): Vector[Font] =
+  private def parseFonts(root: Elem, palette: IndexedPalette): Vector[Font] =
     (root \ "fonts").headOption match
       case Some(fontsElem: Elem) =>
-        val parsed = getChildren(fontsElem, "font").map(parseFont).toVector
+        val parsed = getChildren(fontsElem, "font").map(parseFont(_, palette)).toVector
         if parsed.nonEmpty then parsed else Vector(Font.default)
       case Some(_) => Vector(Font.default)
       case None => Vector(Font.default)
 
-  private def parseFont(fontElem: Elem): Font =
+  private[xl] def parseFont(fontElem: Elem, palette: IndexedPalette): Font =
     val name = (fontElem \ "name").headOption
       .flatMap(_.attribute("val"))
       .map(_.text)
@@ -173,18 +175,19 @@ object WorkbookStyles:
           .map(attr => Underline.fromToken(attr.text).getOrElse(Underline.Single))
           .getOrElse(Underline.Single)
       case None => Underline.None
-    val color = (fontElem \ "color").headOption.collect { case e: Elem => e }.flatMap(parseColor)
+    val color =
+      (fontElem \ "color").headOption.collect { case e: Elem => e }.flatMap(parseColor(_, palette))
     Font(name, size, bold, italic, underline, color)
 
-  private def parseFills(root: Elem): Vector[Fill] =
+  private def parseFills(root: Elem, palette: IndexedPalette): Vector[Fill] =
     (root \ "fills").headOption match
       case Some(fillsElem: Elem) =>
-        val parsed = getChildren(fillsElem, "fill").map(parseFill).toVector
+        val parsed = getChildren(fillsElem, "fill").map(parseFill(_, palette)).toVector
         if parsed.nonEmpty then parsed else Vector(Fill.None)
       case Some(_) => Vector(Fill.None)
       case None => Vector(Fill.None)
 
-  private def parseFill(fillElem: Elem): Fill =
+  private[xl] def parseFill(fillElem: Elem, palette: IndexedPalette): Fill =
     (fillElem \ "patternFill").headOption match
       case Some(patternElem: Elem) =>
         val patternType = patternElem
@@ -195,16 +198,22 @@ object WorkbookStyles:
           case PatternType.None => Fill.None
           case PatternType.Solid =>
             val fg =
-              (patternElem \ "fgColor").headOption.collect { case e: Elem => e }.flatMap(parseColor)
+              (patternElem \ "fgColor").headOption
+                .collect { case e: Elem => e }
+                .flatMap(parseColor(_, palette))
             fg.map(Fill.Solid.apply).getOrElse(Fill.None)
           case other =>
             // GH-566: fgColor and bgColor are both optional (CT_PatternFill). openpyxl writes the
             // foreground only; Excel writes indexed 64/65 or auto="1" for its automatic colours,
             // which parseColor reports as None — the texture is kept, never collapsed to no fill.
             val fg =
-              (patternElem \ "fgColor").headOption.collect { case e: Elem => e }.flatMap(parseColor)
+              (patternElem \ "fgColor").headOption
+                .collect { case e: Elem => e }
+                .flatMap(parseColor(_, palette))
             val bg =
-              (patternElem \ "bgColor").headOption.collect { case e: Elem => e }.flatMap(parseColor)
+              (patternElem \ "bgColor").headOption
+                .collect { case e: Elem => e }
+                .flatMap(parseColor(_, palette))
             Fill.Pattern(fg, bg, other)
       case Some(_) => Fill.None
       case None => Fill.None
@@ -212,15 +221,16 @@ object WorkbookStyles:
   private def parsePatternType(value: String): Option[PatternType] =
     PatternType.fromToken(value)
 
-  private def parseBorders(root: Elem): Vector[Border] =
+  private def parseBorders(root: Elem, palette: IndexedPalette): Vector[Border] =
     (root \ "borders").headOption match
       case Some(bordersElem: Elem) =>
-        val parsed = getChildren(bordersElem, "border").map(parseBorder).toVector
+        val parsed = getChildren(bordersElem, "border").map(parseBorder(_, palette)).toVector
         if parsed.nonEmpty then parsed else Vector(Border.none)
       case Some(_) => Vector(Border.none)
       case None => Vector(Border.none)
 
-  private def parseBorder(borderElem: Elem): Border = BorderXml.read(borderElem)
+  private[xl] def parseBorder(borderElem: Elem, palette: IndexedPalette): Border =
+    BorderXml.read(borderElem, palette)
 
   private def parseCellXfs(
     root: Elem,
@@ -339,6 +349,9 @@ object WorkbookStyles:
       case _ => None
 
   private[ooxml] def parseColor(colorElem: Elem): Option[Color] =
+    parseColor(colorElem, IndexedPalette.standard)
+
+  private[xl] def parseColor(colorElem: Elem, palette: IndexedPalette): Option[Color] =
     // Try RGB first
     colorElem
       .attribute("rgb")
@@ -359,7 +372,10 @@ object WorkbookStyles:
         colorElem
           .attribute("indexed")
           .flatMap(attr => attr.text.toIntOption)
-          .flatMap(idx => ColorHelpers.indexedColorToRgb(idx))
+          .flatMap(idx =>
+            palette
+              .resolve(idx, (colorElem \@ "tint").toDoubleOption.filter(_.isFinite).getOrElse(0.0))
+          )
       }
 
   private def parseRgb(value: String): Option[Color] =

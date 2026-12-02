@@ -22,21 +22,28 @@ private[xl] object BorderXml:
   )
   private def child(e: Elem, k: String) = kids(e).find(n => n.label == k && modeled(n))
   private def enabled(e: Elem, k: String) = Set("1", "true")(e \@ k)
-  private def side(e: Elem, k: String): BorderSide = child(e, k).fold(BorderSide.none) { n =>
-    val line = tokens.getOrElse((n \@ "style").toLowerCase(java.util.Locale.ROOT), BorderStyle.None)
-    BorderSide(line, child(n, "color").flatMap(WorkbookStyles.parseColor))
-  }
-  private def model(e: Elem) = Border(
-    side(e, "left"),
-    side(e, "right"),
-    side(e, "top"),
-    side(e, "bottom"),
-    DiagonalBorder(side(e, "diagonal"), enabled(e, "diagonalUp"), enabled(e, "diagonalDown"))
+  private def side(e: Elem, k: String, palette: IndexedPalette): BorderSide =
+    child(e, k).fold(BorderSide.none) { n =>
+      val line =
+        tokens.getOrElse((n \@ "style").toLowerCase(java.util.Locale.ROOT), BorderStyle.None)
+      BorderSide(line, child(n, "color").flatMap(WorkbookStyles.parseColor(_, palette)))
+    }
+  private def model(e: Elem, palette: IndexedPalette) = Border(
+    side(e, "left", palette),
+    side(e, "right", palette),
+    side(e, "top", palette),
+    side(e, "bottom", palette),
+    DiagonalBorder(
+      side(e, "diagonal", palette),
+      enabled(e, "diagonalUp"),
+      enabled(e, "diagonalDown")
+    )
   )
 
   private val colorAttrs = Set("rgb", "theme", "tint", "indexed", "auto")
-  def read(e: Elem): Border =
-    val b = model(e)
+  def read(e: Elem): Border = read(e, IndexedPalette.standard)
+  def read(e: Elem, palette: IndexedPalette): Border =
+    val b = model(e, palette)
     val extra = (e.attributes.asAttrMap.keySet -- Set("diagonalUp", "diagonalDown")).nonEmpty ||
       kids(e).exists { s =>
         !sideNames.contains(s.label) || !modeled(s) || Option(s.prefix).nonEmpty ||
@@ -97,8 +104,8 @@ private[xl] object BorderXml:
         e.copy(child = e.child.patch(if next < 0 then e.child.size else next, Seq(v), 0))
       }
 
-  private def overlay(original: Elem, requested: Border): Elem =
-    val before = model(original); val a = before.diagonal; val b = requested.diagonal
+  private def overlay(original: Elem, requested: Border, palette: IndexedPalette): Elem =
+    val before = model(original, palette); val a = before.diagonal; val b = requested.diagonal
     val down =
       if a.down == b.down then original
       else attr(original, "diagonalDown", Option.when(b.down)("1"))
@@ -134,7 +141,8 @@ private[xl] object BorderXml:
         replace(node, k, Some(next), order)
     }
 
-  def write(b: Border): Elem =
+  def write(b: Border): Elem = write(b, IndexedPalette.standard)
+  def write(b: Border, palette: IndexedPalette): Elem =
     b.sourceXml
       .flatMap(xml => XmlSecurity.parseSafe(xml, "preserved border").toOption)
-      .fold(fresh(b))(overlay(_, b))
+      .fold(fresh(b))(overlay(_, b, palette))

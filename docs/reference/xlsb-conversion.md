@@ -63,3 +63,7 @@ Converting an Excel workbook preserves its saved compatibility version and its m
 ## PivotTable slicers
 
 A tabular PivotTable slicer keeps its source field, ordered cache items, selected items, connected PivotTables, caption, layout and drawing anchor through XLSB/XLSX conversion. The converter follows the workbook and sheet relationships and remaps physical tab IDs when the destination renumbers sheets. Missing pivot bindings or unrecognized slicer data are reported before a strict write. Explicit lossy conversion drops orphaned slicer controls with their drawing anchors.
+
+## Workbook palettes
+
+Cell fonts, fills and borders can reference entries in the workbook’s 64-color palette. The style API resolves those references to `Color.Rgb` in both formats. A workbook with a partial palette uses Excel’s standard colors for the remaining slots. A cell style copied to another workbook keeps its visible color. An edit to a source workbook retains the indexed references on its existing style records.

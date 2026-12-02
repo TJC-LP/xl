@@ -112,4 +112,4 @@ private[xl] object ColorHelpers:
     if idx >= 0 && idx < indexedColors.length then
       // ARGB format with full opacity
       Some(Color.Rgb(0xff000000 | indexedColors(idx)))
-    else None // Indices 64+ are custom colors defined in workbook, not supported yet
+    else None // Excel reserves slots 64 and 65 for automatic foreground and background
