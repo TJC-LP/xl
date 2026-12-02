@@ -31,3 +31,7 @@ The LibreOffice threaded-comment workbook contains a two-message conversation at
 ### SheetJS DDE market data
 
 `sheetjs-market-data.xlsb` is the original Excel 2013 XLSB derivative of Apache POI’s `49219.xls`. It carries two DDE suppliers with 604 named items and 1,399 worksheet references to their stored market quotes. The source and its Excel derivative use the Apache License 2.0. SHA-256 `472ce08a5cc58ad5cf364c4d8b341edee8b43134b25a6e468eeeee30a885214c`. [Pinned source](https://github.com/warpech/test_files/blob/ca82570ee1d5bb23aa3cf48ff47f6b8f70d5a2d2/2013/apachepoi_49219.xls.xlsb)
+
+### Excel XML mappings
+
+`sheetjs-xml-mapped-tables.xlsb` is the unmodified Excel 2013 binary derivative of Apache POI’s `CustomXMLMappings-complex-type.xlsx`. It contains two mapped ListObjects and a separate single-cell XPath binding at Foglio2!H3. The original and derivative use the Apache License 2.0. SHA-256 `ed624b6f2ad80a65e6343dcc80c8389e7f367f9d915ab57e143ecf3bf719af60`. [Pinned source](https://github.com/warpech/test_files/blob/ca82570ee1d5bb23aa3cf48ff47f6b8f70d5a2d2/2013/apachepoi_CustomXMLMappings-complex-type.xlsx.xlsb)
