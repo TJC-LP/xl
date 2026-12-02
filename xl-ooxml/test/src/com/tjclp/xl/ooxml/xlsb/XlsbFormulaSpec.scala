@@ -28,6 +28,30 @@ class XlsbFormulaSpec extends FunSuite:
     assertEquals(value(XlsbFormula.encode("SUM(B1:B9)", b10)).toVector, stored.toVector)
   }
 
+  test("Excel fixed function records for EXACT, LENB and CONVERT preserve their operand counts") {
+    // SheetJS test_files ca82570e, 2013/apachepoi_FormulaEvalTestData.xls.xlsb, sheet1 D488.
+    val raw = bytes("0f0000001e7b0017030031003200330041750000000000")
+    val at = ARef.from1(4, 488)
+    val formula = """EXACT(123,"123")"""
+    assertEquals(text(raw, at), formula)
+    assertEquals(value(XlsbFormula.encode(formula, at)).toVector, raw.toVector)
+    assert(XlsbFormula.encode("EXACT(123)", at).isLeft)
+
+    // Independently authored formula_stress_test.xlsb, Text!B5 and Engineering!B14.
+    val examples = Vector(
+      (ARef.from1(2, 5), "LENB(C4)", "0a000000440300000002c041d30000000000"),
+      (
+        ARef.from1(2, 14),
+        "CONVERT(C14,D14,E14)",
+        "18000000240d00000002c0240d00000003c0240d00000004c041d40100000000"
+      )
+    )
+    examples.foreach { (ref, expression, hex) =>
+      assertEquals(text(bytes(hex), ref), expression)
+      assertEquals(value(XlsbFormula.encode(expression, ref)).toVector, bytes(hex).toVector)
+    }
+  }
+
   test("Excel arithmetic and name function bytes from Apache POI testVarious.xlsb") {
     val ref = ARef.from1(2, 13)
     val mul = bytes("0b000000440c00000002c01e02000500000000")
