@@ -14,6 +14,8 @@ on:
       - 'mill'
       - 'scripts/smoke-native-xml-security.sh'
       - 'scripts/verify-xlsb-native.sh'
+      - 'scripts/xlsb-corpus/**'
+      - '.github/actions/verify-xlsb-corpus/**'
       - 'scripts/test-smoke-native-xml-security.py'
       - '.github/workflows/native-xml-security.yml'
       - '.github/workflows/release.yml'
@@ -29,6 +31,8 @@ on:
       - 'mill'
       - 'scripts/smoke-native-xml-security.sh'
       - 'scripts/verify-xlsb-native.sh'
+      - 'scripts/xlsb-corpus/**'
+      - '.github/actions/verify-xlsb-corpus/**'
       - 'scripts/test-smoke-native-xml-security.py'
       - '.github/workflows/native-xml-security.yml'
       - '.github/workflows/release.yml'
@@ -83,6 +87,8 @@ jobs:
       - name: Smoke test name-bloated workbook (GH-457 / GH-485)
         run: bash scripts/smoke-native-xml-security.sh out/xl-cli/nativeImage.dest/native-executable
 
-
       - name: Smoke test binary workbook edits, encryption and strict conversion
         run: bash scripts/verify-xlsb-native.sh out/xl-cli/nativeImage.dest/native-executable
+
+      - name: Verify public XLSB round trips
+        uses: ./.github/actions/verify-xlsb-corpus
