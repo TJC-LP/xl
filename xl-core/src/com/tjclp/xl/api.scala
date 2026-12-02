@@ -18,6 +18,17 @@ package com.tjclp.xl
  * }}}
  */
 object api:
+  export com.tjclp.xl.charts.{
+    Sparkline,
+    SparklineGroup,
+    SparklineColor,
+    SparklineColorRole,
+    SparklineInk,
+    SparklineOption,
+    SparklineType,
+    SparklineLimit,
+    SparklineEmptyCells
+  }
   // Error types
   export error.{XLError, XLResult}
 

@@ -657,7 +657,7 @@ object OoxmlWorksheet extends com.tjclp.xl.ooxml.XmlReadable[OoxmlWorksheet]:
           // still has tables — a table dropped by a structural collapse (GH-429) or removeTable
           // must not resurrect a <tableParts> whose part file no longer ships.
           tableParts.orElse(preserved.tableParts.filter(_ => sheet.tables.nonEmpty)),
-          preserved.extLst,
+          com.tjclp.xl.ooxml.SparklineXml.overlay(preserved.extLst, sheet.sparklineGroups),
           preserved.otherElements,
           preserved.rootAttributes,
           preserved.rootScope,
@@ -698,6 +698,7 @@ object OoxmlWorksheet extends com.tjclp.xl.ooxml.XmlReadable[OoxmlWorksheet]:
           drawing = drawingRef, // GH-221
           legacyDrawing = legacyDrawingElem,
           tableParts = tableParts,
+          extLst = com.tjclp.xl.ooxml.SparklineXml.overlay(None, sheet.sparklineGroups),
           // GH-429: a modeled autoFilter materializes even without preserved source XML
           preservedKnown =
             overlaySheetSettings(Map.empty, sheet.autoFilter, sheet.protection) ++ hyperlinksMap

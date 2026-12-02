@@ -110,3 +110,31 @@ class XlsbFutureHeaderEditSpec extends FunSuite:
       Excel.write(independent, out.toString); assert(Files.exists(out))
     }
   }
+
+  test("checked source edits shift sparkline cells and cross-sheet inputs exactly once on disk") {
+    import com.tjclp.xl.charts.{Sparkline, SparklineGroup}
+    temp { (in, out) =>
+      val display = SheetName.unsafe("Trends")
+      val original = SparklineGroup(
+        Vector(
+          Sparkline(ARef.from1(4, 4), Some("Data!$A$2:$A$6")),
+          Sparkline(ARef.from1(4, 5), Some("Data!B2:B6"))
+        ),
+        dates = Some("Data!C2:C6"),
+        revisionUid = Some("{12345678-1234-5678-ABCD-1234567890AB}")
+      )
+      val sheet = ok(Sheet(display).withSparklineGroups(Vector(original)))
+      Excel.write(Workbook(Vector(Sheet(name), sheet)), in.toString)
+      val withRows = ok(StructuralEditor.insertRowsChecked(Excel.read(in.toString), name, 1, 2))
+      val edited = ok(StructuralEditor.deleteRowsChecked(withRows, display, 3, 1))
+      val expected = Vector(
+        original.copy(
+          sparklines = Vector(Sparkline(ARef.from1(4, 4), Some("Data!B4:B8"))),
+          dates = Some("Data!C4:C8")
+        )
+      )
+      assertEquals(ok(edited(display)).sparklineGroups, expected)
+      ok(Excel.writeXlsb(edited, out.toString))
+      assertEquals(ok(Excel.read(out.toString)(display)).sparklineGroups, expected)
+    }
+  }

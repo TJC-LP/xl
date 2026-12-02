@@ -61,12 +61,13 @@ private[io] object XlsbPackageEdits:
   ):
     def cellBefore: Sheet = grid.fold(before)(_.model)
     val ordered = edits.toVector.sortBy((ref, _) => (ref.row.index0, ref.col.index0))
-    def formulaChanged: Boolean = edits.exists { (ref, cell) =>
-      val old = cellBefore.cells.get(ref).map(_.value)
-      val next = cell.map(_.value)
-      old != next && !XlsbEditedCell.cacheOnly(old, next) && (old.toList ++ next.toList).exists(
-        _.isInstanceOf[CellValue.Formula]
-      )
+    def formulaChanged: Boolean = before.sparklineGroups != after.sparklineGroups || edits.exists {
+      (ref, cell) =>
+        val old = cellBefore.cells.get(ref).map(_.value)
+        val next = cell.map(_.value)
+        old != next && !XlsbEditedCell.cacheOnly(old, next) && (old.toList ++ next.toList).exists(
+          _.isInstanceOf[CellValue.Formula]
+        )
     }
 
   private def changes(

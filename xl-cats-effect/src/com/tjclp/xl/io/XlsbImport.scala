@@ -452,7 +452,12 @@ private[io] object XlsbImport:
               dxfs.getOrElse(Vector.empty)
             )
             validations <- XlsbValidations.read(p, bytes, decode(true))
-          yield sheet.copy(conditionalFormats = formats.blocks, dataValidations = validations)
+            sparklines <- com.tjclp.xl.ooxml.xlsb.XlsbSparklines.read(p, bytes, context)
+          yield sheet.copy(
+            conditionalFormats = formats.blocks,
+            dataValidations = validations,
+            sparklineGroups = sparklines
+          )
         }
         names <- c.book.tables.definitions(c.book.tabs, data.externalTabs, data.tables)
         theme <- optionalPart(c.main, c.rels, XmlUtil.relTypeTheme)(p =>

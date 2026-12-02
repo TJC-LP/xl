@@ -137,6 +137,7 @@ object DirectSaxEmitter:
       tablePartsXml.foreach(writer.writeElem)
     }
 
+    SparklineXml.overlay(None, sheet.sparklineGroups).foreach(writer.writeElem)
     writer.endElement() // worksheet
     writer.endDocument()
     writer.flush()

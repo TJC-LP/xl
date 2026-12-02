@@ -54,7 +54,9 @@ private[xl] final class XlsbCalculation(
       }.toMap
   private val names = wb.effectiveDefinedNames.zipWithIndex.map((n, i) => (i + 1) -> n)
   private val hasFormulas =
-    streamHasFormulas || wb.sheets.exists(_.cells.hasTag(CellStore.FormulaTags))
+    streamHasFormulas || wb.sheets.exists(s =>
+      s.cells.hasTag(CellStore.FormulaTags) || s.sparklineGroups.nonEmpty
+    )
 
   private val reserved = scala.collection.mutable.LinkedHashMap.empty[String, String]
   private val declared = names
@@ -235,6 +237,9 @@ private[xl] object XlsbCalculation:
         case com.tjclp.xl.tables.TotalsRowFunction.Custom(text) => scan(text); ()
         case _ => ()
       })
+    }
+    sheet.sparklineGroups.foreach { g =>
+      g.dates.foreach(scan); g.sparklines.foreach(_.source.foreach(scan))
     }
     def bound(v: com.tjclp.xl.cf.Cfvo): Unit = v match
       case com.tjclp.xl.cf.Cfvo.Formula(f) => scan(f); ()

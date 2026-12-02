@@ -55,6 +55,13 @@ private[io] object ConversionAudit:
   ): XLResult[Vector[String]] =
     if !binary then
       source.xmlPart(path).map { root =>
+        val sparklineLosses =
+          if sheet then
+            (root \ "extLst" \ "ext")
+              .collect { case e: scala.xml.Elem if com.tjclp.xl.ooxml.SparklineXml.matches(e) => e }
+              .flatMap(com.tjclp.xl.ooxml.SparklineXml.unsupported)
+              .toVector
+          else Vector.empty
         val known = if sheet then sheetXml else bookXml
         val extraFilters =
           if sheet then
@@ -78,11 +85,17 @@ private[io] object ConversionAudit:
                   )).nonEmpty) =>
             "unconverted fileSharing extension"
           case e: scala.xml.Elem
-              if !known(e.label) && (sheet || !XlsbBookExtensions.recognizedXml(
-                e
-              )) && !(e.label == "workbookProtection" && e.attributes.isEmpty && e.child.isEmpty) =>
+              if sheet && e.label == "extLst" && e.child
+                .collect { case ext: scala.xml.Elem => ext }
+                .exists(ext => !com.tjclp.xl.ooxml.SparklineXml.matches(ext)) =>
+            "unconverted worksheet extension"
+          case e: scala.xml.Elem
+              if !known(e.label) && !(sheet && e.label == "extLst") && (sheet || !XlsbBookExtensions
+                .recognizedXml(
+                  e
+                )) && !(e.label == "workbookProtection" && e.attributes.isEmpty && e.child.isEmpty) =>
             s"unconverted ${e.label} element"
-        }.toVector ++ extraFilters
+        }.toVector ++ extraFilters ++ sparklineLosses
       }
     else
       source.part(path).flatMap { bytes =>
@@ -93,6 +106,7 @@ private[io] object ConversionAudit:
         var inFilter = false
         var hasCriteria = false
         var inColumn = false
+        var inSparklines = false
         Biff12
           .foldWithContext(path, bytes, ()) { (_, r, blocks) =>
             if !sheet && blocks.isEmpty && (r.kind == 548 || r.kind == 676) then
@@ -115,6 +129,18 @@ private[io] object ConversionAudit:
                       .modernRecordKinds(k) && blocks.forall(_.includesExcel) ||
                       Biff12.excelBlock(blocks, 37) && XlsbFilters.columnRecordKinds(k)) =>
                   hasCriteria = true
+                case 1058 if sheet && Biff12.excelBlock(blocks, 35) => inSparklines = true
+                case 1059 if inSparklines && Biff12.excelBlock(blocks, 35) => inSparklines = false
+                case k
+                    if inSparklines && Biff12.excelBlock(
+                      blocks,
+                      35
+                    ) && com.tjclp.xl.ooxml.xlsb.XlsbSparklines.kinds(k) =>
+                  ()
+                case 3072
+                    if inSparklines && blocks
+                      .map(_.kind) == List(37, 35) && blocks.forall(_.includesExcel) =>
+                  ()
                 case 1024 | 1045 if Biff12.excelBlock(blocks, 37) && sheet => ()
                 case 5135 if !sheet && XlsbCompatibilityVersion.owns(blocks) => ()
                 // This empty supplier marker establishes an index in the formula lookup table.

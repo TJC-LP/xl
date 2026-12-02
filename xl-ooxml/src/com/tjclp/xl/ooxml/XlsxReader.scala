@@ -1318,34 +1318,36 @@ object XlsxReader:
     val protection = ooxmlSheet.preservedKnown.get("sheetProtection") match
       case None => Right(None)
       case Some(e) => ProtectionXml.sheet(e).map(Some(_))
-    protection.map(value =>
-      Sheet(
-        name = name,
-        protection = value,
-        cells = cellsWithHyperlinks,
-        mergedRanges = ooxmlSheet.mergedRanges,
-        styleRegistry = preRegisteredRegistry,
-        comments = comments.view
-          .mapValues(c =>
-            if c.text.phonetics.isEmpty then c
-            else c.copy(text = PhoneticXml.resolve(c.text, styles))
-          )
-          .toMap,
-        tables = tables,
-        columnProperties = columnProperties,
-        rowProperties = rowProperties,
-        defaultColumnWidth = defaultColumnWidth,
-        defaultRowHeight = defaultRowHeight,
-        pageSetup = pageSetup,
-        freezePane = freezePane,
-        viewSettings = viewSettings,
-        drawings = drawings,
-        conditionalFormats = conditionalFormats,
-        tabColor = tabColor,
-        dataValidations = dataValidations,
-        autoFilter = autoFilter,
-        rangeHyperlinks = com.tjclp.xl.sheets.RangeHyperlinks.from(rangeHyperlinks)
-      )
+    for
+      value <- protection
+      sparklines <- SparklineXml.readList(ooxmlSheet.extLst, ooxmlSheet.rootScope)
+    yield Sheet(
+      name = name,
+      protection = value,
+      sparklineGroups = sparklines,
+      cells = cellsWithHyperlinks,
+      mergedRanges = ooxmlSheet.mergedRanges,
+      styleRegistry = preRegisteredRegistry,
+      comments = comments.view
+        .mapValues(c =>
+          if c.text.phonetics.isEmpty then c
+          else c.copy(text = PhoneticXml.resolve(c.text, styles))
+        )
+        .toMap,
+      tables = tables,
+      columnProperties = columnProperties,
+      rowProperties = rowProperties,
+      defaultColumnWidth = defaultColumnWidth,
+      defaultRowHeight = defaultRowHeight,
+      pageSetup = pageSetup,
+      freezePane = freezePane,
+      viewSettings = viewSettings,
+      drawings = drawings,
+      conditionalFormats = conditionalFormats,
+      tabColor = tabColor,
+      dataValidations = dataValidations,
+      autoFilter = autoFilter,
+      rangeHyperlinks = com.tjclp.xl.sheets.RangeHyperlinks.from(rangeHyperlinks)
     )
 
   private[xl] def buildStyleRegistry(
