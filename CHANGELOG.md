@@ -32,6 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a nonzero one below the smallest normal double (2.2251E-308) is `0`, as in Excel. Results in
   between keep their exact digits. Typed values (`put A1 1E-600`) are unchanged.
 
+- **Number-to-text paths are bounded for extreme exponents** (#797). The `RowCodec` header text,
+  the CLI's JSON number lexemes (`view --format json`, `cell`), the implicit-intersection hint and
+  `inspect` wrote a cell number in full, so `1E+999999999` built a string of a billion characters
+  and `100E+2147483647` threw. They now share `NumberText.canonical` (xl-core, the #780 rule):
+  plain without trailing zeros within a scale of ±400, scientific (`1E+999999999`) past it.
+  Output for ordinary numbers is unchanged.
+
 - **Formulas in 1904-date-system workbooks work in the book's own system** (#970). In a book with
   `<workbookPr date1904="1"/>` the evaluator read the file's stored serials as 1900 serials while
   date cells, dates xl computed (`=B1+365`, `DATE`) and date text were 1900 serials too, so a
