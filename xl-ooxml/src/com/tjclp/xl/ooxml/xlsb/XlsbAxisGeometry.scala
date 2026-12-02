@@ -142,13 +142,20 @@ private[xlsb] object XlsbAxisGeometry:
             breaks.foreach { br =>
               val axis = ok(br.int(0)); val lo = ok(br.int(4)); val hi = ok(br.int(8))
               val horizontal = r.kind == 392
-              val targetMax = if horizontal then Row.MaxIndex0 else Column.MaxIndex0
+              // Some Excel-converted BIFF workbooks retain a vertical break at 65535, outside
+              // XFD but inside its unsigned Rw_Col wire domain. Existing extended break positions
+              // continue to move on the source grid; ordinary vertical breaks keep the XFD limit.
+              val extended = !horizontal && axis > Column.MaxIndex0
+              val targetMax = if horizontal || extended then Row.MaxIndex0 else Column.MaxIndex0
               val crossMax = if horizontal then Column.MaxIndex0 else Row.MaxIndex0
               if axis < 0 || axis > targetMax || lo < 0 || hi < lo || hi > crossMax then
                 bad("page break outside sheet grid")
               val n =
                 if rows == horizontal then
-                  GridAxisShift.point(axis, edit.first, edit.delta, max).map(p => (p, lo, hi))
+                  val shifted = GridAxisShift.point(axis, edit.first, edit.delta, targetMax)
+                  if extended && edit.delta > 0 && shifted.isEmpty then
+                    bad("vertical page break would exceed its stored coordinate range")
+                  shifted.map(p => (p, lo, hi))
                 else interval(lo, hi).map((s, e) => (axis, s, e))
               n match
                 case None => change(br, Array.emptyByteArray)

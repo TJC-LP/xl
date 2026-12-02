@@ -113,3 +113,25 @@ class XlsbAxisGeometrySpec extends FunSuite:
       Vector(129, 145, 146, 130)
     )
   }
+
+  test("an existing extended vertical page break follows the source edit and retains its flags") {
+    // Excel 2013 conversion of Apache POI 15556.xls, worksheet 2, direct BrtBrk body.
+    val body = java.util.HexFormat.of().parseHex("ffff000000000000480000000100000000000000")
+    val source = sheet { o =>
+      o.record(394, Biff12Out.encode(p => { p.int(1); p.int(1) }))
+      o.record(396, body); o.record(395)
+    }
+    def br(bytes: Array[Byte]) =
+      records(bytes).find(_.kind == 396).getOrElse(fail("missing original break"))
+    val inserted = shift(source, XlsbFormulaGridEdit.Axis.Columns, 44, 1)
+    assertEquals(ok(br(inserted).int(0)), 65536)
+    val deleted = shift(source, XlsbFormulaGridEdit.Axis.Columns, 44, -1)
+    assertEquals(ok(br(deleted).int(0)), 65534)
+    assertEquals(br(deleted).payloadBytes.drop(4).toVector, body.drop(4).toVector)
+    val rows = br(shift(source, XlsbFormulaGridEdit.Axis.Rows, 0, 2))
+    assertEquals((ok(rows.int(0)), ok(rows.int(4)), ok(rows.int(8))), (65535, 2, 74))
+    assertEquals(
+      br(shift(inserted, XlsbFormulaGridEdit.Axis.Columns, 44, -1)).payloadBytes.toVector,
+      body.toVector
+    )
+  }
