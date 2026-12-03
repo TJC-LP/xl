@@ -160,13 +160,29 @@ class SeederFixpointCacheLawSpec extends FunSuite:
 
   private val schemes = List(IterationScheme.Jacobi, IterationScheme.GaussSeidel)
 
-  test("#891: generated circular data tables seed alike with and without the shared cache") {
+  // vals before the loop below: it registers tests while the class initialises
+  private val Cases = 30
+  private val ChunkSize = 10
+
+  // #979: the cases run in chunks, one test each, so a loaded machine meets munit's 30 s timeout
+  // per chunk rather than for all of them; each chunk asserts its own coverage
+  (0 until Cases by ChunkSize).foreach { from =>
+    val until = math.min(from + ChunkSize, Cases)
+    test(
+      s"#891: generated circular data tables seed alike with and without the shared cache " +
+        s"(cases $from-${until - 1})"
+    ) {
+      generatedCases(from, until)
+    }
+  }
+
+  private def generatedCases(from: Int, until: Int): Unit =
     val interior = range("K10:K13")
     var seededCells = 0
     var slices = 0
     var notConverged = 0
     var skipped = 0
-    (0 until Cases).foreach { i =>
+    (from until until).foreach { i =>
       val seed = 5000 + i
       val wb = Workbook(gen(new Random(seed)))
       // every third case stops after three rounds, so fixpoints end unconverged too
@@ -188,12 +204,9 @@ class SeederFixpointCacheLawSpec extends FunSuite:
     }
     def clue = s"seededCells=$seededCells slices=$slices notConverged=$notConverged " +
       s"skipped=$skipped"
-    assert(seededCells > Cases * schemes.size * 3, clue)
+    assert(seededCells > (until - from) * schemes.size * 3, clue)
     assert(slices > 0, clue)
     assert(notConverged > 0, clue)
-  }
-
-  private val Cases = 30
 
   // ----- fixed cases, with the values worked out by hand -----
 
