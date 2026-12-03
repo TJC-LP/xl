@@ -145,3 +145,20 @@ class XlsbSheetLayoutSpec extends FunSuite:
       Some(100)
     )
   }
+
+  test("an invalid active zoom remains a structural error even with valid cached view scales") {
+    val bytes = Biff12Out.encode { p =>
+      p.record(129)
+      val view = new Array[Byte](30)
+      view(18) = 1
+      view(20) = 100
+      p.record(137, view); p.record(138); p.record(130)
+    }
+    assert(
+      XlsbSheetLayout
+        .read("sheet1.bin", bytes, blank)
+        .left
+        .toOption
+        .exists(_.message.contains("invalid view zoom"))
+    )
+  }

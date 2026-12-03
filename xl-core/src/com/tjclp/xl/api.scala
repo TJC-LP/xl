@@ -199,7 +199,7 @@ object api:
   export styles.fill.{PatternType, Fill}
 
   // Style types - font
-  export styles.font.{Font, Underline}
+  export styles.font.{Font, FontScript, Underline}
 
   // Style types - numfmt
   export styles.numfmt.NumFmt

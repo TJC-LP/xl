@@ -36,11 +36,17 @@ Rich text in cells, shared strings and notes uses the workbook’s indexed font 
 
 Strict conversion identifies an unsupported run property and its cell or note location. AllowLoss records that property in the conversion report and retains its supported siblings.
 
+Excel 2013 sometimes stores a final formatting marker immediately after a string’s last character. XL reads it as an empty styled run and preserves it on source-backed binary saves. SpreadsheetML can store an empty styled run. Conversion to a conforming XLSB reports its location because native format runs must start on a character.
+
 ## Phonetic guides
 
 A cell's `RichText.phonetics` holds its pronunciation, base-text ranges and phonetic display settings. Offsets count UTF-16 code units. `RichText.toPlainText` returns the visible cell text. For example, `RichText.plain("日本").withPhonetics(PhoneticText.ruby(0, 2, "ニホン"))` attaches a reading across both base characters.
 
 BIFF12 permits a reading for the whole string without individual ranges. XL writes that as a whole-string `rPh` range in SpreadsheetML. Strings with phonetic settings and no reading retain their `phoneticPr`. A reading without local settings inherits its worksheet default when the workbook is loaded. The one-pass row stream returns each string’s declared settings as it encounters the cell data. When native runs have different display settings, strict conversion identifies the affected cell. AllowLoss retains its readings and ranges and selects a single style for the XML string. A native read and save preserves the separate run settings. Strict conversion also identifies reading text preceding the first mapped segment when XML has no base range for it. When converting to XLSB, AllowLoss reports empty XML ruby segments and keeps the segments that contain reading characters.
+
+## Worksheet zoom
+
+`SheetView` keeps the active zoom and the zoom remembered for Normal, Page Break Preview, and Page Layout views. Some Excel 2013 exports contain an out-of-range value in an inactive zoom cache. XL reads the active view and preserves that cache on native saves until its setting is edited. Cross-format conversion reports the affected view and its source percentage.
 
 ## Worksheet filters
 
@@ -55,6 +61,14 @@ Some producers also place localized declarations at reserved IDs outside the BIF
 ## Hyperlink theme colors
 
 Cell formatting can refer to the workbook’s hyperlink and followed-hyperlink colors through `ThemeSlot.Hyperlink` and `ThemeSlot.FollowedHyperlink`. Both formats retain the slot and tint, so changing the workbook theme changes the rendered color.
+
+## Superscript and subscript
+
+`Font.withScript(FontScript.Superscript)` raises text and `FontScript.Subscript` lowers it. Use `FontScript.Baseline` to restore ordinary text. Cell fonts and rich-text runs retain these settings in both formats.
+
+## Strikethrough
+
+`Font.withStrike()` applies a line through text and `Font.withStrike(false)` clears it. Cell fonts and rich-text runs retain this setting in both file formats. A conditional format can override it for display.
 
 ## Diagonal borders
 

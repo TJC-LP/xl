@@ -1567,10 +1567,14 @@ object XlsxReader:
         .get("zoomScaleSheetLayoutView")
         .flatMap(_.toIntOption)
         .filter(z => z >= 10 && z <= 400)
+      zoomScalePageLayoutView = attrs
+        .get("zoomScalePageLayoutView")
+        .flatMap(_.toIntOption)
+        .filter(SheetView.validZoom)
       topLeftCell = attrs.get("topLeftCell").flatMap(s => ARef.parse(s).toOption)
       if showGridLines.isDefined || zoomScale.isDefined || tabSelected.isDefined ||
         viewMode.isDefined || zoomScaleNormal.isDefined ||
-        zoomScaleSheetLayoutView.isDefined || topLeftCell.isDefined
+        zoomScaleSheetLayoutView.isDefined || zoomScalePageLayoutView.isDefined || topLeftCell.isDefined
     yield SheetView(
       showGridLines = showGridLines.getOrElse(true),
       zoomScale = zoomScale,
@@ -1578,6 +1582,7 @@ object XlsxReader:
       view = viewMode,
       zoomScaleNormal = zoomScaleNormal,
       zoomScaleSheetLayoutView = zoomScaleSheetLayoutView,
+      zoomScalePageLayoutView = zoomScalePageLayoutView,
       topLeftCell = topLeftCell
     )
 

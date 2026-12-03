@@ -286,6 +286,8 @@ private[xlsb] object XlsbStyleExtension:
       put16(original, 4, u16(encoded, 4))
       original(2) = ((original(2) & ~1) | (encoded(2) & 1)).toByte
     if old.italic != font.italic then original(2) = ((original(2) & ~2) | (encoded(2) & 2)).toByte
+    if old.strike != font.strike then original(2) = ((original(2) & ~8) | (encoded(2) & 8)).toByte
+    if old.script != font.script then System.arraycopy(encoded, 6, original, 6, 2)
     if old.underline != font.underline then original(8) = encoded(8)
     if old.color != font.color then System.arraycopy(encoded, 12, original, 12, 8)
     if old.name == font.name then original

@@ -127,3 +127,25 @@ class XlsbRichStringSpec extends FunSuite:
       case CellValue.RichText(t) => assertEquals(t.runs.map(_.text), runs.map(_.text))
       case other => fail(s"lost rich run boundaries: $other")
   }
+
+  test("a terminal Excel run is a zero-width typed run and never reads past the text") {
+    val fonts = Vector(Font.default, Font.default.withBold())
+    def payload(positions: Vector[(Int, Int)]) = Biff12Out.encode { p =>
+      p.byte(1); p.wideString("😀"); p.int(positions.size);
+      positions.foreach((i, f) => { p.short(i); p.short(f) })
+    }
+    val valid =
+      decode(payload(Vector(0 -> 0, 2 -> 1)), fonts).fold(e => fail(e.message), _.head.value)
+    val expected = CellValue.RichText(
+      RichText(Vector(TextRun("😀", Some(fonts(0))), TextRun("", Some(fonts(1)))))
+    )
+    assertEquals(valid, expected)
+    assert(decode(payload(Vector(0 -> 0, 3 -> 1)), fonts).isLeft)
+    assert(decode(payload(Vector(2 -> 0, 2 -> 1)), fonts).isLeft)
+    assert(decode(payload(Vector(0 -> 0, 2 -> 2)), fonts).isLeft)
+    val stripped = decode(
+      XlsbRichString.write(valid, fonts).fold(e => fail(e.message), identity),
+      fonts
+    ).fold(e => fail(e.message), _.head.value)
+    assertEquals(stripped, CellValue.RichText(RichText(Vector(TextRun("😀", Some(fonts(0)))))))
+  }

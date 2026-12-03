@@ -45,7 +45,7 @@ final case class Dxf(
    * Lay this delta over `base` (GH-497): a set property replaces the base's, an absent one keeps
    * it. `Some(false)` and `Some(Underline.None)` force the attribute off; the font's name and size
    * always come from the base (a dxf cannot express them); a number format clears the base's
-   * `numFmtId`. Strike has no `Font` field, so renderers read it from the dxf itself.
+   * `numFmtId`.
    *
    * Law: a homomorphism from [[orElse]] — `(hi orElse lo).applyTo(s) == hi.applyTo(lo.applyTo(s))`
    * and `Dxf().applyTo(s) == s`.
@@ -56,6 +56,7 @@ final case class Dxf(
         base.font.copy(
           bold = f.bold.getOrElse(base.font.bold),
           italic = f.italic.getOrElse(base.font.italic),
+          strike = f.strike.getOrElse(base.font.strike),
           underline = f.underline.getOrElse(base.font.underline),
           color = f.color.orElse(base.font.color)
         )
@@ -100,8 +101,7 @@ object Dxf:
     )
 
 /**
- * Differential font. The core [[com.tjclp.xl.styles.font.Font]] REQUIRES name/sizePt and has no
- * strike field, so it cannot express "bold only, inherit the rest" — hence all-Option by design.
+ * Differential font. Each optional property overlays a single attribute of the cell font.
  * `Some(false)` is force-off (`<b val="0"/>`), `None` inherits from the base style. For underline,
  * `Some(Underline.None)` is force-off (`<u val="none"/>`) and `None` inherits.
  */

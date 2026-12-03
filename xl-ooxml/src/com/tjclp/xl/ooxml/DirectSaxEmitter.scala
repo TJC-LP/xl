@@ -1,5 +1,7 @@
 package com.tjclp.xl.ooxml
 
+import com.tjclp.xl.styles.font.FontScript
+
 import com.tjclp.xl.api.{Sheet, Cell}
 import com.tjclp.xl.cells.{ArrayMode, CellValue, FormulaKind}
 import com.tjclp.xl.addressing.ARef
@@ -547,6 +549,13 @@ object DirectSaxEmitter:
 
     if font.italic then
       writer.startElement("i")
+      writer.endElement()
+    if font.strike then
+      writer.startElement("strike")
+      writer.endElement()
+    if font.script != FontScript.Baseline then
+      writer.startElement("vertAlign")
+      writer.writeAttribute("val", font.script.token)
       writer.endElement()
 
     if font.underline != Underline.None then

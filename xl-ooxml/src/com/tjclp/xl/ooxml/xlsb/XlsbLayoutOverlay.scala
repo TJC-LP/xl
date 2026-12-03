@@ -180,6 +180,8 @@ private[xl] object XlsbLayoutOverlay:
             if a.zoomScaleNormal != b.zoomScaleNormal then copy(canonical, 20, raw, 20, 2)
             if a.zoomScaleSheetLayoutView != b.zoomScaleSheetLayoutView then
               copy(canonical, 22, raw, 22, 2)
+            if a.zoomScalePageLayoutView != b.zoomScalePageLayoutView then
+              copy(canonical, 24, raw, 24, 2)
             out += frame(r, raw)
           val end = old.after(r, 138).fold(r.endOffset)(_.frameOffset)
           val window = old.records.filter(x => x.frameOffset >= r.endOffset && x.frameOffset < end)

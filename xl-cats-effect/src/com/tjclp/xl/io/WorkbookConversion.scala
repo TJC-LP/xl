@@ -613,7 +613,8 @@ object WorkbookConversion:
       val externalDefinitions = externals.map((n, b, _) => n -> b.symbols).toMap
       val raw =
         if binary then
-          val rich = take(com.tjclp.xl.ooxml.xlsb.XlsbRunFonts.of(fresh, storedNotes))
+          val rich =
+            take(com.tjclp.xl.ooxml.xlsb.XlsbRunFonts.of(fresh, storedNotes, auditEmptyRuns = true))
           rich.losses.foreach((at, why) => loss(at, why))
           take(
             XlsbWriter.parts(

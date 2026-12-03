@@ -34,10 +34,11 @@ private[xlsb] object XlsbStyleBinary:
         attr(x, k).fold(default)(v =>
           v.toDoubleOption.filter(_.isFinite).getOrElse(bad(s"invalid $k=$v"))
         )
-      def flag(x: Elem, k: String, default: Boolean = false): Boolean = attr(x, k).fold(default) {
-        case "0" | "false" => false; case "1" | "true" => true;
-        case v => bad(s"invalid Boolean $k=$v")
-      }
+      def flag(x: Elem, k: String, default: Boolean = false): Boolean =
+        attr(x, k).map(_.trim).fold(default) {
+          case "0" | "false" => false; case "1" | "true" => true;
+          case v => bad(s"invalid Boolean $k=$v")
+        }
       def tagOn(x: Elem, k: String) = child(x, k).exists(n => flag(n, "val", true))
       def allowed(x: Elem, attrs: Set[String], children: Set[String] = Set.empty): Unit =
         x.attributes.asAttrMap.keysIterator

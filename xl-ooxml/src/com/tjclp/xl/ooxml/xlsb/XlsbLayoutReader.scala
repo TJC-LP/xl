@@ -233,23 +233,22 @@ private[xlsb] object XlsbLayoutReader:
     row <- r.int(6)
     col <- r.int(10)
     top <- ref(r, row, col)
-    zoom <- r.u16(18)
-    normal <- r.u16(20)
-    slv <- r.u16(22)
+    scales <- XlsbViewScales.read(r)
     _ <- r.int(26)
     _ <- Either.cond(
-      zoom >= 10 && zoom <= 400 && Vector(normal, slv).forall(z => z == 0 || (z >= 10 && z <= 400)),
+      SheetView.validZoom(scales.active),
       (),
       r.invalid("invalid view zoom")
     )
   yield SheetView(
     (flags & 4) != 0,
-    Some(zoom),
+    Some(scales.active),
     Some((flags & 64) != 0),
     Some(view),
-    Option.when(normal != 0)(normal),
-    Option.when(slv != 0)(slv),
-    Option.when(row != 0 || col != 0)(top)
+    scales.remembered(scales.normal),
+    scales.remembered(scales.preview),
+    Option.when(row != 0 || col != 0)(top),
+    scales.remembered(scales.layout)
   )
 
   private def freezePane(r: Biff12.Record): XLResult[Option[FreezePane]] = for

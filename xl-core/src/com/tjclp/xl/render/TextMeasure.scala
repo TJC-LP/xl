@@ -76,7 +76,7 @@ private[xl] object TextMeasure:
         val style =
           (if f.bold then AwtFont.BOLD else 0) | (if f.italic then AwtFont.ITALIC else 0)
         // Convert pt to px (pt * 4/3) to match SVG rendering
-        val fontSizePx = (f.sizePt * 4.0 / 3.0).toInt
+        val fontSizePx = RenderUtils.scriptSize(f, (f.sizePt * 4.0 / 3.0).toInt.toDouble).toInt
         new AwtFont(f.name, style, fontSizePx)
       case None =>
         // DefaultFontSize is 11pt = ~15px

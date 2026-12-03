@@ -627,8 +627,7 @@ object XmlUtil:
   def parseRunProperties(rPrElem: Elem): com.tjclp.xl.styles.font.Font =
     import com.tjclp.xl.styles.font.{Font, Underline}
 
-    def on(tag: String): Boolean =
-      (rPrElem \ tag).headOption.exists(n => !Set("0", "false")(n \@ "val"))
+    def on(tag: String): Boolean = fontFlag(rPrElem, tag)
     val bold = on("b")
     val italic = on("i")
     // u@val per ST_UnderlineValues (GH-423): bare <u/> means single; unknown tokens read
@@ -669,9 +668,26 @@ object XmlUtil:
       sizePt = sizePt,
       bold = bold,
       italic = italic,
+      strike = on("strike"),
+      script = fontScript(rPrElem),
       underline = underline,
       color = color
     )
+
+  private[xl] def fontScript(e: Elem): com.tjclp.xl.styles.font.FontScript =
+    import com.tjclp.xl.styles.font.FontScript
+    (e \ "vertAlign").headOption
+      .flatMap(n => FontScript.fromToken(n \@ "val"))
+      .getOrElse(FontScript.Baseline)
+
+  /**
+   * CT_BooleanProperty defaults to true on an empty element and false when the element is absent.
+   */
+  private[xl] def fontFlag(properties: Elem, label: String): Boolean =
+    (properties \ label).headOption.exists { node =>
+      val value = (node \@ "val").trim
+      value != "0" && value != "false"
+    }
 
   /**
    * Parse text runs (<r> elements) to RichText.

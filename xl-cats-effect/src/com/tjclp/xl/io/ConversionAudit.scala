@@ -136,7 +136,11 @@ private[io] object ConversionAudit:
         var inSparklines = false
         Biff12
           .foldWithContext(path, bytes, ()) { (_, r, blocks) =>
-            if !sheet && blocks.isEmpty && (r.kind == 548 || r.kind == 676) then
+            if sheet && blocks.isEmpty && r.kind == 137 then
+              com.tjclp.xl.ooxml.xlsb.XlsbViewScales.read(r).map { scales =>
+                unknown ++= scales.omitted; ()
+              }
+            else if !sheet && blocks.isEmpty && (r.kind == 548 || r.kind == 676) then
               com.tjclp.xl.ooxml.xlsb.XlsbFileSharing.hasTrailingData(r).map { extra =>
                 if extra then unknown += "unconverted file-sharing record extension"
                 ()

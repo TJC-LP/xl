@@ -154,7 +154,7 @@ private[xl] object XlsbSheetLayout:
         p.short(view.zoomScale.getOrElse(100))
         p.short(view.zoomScaleNormal.getOrElse(0))
         p.short(view.zoomScaleSheetLayoutView.getOrElse(0))
-        p.short(0)
+        p.short(view.zoomScalePageLayoutView.getOrElse(0))
         p.int(0) // workbook view 0
       }
     )
