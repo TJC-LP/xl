@@ -4,9 +4,11 @@ import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import scala.math.BigDecimal
 
+import com.tjclp.xl.cells.DateSystem
+
 /**
- * #953: the date a text spells, as Excel's 1900-system serial, in Excel's US forms. The one parser
- * behind DATEVALUE, VALUE, every single-value text-to-number coercion
+ * #953: the date a text spells, as a serial in the book's date system (#970), in Excel's US forms.
+ * The one parser behind DATEVALUE, VALUE, every single-value text-to-number coercion
  * ([[ScalarCoercion.parseValueText]]) and the XIRR/XNPV dates range (#956).
  *
  * Accepted, trimmed and case-insensitive (`mmm` is a three-letter month or the full name):
@@ -50,11 +52,15 @@ private[formula] object DateText:
 
   private val Epoch = LocalDate.of(1899, 12, 30)
   private val FirstDate = LocalDate.of(1900, 1, 1)
+  private val FirstDate1904 = LocalDate.of(1904, 1, 1)
   private val LastDate = LocalDate.of(9999, 12, 31)
   private val PhantomLeapDaySerial = BigDecimal(60)
 
-  /** The serial of the date `s` spells, or None when it spells none of the accepted forms. */
-  def serial(s: String): Option[BigDecimal] =
+  /**
+   * The serial of the date `s` spells, or None when it spells none of the accepted forms. #970: the
+   * serial is in the book's date system; a 1904 book holds no date before 1904-01-01.
+   */
+  def serial(s: String)(using system: DateSystem = DateSystem.Excel1900): Option[BigDecimal] =
     val t = s.trim.toLowerCase(java.util.Locale.ROOT).replaceAll("\\s+", " ")
     t match
       case MonthDayYear(m, _, d, y) => toSerial(year(y), m.toInt, d.toInt)
@@ -69,8 +75,14 @@ private[formula] object DateText:
     val n = y.toInt
     if y.length > 2 then n else if n < 30 then 2000 + n else 1900 + n
 
-  private def toSerial(y: Int, m: Int, d: Int): Option[BigDecimal] =
-    if y == 1900 && m == 2 && d == 29 then Some(PhantomLeapDaySerial)
+  private def toSerial(y: Int, m: Int, d: Int)(using system: DateSystem): Option[BigDecimal] =
+    if system.is1904 then
+      scala.util
+        .Try(LocalDate.of(y, m, d))
+        .toOption
+        .filter(date => !date.isBefore(FirstDate1904) && !date.isAfter(LastDate))
+        .map(date => BigDecimal(ChronoUnit.DAYS.between(FirstDate1904, date)))
+    else if y == 1900 && m == 2 && d == 29 then Some(PhantomLeapDaySerial)
     else
       scala.util
         .Try(LocalDate.of(y, m, d))
