@@ -22,6 +22,8 @@ import com.tjclp.xl.ooxml.style.WorkbookStyles
 import com.tjclp.xl.styles.{CellStyle}
 import com.tjclp.xl.styles.font.Font
 import java.nio.charset.StandardCharsets
+import com.tjclp.xl.ooxml.xlsb.{XlsbDirectory, XlsbParts, XlsbTabs}
+import com.tjclp.xl.ooxml.SheetRef
 import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.ooxml.{ContentTypes, PreservedSheetKind}
 import com.tjclp.xl.ooxml.xlsb.{Biff12, XlsbStringCompaction}
@@ -148,7 +150,9 @@ private[io] object XlsbPackageEdits:
     date1904: Boolean
   ): XLResult[(Map[String, Array[Byte]], Int)] =
     for
-      source <- pkg.part(d.path)
+      source <-
+        if Option(pkg.zip.getEntry(d.path)).isDefined then pkg.part(d.path)
+        else Right(XlsbTabs.blankWorksheet)
       sheet <- XlsbCellTable.edit(
         d.path,
         source,
@@ -190,11 +194,12 @@ private[io] object XlsbPackageEdits:
     path: String,
     source: Array[Byte],
     removed: Int,
-    edited: Map[String, Array[Byte]]
+    edited: Map[String, Array[Byte]],
+    forceCompact: Boolean = false
   ): XLResult[Map[String, Array[Byte]]] =
     XlsbRecordEdits.decrementSst(path, source, removed) match
-      case Right(bytes) => Right(Map(path -> bytes))
-      case Left(_: XLError.UnsupportedCapability) =>
+      case Right(bytes) if !forceCompact => Right(Map(path -> bytes))
+      case Right(_) | Left(_: XLError.UnsupportedCapability) =>
         for
           total <- Biff12.fold(path, source, 159, 160, 0)((n, r) =>
             if r.kind == 159 then r.int(0) else Right(n)
@@ -222,34 +227,6 @@ private[io] object XlsbPackageEdits:
         yield compact
       case Left(e) => Left(e)
 
-  private def removeChain(
-    pkg: XlsbImport.Package,
-    catalog: XlsbImport.Catalog
-  ): XLResult[(Map[String, Array[Byte]], Set[String])] =
-    catalog.rels.findByType(XmlUtil.relTypeCalcChain) match
-      case None => Right(Map.empty -> Set.empty)
-      case Some(rel) =>
-        def without(path: String, tag: String, attr: String, value: String) =
-          pkg
-            .xmlPart(path)
-            .map(root =>
-              root
-                .copy(child =
-                  root.child.filterNot(n => n.label == tag && (n \ s"@$attr").text == value)
-                )
-                .toString
-                .getBytes(StandardCharsets.UTF_8)
-            )
-        val relPath = XlsbImport.relsPath(catalog.main)
-        for
-          path <- pkg.target(catalog.main, rel)
-          relXml <- without(relPath, "Relationship", "Id", rel.id)
-          types <- without("[Content_Types].xml", "Override", "PartName", "/" + path)
-        yield Map(relPath -> relXml, "[Content_Types].xml" -> types) -> Set(
-          path,
-          XlsbImport.relsPath(path)
-        )
-
   def apply(
     temp: Path,
     ctx: SourceContext,
@@ -257,9 +234,11 @@ private[io] object XlsbPackageEdits:
     workbook: Workbook
   ): XLResult[Unit] =
     val original = binary.baseline
-    if original.metadata != workbook.metadata || original.activeSheetIndex != workbook.activeSheetIndex ||
-      original.sheets.map(_.name) != workbook.sheets.map(_.name)
-    then Left(unsupported("workbook structure or properties"))
+    if original.metadata.copy(
+        sheetStates = workbook.metadata.sheetStates,
+        definedNames = workbook.metadata.definedNames
+      ) != workbook.metadata
+    then Left(unsupported("workbook properties"))
     else
       val planned = XlsbImport.withPackage(
         temp,
@@ -278,14 +257,84 @@ private[io] object XlsbPackageEdits:
           )
           catalog <- pkg.catalog(model = true)
           external <- pkg.modelData(catalog).map(_.externalTabs)
-          dirty = original.sheets.zip(workbook.sheets).filter((a, b) => a != b)
-          deltas <- dirty.traverse { (a, b) =>
-            ctx.sheetPathMapping
-              .get(a.name)
-              .toRight(XLError.InvalidWorkbook("lost XLSB worksheet identity"))
-              .flatMap(changes(_, a, b))
+          sourceTabs = catalog.tabs.map(t =>
+            XlsbDirectory.SourceTab(
+              SheetRef(t.tab.name, t.tab.sheetId, t.tab.relId, t.tab.visibility),
+              t.path,
+              t.kind.isEmpty
+            )
+          )
+          directory <- XlsbDirectory.plan(
+            sourceTabs,
+            workbook,
+            ctx.sheetPathMapping,
+            catalog.rels,
+            ctx.partManifest.entries.keySet,
+            catalog.main,
+            catalog.book.activeTab
+          )
+          topology = directory.worksheets.exists(
+            _.source.isEmpty
+          ) || directory.deleted.nonEmpty || original.activeSheetIndex != workbook.activeSheetIndex ||
+            original.sheets.map(_.name) != workbook.sheets.map(
+              _.name
+            ) || original.metadata.sheetStates != workbook.metadata.sheetStates
+          renamedNames = directory.worksheets
+            .flatMap(w =>
+              w.source
+                .map(sourceTabs(_).ref.name)
+                .filter(_ != w.ref.name)
+                .map(n => n.folded -> w.ref.name)
+            )
+            .toMap
+          modelPos = directory.worksheets.zipWithIndex
+            .flatMap((w, i) => w.source.map(sourceTabs(_).ref.name -> i))
+            .toMap
+          expectedNames = original.metadata.definedNames.flatMap { n =>
+            n.localSheetId match
+              case None => Some(n)
+              case Some(i) =>
+                original.sheets
+                  .lift(i)
+                  .flatMap(s => modelPos.get(s.name))
+                  .map(j => n.copy(localSheetId = Some(j)))
           }
-          byPath = catalog.worksheets.map((tab, path) => path -> tab).toMap
+          _ <- Either.cond(
+            expectedNames == workbook.metadata.definedNames,
+            (),
+            unsupported("editing source defined names")
+          )
+          chartParts <- XlsbTabParts.charts(
+            pkg,
+            renamedNames,
+            directory.deleted.map(_.ref.name.folded).toSet
+          )
+          originalByName = original.sheets.map(s => s.name -> s).toMap
+          deltas <- directory.worksheets.zip(workbook.sheets).flatTraverse { (slot, after) =>
+            val base = slot.source
+              .flatMap(sourceTabs.lift)
+              .flatMap(t => originalByName.get(t.ref.name))
+              .map(s => Workbook.remapChartSheetNames(s.copy(name = after.name), renamedNames))
+            if base.contains(after) then Right(Vector.empty)
+            else changes(slot.path, base.getOrElse(Sheet(after.name)), after).map(Vector(_))
+          }
+          book <- pkg.part(binary.workbookPart)
+          renamed <-
+            if topology || deltas.exists(_.formulaChanged) then
+              XlsbTabs.rewrite(
+                catalog.main,
+                book,
+                catalog.book,
+                directory.slots,
+                directory.active,
+                ensureSelf = deltas.exists(_.formulaChanged)
+              )
+            else Right(book)
+          outputBook <- XlsbParts.workbook(catalog.main, renamed, model = true)
+          byPath = directory.worksheets
+            .map(s => s.path -> outputBook.tabs.find(_.relId == s.ref.relationshipId))
+            .collect { case (p, Some(t)) => p -> t }
+            .toMap
           styles <- planStyles(pkg, catalog, deltas)
           patched <- deltas.traverse(d =>
             byPath
@@ -296,39 +345,63 @@ private[io] object XlsbPackageEdits:
                   pkg,
                   d,
                   styles,
-                  catalog.book.context(tab, external),
+                  outputBook.context(tab, external),
                   workbook.metadata.date1904
                 )
               )
           )
-          book <- pkg.part(binary.workbookPart)
-          recalc <- XlsbRecordEdits.recalculate(binary.workbookPart, book)
-          removed = patched.map(_._2).sum
-          sst <-
-            if removed == 0 then Right(Map.empty[String, Array[Byte]])
-            else
+          recalc <- XlsbRecordEdits.recalculate(binary.workbookPart, renamed)
+          removedRefs <- directory.deleted.flatTraverse(
+            _.path.toList.toVector.traverse(p =>
+              pkg
+                .part(p)
+                .flatMap(b =>
+                  XlsbStringCompaction.references(XlsbStringCompaction.Consumer(p, b, false))
+                )
+            )
+          )
+          removed = patched.map(_._2).sum + removedRefs.sum
+          sheetBytes = patched.iterator.flatMap(_._1).toMap
+          sst <- catalog.rels
+            .findByType(XmlUtil.relTypeSharedStrings)
+            .filter(_ => removed != 0 || directory.deleted.nonEmpty)
+            .traverse { rel =>
               for
-                rel <- catalog.rels
-                  .findByType(XmlUtil.relTypeSharedStrings)
-                  .toRight(XLError.InvalidWorkbook("missing source shared strings"))
                 path <- pkg.target(binary.workbookPart, rel)
                 source <- pkg.part(path)
-                updated <- sharedStringChanges(
+                newTabs = directory.slots.map { s =>
+                  s.source
+                    .flatMap(catalog.tabs.lift)
+                    .getOrElse(
+                      XlsbImport.TabPart(
+                        XlsbParts.Tab(s.ref.name, s.ref.relationshipId, s.ref.state, s.ref.sheetId),
+                        directory.worksheets.find(_.ref == s.ref).map(_.path),
+                        None
+                      )
+                    )
+                }
+                changes <- sharedStringChanges(
                   pkg,
-                  catalog,
+                  catalog.copy(tabs = newTabs),
                   path,
                   source,
                   removed,
-                  patched.iterator.flatMap(_._1).toMap
+                  sheetBytes,
+                  forceCompact = directory.deleted.nonEmpty
                 )
-              yield updated
-          chain <-
-            if deltas.exists(_.formulaChanged) then removeChain(pkg, catalog)
-            else Right(Map.empty[String, Array[Byte]] -> Set.empty[String])
+              yield changes
+            }
+          graph <- XlsbTabParts(
+            pkg,
+            catalog,
+            directory,
+            topology || deltas.exists(_.formulaChanged)
+          )
         yield (
-          (patched.iterator.flatMap(_._1).toMap ++ sst ++ styles.parts ++ chain._1)
+          (sheetBytes ++ sst.getOrElse(Map.empty) ++ styles.parts ++ graph.parts ++ chartParts
+            .filterNot((p, _) => graph.removed(p)))
             .updated(binary.workbookPart, recalc),
-          chain._2
+          graph.removed
         )
       }
       planned.map { (replacements, removed) =>
@@ -337,9 +410,14 @@ private[io] object XlsbPackageEdits:
           replacements.toVector.sortBy(_._1).foreach { (name, bytes) =>
             val path = fs.getPath("/" + name)
             val view = Files.getFileAttributeView(path, classOf[BasicFileAttributeView])
-            val previous = view.readAttributes()
+            val previous = Option.when(Files.exists(path))(view.readAttributes())
+            Option(path.getParent).foreach(Files.createDirectories(_))
             Files.write(path, bytes)
-            view.setTimes(previous.lastModifiedTime, previous.lastAccessTime, previous.creationTime)
+            previous match
+              case Some(a) => view.setTimes(a.lastModifiedTime, a.lastAccessTime, a.creationTime)
+              case None =>
+                val time = java.nio.file.attribute.FileTime.fromMillis(315532800000L);
+                view.setTimes(time, time, time)
           }
         }
       }

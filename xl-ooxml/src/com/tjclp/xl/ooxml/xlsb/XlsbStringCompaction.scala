@@ -29,6 +29,10 @@ private[xl] object XlsbStringCompaction:
         case _ => Right(())
     }
 
+  def references(c: Consumer): XLResult[Int] =
+    var total = 0
+    visit(c)((_, _) => { total += 1; Right(()) }).map(_ => total)
+
   def apply(
     path: String,
     source: Array[Byte],
