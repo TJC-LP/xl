@@ -2432,7 +2432,8 @@ object XlsxWriter:
           case Fill.Pattern(fg, bg, _) => fg.exists(isThemeColor) || bg.exists(isThemeColor)
           case Fill.None => false
         def borderHasTheme(b: Border): Boolean =
-          Seq(b.left, b.right, b.top, b.bottom).exists(_.color.exists(isThemeColor))
+          Seq(b.left, b.right, b.top, b.bottom, b.diagonal.side)
+            .exists(_.color.exists(isThemeColor))
         styleIndex.fonts.exists(_.color.exists(isThemeColor)) ||
         styleIndex.fills.exists(fillHasTheme) ||
         styleIndex.borders.exists(borderHasTheme) ||

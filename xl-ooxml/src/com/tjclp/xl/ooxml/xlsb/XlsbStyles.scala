@@ -15,8 +15,8 @@ import com.tjclp.xl.styles.numfmt.NumFmt
 /**
  * BIFF12 style records in MS-XLSB §2.1.7.50. Cell and rich-text font indices are positional. The
  * typed projection follows WorkbookStyles. Source-backed writes must preserve the original part for
- * properties outside that model (named styles, gradients, DXFs, family/scheme, protection, diagonal
- * borders, phonetics and extension blocks). `write` builds a new styles part.
+ * properties outside that model, including gradients, font family/scheme and extension blocks.
+ * `write` builds a new styles part.
  */
 private[xl] object XlsbStyles:
   import XlsbStyleRecords.*
@@ -167,18 +167,27 @@ private[xl] object XlsbStyles:
     yield result
 
   private def border(r: Biff12.Record, palette: Vector[Color.Rgb]): XLResult[Border] =
-    def side(offset: Int): XLResult[BorderSide] = for
-      id <- r.u16(offset)
+    def side(offset: Int, preserveDormant: Boolean = false): XLResult[BorderSide] = for
+      id <- r.byte(offset)
       style <- lines.lift(id).toRight(r.invalid(s"invalid border line style $id"))
       ink <- color(r, offset + 2, palette)
-    yield if style == BorderStyle.None then BorderSide.none else BorderSide(style, ink)
+    yield
+      if style == BorderStyle.None && !preserveDormant then BorderSide.none
+      else BorderSide(style, ink)
     for
       top <- side(1)
       bottom <- side(11)
       left <- side(21)
       right <- side(31)
-      _ <- r.byte(50)
-    yield Border(left, right, top, bottom)
+      diag <- side(41, true)
+      flags <- r.byte(0)
+    yield Border(
+      left,
+      right,
+      top,
+      bottom,
+      com.tjclp.xl.styles.border.DiagonalBorder(diag, (flags & 2) != 0, (flags & 1) != 0)
+    )
 
   private def cellXf(
     r: Biff12.Record,

@@ -3,7 +3,7 @@ package com.tjclp.xl.ops
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.alignment.{Align, HAlign, VAlign}
-import com.tjclp.xl.styles.border.{Border, BorderSide}
+import com.tjclp.xl.styles.border.{Border, BorderSide, DiagonalBorder}
 import com.tjclp.xl.styles.color.Color
 import com.tjclp.xl.styles.fill.Fill
 import com.tjclp.xl.styles.font.{Font, Underline}
@@ -36,7 +36,12 @@ final case class StyleOverlay(
   borderTop: Option[BorderSide] = None,
   borderRight: Option[BorderSide] = None,
   borderBottom: Option[BorderSide] = None,
-  borderLeft: Option[BorderSide] = None
+  borderLeft: Option[BorderSide] = None,
+  @scala.annotation.experimental @scala.annotation.unroll borderDiagonal: Option[DiagonalBorder] =
+    None,
+  @scala.annotation.experimental @scala.annotation.unroll private[xl] val borderSourceXml: Option[
+    String
+  ] = None
 ) derives CanEqual:
 
   /** Right-biased merge: `other`'s set fields win. */
@@ -58,7 +63,9 @@ final case class StyleOverlay(
       borderTop = other.borderTop.orElse(borderTop),
       borderRight = other.borderRight.orElse(borderRight),
       borderBottom = other.borderBottom.orElse(borderBottom),
-      borderLeft = other.borderLeft.orElse(borderLeft)
+      borderLeft = other.borderLeft.orElse(borderLeft),
+      borderDiagonal = other.borderDiagonal.orElse(borderDiagonal),
+      borderSourceXml = other.borderSourceXml.orElse(borderSourceXml)
     )
 
   def isEmpty: Boolean = this == StyleOverlay.empty
@@ -87,7 +94,9 @@ final case class StyleOverlay(
       left = borderLeft.getOrElse(b.left),
       right = borderRight.getOrElse(b.right),
       top = borderTop.getOrElse(b.top),
-      bottom = borderBottom.getOrElse(b.bottom)
+      bottom = borderBottom.getOrElse(b.bottom),
+      diagonal = borderDiagonal.getOrElse(b.diagonal),
+      sourceXml = borderSourceXml.orElse(b.sourceXml)
     )
     val withParts = style.withFont(font).withFill(fill.getOrElse(style.fill)).withBorder(border)
     numFmt.fold(withParts)(withParts.withNumFmt).withAlign(align)
@@ -131,7 +140,9 @@ object StyleOverlay:
       borderTop = Some(style.border.top),
       borderRight = Some(style.border.right),
       borderBottom = Some(style.border.bottom),
-      borderLeft = Some(style.border.left)
+      borderLeft = Some(style.border.left),
+      borderDiagonal = Some(style.border.diagonal),
+      borderSourceXml = style.border.sourceXml
     )
 
   /**
@@ -144,5 +155,7 @@ object StyleOverlay:
       borderTop = side(border.top),
       borderRight = side(border.right),
       borderBottom = side(border.bottom),
-      borderLeft = side(border.left)
+      borderLeft = side(border.left),
+      borderDiagonal = Option.when(border.diagonal != DiagonalBorder.none)(border.diagonal),
+      borderSourceXml = border.sourceXml
     )

@@ -17,7 +17,11 @@ private[xlsb] object XlsbStyleWriter:
   private def valid(condition: Boolean, reason: => String): XLResult[Unit] =
     Either.cond(condition, (), XLError.StyleError(reason))
 
-  def write(index: StyleIndex, dxfs: Vector[com.tjclp.xl.styles.Dxf]): XLResult[Array[Byte]] =
+  def write(
+    index: StyleIndex,
+    dxfs: Vector[com.tjclp.xl.styles.Dxf],
+    allowUnmodeledXml: Boolean = false
+  ): XLResult[Array[Byte]] =
     val fonts = if index.fonts.isEmpty then Vector(Font.default) else index.fonts
     val fills = (Vector(Fill.None, OoxmlStyles.defaultGray125) ++ index.fills).distinct
     val borders = (Vector(Border.none) ++ index.borders).distinct
@@ -50,7 +54,7 @@ private[xlsb] object XlsbStyleWriter:
       fmts <- index.numFmts.traverse((id, fmt) => formatRecord(id, fmt))
       fontRecords <- fonts.traverse(fontRecord)
       fillRecords <- fills.traverse(fillRecord)
-      borderRecords <- borders.traverse(borderRecord)
+      borderRecords <- borders.traverse(borderRecord(_, allowUnmodeledXml))
       xfs <- index.cellStyles.traverse(xfRecord(_, components))
     yield Biff12Out.encode { out =>
       out.record(278)
@@ -205,17 +209,34 @@ private[xlsb] object XlsbStyleWriter:
       }
     }
 
-  private[xlsb] def borderRecord(border: Border): XLResult[Array[Byte]] =
-    val sides = Vector(border.top, border.bottom, border.left, border.right, BorderSide.none)
-    sides.traverse_(s => validColor(s.color)).map { _ =>
-      Biff12Out.encode { p =>
-        p.byte(0)
-        sides.foreach { s =>
-          p.short(lines.indexOf(s.style))
-          color(p, s.color)
+  private[xlsb] def borderRecord(
+    border: Border,
+    allowUnmodeledXml: Boolean = false
+  ): XLResult[Array[Byte]] =
+    if border.sourceXml.nonEmpty then
+      XlsbStyleBinary
+        .encode(
+          "source border",
+          XlsbStyleXml.borders,
+          com.tjclp.xl.ooxml.style.BorderXml.write(border)
+        )
+        .flatMap { (bytes, losses) =>
+          losses.headOption
+            .filterNot(_ => allowUnmodeledXml)
+            .fold[XLResult[Array[Byte]]](Right(bytes))(why =>
+              Left(XLError.UnsupportedCapability("encode XLSB border", "source border", why))
+            )
         }
-      }
-    }
+    else
+      val sides = Vector(border.top, border.bottom, border.left, border.right, border.diagonal.side)
+      sides
+        .traverse_(s => validColor(s.color))
+        .map(_ =>
+          Biff12Out.encode { p =>
+            p.byte((if border.diagonal.down then 1 else 0) | (if border.diagonal.up then 2 else 0))
+            sides.foreach(s => { p.byte(lines.indexOf(s.style)); p.byte(0); color(p, s.color) })
+          }
+        )
 
   private[xlsb] final case class Components(
     fontIds: Map[Font, Int],

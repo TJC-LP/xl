@@ -255,6 +255,21 @@ object HtmlRenderer:
                     if includeStyles then cellStyleToInlineCss(resolved, strikes(paint), theme)
                     else ""
                   val cellStyle = resolved.style
+                  val diagonal =
+                    if !includeStyles then ""
+                    else
+                      cellStyle.fold("") { c =>
+                        val height = rowHeights
+                          .slice(rowObj.index0 - startRow, rowObj.index0 - startRow + mergeRowspan)
+                          .sum
+                          .toDouble
+                        val w = cellWidthPx.toDouble
+                        val lines =
+                          SvgRenderer.diagonalLines(c.border.diagonal, 0, 0, w, height, theme)
+                        if lines.isEmpty then ""
+                        else
+                          s"""<svg class="xl-diagonal" aria-hidden="true" viewBox="0 0 $w $height" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none">$lines</svg>"""
+                      }
                   // Excel's #### marker: a clipped numeral reads as a different, plausible
                   // number (GH-459). Must agree with SvgRenderer.
                   val text = hashOverflowText(resolved.content, cellStyle, cellWidthPx)
@@ -298,7 +313,9 @@ object HtmlRenderer:
                         .flatMap(_.bar)
                         .flatMap(dataBarCss(_, cellWidthPx, theme))
                         .fold("")(css => s"; $css")
-                      s""" style="$finalStyle$barCss""""
+                      val diagonalCss =
+                        if diagonal.isEmpty then "" else "; position: relative; isolation: isolate"
+                      s""" style="$finalStyle$barCss$diagonalCss""""
 
                   // Add comment as title attribute (tooltip) if present
                   val commentAttr =
@@ -313,7 +330,7 @@ object HtmlRenderer:
                         .getOrElse("")
                     else ""
 
-                  Some(s"<td$mergeAttrs$styleAttr$commentAttr>$content</td>")
+                  Some(s"<td$mergeAttrs$styleAttr$commentAttr>$diagonal$content</td>")
           }
           .mkString
 

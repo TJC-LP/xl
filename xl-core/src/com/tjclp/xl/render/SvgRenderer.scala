@@ -341,6 +341,16 @@ object SvgRenderer:
               val spanRows = mergeRange match
                 case Some(range) => math.min(range.end.row.index0, endRow) - row + 1
                 case None => 1
+              sb.append(
+                diagonalLines(
+                  style.border.diagonal,
+                  xPos,
+                  y,
+                  effectiveWidth,
+                  effectiveHeight,
+                  theme
+                )
+              )
               declareCellEdges(hEdges, vEdges, style.border, col, row, spanCols, spanRows)
           }
 
@@ -696,6 +706,22 @@ object SvgRenderer:
   /**
    * Render a single border line. Handles double borders specially.
    */
+  /** Diagonals belong to one cell's own (possibly merged) box, not to the shared edge grid. */
+  private[render] def diagonalLines(
+    d: com.tjclp.xl.styles.border.DiagonalBorder,
+    x: Double,
+    y: Double,
+    w: Double,
+    h: Double,
+    theme: ThemePalette
+  ): String =
+    if d.side.style == BorderStyle.None || w <= 0 || h <= 0 then ""
+    else
+      val down =
+        if d.down then renderBorderLine("diagonal", d.side, x, y, x + w, y + h, theme) else ""
+      val up = if d.up then renderBorderLine("diagonal", d.side, x, y + h, x + w, y, theme) else ""
+      down + up
+
   private def renderBorderLine(
     side: String,
     borderSide: BorderSide,
@@ -744,6 +770,14 @@ object SvgRenderer:
       case "right" =>
         s"""      <line x1="${x1 - offset}" y1="$y1" x2="${x1 - offset}" y2="$y2" stroke="$color" stroke-width="1"/>
       <line x1="$x1" y1="$y1" x2="$x1" y2="$y2" stroke="$color" stroke-width="1"/>
+"""
+      case "diagonal" =>
+        val w = math.abs(x2 - x1); val h = math.abs(y2 - y1)
+        val length = math.hypot(w, h); val sign = math.signum(y2 - y1)
+        val dx = (offset * length / (2 * h)).min(w)
+        val dy = (offset * length / (2 * w)).min(h)
+        s"""      <line x1="$x1" y1="${y1 + sign * dy}" x2="${x2 - dx}" y2="$y2" stroke="$color" stroke-width="1"/>
+      <line x1="${x1 + dx}" y1="$y1" x2="$x2" y2="${y2 - sign * dy}" stroke="$color" stroke-width="1"/>
 """
       case _ => ""
 

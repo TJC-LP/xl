@@ -51,6 +51,14 @@ class PublishedCoreCompatibilitySpec extends FunSuite:
     check(ctx, ctx.copy(protectionAsRead = Some(w), fileSharingAsRead = Some(f)), 11)
   }
 
+  test("published border and style overlay entry points preserve the added diagonal") {
+    import com.tjclp.xl.styles.border.*
+    import com.tjclp.xl.ops.StyleOverlay
+    val d = DiagonalBorder.both(BorderSide(BorderStyle.DashDot))
+    check(Border.none, Border.none.withDiagonal(d), 4)
+    check(StyleOverlay.empty, StyleOverlay.empty.copy(borderDiagonal = Some(d)), 17)
+  }
+
   test("a compiled 0.28.1 filter keeps its original Remove ordinal") {
     assertEquals(AutoFilterState.Remove.ordinal, 1)
     assertEquals(AutoFilterState.fromOrdinal(1), AutoFilterState.Remove)

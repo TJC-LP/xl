@@ -160,11 +160,11 @@ private[xlsb] object XlsbStyleXml:
         sides <- Vector(("left", 21), ("right", 31), ("top", 1), ("bottom", 11), ("diagonal", 41))
           .traverse { (label, at) =>
             for
-              id <- r.u16(at);
+              id <- r.byte(at);
               style <- borderStyles.lift(id).toRight(r.invalid("unknown border style"));
               ink <- color(r, at + 2, "color")
             yield elem(label, Option.when(id != 0)("style" -> style).toList*)(
-              (if id == 0 then Nil else ink.toList)*
+              (if id == 0 && label != "diagonal" then Nil else ink.toList)*
             )
           }
       yield elem(

@@ -49,3 +49,7 @@ Worksheet AutoFilters retain their range and selected values, custom comparisons
 ## Built-in number formats
 
 Cell and named-style XFs retain the source built-in number-format ID, including locale-sensitive accounting slots. An explicitly declared built-in code keeps its reserved slot even if an ordinary custom format has the same code. An XML override at a reserved ID that BIFF12 cannot declare is identified during strict conversion. AllowLoss assigns that code a legal custom slot. BIFF12 permits localized declarations at IDs 5–8, 23–26, 41–44 and 63–66. [Microsoft BIFF12 number-format record](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xlsb/32f76a5f-828c-4ebb-ace8-e1f11c2101d1)
+
+## Diagonal borders
+
+`Border.withDiagonal` sets a shared line style and color for the rising, falling or crossed lines of a cell. For example, `Border.none.withDiagonal(DiagonalBorder.both(BorderSide(BorderStyle.Thin, Color.Rgb(0xff287799))))` applies a blue cross. `withoutDiagonal` clears that line and its direction flags. Both workbook formats retain their four edge borders independently. HTML and SVG render active lines, including on blank styled cells and merged cells.
