@@ -1,5 +1,6 @@
 package com.tjclp.xl.formula.functions
 
+import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.formula.ast.{TExpr, ExprValue, BindingCoercion}
 import com.tjclp.xl.formula.eval.{
   EvalError,
@@ -523,7 +524,9 @@ trait FunctionSpecsBase:
    * blank) can match the pattern. Without them (XMATCH/XLOOKUP match_mode 0) the value is compared
    * as written.
    */
-  protected def exactMatcher(lookup: ExprValue, wildcards: Boolean): CellValue => Boolean =
+  protected def exactMatcher(lookup: ExprValue, wildcards: Boolean)(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): CellValue => Boolean =
     lookup match
       case ExprValue.Text(text) if wildcards =>
         CriteriaMatcher.lookupPattern(text) match
@@ -709,7 +712,9 @@ trait FunctionSpecsBase:
    * months/days), numeric text parses ("3" → 3), booleans are TRUE = 1 / FALSE = 0, anything else
    * is a clean per-cell error naming the function (Excel: #VALUE!).
    */
-  protected def toIntArg(fnName: String, value: ExprValue): Either[EvalError, Int] =
+  protected def toIntArg(fnName: String, value: ExprValue)(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): Either[EvalError, Int] =
     val raw = value match
       case ExprValue.Number(n) => n
       case ExprValue.Text(s) => s
@@ -724,11 +729,13 @@ trait FunctionSpecsBase:
         Left(EvalError.TypeMismatch(s"$fnName integer argument", "integer", s"$other"))
     }
 
-  protected def coerceToNumeric(value: CellValue): BigDecimal =
+  protected def coerceToNumeric(value: CellValue)(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): BigDecimal =
     value match
       case CellValue.Number(n) => n
       case CellValue.Bool(b) => ArrayArithmetic.boolToNumeric(b)
-      case CellValue.DateTime(dt) => BigDecimal(CellValue.dateTimeToExcelSerial(dt))
+      case CellValue.DateTime(dt) => summon[DateSystem].serialNumber(dt)
       case CellValue.Formula(_, Some(cached), _) => coerceToNumeric(cached)
       case _ => BigDecimal(0)
 
@@ -740,10 +747,12 @@ trait FunctionSpecsBase:
    * =SUM sums the serials), mirroring TExprDecoders.decodeNumeric. Booleans stay skipped: Excel's
    * range aggregates ignore logicals, which is why this is not simply coerceToNumeric.
    */
-  protected def extractNumericValue(value: CellValue): Option[BigDecimal] =
+  protected def extractNumericValue(value: CellValue)(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): Option[BigDecimal] =
     value match
       case CellValue.Number(n) => Some(n)
-      case CellValue.DateTime(dt) => Some(BigDecimal(CellValue.dateTimeToExcelSerial(dt)))
+      case CellValue.DateTime(dt) => Some(summon[DateSystem].serialNumber(dt))
       case CellValue.Formula(_, Some(cached), _) => extractNumericValue(cached)
       case _ => None
 
@@ -797,7 +806,9 @@ trait FunctionSpecsBase:
   /**
    * One rendering of a lookup value for the lookup diagnostics (the call echoed in the context).
    */
-  protected def renderLookupValue(value: ExprValue): String = value match
+  protected def renderLookupValue(value: ExprValue)(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): String = value match
     case ExprValue.Text(s) => s
     // #665: the one number → text rule, so a diagnostic never says `999.0` where `&` says `999`
     case ExprValue.Number(n) => ScalarCoercion.numberText(n)
@@ -827,9 +838,9 @@ trait FunctionSpecsBase:
    * A key as the lookup planes compare it: a cached formula's value, a date as its serial, rich
    * text as its plain text.
    */
-  private def lookupKey(cv: CellValue): CellValue = cv match
+  private def lookupKey(cv: CellValue)(using DateSystem): CellValue = cv match
     case CellValue.Formula(_, Some(cached), _) => lookupKey(cached)
-    case CellValue.DateTime(dt) => CellValue.Number(BigDecimal(CellValue.dateTimeToExcelSerial(dt)))
+    case CellValue.DateTime(dt) => CellValue.Number(summon[DateSystem].serialNumber(dt))
     case CellValue.RichText(rt) => CellValue.Text(rt.toPlainText)
     case other => other
 
@@ -847,7 +858,7 @@ trait FunctionSpecsBase:
    * and skipped, as Excel's approximate modes skip it (`VLOOKUP("25",A1:B5,2,TRUE)` over numbers is
    * `#N/A` in LibreOffice too).
    */
-  private def compareLookupKey(cv: CellValue, lookup: ExprValue): Option[Int] =
+  private def compareLookupKey(cv: CellValue, lookup: ExprValue)(using DateSystem): Option[Int] =
     val lookupCell = lookup match
       case ExprValue.Number(n) => Some(CellValue.Number(n))
       case ExprValue.Text(s) => Some(CellValue.Text(s))
@@ -876,7 +887,7 @@ trait FunctionSpecsBase:
     lookup: ExprValue,
     direction: Int,
     lastOnTie: Boolean
-  ): Option[Int] =
+  )(using xlDateSystem: DateSystem = DateSystem.Excel1900): Option[Int] =
     keys
       .flatMap { case (pos, cv) =>
         compareLookupKey(cv, lookup)
@@ -900,20 +911,22 @@ trait FunctionSpecsBase:
    * lookup values coerce to their Excel serial — dates ARE numbers in Excel's comparison plane
    * (mirroring GH-449's dateTimeToExcelSerial coercion at numeric boundaries).
    */
-  protected def normalizeLookupValue(value: ExprValue): ExprValue =
+  protected def normalizeLookupValue(value: ExprValue)(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): ExprValue =
     value match
       case ExprValue.Cell(CellValue.Number(n)) => ExprValue.Number(n)
       case ExprValue.Cell(CellValue.Text(s)) => ExprValue.Text(s)
       case ExprValue.Cell(CellValue.RichText(rt)) => ExprValue.Text(rt.toPlainText)
       case ExprValue.Cell(CellValue.Bool(b)) => ExprValue.Bool(b)
       case ExprValue.Cell(CellValue.DateTime(dt)) =>
-        ExprValue.Number(BigDecimal(CellValue.dateTimeToExcelSerial(dt)))
+        ExprValue.Number(summon[DateSystem].serialNumber(dt))
       case ExprValue.Cell(CellValue.Formula(_, Some(cached), _)) =>
         normalizeLookupValue(ExprValue.Cell(cached))
       case ExprValue.Date(d) =>
-        ExprValue.Number(BigDecimal(CellValue.dateTimeToExcelSerial(d.atStartOfDay())))
+        ExprValue.Number(summon[DateSystem].serialNumber(d.atStartOfDay()))
       case ExprValue.DateTime(dt) =>
-        ExprValue.Number(BigDecimal(CellValue.dateTimeToExcelSerial(dt)))
+        ExprValue.Number(summon[DateSystem].serialNumber(dt))
       case other => other
 
   /**
@@ -924,11 +937,13 @@ trait FunctionSpecsBase:
    * compare by their Excel serial so date lookups find date columns, and rich text is text
    * ([[ScalarCoercion.cellText]], #775).
    */
-  protected def matchesLookupExact(cv: CellValue, lookup: ExprValue): Boolean =
+  protected def matchesLookupExact(cv: CellValue, lookup: ExprValue)(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): Boolean =
     (cv, lookup) match
       case (CellValue.Number(n), ExprValue.Number(v)) => n == v
       case (CellValue.DateTime(dt), ExprValue.Number(v)) =>
-        BigDecimal(CellValue.dateTimeToExcelSerial(dt)) == v
+        summon[DateSystem].serialNumber(dt) == v
       case (CellValue.Bool(b), ExprValue.Bool(v)) => b == v
       case (CellValue.Formula(_, Some(cached), _), v) => matchesLookupExact(cached, v)
       case (key, ExprValue.Text(v)) => ScalarCoercion.cellText(key).exists(_.equalsIgnoreCase(v))

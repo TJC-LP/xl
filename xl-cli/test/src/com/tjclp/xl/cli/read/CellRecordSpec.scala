@@ -52,6 +52,16 @@ class CellRecordSpec extends FunSuite:
     )
   }
 
+  test("#797: a number past a double's exponent is a scientific lexeme, never a billion digits") {
+    assertEquals(CellRecord.numberLexeme(BigDecimal("1E+999999999")), "1E+999999999")
+    assertEquals(CellRecord.numberLexeme(BigDecimal("-2.5E-999999999")), "-2.5E-999999999")
+    assertEquals(CellRecord.numberLexeme(BigDecimal("100E+2147483647")), "1E+2147483649")
+    assertEquals(CellRecord.raw(CellValue.Number(BigDecimal("1E+999999999"))), "1E+999999999")
+    // ordinary numbers keep their lexemes
+    assertEquals(CellRecord.numberLexeme(BigDecimal("1E+20")), "100000000000000000000")
+    assertEquals(CellRecord.numberLexeme(BigDecimal("1000.50")), "1000.5")
+  }
+
   test("legacy JSON: text, boolean, error, rich text and empty keep the historical shapes") {
     assertEquals(
       record(CellValue.Text("Revenue")).toJson(legacyKeys = true),

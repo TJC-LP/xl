@@ -1,5 +1,6 @@
 package com.tjclp.xl.formula.functions
 
+import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.formula.ast.{TExpr, ExprValue}
 import com.tjclp.xl.formula.eval.{
   ColumnSlice,
@@ -192,6 +193,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     propagateErrors: Boolean
   ): Either[EvalError, Option[BigDecimal]] =
     evalCellValueForMatch(targetSheet, at, ctx).flatMap { resolved =>
+      import ctx.given
       ArrayArithmetic.carriedError(resolved) match
         case Some(err) if propagateErrors => Left(propagatedElementError(fnName, err))
         case Some(_) => Right(None) // COUNT: errors are not numbers
@@ -208,6 +210,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     ctx: EvalContext
   ): Either[EvalError, BigDecimal] =
     evalCellValueForMatch(targetSheet, at, ctx).flatMap { resolved =>
+      import ctx.given
       ArrayArithmetic.carriedError(resolved) match
         case Some(err) => Left(propagatedElementError("SUMPRODUCT", err))
         case None => Right(coerceToNumeric(resolved))
@@ -352,6 +355,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     targetSheet: com.tjclp.xl.sheets.Sheet,
     ctx: EvalContext
   ): CellRange =
+    import ctx.given
     boundedToUsed(range, targetSheet, ctx).getOrElse(CellRange.empty)
 
   /**
@@ -384,7 +388,9 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
    * `COUNTIF(B:B,"")` counts every blank cell of the column, as Excel does. Only the COUNT family
    * needs it: SUMIF, AVERAGEIF, MAXIFS and MINIFS read a value cell, and a blank one adds nothing.
    */
-  private def blankCriteriaCount(trimmed: Long, criteria: List[CriteriaMatcher.Criterion]): Long =
+  private def blankCriteriaCount(trimmed: Long, criteria: List[CriteriaMatcher.Criterion])(using
+    DateSystem
+  ): Long =
     if trimmed > 0L && criteria.forall(CriteriaMatcher.matches(CellValue.Empty, _)) then trimmed
     else 0L
 
@@ -465,6 +471,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     ctx: EvalContext,
     initial: A
   ): Either[EvalError, A] =
+    import ctx.given
     val cells = targetSheet.cells.inRange(range)
     @scala.annotation.tailrec
     def loop(acc: A, stored: Long): Either[EvalError, A] =
@@ -531,7 +538,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     evaluated: Any,
     acc: A,
     spill: Boolean
-  ): Either[EvalError, A] =
+  )(using DateSystem): Either[EvalError, A] =
     evaluated match
       case ar: ArrayResult if agg.countsEmpty && spill =>
         // a spill cell holds its element's value, a blank element spilling as 0: only "" is blank
@@ -575,7 +582,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     acc: A,
     cellValue: CellValue,
     n: Long
-  ): Either[EvalError, A] =
+  )(using DateSystem): Either[EvalError, A] =
     if n == 1L then triageValue(agg, acc, cellValue, typed = false)
     else if agg.countsNonEmpty then
       cellValue match
@@ -606,7 +613,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     acc: A,
     cellValue: CellValue,
     typed: Boolean
-  ): Either[EvalError, A] =
+  )(using DateSystem): Either[EvalError, A] =
     if agg.countsNonEmpty then
       cellValue match
         case CellValue.Empty => Right(acc)
@@ -629,6 +636,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     args: List[NumericArg],
     ctx: EvalContext
   ): Either[EvalError, BigDecimal] =
+    import ctx.given
     // Stream values into the aggregator's own accumulator. Aggregators that need to retain their
     // inputs (for example MEDIAN) do so in A; ordinary aggregates avoid an intermediate Vector.
     // The second component counts the blanks trimmed off whole columns and rows (GH-711)
@@ -642,7 +650,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     def valueOnly(result: Either[EvalError, A]): Either[EvalError, (A, Long)] =
       result.map((_, 0L))
 
-    def foldArg(acc: A, arg: NumericArg): Either[EvalError, (A, Long)] =
+    def foldArg(acc: A, arg: NumericArg)(using DateSystem): Either[EvalError, (A, Long)] =
       arg match
         case Left(location) =>
           // GH-630: an error in the RANGE slot (`COUNT(#REF!)` parses `#REF!` as a range argument,
@@ -805,6 +813,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
    * `Criteria` phase and counted by [[CriteriaCall]].
    */
   private def criteriaCall[A](ctx: EvalContext)(body: CriteriaCall => A): A =
+    import ctx.given
     val counters = ctx.counters
     val call =
       new CriteriaCall(counters.tally(RecalcCounters.Counter.MatcherCalls), counters.enabled)
@@ -817,7 +826,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     call: CriteriaCall,
     value: CellValue,
     criterion: CriteriaMatcher.Criterion
-  ): Boolean =
+  )(using DateSystem): Boolean =
     call.matches.increment()
     CriteriaMatcher.matches(value, criterion)
 
@@ -841,6 +850,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     columns: List[(CriteriaColumn, CriteriaMatcher.Criterion)],
     n: Int
   ): Option[IndexedSeq[Int]] =
+    import ctx.given
     call.criteria(columns.map(_._2))
     val sliced = columns.map((column, criterion) => column.sliced.map((_, criterion)))
     val pairs = IndexLookup.of(sliced.flatten.map { case ((slice, firstRow), criterion) =>
@@ -1211,6 +1221,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
       val (rangeLocation, criteria, sumRangeLocationOpt) = args
       criteriaCall(ctx) { call =>
         evalValue(ctx, criteria).flatMap { criteriaValue =>
+          import ctx.given
           val criterion = CriteriaMatcher.parse(criteriaValue)
           val effectiveLocation = sumRangeLocationOpt.getOrElse(rangeLocation)
 
@@ -1283,6 +1294,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
       val (rangeLocation, criteria) = args
       criteriaCall(ctx) { call =>
         evalValue(ctx, criteria).flatMap { criteriaValue =>
+          import ctx.given
           val criterion = CriteriaMatcher.parse(criteriaValue)
           // GH-192: Resolve target sheet for cross-sheet support
           ctx.resolveRangeTraced(rangeLocation).flatMap {
@@ -1316,6 +1328,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     ) { (args, ctx) =>
       val (sumRangeLocation, conditions) = args
       criteriaCall(ctx) { call =>
+        import ctx.given
         evalCriteriaValues(ctx, conditions)
           .flatMap { criteriaValues =>
             val parsedConditions = parseConditions(conditions, criteriaValues)
@@ -1408,6 +1421,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
   ): Either[EvalError, Vector[BigDecimal]] =
     criteriaCall(ctx) { call =>
       evalCriteriaValues(ctx, conditions).flatMap { criteriaValues =>
+        import ctx.given
         val parsedConditions = parseConditions(conditions, criteriaValues)
         // GH-394: resolve first (Name locations have no static range), then validate dimensions
         // on the resolved shapes
@@ -1508,6 +1522,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
       flags = FunctionFlags(returnsNumeric = true, lift = ArrayLift.all)
     ) { (conditions, ctx) =>
       criteriaCall(ctx) { call =>
+        import ctx.given
         evalCriteriaValues(ctx, conditions)
           .flatMap { criteriaValues =>
             val parsedConditions = parseConditions(conditions, criteriaValues)
@@ -1606,6 +1621,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
       val (rangeLocation, criteria, avgRangeLocationOpt) = args
       criteriaCall(ctx) { call =>
         evalValue(ctx, criteria).flatMap { criteriaValue =>
+          import ctx.given
           val criterion = CriteriaMatcher.parse(criteriaValue)
           val effectiveLocation = avgRangeLocationOpt.getOrElse(rangeLocation)
 
@@ -1676,6 +1692,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     ) { (args, ctx) =>
       val (avgRangeLocation, conditions) = args
       criteriaCall(ctx) { call =>
+        import ctx.given
         evalCriteriaValues(ctx, conditions)
           .flatMap { criteriaValues =>
             val parsedConditions = parseConditions(conditions, criteriaValues)
@@ -1805,6 +1822,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     def rows: Int = array.rows
     def cols: Int = array.cols
     def valueAt(row: Int, col: Int, ctx: EvalContext): Either[EvalError, BigDecimal] =
+      import ctx.given
       Right(coerceToNumeric(array(row, col)))
 
   /** #735: dense geometry and original error scans, without retaining a numeric matrix. */
@@ -1812,6 +1830,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     def rows: Int = array.rows
     def cols: Int = array.cols
     def valueAt(row: Int, col: Int, ctx: EvalContext): Either[EvalError, BigDecimal] =
+      import ctx.given
       Right(coerceToNumeric(array(row, col)))
 
   /**
@@ -1819,7 +1838,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
    * scalar as 1x1. GH-337: a carried error element fails loudly naming the code — coercing it to 0
    * would produce a wrong sum for the issue-cited =SUMPRODUCT((A1:A3<5)*1) case.
    */
-  private def sumProductArray(value: Any): Either[EvalError, ResolvedArray] =
+  private def sumProductArray(value: Any)(using DateSystem): Either[EvalError, ResolvedArray] =
     value match
       case ar: ArrayResult =>
         ar.tally.map(_._1).collectFirst(Function.unlift(ArrayArithmetic.carriedError)) match
@@ -1876,6 +1895,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     ctx: EvalContext
   ): Either[EvalError, BigDecimal] =
     sparseRanges(arrays, ctx).flatMap { resolved =>
+      import ctx.given
       val sparse = resolved.collect { case s: SparseArray => s }
       if resolved.isEmpty || sparse.size < resolved.size then
         sumOverBox(resolved, 0, rows, 0, cols, ctx)
@@ -1921,6 +1941,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     arrays: List[ResolvedArray],
     ctx: EvalContext
   ): Either[EvalError, List[ResolvedArray]] =
+    import ctx.given
     if !arrays.exists { case _: SparseArray => true; case _ => false } then Right(arrays)
     else
       arrays.foldLeft[Either[EvalError, List[ResolvedArray]]](Right(List.empty)) {
@@ -1946,7 +1967,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     cols: Int,
     rowBands: List[(Int, Int)],
     colBands: List[(Int, Int)]
-  ): (Int, Int) => BigDecimal =
+  )(using DateSystem): (Int, Int) => BigDecimal =
     // the product of the fills along one axis, entry by entry; None when no fill varies along it
     def axisProducts(
       of: PartialFunction[ArrayResult.Fill, scala.collection.immutable.IndexedSeq[CellValue]]
@@ -1959,7 +1980,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
             acc * coerceToNumeric(vs.lift(i).getOrElse(CellValue.Empty))
           )
         )
-    def bandSums(products: Option[Int => BigDecimal], bands: List[(Int, Int)]) =
+    def bandSums(products: Option[Int => BigDecimal], bands: List[(Int, Int)])(using DateSystem) =
       bands.map { (from, until) =>
         products match
           case None => BigDecimal(math.max(until - from, 0))
@@ -1983,7 +2004,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     left: Int,
     right: Int,
     ctx: EvalContext
-  ): Either[EvalError, BigDecimal] =
+  )(using DateSystem): Either[EvalError, BigDecimal] =
     (top until bottom).foldLeft[Either[EvalError, BigDecimal]](Right(BigDecimal(0))) {
       case (Left(err), _) => Left(err)
       case (Right(acc), row) =>
@@ -2008,6 +2029,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
       Arity.atLeastOne,
       flags = FunctionFlags(returnsNumeric = true, arrayArguments = ArrayArguments.All)
     ) { (args, ctx) =>
+      import ctx.given
       import com.tjclp.xl.formula.ast.TExpr
 
       args match
@@ -2065,7 +2087,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
 
           allRangesWithSheets.flatMap { rangesWithSheets =>
             // GH-192/197: Compute shared bounds across ALL ranges (locations + expressions)
-            def sharedBounds(edges: Boolean): SharedBounds =
+            def sharedBounds(edges: Boolean)(using DateSystem): SharedBounds =
               if rangesWithSheets.nonEmpty then computeBounds(ctx, rangesWithSheets, edges)
               else SharedBounds(None, None, edges)
             val bounds = sharedBounds(edges = true)
@@ -2086,7 +2108,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
             // argument (a nested SUMPRODUCT's included) never is
             def sumUnder(
               bounds: SharedBounds
-            ): Either[(EvalError, Boolean), (BigDecimal, Option[BigDecimal])] =
+            )(using DateSystem): Either[(EvalError, Boolean), (BigDecimal, Option[BigDecimal])] =
               val edges = bounds.edges
 
               // A computed reference takes the shared extent only for axes represented in the
@@ -2101,14 +2123,14 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
                 rangesWithSheets.exists(r => SumProductTail.trimsRows(r._1, edges))
               val boundsRows =
                 rangesWithSheets.exists(r => SumProductTail.trimsColumns(r._1, edges))
-              def constrainComputedRange(range: CellRange): CellRange =
+              def constrainComputedRange(range: CellRange)(using DateSystem): CellRange =
                 if (SumProductTail.trimsRows(range, edges) && boundsColumns) ||
                   (SumProductTail.trimsColumns(range, edges) && boundsRows)
                 then constrainRange(range, bounds)
                 else range
 
               // Helper to constrain ranges in expressions
-              def constrainExprRanges(expr: TExpr[Any]): TExpr[Any] =
+              def constrainExprRanges(expr: TExpr[Any])(using DateSystem): TExpr[Any] =
                 TExpr.transformRanges(
                   expr,
                   { (sheetOpt, range) =>
@@ -2139,7 +2161,9 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
               // over A:A tests each), so the trimmed sum gains count × that product. Only when every
               // argument spans the trimmed axis and reads one row there at the trimmed width; any
               // other shape (a bounded range, a shape-sensitive ROW(A:A)) keeps the trimmed sum.
-              def blankTailSum(rows: Int, cols: Int): Either[EvalError, Option[BigDecimal]] =
+              def blankTailSum(rows: Int, cols: Int)(using
+                DateSystem
+              ): Either[EvalError, Option[BigDecimal]] =
                 SumProductTail.sum[ResolvedArray](
                   rangesWithSheets.map(_._1),
                   (bounds.rows, bounds.cols),
@@ -2199,7 +2223,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
             // shapes (#755) would make the second pass rare.
             def total(
               result: Either[(EvalError, Boolean), (BigDecimal, Option[BigDecimal])]
-            ): Either[EvalError, BigDecimal] =
+            )(using DateSystem): Either[EvalError, BigDecimal] =
               result.left.map(_._1).map((sum, tail) => sum + tail.getOrElse(BigDecimal(0)))
 
             // GH-746: an argument that draws a random number (RAND, RANDBETWEEN, directly or
@@ -2239,7 +2263,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
                 )
               case Left(_) => false
             }
-            def misaligned(err: EvalError, ownDimensionCheck: Boolean): Boolean =
+            def misaligned(err: EvalError, ownDimensionCheck: Boolean)(using DateSystem): Boolean =
               ownDimensionCheck || (err match
                 case EvalError.ErrorValue(CellError.NA, _) => computesEdgeReference
                 case _ => false)
