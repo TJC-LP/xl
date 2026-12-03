@@ -418,6 +418,53 @@ private[io] final class ConversionPackage(
         )
       }
 
+  def addPivotCaches(owner: String, binary: Boolean, refs: Vector[(Long, String)]): XLResult[Unit] =
+    if binary then
+      entries.get(owner).toRight(XLError.InvalidWorkbook("missing binary workbook")).flatMap {
+        source =>
+          Biff12
+            .fold(owner, source, 131, 132, Option.empty[Int]) { (found, r) =>
+              // All earlier workbook sections have already been emitted in file order.
+              // Insert before the trailing metadata and FRTWORKBOOK extension collections.
+              Right(if Set(144, 354, 39, 157, 549, 397)(r.kind) then Some(r.endOffset) else found)
+            }
+            .flatMap(_.toRight(XLError.ParseError(owner, "missing pivot cache insertion point")))
+            .map { at =>
+              val ids = Biff12Out.encode { p =>
+                p.record(384);
+                refs.foreach { (id, rid) =>
+                  p.record(386, Biff12Out.encode(b => { b.int(id.toInt); b.wideString(rid) }));
+                  p.record(387)
+                };
+                p.record(385)
+              }
+              entries.update(owner, source.take(at) ++ ids ++ source.drop(at))
+            }
+      }
+    else
+      editXml(owner) { root =>
+        val nodes = refs.map { (id, rid) =>
+          relatedElem("pivotCache", rid, root) % new scala.xml.UnprefixedAttribute(
+            "cacheId",
+            id.toString,
+            Null
+          )
+        }
+        val wrapper = <pivotCaches>{nodes}</pivotCaches>
+        insert(
+          root,
+          wrapper,
+          Set(
+            "smartTagPr",
+            "smartTagTypes",
+            "webPublishing",
+            "fileRecoveryPr",
+            "webPublishObjects",
+            "extLst"
+          )
+        )
+      }
+
   def write(path: Path, compression: Compression): XLResult[Unit] =
     entries.update("[Content_Types].xml", xmlBytes(types.toXml))
     XlsbFiles.atomicWrite(path) { tmp =>

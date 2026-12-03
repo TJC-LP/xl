@@ -47,7 +47,7 @@ private[xlsb] object XlsbComments:
         CellValue.RichText(RichText(explicit +: runs.drop(1)))
       }
       for
-        uid <- XlsbStyleUids.prefix(c.guid)
+        uid <- XlsbStyleUids.prefixValue(c.guid)
         rich <- text.traverse(
           XlsbRichString.write(_, styles.fontIds, 0, styles.fontCount, None, styles.rawFonts)
         )

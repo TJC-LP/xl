@@ -532,3 +532,157 @@ class WorkbookConversionSpec extends CatsEffectSuite:
       }
     }
   }
+
+  test("plain external connections translate as data, including provider-specific query and UID") {
+    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx")).tupled.use { (src, bin, dst) =>
+      IO.blocking {
+        val old = zipParts(TestFixtures.copyToTemp("small-values.xlsx"))
+        val uri = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections"
+        val c =
+          <connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xr16="http://schemas.microsoft.com/office/spreadsheetml/2017/revision16"><connection id="17" name="BI" type="5" refreshedVersion="6" xr16:uid={
+            "{00000000-0000-0000-0000-00000000000F}"
+          } interval="30"><dbPr connection="DSN=Demo" command="SELECT 7" commandType="2"/></connection></connections>
+        val rel = new String(old("xl/_rels/workbook.xml.rels"), UTF_8).replace(
+          "</Relationships>",
+          s"""<Relationship Id="db" Type="$uri" Target="connections.xml"/></Relationships>"""
+        )
+        val ct = new String(old("[Content_Types].xml"), UTF_8).replace(
+          "</Types>",
+          """<Override PartName="/xl/connections.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml"/></Types>"""
+        )
+        write(
+          src,
+          old ++ Map(
+            "xl/connections.xml" -> ConversionPackage.xmlBytes(c),
+            "xl/_rels/workbook.xml.rels" -> rel.getBytes(UTF_8),
+            "[Content_Types].xml" -> ct.getBytes(UTF_8)
+          )
+        )
+        check(WorkbookFile.write(read(src), bin, WriterConfig.default));
+        assert(zipParts(bin).contains("xl/connections.bin"))
+        check(WorkbookFile.write(read(bin), dst, WriterConfig.default))
+        val end = scala.xml.XML.loadString(new String(zipParts(dst)("xl/connections.xml"), UTF_8))
+        val conn = (end \ "connection").head
+        assertEquals(conn \@ "id", "17"); assertEquals(conn \@ "interval", "30")
+        assertEquals((conn \ "dbPr").head \@ "command", "SELECT 7")
+        assertEquals(
+          conn
+            .attribute("http://schemas.microsoft.com/office/spreadsheetml/2017/revision16", "uid")
+            .map(_.text),
+          Some("{00000000-0000-0000-0000-00000000000F}")
+        )
+      }
+    }
+  }
+
+  test(
+    "strict conversion retains shared pivot caches, calculated fields and worksheet-view relationships"
+  ) {
+    import com.tjclp.xl.ooxml.{Relationship, Relationships, XmlUtil}
+    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx")).tupled.use { (src, bin, dst) =>
+      IO.blocking {
+        val wb = zipParts(TestFixtures.copyToTemp("small-values.xlsx"));
+        val ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        val defPath = "xl/pivotCache/cache.xml"; val recPath = "xl/pivotCache/data.xml";
+        val p1 = "xl/pivotTables/reportA.xml"; val p2 = "xl/pivotTables/reportB.xml"
+        val rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+        def x(e: scala.xml.Elem) = ConversionPackage.xmlBytes(e)
+        def side(rs: Relationship*) = x(Relationships(rs.toVector).toXml)
+        val wbxml = scala.xml.XML.loadString(new String(wb("xl/workbook.xml"), UTF_8))
+        val bookRels = scala.xml.XML.loadString(new String(wb("xl/_rels/workbook.xml.rels"), UTF_8))
+        val wr = Relationships.fromXml(bookRels).fold(fail(_), identity).relationships
+        val srPath = "xl/worksheets/_rels/sheet1.xml.rels";
+        val sr = wb
+          .get(srPath)
+          .toList
+          .flatMap(b =>
+            Relationships
+              .fromXml(scala.xml.XML.loadString(new String(b, UTF_8)))
+              .fold(fail(_), identity)
+              .relationships
+          )
+        val cache = <pivotCacheDefinition xmlns={
+          ns
+        } xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rows" recordCount="2"><cacheSource type="worksheet"><worksheetSource sheet="Data" ref="A1:B3"/></cacheSource><cacheFields count="3"><cacheField name="Region"><sharedItems count="2"><s v="North"/><s v="South"/></sharedItems></cacheField><cacheField name="Revenue"><sharedItems containsNumber="1" containsString="0" containsSemiMixedTypes="0"/></cacheField><cacheField name="Tax" databaseField="0" formula="Revenue*0.25"/></cacheFields></pivotCacheDefinition>
+        val rows = <pivotCacheRecords xmlns={
+          ns
+        } count="2"><r><x v="0"/><n v="12"/></r><r><x v="1"/><n v="20"/></r></pivotCacheRecords>
+        def report(n: String) = <pivotTableDefinition xmlns={ns} name={
+          n
+        } cacheId="777" dataCaption="Values"><location ref="D4:E7" firstHeaderRow="0" firstDataRow="1" firstDataCol="1"/><pivotFields count="3"><pivotField axis="axisRow"><items count="2"><item x="0"/><item x="1"/></items></pivotField><pivotField/><pivotField dataField="1"/></pivotFields><rowFields count="1"><field x="0"/></rowFields><rowItems count="2"><i><x/></i><i><x v="1"/></i></rowItems><dataFields count="1"><dataField fld="2" name="Computed tax"/></dataFields><pivotTableStyleInfo name="PivotStyleLight16" showRowHeaders="1"/></pivotTableDefinition>
+        val mts = Map(
+          defPath -> "pivotCacheDefinition",
+          recPath -> "pivotCacheRecords",
+          p1 -> "pivotTable",
+          p2 -> "pivotTable"
+        )
+        val ov = mts
+          .map((p, k) =>
+            s"""<Override PartName="/$p" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.$k+xml"/>"""
+          )
+          .mkString
+        val modified = wb ++ Map(
+          "[Content_Types].xml" -> new String(wb("[Content_Types].xml"), UTF_8)
+            .replace("</Types>", ov + "</Types>")
+            .getBytes(UTF_8),
+          "xl/workbook.xml" -> x(
+            wbxml.copy(child =
+              wbxml.child ++ <pivotCaches xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><pivotCache cacheId="777" r:id="cache"/></pivotCaches>
+            )
+          ),
+          "xl/_rels/workbook.xml.rels" -> side(
+            (wr :+ Relationship("cache", rel + "pivotCacheDefinition", "pivotCache/cache.xml"))*
+          ),
+          srPath -> side(
+            (sr ++ Vector(
+              Relationship("reportA", rel + "pivotTable", "../pivotTables/reportA.xml"),
+              Relationship("reportB", rel + "pivotTable", "../pivotTables/reportB.xml")
+            ))*
+          ),
+          "xl/pivotCache/_rels/cache.xml.rels" -> side(
+            Relationship("rows", rel + "pivotCacheRecords", "data.xml")
+          ),
+          defPath -> x(cache),
+          recPath -> x(rows),
+          p1 -> x(report("North")),
+          p2 -> x(report("South")),
+          "xl/pivotTables/_rels/reportA.xml.rels" -> side(
+            Relationship("cache", rel + "pivotCacheDefinition", "../pivotCache/cache.xml")
+          ),
+          "xl/pivotTables/_rels/reportB.xml.rels" -> side(
+            Relationship("cache", rel + "pivotCacheDefinition", "../pivotCache/cache.xml")
+          )
+        )
+        write(src, modified)
+        check(WorkbookFile.write(read(src), bin, WriterConfig.default));
+        check(WorkbookFile.write(read(bin), dst, WriterConfig.default))
+        val out = zipParts(dst)
+        assertEquals(
+          out.keys.count(p =>
+            p.startsWith("xl/pivotCache/pivotCacheDefinition") && p.endsWith(".xml")
+          ),
+          1
+        )
+        def xml(p: String) = scala.xml.XML.loadString(new String(out(p), UTF_8))
+        assertEquals(
+          (xml("xl/workbook.xml") \\ "pivotCache").map(_ \@ "cacheId").toList,
+          List("777")
+        )
+        assertEquals(
+          (xml("xl/pivotCache/pivotCacheDefinition1.xml") \\ "cacheField")(2) \@ "formula",
+          "'Revenue'*0.25"
+        )
+        assertEquals(
+          (xml("xl/pivotCache/pivotCacheRecords1.xml") \\ "n").map(_ \@ "v").toList,
+          List("12.0", "20.0")
+        )
+        Vector(1, 2).foreach { i =>
+          assertEquals(xml(s"xl/pivotTables/pivotTable$i.xml") \@ "cacheId", "777")
+          assertEquals(
+            (xml(s"xl/pivotTables/pivotTable$i.xml") \ "location").head \@ "firstDataRow",
+            "1"
+          )
+        }
+      }
+    }
+  }

@@ -22,7 +22,8 @@ private[xl] object XlsbNamedStyles:
     bytes: Array[Byte],
     cellXfForSource: Map[Int, Int],
     fontForSource: Map[Int, Int],
-    losses: Vector[String]
+    losses: Vector[String],
+    numFmtForSource: Map[Int, Int]
   )
 
   private final case class Data(
@@ -42,7 +43,7 @@ private[xl] object XlsbNamedStyles:
     source <- load(sourcePath, sourceBytes, sourceBinary)
     target <- load("fresh target styles", freshTargetBytes, !sourceBinary)
     merged <- merge(source, target, !sourceBinary)
-    (rows, cellIds, fontIds, paletteLosses) = merged
+    (rows, cellIds, fontIds, paletteLosses, fmtMap) = merged
     out <- target.xml match
       case Some(doc) =>
         Right(
@@ -52,7 +53,7 @@ private[xl] object XlsbNamedStyles:
           )
         )
       case None => binaryOutput(freshTargetBytes, target, rows)
-  yield Overlay(out._1, cellIds, fontIds, (paletteLosses ++ out._2).distinct)
+  yield Overlay(out._1, cellIds, fontIds, (paletteLosses ++ out._2).distinct, fmtMap)
 
   private def children(e: Elem) = e.child.collect { case c: Elem => c }.toVector
   private def prop(e: Elem, k: String) = e.attribute(k).map(_.text)
@@ -117,7 +118,9 @@ private[xl] object XlsbNamedStyles:
     source: Data,
     target: Data,
     binaryTarget: Boolean
-  ): XLResult[(Map[Section, Vector[Elem]], Map[Int, Int], Map[Int, Int], Vector[String])] =
+  ): XLResult[
+    (Map[Section, Vector[Elem]], Map[Int, Int], Map[Int, Int], Vector[String], Map[Int, Int])
+  ] =
     boundary:
       def error(reason: String): Nothing = break(Left(XLError.StyleError(reason)))
       def value[A](x: XLResult[A]): A = x.fold(e => break(Left(e)), identity)
@@ -249,7 +252,7 @@ private[xl] object XlsbNamedStyles:
         ).size > 65430 ||
           result(masters).size > 65430 || result(cells).size > 65430)
       then error("XLSB style table capacity exceeded")
-      Right((result.toMap, cellIds, f, losses.result()))
+      Right((result.toMap, cellIds, f, losses.result(), fmtMap))
 
   private val order = Vector(
     "numFmts",
