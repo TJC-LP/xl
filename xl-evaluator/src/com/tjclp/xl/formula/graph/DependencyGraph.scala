@@ -137,15 +137,29 @@ object DependencyGraph:
     expr: TExpr[A],
     resolveName: (String, Option[SheetName]) => Boolean,
     includeDynamicCalls: Boolean,
-    nameIsComputed: (String, Option[SheetName]) => Boolean = (_, _) => false
+    nameIsComputed: (String, Option[SheetName]) => Boolean = (_, _) => false,
+    includeTableReferences: Boolean = false,
+    dynamicCallOpaque: TExpr.Call[?] => Boolean = _ => true,
+    recurseComputedRanges: Boolean = false,
+    tableOpaque: TableColumnReferences.Column => Boolean = _ => true
   ): Boolean =
     def recurse(e: TExpr[?]): Boolean =
-      referencesMatching(e, resolveName, includeDynamicCalls, nameIsComputed)
+      referencesMatching(
+        e,
+        resolveName,
+        includeDynamicCalls,
+        nameIsComputed,
+        includeTableReferences,
+        dynamicCallOpaque,
+        recurseComputedRanges,
+        tableOpaque
+      )
     expr match
+      case TableColumnReferences.Ref(column) if includeTableReferences => tableOpaque(column)
       case call: TExpr.Call[?] =>
         val values = call.spec.argSpec.toValues(call.args)
         // GH-713: a computed range its own edges do not cover reads cells the graph cannot see
-        (includeDynamicCalls && (call.spec.flags.dynamicDeps ||
+        (includeDynamicCalls && ((call.spec.flags.dynamicDeps && dynamicCallOpaque(call)) ||
           ReferenceOperators.isComputedRangeDynamic(call, ReferenceOperators.staticShape) ||
           CriteriaRangeResize.hasDynamicResize(
             call.spec.name,
@@ -155,9 +169,12 @@ object DependencyGraph:
           case ArgValue.Expr(e) => recurse(e)
           // GH-669: a table column's cells come from table metadata, which both graphs resolve
           // exactly, so it is static like a plain range
-          case ArgValue.Range(TExpr.RangeLocation.Computed(TableColumnReferences.Ref(_))) => false
+          case ArgValue.Range(TExpr.RangeLocation.Computed(TableColumnReferences.Ref(column))) =>
+            includeTableReferences && tableOpaque(column)
+          // A caller that judges each dynamic call (`recurseComputedRanges`) looks inside the
+          // slot: OFFSET, INDEX or a range operator there gets the same verdict as anywhere else
           case ArgValue.Range(TExpr.RangeLocation.Computed(e)) =>
-            includeDynamicCalls || recurse(e)
+            (includeDynamicCalls && !recurseComputedRanges) || recurse(e)
           case ArgValue.Range(TExpr.RangeLocation.Name(name, scope)) =>
             resolveName(name, scope)
           case ArgValue.Range(_) => false
@@ -182,6 +199,11 @@ object DependencyGraph:
       case TExpr.Aggregate(_, location) =>
         location match
           case TExpr.RangeLocation.Name(name, scope) => resolveName(name, scope)
+          case TExpr.RangeLocation.Computed(TableColumnReferences.Ref(column))
+              if includeTableReferences =>
+            tableOpaque(column)
+          case TExpr.RangeLocation.Computed(e) if recurseComputedRanges => recurse(e)
+          case TExpr.RangeLocation.Computed(_) if includeTableReferences => true
           case _ => false
       // Leaves, listed rather than a wildcard: a new TExpr case is a "match may not be exhaustive"
       // warning here until it is classified as a wrapper to descend through or a leaf
@@ -285,6 +307,33 @@ object DependencyGraph:
 
   def containsDynamicReference[A](expr: TExpr[A]): Boolean =
     containsDynamicReferenceResolved(expr, (_, _) => false)
+
+  /** True when a lightweight scan without a workbook cannot rule out an indirect value read. */
+  private[xl] def containsOpaqueReference[A](expr: TExpr[A]): Boolean =
+    containsOpaqueReference(expr, (_, _) => true)
+
+  /**
+   * [[containsOpaqueReference]] with defined names judged by `nameOpaque`: true for a name whose
+   * reads the caller cannot determine (missing, unparseable, or computing its reference). A
+   * dynamic-dependency call (INDIRECT, OFFSET, a spill read) is opaque only when
+   * `dynamicCallOpaque` says so, for a caller that knows which cells such a call can reach; a
+   * structured table reference only when `tableOpaque` says so, for a caller that resolves tables.
+   */
+  private[xl] def containsOpaqueReference[A](
+    expr: TExpr[A],
+    nameOpaque: (String, Option[SheetName]) => Boolean,
+    dynamicCallOpaque: TExpr.Call[?] => Boolean = _ => true,
+    tableOpaque: TableColumnReferences.Column => Boolean = _ => true
+  ): Boolean =
+    referencesMatching(
+      expr,
+      nameOpaque,
+      includeDynamicCalls = true,
+      includeTableReferences = true,
+      dynamicCallOpaque = dynamicCallOpaque,
+      recurseComputedRanges = true,
+      tableOpaque = tableOpaque
+    )
 
   /**
    * GH-520: workbook-aware dynamic classification, including parseable defined-name chains.
