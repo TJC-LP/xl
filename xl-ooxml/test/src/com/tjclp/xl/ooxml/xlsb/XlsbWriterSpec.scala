@@ -125,3 +125,36 @@ class XlsbWriterSpec extends FunSuite:
     )
     assert(XlsbWriter.literalRecord(CellValue.Empty, Array.emptyByteArray, false).isLeft)
   }
+
+  test("chart and external hyperlink are attached to the binary sheet through OPC relationships") {
+    import com.tjclp.xl.charts.{Chart, DataRef, Series}
+    import com.tjclp.xl.macros.ref
+
+    val chart = checked(
+      Chart.bar(Vector(Series(DataRef(name, ref"B2:B3"), None, None)), title = Some("Sales"))
+    )
+    val sheet = Sheet(name)
+      .put(Cell(ref"B2", CellValue.Number(12)).withHyperlink("https://example.com/report#total"))
+      .put(Cell(ref"B3", CellValue.Number(17)))
+      .addChart(chart, ref"E2:K12")
+    val files = checked(XlsbWriter.parts(Workbook(sheet))).toMap
+    def xml(path: String) = new String(files(path), java.nio.charset.StandardCharsets.UTF_8)
+    assert(xml("xl/charts/chart1.xml").contains("Sales"))
+    assert(xml("xl/drawings/_rels/drawing1.xml.rels").contains("../charts/chart1.xml"))
+    val rels = xml("xl/worksheets/_rels/sheet1.bin.rels")
+    assert(rels.contains("""Target="../drawings/drawing1.xml""""))
+    assert(rels.contains("""Target="https://example.com/report""""))
+    val references = checked(
+      Biff12.fold("sheet", files("xl/worksheets/sheet1.bin"), 129, 130, Vector.empty[String]) {
+        (refs, r) =>
+          r.kind match
+            case 550 => r.string(0, 255).map(refs :+ _)
+            case 494 =>
+              r.string(16, 255).flatMap { id =>
+                r.string(20 + id.length * 2, 2083).map(location => refs :+ s"$id#$location")
+              }
+            case _ => Right(refs)
+      }
+    )
+    assertEquals(references, Vector("rIdHL1#total", "rIdDr1"))
+  }
