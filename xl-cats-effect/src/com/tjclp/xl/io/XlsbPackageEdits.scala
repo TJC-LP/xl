@@ -50,7 +50,9 @@ private[io] object XlsbPackageEdits:
     def formulaChanged: Boolean = edits.exists { (ref, cell) =>
       val old = before.cells.get(ref).map(_.value)
       val next = cell.map(_.value)
-      old != next && (old.toList ++ next.toList).exists(_.isInstanceOf[CellValue.Formula])
+      old != next && !XlsbEditedCell.cacheOnly(old, next) && (old.toList ++ next.toList).exists(
+        _.isInstanceOf[CellValue.Formula]
+      )
     }
 
   private def changes(path: String, before: Sheet, after: Sheet): XLResult[Delta] =

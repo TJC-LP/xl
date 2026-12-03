@@ -26,7 +26,8 @@ import com.tjclp.xl.ooxml.{
 }
 import com.tjclp.xl.drawings.Drawing
 import com.tjclp.xl.ooxml.drawing.OoxmlDrawing
-import com.tjclp.xl.ooxml.worksheet.{HyperlinkEntry, collectHyperlinks}
+import com.tjclp.xl.ooxml.worksheet.{CfCodec, HyperlinkEntry, collectHyperlinks}
+import com.tjclp.xl.styles.Dxf
 import com.tjclp.xl.ooxml.VmlDrawing
 import com.tjclp.xl.sheets.{AutoFilterState, Sheet}
 import com.tjclp.xl.workbooks.Workbook
@@ -58,10 +59,25 @@ object XlsbWriter:
       }.toEither.left.map(e => XLError.IOError(e.toString)).map(_ => buffer.toByteArray)
     }
 
-  private[xl] def parts(wb: Workbook): XLResult[Vector[(String, Array[Byte])]] =
+  /**
+   * Pre-scanned state of streamed worksheet bodies. The row writer emits the actual body and
+   * shared-string parts from its spill files during ZIP assembly.
+   */
+  private[xl] final case class StreamParts(
+    indices: Vector[Int],
+    styles: com.tjclp.xl.ooxml.style.StyleIndex,
+    hasStrings: Boolean,
+    hasFormulas: Boolean,
+    hasDynamic: Boolean
+  )
+
+  private[xl] def parts(
+    wb: Workbook,
+    stream: Option[StreamParts] = None
+  ): XLResult[Vector[(String, Array[Byte])]] =
     for
       _ <- validateBook(wb)
-      calculation = new XlsbCalculation(wb)
+      calculation = new XlsbCalculation(wb, stream.exists(_.hasFormulas))
       calculationRecords <- calculation.workbookRecords
       (tables, tableIds, _) = XlsxWriter.buildTablesData(wb, Map.empty)
       tableParts <- wb.sheets.indices.toVector.flatTraverse { i =>
@@ -82,11 +98,13 @@ object XlsbWriter:
           )
         }
       }
-      styleBytes <- XlsbStyles.write(styles.index)
+      dxfs = wb.sheets.flatMap(s => CfCodec.collectDxfs(s.conditionalFormats)).distinct
+      dxfIds = dxfs.zipWithIndex.toMap
+      styleBytes <- XlsbStyles.write(stream.fold(styles.index)(_.styles), dxfs)
       groups <- wb.sheets.zipWithIndex.traverse { (s, i) =>
         XlsbFormulaGroups.plan(s, calculation.context(Some(i)))
       }
-      needsMetadata = groups.exists(_.exists(_.dynamic))
+      needsMetadata = stream.exists(_.hasDynamic) || groups.exists(_.exists(_.dynamic))
       strings <- XlsbWriteStrings.from(wb, styles, groups)
       sst = strings.part
       drawings = XlsxWriter.planDrawingWrites(wb, None, wb.sheets.indices.toSet)
@@ -99,12 +117,13 @@ object XlsbWriter:
           styles.bySheet.getOrElse(index, Map.empty),
           calculation.context(Some(index)),
           groups(index),
+          dxfIds,
           wb.metadata.date1904,
           links(index),
           drawings.sheetRelAdditions.get(index),
           tables.getOrElse(index, Seq.empty).map(_._2)
         )
-          .map(b => s"xl/worksheets/sheet${index + 1}.bin" -> b)
+          .map(b => s"xl/worksheets/sheet${stream.fold(index + 1)(_.indices(index))}.bin" -> b)
       }
     yield
       def xml(elem: Elem): Array[Byte] = XmlUtil.compact(elem).getBytes(StandardCharsets.UTF_8)
@@ -149,7 +168,8 @@ object XlsbWriter:
       val sheetRels = paths.zipWithIndex.map { (path, index) =>
         Relationship(s"rId${index + 1}", XmlUtil.relTypeWorksheet, path.stripPrefix("xl/"))
       }
-      val sstRel = sst.map(_ =>
+      val hasStrings = stream.fold(sst.nonEmpty)(_.hasStrings)
+      val sstRel = Option.when(hasStrings)(
         Relationship(s"rId${paths.size + 2}", XmlUtil.relTypeSharedStrings, "sharedStrings.bin")
       )
       val styleRel = Relationship(s"rId${paths.size + 1}", XmlUtil.relTypeStyles, "styles.bin")
@@ -165,7 +185,7 @@ object XlsbWriter:
           s"/$workbookPath" -> workbookType,
           "/xl/styles.bin" -> "application/vnd.ms-excel.styles",
           "/xl/theme/theme1.xml" -> XmlUtil.ctTheme
-        ) ++ sst.map(_ => s"/$stringsPath" -> stringsType)
+        ) ++ Option.when(hasStrings)(s"/$stringsPath" -> stringsType)
       val tableOverrides = tableIds.iterator
         .map(id => s"/xl/tables/table$id.bin" -> "application/vnd.ms-excel.table")
         .toMap
@@ -290,18 +310,12 @@ object XlsbWriter:
     styleIds: Map[Int, Int],
     formulaContext: XlsbFormula.Context,
     groups: Vector[XlsbFormulaGroups.Group],
+    dxfIds: Map[Dxf, Int],
     date1904: Boolean,
     links: Seq[HyperlinkEntry],
     drawing: Option[Relationship],
     tableIds: Seq[Long]
   ): XLResult[Array[Byte]] = boundary:
-    val unsupportedFeatures = Vector(
-      sheet.conditionalFormats.nonEmpty -> "conditional formats",
-      sheet.dataValidations.nonEmpty -> "data validations"
-    )
-    unsupportedFeatures.collectFirst { case (true, feature) => feature }.foreach { feature =>
-      break(Left(unsupported(s"$feature in '${sheet.name.value}'")))
-    }
     val extent = sheet.cells.extent
     def inGrid(r: CellRange): Boolean =
       r.rowStart.index0 >= 0 && r.rowEnd.index0 <= Row.MaxIndex0 &&
@@ -350,6 +364,18 @@ object XlsbWriter:
         .collect { case AutoFilterState.Ranged(r) => r }
         .foreach(r => XlsbTables.filter(out, r))
       out.bytes(XlsbSheetLayout.merges(sheet).fold(e => break(Left(e)), identity))
+      val encodeRule = (text: String, at: com.tjclp.xl.addressing.ARef) =>
+        XlsbFormula.encode(text, at, formulaContext, shared = true)
+      out.bytes(
+        XlsbConditionalFormats
+          .write(sheet.conditionalFormats, encodeRule, dxfIds)
+          .fold(e => break(Left(e)), identity)
+      )
+      out.bytes(
+        XlsbValidations
+          .write(sheet.dataValidations, encodeRule)
+          .fold(e => break(Left(e)), identity)
+      )
       links.foreach { link =>
         val range =
           CellRange.parse(link.ref).fold(e => break(Left(XLError.InvalidWorkbook(e))), identity)
@@ -448,6 +474,9 @@ object XlsbWriter:
                 .indexOf(c.value, styles.baseFont(xf))
                 .toRight(XLError.InvalidWorkbook(s"missing shared string at ${c.toA1}"))
                 .map(i => out.record(7, Biff12Out.encode { p => p.bytes(header); p.int(i) }))
+            case CellValue.Formula(_, cache, d: com.tjclp.xl.cells.FormulaKind.DataTable)
+                if c.ref != d.ref.start =>
+              literalRecord(cache.getOrElse(CellValue.Empty), header, date1904).map(out.bytes)
             case f: CellValue.Formula =>
               XlsbCalculation
                 .formulaRecord(f, c.ref, header, formulaContext, date1904)

@@ -130,9 +130,10 @@ private[xl] object XlsbCellTable:
           val firstRow = read(r.int(0)); val lastRow = read(r.int(4))
           val firstCol = read(r.int(8)); val lastCol = read(r.int(12))
           if edits.exists { (a, c) =>
-              a.row.index0 >= firstRow && a.row.index0 <= lastRow && a.col.index0 >= firstCol && a.col.index0 <= lastCol && before.cells
-                .get(a)
-                .map(_.value) != c.map(_.value)
+              val old = before.cells.get(a).map(_.value)
+              val next = c.map(_.value)
+              a.row.index0 >= firstRow && a.row.index0 <= lastRow && a.col.index0 >= firstCol &&
+              a.col.index0 <= lastCol && old != next && !XlsbEditedCell.cacheOnly(old, next)
             }
           then
             break(

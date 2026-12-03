@@ -11,10 +11,11 @@ import com.tjclp.xl.sheets.CellStore
 import com.tjclp.xl.workbooks.{CalcMode, CalcPr, DefinedName, Workbook}
 
 /** The XTI and defined-name indices used by workbook and sheet formula records. */
-private[xlsb] final class XlsbCalculation(wb: Workbook):
+private[xl] final class XlsbCalculation(wb: Workbook, streamHasFormulas: Boolean = false):
   private val sheets = wb.sheets.zipWithIndex.map((s, i) => i -> s.name.value).toMap
   private val names = wb.effectiveDefinedNames.zipWithIndex.map((n, i) => (i + 1) -> n)
-  private val hasFormulas = wb.sheets.exists(_.cells.hasTag(CellStore.FormulaTags))
+  private val hasFormulas =
+    streamHasFormulas || wb.sheets.exists(_.cells.hasTag(CellStore.FormulaTags))
 
   def context(scope: Option[Int]): XlsbFormula.Context =
     // A sheet-scoped name shadows the workbook name at the same spelling.
