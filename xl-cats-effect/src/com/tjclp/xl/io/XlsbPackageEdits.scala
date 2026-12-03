@@ -627,7 +627,12 @@ private[io] object XlsbPackageEdits:
               com.tjclp.xl.ooxml.xlsb.XlsbObjectParts
                 .catalog(pkg.manifest.entries.keySet, XlsbFeatureEdits.access(pkg))
                 .map(c =>
-                  Some(XlsbFeatureEdits.Objects(c, catalog.book.tables.names.map(_.formula)))
+                  Some(
+                    XlsbFeatureEdits.Objects(
+                      c.copy(axisSteps = binary.axisSteps.groupBy(_.part)),
+                      catalog.book.tables.names.map(_.formula)
+                    )
+                  )
                 )
             else Right(None)
           patched <- deltas.foldM(
@@ -677,9 +682,12 @@ private[io] object XlsbPackageEdits:
             )
           )
           removed = patched.map(_._2).sum + removedRefs.sum
-          sheetBytes = axis.fold(Map.empty[String, Array[Byte]])(_.extraParts) ++ patched.iterator
+          stagedSheets = axis.fold(Map.empty[String, Array[Byte]])(_.extraParts) ++ patched.iterator
             .flatMap(_._1)
             .toMap
+          sheetBytes <- axis.fold[XLResult[Map[String, Array[Byte]]]](Right(stagedSheets))(
+            _.pivots(pkg, catalog, stagedSheets)
+          )
           sst <- catalog.rels
             .findByType(XmlUtil.relTypeSharedStrings)
             .filter(_ => removed != 0 || directory.deleted.nonEmpty)
@@ -773,8 +781,7 @@ private[io] object XlsbPackageEdits:
                 .getBytes(StandardCharsets.UTF_8)
             )
           }
-        yield (
-          (sheetBytes ++ sst.getOrElse(
+          staged = (sheetBytes ++ sst.getOrElse(
             Map.empty
           ) ++ styles.parts ++ graph.parts ++ types ++ dynamic._2 ++ meta.getOrElse(
             Map.empty
@@ -782,9 +789,24 @@ private[io] object XlsbPackageEdits:
             .filterNot((p, _) =>
               graph.removed(p) || sheetBytes.contains(p) || annotated.exists(_.removed(p))
             ))
-            .updated(binary.workbookPart, protectedBook),
-          graph.removed ++ annotated.flatMap(_.removed)
-        )
+            .updated(binary.workbookPart, protectedBook)
+          removedParts = graph.removed ++ annotated.flatMap(_.removed)
+          complete <- axis.fold[XLResult[Map[String, Array[Byte]]]](Right(staged))(plan =>
+            plan
+              .tableParts(pkg, catalog, staged, removedParts)
+              .flatMap(parts =>
+                XlsbAxisChartParts(
+                  pkg,
+                  original,
+                  workbook,
+                  plan.pivots.edits,
+                  renamedNames,
+                  parts,
+                  removedParts
+                )
+              )
+          )
+        yield (complete, removedParts)
       }
       planned.map { (replacements, removed) =>
         Using.resource(FileSystems.newFileSystem(temp)) { fs =>

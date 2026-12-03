@@ -16,7 +16,8 @@ private[xlsb] object XlsbAxisGeometry:
   def apply(
     path: String,
     source: Array[Byte],
-    edit: XlsbFormulaGridEdit.Edit
+    edit: XlsbFormulaGridEdit.Edit,
+    table: Boolean = false
   ): XLResult[Array[Byte]] = boundary:
     def ok[A](res: XLResult[A]): A = res.fold(e => break(Left(e)), identity)
     def bad(message: String): Nothing = break(Left(XLError.ParseError(path, message)))
@@ -48,7 +49,7 @@ private[xlsb] object XlsbAxisGeometry:
       frame(r.kind, b)
 
     val records = Vector.newBuilder[Biff12.Record]
-    var past = false
+    var past = table
     var scope = List.empty[Int]
     var insertAt = 0
     ok(Biff12.foldFrames(path, source, ()) { (_, r) =>

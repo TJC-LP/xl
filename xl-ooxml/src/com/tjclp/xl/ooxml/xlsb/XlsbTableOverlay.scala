@@ -3,6 +3,8 @@ package com.tjclp.xl.ooxml.xlsb
 import java.util.Arrays
 import cats.syntax.all.*
 
+import com.tjclp.xl.addressing.{ARef, CellRange, Column, GridAxisShift, Row}
+import com.tjclp.xl.context.XlsbAxisStep
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.tables.{TableColumn, TableSpec}
 
@@ -92,7 +94,65 @@ private[xl] object XlsbTableOverlay:
     before: TableSpec,
     after: TableSpec,
     id: Long,
-    context: XlsbFormula.Context
+    context: XlsbFormula.Context,
+    steps: Vector[XlsbAxisStep] = Vector.empty
+  ): XLResult[Array[Byte]] =
+    // A table-only resize does not tell us where its old sort keys went. An explicit
+    // structural edit supplies the mapping, including the stable identity of each surviving column.
+    val grid = steps.foldLeft(Option(before.range)) { (range, e) =>
+      range.flatMap { r =>
+        if e.rows then
+          GridAxisShift
+            .interval(r.rowStart.index0, r.rowEnd.index0, e.first, e.delta, Row.MaxIndex0)
+            .map((a, b) =>
+              CellRange(ARef.from0(r.colStart.index0, a), ARef.from0(r.colEnd.index0, b))
+            )
+        else
+          GridAxisShift
+            .interval(r.colStart.index0, r.colEnd.index0, e.first, e.delta, Column.MaxIndex0)
+            .map((a, b) =>
+              CellRange(ARef.from0(a, r.rowStart.index0), ARef.from0(b, r.rowEnd.index0))
+            )
+      }
+    }
+    val checked = steps.nonEmpty && grid.exists(r =>
+      r.start == after.range.start && r.end == after.range.end
+    ) &&
+      before.columns.zipWithIndex.forall { (col, index) =>
+        val dest = steps
+          .filterNot(_.rows)
+          .foldLeft(Option(before.range.colStart.index0 + index))((i, e) =>
+            i.flatMap(GridAxisShift.point(_, e.first, e.delta, Column.MaxIndex0))
+          )
+        dest.forall(i => after.columns.lift(i - after.range.colStart.index0).exists(_.id == col.id))
+      }
+    val bytes =
+      if !checked then Right(source)
+      else
+        steps.foldM(source)((b, e) =>
+          XlsbAxisGeometry(
+            path,
+            b,
+            XlsbFormulaGridEdit.Edit(
+              "",
+              if e.rows then XlsbFormulaGridEdit.Axis.Rows
+              else XlsbFormulaGridEdit.Axis.Columns,
+              e.first,
+              e.delta
+            ),
+            table = true
+          )
+        )
+    bytes.flatMap(patchMapped(path, _, before, after, id, context, checked))
+
+  private def patchMapped(
+    path: String,
+    source: Array[Byte],
+    before: TableSpec,
+    after: TableSpec,
+    id: Long,
+    context: XlsbFormula.Context,
+    checked: Boolean
   ): XLResult[Array[Byte]] =
     if before == after then Right(source)
     else
@@ -110,7 +170,7 @@ private[xl] object XlsbTableOverlay:
         orderChanged = before.columns.map(_.id) != after.columns.map(_.id)
         shapeChanged = before.range != after.range || orderChanged
         _ <- Either.cond(
-          !shapeChanged || (tpe == 0 && !original.visible.exists(_.kind == 530)),
+          !shapeChanged || (tpe == 0 && (checked || !original.visible.exists(_.kind == 530))),
           (),
           XLError.UnsupportedCapability(
             "resize source table",
