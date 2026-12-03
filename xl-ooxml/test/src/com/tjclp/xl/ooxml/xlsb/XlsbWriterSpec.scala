@@ -1,0 +1,127 @@
+package com.tjclp.xl.ooxml.xlsb
+
+import java.io.ByteArrayInputStream
+import java.util.zip.ZipInputStream
+
+import scala.util.Using
+
+import munit.FunSuite
+
+import com.tjclp.xl.addressing.{ARef, SheetName}
+import com.tjclp.xl.cells.{Cell, CellError, CellValue}
+import com.tjclp.xl.error.{XLError, XLResult}
+import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
+import com.tjclp.xl.sheets.{CellStore, Sheet}
+import com.tjclp.xl.workbooks.{Workbook, WorkbookMetadata}
+
+class XlsbWriterSpec extends FunSuite:
+  private def checked[A](r: XLResult[A]): A = r.fold(e => fail(e.message), identity)
+  private val name = SheetName.unsafe("Données")
+  private val emptyName = SheetName.unsafe("Other")
+  private val entries = Vector(
+    Cell(ARef.from1(1, 2), CellValue.Text("e\u0301 🌱")),
+    Cell(ARef.from1(2, 2), CellValue.Number(BigDecimal("-12.625"))),
+    Cell(ARef.from1(1026, 2), CellValue.Bool(false)),
+    Cell(ARef.from1(16384, 2), CellValue.Error(CellError.NA)),
+    Cell(ARef.from1(7, 1048576), CellValue.Text("e\u0301 🌱"))
+  )
+  private def workbook(cells: Vector[Cell]) = Workbook(
+    Vector(Sheet(name, CellStore.from(cells)), Sheet(emptyName, CellStore.empty)),
+    WorkbookMetadata(date1904 = true, sheetStates = Map(emptyName -> Some("veryHidden")))
+  )
+
+  private def unzip(bytes: Array[Byte]): Map[String, Array[Byte]] =
+    Using.resource(new ZipInputStream(new ByteArrayInputStream(bytes))) { zip =>
+      Iterator
+        .continually(Option(zip.getNextEntry))
+        .takeWhile(_.isDefined)
+        .flatten
+        .map { e =>
+          e.getName -> zip.readAllBytes()
+        }
+        .toMap
+    }
+
+  test("independent package parts contain the complete sparse workbook") {
+    val wb = workbook(entries)
+    val files = unzip(checked(XlsbWriter.writeToBytes(wb)))
+    val b = checked(XlsbParts.workbook("book", files("xl/workbook.bin")))
+    assertEquals(b.tabs.map(_.name), Vector(name, emptyName))
+    assertEquals(b.tabs.map(_.visibility), Vector(None, Some("veryHidden")))
+    assert(b.date1904)
+    val strings = checked(XlsbParts.strings("sst", files("xl/sharedStrings.bin"), 32767))
+    assertEquals(strings, Vector("e\u0301 🌱"))
+    val cells = checked(
+      XlsbParts.worksheet(
+        "sheet1",
+        files("xl/worksheets/sheet1.bin"),
+        name,
+        strings,
+        ReaderConfig()
+      )
+    ).cells
+    assertEquals(cells.iterator.toVector, entries)
+    val empty = checked(
+      XlsbParts.worksheet(
+        "sheet2",
+        files("xl/worksheets/sheet2.bin"),
+        emptyName,
+        strings,
+        ReaderConfig()
+      )
+    )
+    assert(empty.cells.isEmpty)
+    val xml = new String(files("[Content_Types].xml"), java.nio.charset.StandardCharsets.UTF_8)
+    assert(xml.contains("application/vnd.ms-excel.sheet.binary.macroEnabled.main"))
+    assert(xml.contains("""PartName="/xl/worksheets/sheet2.bin""""))
+  }
+
+  test("row header contains one permissible span per occupied 1024-column segment") {
+    val b = checked(XlsbWriter.parts(workbook(entries))).toMap.apply("xl/worksheets/sheet1.bin")
+    val rows = checked(Biff12.fold("sheet", b, 129, 130, Vector.empty[(Int, Vector[(Int, Int)])]) {
+      (found, record) =>
+        if record.kind != 0 then Right(found)
+        else
+          for
+            row <- record.int(0)
+            count <- record.int(13)
+            cols = Vector.tabulate(count)(i =>
+              checked(record.int(17 + i * 8)) -> checked(record.int(21 + i * 8))
+            )
+          yield found :+ (row -> cols)
+    })
+    assertEquals(
+      rows,
+      Vector(1 -> Vector(0 -> 1, 1025 -> 1025, 16383 -> 16383), 1048575 -> Vector(6 -> 6))
+    )
+  }
+
+  test("package bytes and string indices are independent of cell insertion order") {
+    val forward = checked(XlsbWriter.writeToBytes(workbook(entries)))
+    val backward = checked(XlsbWriter.writeToBytes(workbook(entries.reverse)))
+    assert(forward.sameElements(backward))
+  }
+
+  test("unsupported or unrepresentable cell content is a typed failure") {
+    for content <- Vector(
+        CellValue.Number(BigDecimal("1e400")),
+        CellValue.Number(BigDecimal("1.000000000000000000001")),
+        CellValue.formula("SUM(A1)", None).fold(e => fail(e.message), identity),
+        CellValue.Text("x" * 32768)
+      )
+    do
+      val wb = workbook(Vector(Cell(ARef.from0(0, 0), content)))
+      assert(XlsbWriter.writeToBytes(wb).isLeft)
+  }
+
+  test("a literal edit retains the complete source cell header and uses inline strings") {
+    val header = Array[Byte](3, 0, 0, 0, 7, 2, 1, 1)
+    val encoded = checked(XlsbWriter.literalRecord(CellValue.Text("🧮"), header, false))
+    assertEquals(encoded(0), 6.toByte)
+    assert(encoded.slice(2, 10).sameElements(header))
+    assertEquals(
+      encoded.drop(10).toVector,
+      Vector[Byte](2, 0, 0, 0, 0x3e, 0xd8.toByte, 0xee.toByte, 0xdd.toByte)
+    )
+    assert(XlsbWriter.literalRecord(CellValue.Empty, Array.emptyByteArray, false).isLeft)
+  }
