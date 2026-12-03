@@ -10,7 +10,7 @@ import scala.xml.{Elem, Node}
 import cats.effect.Sync
 
 import com.tjclp.xl.addressing.SheetName
-import com.tjclp.xl.cells.{CellValue, FormulaKind}
+import com.tjclp.xl.cells.{CellError, CellValue, FormulaKind}
 import com.tjclp.xl.cf.{CfRule, ConditionalFormat}
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.ooxml.{
@@ -132,8 +132,13 @@ object WorkbookConversion:
                     .write(wb, target, filename.endsWith(".xlsm"), config)
                     .map(_ => ())
               preserved match
-                case Left(XLError.UnsupportedCapability("write XLSX", "VBA project", _))
-                    if policy == Policy.AllowLoss =>
+                case Left(
+                      XLError.UnsupportedCapability(
+                        "write XLSX",
+                        "VBA project" | "Excel 4.0 macro sheets",
+                        _
+                      )
+                    ) if policy == Policy.AllowLoss =>
                   transcode()
                 case result => result.map(_ => Report(Vector.empty, Vector.empty))
         }
@@ -353,6 +358,10 @@ object WorkbookConversion:
           else loss(sheet, s"worksheet relationship ${r.`type`}")
         }
       }
+      val omittedTabs = new ConversionGridTabs.RemovedTabs(
+        sourceNames,
+        preservedGrid.iterator.filter(t => t.kind.isMacro && !macroDestination).map(_.name).toSet
+      )
       val grids = wb.copy(
         sourceContext = None,
         sheets = (wb.sheets ++ nonGrid.flatMap(t => extraSheets.get(t.name))).map { s =>
@@ -360,6 +369,11 @@ object WorkbookConversion:
             if donors.contains(s.name.value) then s.copy(drawings = Vector.empty) else s
           val withCells = s.cells.iterator.foldLeft(stripped.cells) { (cells, c) =>
             c.value match
+              case CellValue.Formula(expression, cache, _)
+                  if omittedTabs.referencedBy(expression) =>
+                val replacement = cache.getOrElse(CellValue.Error(CellError.Ref))
+                loss(s.name.value + "!" + c.toA1, "formula refers to an omitted macro tab")
+                cells.updated(c.copy(value = replacement))
               case CellValue.Formula(_, cache, d: FormulaKind.DataTable)
                   if binary && (d.ref.rowStart.index0 == 0 || d.ref.colStart.index0 == 0) =>
                 loss(
@@ -408,7 +422,22 @@ object WorkbookConversion:
             bookXml.flatMap(e => (e \ "definedNames").collectFirst { case n: Elem => n })
           )
         )
-      val names = physicalNames.flatMap { n =>
+      val names = physicalNames.flatMap { original =>
+        val n =
+          if !macroDestination && (original.xlm || original.vbProcedure) then
+            loss(main, s"macro procedure name '${original.name}' replaced with #REF!")
+            original.copy(
+              formula = "#REF!",
+              function = false,
+              xlm = false,
+              vbProcedure = false,
+              shortcutKey = None,
+              functionGroupId = None
+            )
+          else if omittedTabs.referencedBy(original.formula) then
+            loss(main, s"defined name '${original.name}' refers to an omitted macro tab")
+            original.copy(formula = "#REF!")
+          else original
         n.localSheetId match
           case None => Some(n)
           case Some(slot) =>

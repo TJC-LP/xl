@@ -301,6 +301,28 @@ class WorkbookConversionSpec extends CatsEffectSuite:
     }
   }
 
+  test("omitted-tab references respect quoted names, external books, strings and 3-D spans") {
+    val tabs = new ConversionGridTabs.RemovedTabs(
+      Vector("Start", "That's Mine", "MacroData", "End"),
+      Set("That's Mine", "MacroData")
+    )
+    List(
+      "MacroData!A1",
+      "'That''s Mine'!$B$5",
+      "SUM(Start:End!A1)",
+      "'Start:End'!A:A",
+      "macrodata!LocalName"
+    ).foreach(f => assert(tabs.referencedBy(f), f))
+    List(
+      "\"MacroData!A1\"",
+      "[3]MacroData!A1",
+      "'[Other.xlsb]That''s Mine'!A1",
+      "Table1[MacroData!A1]",
+      "Start!A1",
+      "AMacroData!A1"
+    ).foreach(f => assert(!tabs.referencedBy(f), f))
+  }
+
   test("XLM grid contents and dialog VML objects survive a macro-capable round trip") {
     import com.tjclp.xl.addressing.SheetName
     import com.tjclp.xl.cells.{Cell, CellValue}
@@ -312,10 +334,24 @@ class WorkbookConversionSpec extends CatsEffectSuite:
     (tmp(".xlsm"), tmp(".xlsb"), tmp(".xlsm"), tmp(".xlsx")).tupled.use {
       (src, bin, again, plain) =>
         IO.blocking {
-          val grid = Sheet(SheetName.unsafe("Inputs")).put(Cell(ref"A1", CellValue.Number(8)))
+          val grid = Sheet(SheetName.unsafe("Inputs"))
+            .put(Cell(ref"A1", CellValue.Number(8)))
+            .put(Cell(ref"B1", CellValue.Formula("MacroData!B3", Some(CellValue.Number(12)))))
+            .put(Cell(ref"C1", CellValue.Formula("MacroData!B3")))
           val xlm = Sheet(SheetName.unsafe("MacroData")).put(Cell(ref"B3", CellValue.Number(12)))
           val dialog = Sheet(SheetName.unsafe("Dialog"))
-          check(XlsxWriter.write(Workbook(Vector(grid, xlm, dialog)), src))
+          val fixture = Workbook(Vector(grid, xlm, dialog))
+          check(
+            XlsxWriter.write(
+              fixture.copy(metadata =
+                fixture.metadata.copy(
+                  definedNames =
+                    Vector(com.tjclp.xl.workbooks.DefinedName("MacroInput", "MacroData!$B$3"))
+                )
+              ),
+              src
+            )
+          )
           val old = zipParts(src)
           val macroPath = "xl/macrosheets/custom.xml"; val dialogPath = "xl/dialogsheets/custom.xml"
           val oldRels =
@@ -388,6 +424,36 @@ class WorkbookConversionSpec extends CatsEffectSuite:
               .write(read(bin), plain, WriterConfig.default)
               .left
               .exists(_.message.contains("macro sheets require"))
+          )
+          Files.writeString(plain, "prior")
+          assert(
+            WorkbookConversion
+              .writeSync(read(src), plain, WorkbookConversion.Policy.Strict, WriterConfig.default)
+              .isLeft
+          )
+          assertEquals(Files.readString(plain), "prior")
+          val lossy = check(
+            WorkbookConversion.writeSync(
+              check(XlsxReader.readFromBytes(Files.readAllBytes(src))),
+              plain,
+              WorkbookConversion.Policy.AllowLoss,
+              WriterConfig.default
+            )
+          )
+          assert(
+            lossy.losses.exists(l =>
+              l.part == "Inputs!B1" && l.feature.contains("omitted macro tab")
+            )
+          )
+          assert(lossy.losses.exists(_.feature.contains("defined name 'MacroInput'")))
+          val output = read(plain)
+          assertEquals(output.sheets.head(ref"B1").value, CellValue.Number(12))
+          assertEquals(
+            output.sheets.head(ref"C1").value,
+            CellValue.Error(com.tjclp.xl.cells.CellError.Ref)
+          )
+          assert(
+            output.metadata.definedNames.exists(n => n.name == "MacroInput" && n.formula == "#REF!")
           )
           check(WorkbookFile.write(read(bin), again, WriterConfig.default))
           val unpacked = zipParts(again)

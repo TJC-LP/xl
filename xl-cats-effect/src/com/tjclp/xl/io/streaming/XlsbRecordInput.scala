@@ -26,6 +26,7 @@ private[streaming] final class XlsbRecordInput(
 
   private val scratch = new Array[Byte](8192)
   private var offset = 0L
+  def position: Long = offset
   private var extensionEnds = List.empty[Int]
   private var first = true
 
