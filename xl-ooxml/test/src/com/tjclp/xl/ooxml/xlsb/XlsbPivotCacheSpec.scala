@@ -117,3 +117,72 @@ class XlsbPivotCacheSpec extends FunSuite:
     assertEquals(shared \@ "minDate", "1904-01-02T00:00:00");
     assertEquals(shared \@ "maxDate", "1904-01-02T12:00:00")
   }
+
+  test(
+    "LibreOffice groupwithcalcfields retains the parent/base links, all 18 source-item mappings and both group labels"
+  ) {
+    import java.util.zip.ZipFile
+    import java.nio.charset.StandardCharsets.UTF_8
+    import scala.util.Using
+    import com.tjclp.xl.ooxml.TestFixtures
+    val source = TestFixtures.copyToTemp("xlsb-interoperability/groupwithcalcfields.xlsx")
+    val name = "xl/pivotCache/pivotCacheDefinition1.xml"
+    val original = Using.resource(new ZipFile(source.toFile)) { zip =>
+      Using.resource(zip.getInputStream(zip.getEntry(name)))(in =>
+        scala.xml.XML.loadString(new String(in.readAllBytes(), UTF_8))
+      )
+    }
+    val bytes = ok(XlsbPivotCacheDefinition.binary(name, original))
+    val restored = ok(XlsbPivotCacheDefinition.fromBinary("cache.bin", bytes))
+    def links(root: scala.xml.Elem) = (root \\ "fieldGroup").map { g =>
+      (
+        (g \@ "par", g \@ "base"),
+        (g \ "discretePr" \ "x").map(_ \@ "v").toVector,
+        (g \ "groupItems" \ "s").map(_ \@ "v").toVector
+      )
+    }.toVector
+    assertEquals(links(restored), links(original))
+    assertEquals(links(restored).flatMap(_._2).size, 18)
+    assertEquals(links(restored).flatMap(_._3), Vector("Group1", "Group2"))
+    assert((restored \\ "cacheField").exists(n => n.attribute("formula").isDefined))
+  }
+
+  test("day grouping bounds use workbook epoch, and bad child indices and parent cycles fail") {
+    val dates =
+      <pivotCacheDefinition saveData="0"><cacheSource type="worksheet"><worksheetSource name="DateSource"/></cacheSource><cacheFields><cacheField name="Days"><fieldGroup base="0"><rangePr groupBy="days" autoStart="0" autoEnd="0" startDate="1904-01-02T00:00:00" endDate="1904-02-01T00:00:00" groupInterval="7"/><groupItems count="1"><s v="Week"/></groupItems></fieldGroup></cacheField></cacheFields></pivotCacheDefinition>
+    val b = ok(XlsbPivotCacheDefinition.binary("cache", dates, true))
+    val positions = ok(
+      Biff12.foldFrames("cache", b, Vector.empty[Double])((a, r) =>
+        if r.kind == 223 then
+          for lo <- r.double(2); hi <- r.double(10); inc <- r.double(18) yield Vector(lo, hi, inc)
+        else Right(a)
+      )
+    )
+    assertEquals(positions, Vector(1.0, 31.0, 7.0))
+    val xml = ok(XlsbPivotCacheDefinition.fromBinary("cache", b, true))
+    assertEquals((xml \\ "rangePr").head \@ "startDate", "1904-01-02T00:00:00")
+    val cyclic =
+      scala.xml.XML.loadString(dates.toString.replace("base=\"0\"", "base=\"0\" par=\"0\""))
+    assert(XlsbPivotCacheDefinition.binary("cache", cyclic).isLeft)
+  }
+
+  test(
+    "cube metadata retains optional hierarchy/KPI strings, measure mappings and member property dictionaries"
+  ) {
+    val src =
+      <pivotCacheDefinition saveData="0"><cacheSource type="external" connectionId="7"/><cacheFields><cacheField name="Dimension" hierarchy="0" mappingCount="1"><sharedItems><s v="[A]" c="A" cp="1"><x v="0"/></s></sharedItems><mpMap v="1"/></cacheField><cacheField name="Property"><sharedItems><s v="Value"/></sharedItems></cacheField></cacheFields><cacheHierarchies><cacheHierarchy uniqueName="[Dim]" caption="Dim" count="1" hidden="1" unbalanced="0" memberValueDatatype="12" displayFolder="Sales"><fieldsUsage><fieldUsage x="0"/></fieldsUsage></cacheHierarchy></cacheHierarchies><kpis><kpi uniqueName="[Margin]" caption="Margin" value="[Measures].[Margin]" goal="[Goal]" status="[Status]" measureGroup="Revenue"/></kpis><dimensions><dimension name="Dim" uniqueName="[Dim]" caption="Dim"/></dimensions><measureGroups><measureGroup name="Revenue" caption="Revenue"/></measureGroups><maps><map dimension="0" measureGroup="0"/></maps></pivotCacheDefinition>
+    val b = ok(XlsbPivotCacheDefinition.binary("cache", src));
+    val xml = ok(XlsbPivotCacheDefinition.fromBinary("cache", b))
+    assertEquals((xml \\ "cacheHierarchy").head \@ "unbalanced", "0");
+    assertEquals((xml \\ "cacheHierarchy").head \@ "displayFolder", "Sales")
+    assertEquals((xml \\ "kpi").head \@ "value", "[Measures].[Margin]")
+    assertEquals((xml \\ "kpi").head \@ "goal", "[Goal]");
+    assertEquals((xml \\ "s").head \@ "c", "A")
+    assertEquals((xml \\ "mpMap").head \@ "v", "1");
+    assertEquals((xml \\ "map").head \@ "dimension", "0")
+    val missing = scala.xml.XML.loadString(
+      src.toString
+        .replace("""dimension="0" measureGroup="0"""", """dimension="8" measureGroup="0"""")
+    )
+    assert(XlsbPivotCacheDefinition.binary("cache", missing).isLeft)
+  }

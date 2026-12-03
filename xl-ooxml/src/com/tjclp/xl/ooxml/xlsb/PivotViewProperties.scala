@@ -177,7 +177,7 @@ private[xlsb] final class PivotViewProperties(val p: PivotPart):
     positive("topAutoShow", 15, true),
     positive("hideNewItems", 16),
     positive("measureFilter", 17),
-    positive("includeNewItemsInFilter", 18),
+    negative("includeNewItemsInFilter", 18, false),
     positive("multipleItemSelectionAllowed", 19),
     positive("nonAutoSortDefault", 20),
     positive("showPropCell", 21),

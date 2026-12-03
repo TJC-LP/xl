@@ -33,7 +33,7 @@ private[io] object ConversionPivots:
     sourceBinary: Boolean,
     binary: Boolean,
     sheets: Vector[(String, String)],
-    hasConnections: Boolean,
+    availableConnections: Set[Long],
     date1904: Boolean,
     numFmtIds: Map[Int, Int],
     loss: (String, String) => Unit
@@ -114,8 +114,10 @@ private[io] object ConversionPivots:
           if sourceBinary then
             check(XlsbPivotCacheDefinition.fromBinary(path, check(source.part(path)), date1904))
           else check(source.xmlPart(path))
-        if !hasConnections && (definition \ "cacheSource").exists(e => (e \@ "type") == "external")
-        then bad("source pivot cache data connection was omitted")
+        (definition \ "cacheSource").filter(n => (n \@ "type") == "external").foreach { e =>
+          if !(e \@ "connectionId").toLongOption.exists(availableConnections) then
+            bad("pivot cache data connection was omitted or missing")
+        }
         if definition.attribute(XmlUtil.nsRelationships, "id").map(_.text) != recordRel.map(_.id)
         then bad("pivot cache records relationship mismatch")
         val cols = XlsbPivotCacheRecords.fieldTypes(definition)

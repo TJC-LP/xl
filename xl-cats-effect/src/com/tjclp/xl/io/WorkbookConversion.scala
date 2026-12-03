@@ -877,25 +877,6 @@ object WorkbookConversion:
         out.add(path, bytes, ct)
         take(out.attach(destMain, connectionsType, path))
       }
-      val pivotFormats = styleMap.fold(Map.empty[Int, Int])(_.numFmtForSource)
-      val sheetOwners = fresh.sheets.zipWithIndex.flatMap { (s, i) =>
-        ordinary.get(s.name.value).map(_ -> s"xl/worksheets/sheet${i + 1}.$destExt")
-      }
-      consumed ++= take(
-        ConversionPivots.project(
-          source,
-          out,
-          main,
-          destMain,
-          sourceBinary,
-          binary,
-          sheetOwners,
-          connections.nonEmpty,
-          fresh.metadata.date1904,
-          pivotFormats,
-          loss
-        )
-      )
       val connectionIds = connections.flatMap { b =>
         if binary then
           take(
@@ -910,6 +891,25 @@ object WorkbookConversion:
               .parseSafe(new String(b, java.nio.charset.StandardCharsets.UTF_8), "connections")
           ) \ "connection").flatMap(n => (n \@ "id").toLongOption).toVector
       }.toSet
+      val pivotFormats = styleMap.fold(Map.empty[Int, Int])(_.numFmtForSource)
+      val sheetOwners = fresh.sheets.zipWithIndex.flatMap { (s, i) =>
+        ordinary.get(s.name.value).map(_ -> s"xl/worksheets/sheet${i + 1}.$destExt")
+      }
+      consumed ++= take(
+        ConversionPivots.project(
+          source,
+          out,
+          main,
+          destMain,
+          sourceBinary,
+          binary,
+          sheetOwners,
+          connectionIds,
+          fresh.metadata.date1904,
+          pivotFormats,
+          loss
+        )
+      )
       consumed ++= take(
         ConversionQueries.project(
           source,

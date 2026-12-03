@@ -936,3 +936,81 @@ class WorkbookConversionSpec extends CatsEffectSuite:
       }
     }
   }
+
+  test(
+    "Microsoft Open XML SDK OLAP workbook retains all six cube hierarchies, dictionaries and pivot views offline"
+  ) {
+    (tmp(".xlsb"), tmp(".xlsx")).tupled.use { (bin, dst) =>
+      IO.blocking {
+        val src = TestFixtures.copyToTemp("openxml-sdk/OlapPivotC3.xlsx")
+        val report = check(
+          WorkbookConversion.writeSync(
+            read(src),
+            bin,
+            WorkbookConversion.Policy.AllowLoss,
+            WriterConfig.default
+          )
+        )
+        assert(
+          !report.losses.exists(l =>
+            l.part.startsWith("xl/pivot") || l.part.startsWith("xl/connections")
+          ),
+          report.losses.take(5)
+        )
+        check(WorkbookFile.write(read(bin), dst, WriterConfig.default))
+        def snapshot(path: Path) = {
+          val parts = zipParts(path)
+          def xml(name: String) = scala.xml.XML.loadString(new String(parts(name), UTF_8))
+          val rels = (xml("xl/_rels/workbook.xml.rels") \\ "Relationship")
+            .map(n => (n \@ "Id") -> (n \@ "Target"))
+            .toMap
+          val caches = (xml("xl/workbook.xml") \\ "pivotCache").map { c =>
+            val rid = c
+              .attribute(
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+                "id"
+              )
+              .fold("")(_.text)
+            val target = rels(rid);
+            val tree = xml(if target.startsWith("/") then target.drop(1) else "xl/" + target)
+            val dims = (tree \\ "dimension")
+              .map(n => Vector("name", "uniqueName", "caption").map(k => n \@ k))
+              .toVector
+            val h = (tree \\ "cacheHierarchy")
+              .map(n =>
+                (
+                  n \@ "uniqueName",
+                  n \@ "caption",
+                  n \@ "dimensionUniqueName",
+                  (n \ "fieldsUsage" \ "fieldUsage").map(_ \@ "x").toVector
+                )
+              )
+              .toVector
+            val members = (tree \\ "s")
+              .filter(_.attribute("c").nonEmpty)
+              .map(n => (n \@ "v", n \@ "c"))
+              .toVector
+            (c \@ "cacheId") -> (dims, h, members)
+          }.toMap
+          val views = parts.keysIterator
+            .filter(n => n.startsWith("xl/pivotTables/pivotTable") && n.endsWith(".xml"))
+            .map { n =>
+              val t = xml(n);
+              (t \@ "name", t \@ "cacheId") -> (
+                (t \ "pivotHierarchies" \ "pivotHierarchy").size,
+                (t \\ "rowHierarchyUsage").map(_ \@ "hierarchyUsage").toVector,
+                (t \\ "colHierarchyUsage").map(_ \@ "hierarchyUsage").toVector
+              )
+            }
+            .toMap
+          caches -> views
+        }
+        val original = snapshot(src); val returned = snapshot(dst)
+        assertEquals(returned, original); assertEquals(returned._1.size, 6);
+        assertEquals(returned._2.size, 6)
+        assert(
+          returned._1.values.forall((dims, h, m) => dims.size == 10 && h.size == 12 && m.size == 79)
+        )
+      }
+    }
+  }
