@@ -1,5 +1,6 @@
 package com.tjclp.xl.formula.eval
 
+import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.formula.ast.{TExpr, ExprValue}
 import com.tjclp.xl.formula.functions.{FunctionSpec, FunctionSpecs}
 import com.tjclp.xl.formula.graph.DependencyGraph
@@ -307,7 +308,9 @@ object CriteriaMatcher:
    * @return
    *   true if cell value matches criterion
    */
-  def matches(cellValue: CellValue, criterion: Criterion): Boolean =
+  def matches(cellValue: CellValue, criterion: Criterion)(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): Boolean =
     criterion match
       case Exact(expected) => matchesExact(cellValue, expected)
       case Compare(op, threshold) => matchesCompare(cellValue, op, threshold)
@@ -339,7 +342,7 @@ object CriteriaMatcher:
    *   - Text "42" vs Number 42: matches
    *   - Boolean TRUE vs Text "TRUE": matches
    */
-  private def matchesExact(cellValue: CellValue, expected: ExprValue): Boolean =
+  private def matchesExact(cellValue: CellValue, expected: ExprValue)(using DateSystem): Boolean =
     cellValue match
       case CellValue.Empty =>
         expected match
@@ -376,7 +379,7 @@ object CriteriaMatcher:
             dt.toLocalDate == ld
           case ExprValue.Number(n) =>
             // Excel serial number comparison (e.g., from numeric criteria)
-            val cellSerial = BigDecimal(CellValue.dateTimeToExcelSerial(dt))
+            val cellSerial = summon[DateSystem].serialNumber(dt)
             // Compare with tolerance for floating point (dates are integers, times add fractions)
             if n.scale <= 0 then
               // Integer serial = date only, compare date portion
@@ -416,7 +419,7 @@ object CriteriaMatcher:
     cellValue: CellValue,
     op: CompareOp,
     threshold: BigDecimal
-  ): Boolean =
+  )(using DateSystem): Boolean =
     op match
       case CompareOp.Neq => !isNumberEqual(cellValue, threshold)
       case _ =>
@@ -434,10 +437,10 @@ object CriteriaMatcher:
    * #731: whether a cell is a number equal to `n`, the one kind of cell `"<>n"` leaves out. An
    * uncached formula counts as equal, so it never matches `"<>n"`.
    */
-  private def isNumberEqual(cellValue: CellValue, n: BigDecimal): Boolean =
+  private def isNumberEqual(cellValue: CellValue, n: BigDecimal)(using DateSystem): Boolean =
     cellValue match
       case CellValue.Number(value) => value == n
-      case CellValue.DateTime(dt) => BigDecimal(CellValue.dateTimeToExcelSerial(dt)) == n
+      case CellValue.DateTime(dt) => summon[DateSystem].serialNumber(dt) == n
       case CellValue.Formula(_, Some(cached), _) => isNumberEqual(cached, n)
       case CellValue.Formula(_, None, _) => true
       case _ => false
@@ -459,7 +462,7 @@ object CriteriaMatcher:
     cellValue: CellValue,
     op: CompareOp,
     operand: String
-  ): Boolean =
+  )(using DateSystem): Boolean =
     cellValue match
       case CellValue.Error(_) => op == CompareOp.Neq
       case CellValue.Formula(_, Some(cached), _) => matchesCompareText(cached, op, operand)
@@ -514,10 +517,12 @@ object CriteriaMatcher:
    * `">=4"`, matching Excel (criteria comparisons are type-segregated, like
    * [[extractOrderableText]] for text).
    */
-  private[eval] def orderableNumber(cellValue: CellValue): Option[BigDecimal] =
+  private[eval] def orderableNumber(cellValue: CellValue)(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): Option[BigDecimal] =
     cellValue match
       case CellValue.Number(n) => Some(n)
-      case CellValue.DateTime(dt) => Some(BigDecimal(CellValue.dateTimeToExcelSerial(dt)))
+      case CellValue.DateTime(dt) => Some(summon[DateSystem].serialNumber(dt))
       case CellValue.Formula(_, Some(cached), _) => orderableNumber(cached)
       // GH-197: an uncached formula has no value to compare without an evaluation context
       case _ => None
