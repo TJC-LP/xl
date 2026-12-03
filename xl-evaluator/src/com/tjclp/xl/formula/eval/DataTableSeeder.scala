@@ -1,5 +1,6 @@
 package com.tjclp.xl.formula.eval
 
+import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
 import com.tjclp.xl.cells.{CellError, CellValue, FormulaKind}
 import com.tjclp.xl.error.{XLError, XLResult}
@@ -1344,6 +1345,7 @@ object DataTableSeeder:
     clock: Clock,
     at: ARef
   ): Option[Boolean] =
+    given DateSystem = Evaluator.dateSystem(Some(wb))
     evalIfsCondition(cond, sheet, wb, evaluator, clock, at).toOption.flatMap { result =>
       val scalar = result match
         case array: ArrayResult => ScalarCoercion.collapseArray(array)
@@ -1402,6 +1404,7 @@ object DataTableSeeder:
     clock: Clock,
     at: ARef
   ): Option[TExpr[?]] =
+    given DateSystem = Evaluator.dateSystem(Some(wb))
     cases match
       case caseExpr :: value :: rest =>
         firstFiredGuard(caseExpr, sheet, wb, evaluator, clock, at).orElse {
@@ -1516,6 +1519,7 @@ object DataTableSeeder:
     clock: Clock,
     at: ARef
   ): Option[Boolean] =
+    given DateSystem = Evaluator.dateSystem(Some(wb))
     evaluator.eval(cond, sheet, clock, Some(wb), Some(at)) match
       case Left(_) => None
       case Right(result) =>
