@@ -473,7 +473,7 @@ object SharedStrings extends XmlReadable[SharedStrings]:
               CellValue.Text(decodeXstring(getTextPreservingWhitespace(e)))
             }
             .toRight("SharedString <si> missing <t> element and has no <r> runs")
-      base.flatMap(PhoneticXml.attach(si, _)).flatMap {
+      base.map(PhoneticXml.attach(si, _)).flatMap {
         case CellValue.Text(text) => Right(Left(text): SSTEntry)
         case CellValue.RichText(t) => Right(Right(t): SSTEntry)
         case _ => Left("invalid shared string value")
