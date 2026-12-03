@@ -404,7 +404,7 @@ reads `op 2 (drag-formula): …`. It is the same 1-based position `xl batch` rep
 (`Error: …`, `code:`, `hint:`). `EditSchema` is the algebra's own metadata — one `EditSpec` per
 `Edit` case, 49 rows (`EditSchema.all`, `EditSchema.find("putf")`, `EditSchema.nameOf(edit)`),
 each naming its `batchOp` and `cliVerb`. It has the shape of the batch schema but is not the
-document `xl batch --schema` prints: that is xl-cli's `OpRegistry` (32 ops), a subset, and the two
+document `xl batch --schema` prints: that is xl-cli's `OpRegistry`, a subset, and the two
 have already drifted in detail (`copy.target` is a single cell in `EditSchema`, a cell or range in
 the batch schema).
 
