@@ -41,6 +41,8 @@ The CLI detects XLSB from the workbook part in the ZIP package. A destination en
 
 ```sh
 xl -f model.xlsb sheets
+xl -f forecast.xlsx -o forecast.xlsb convert
+xl -f forecast.xlsb -o forecast.xlsx --json convert --allow-loss
 xl -f model.xlsb -s Inputs --stream view A1:D20
 xl -f model.xlsb -s Inputs -o edited.xlsb put B2 125
 ```

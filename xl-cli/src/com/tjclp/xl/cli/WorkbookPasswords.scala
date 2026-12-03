@@ -63,8 +63,7 @@ private[cli] object WorkbookPasswords:
    * `-o`/`-i` target.
    */
   def protect(staged: Path, sourcePassword: Option[Array[Char]], io: CliIO): IO[Unit] =
-    if !staged.getFileName.toString.toLowerCase(java.util.Locale.ROOT).endsWith(".xlsb") then
-      IO.unit
+    if !protectable(staged) then IO.unit
     else
       IO.blocking(java.nio.file.Files.size(staged) > 0L)
         .ifM(encryptStaged(staged, sourcePassword, io), IO.unit)
@@ -82,5 +81,9 @@ private[cli] object WorkbookPasswords:
     io.environment("XL_OUTPUT_PASSWORD") match
       case Some(secret) => chars(secret).use(encrypt)
       case None => sourcePassword.traverse_(encrypt)
+
+  def protectable(path: Path): Boolean =
+    val name = path.getFileName.toString.toLowerCase(java.util.Locale.ROOT)
+    name.endsWith(".xlsb") || name.endsWith(".xlsx") || name.endsWith(".xlsm")
 
   def needsProtection(io: CliIO): Boolean = io.environment("XL_OUTPUT_PASSWORD").nonEmpty
