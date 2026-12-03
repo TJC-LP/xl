@@ -6,6 +6,7 @@ import scala.util.boundary, boundary.break
 import com.tjclp.xl.addressing.{ARef, Row, Column}
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
+import com.tjclp.xl.ooxml.xlsb.Biff12
 import com.tjclp.xl.ooxml.lint.{Finding, LintCategory}
 
 private[xl] object XlsbSheetAudit:
@@ -114,8 +115,9 @@ private[xl] object XlsbSheetAudit:
               if next <= row || next < 0 || next > Row.MaxIndex0 then
                 report(LintCategory.RefOutOfBounds, h.offset, s"invalid row $next after $row")
               row = next; column = -1; segment = -1
-            case k if inData && ((k >= 1 && k <= 11) || k == 62) =>
-              val r = get(stream.prefix(h, 12)); val col = get(r.int(0));
+            case k if inData && Biff12.cell(k) =>
+              val r = get(get(stream.prefix(h, 12)).explicitCell(column + 1));
+              val col = get(r.int(0));
               val xf = get(r.int(4)) & 0xffffff
               cellCount += 1
               if config.maxCellCount > 0 && cellCount > config.maxCellCount then
@@ -132,7 +134,7 @@ private[xl] object XlsbSheetAudit:
                   h.offset,
                   s"cell style $xf is outside the $xfCount cell XFs"
                 )
-              if k == 7 then
+              if r.kind == 7 then
                 val id = get(r.int(8))
                 if id < 0 || id >= sstSize then
                   report(

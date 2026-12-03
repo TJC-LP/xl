@@ -119,3 +119,20 @@ class StreamingSourceSpec extends CatsEffectSuite:
         assertEquals(rows.flatten.map(_.value), Vector.fill(4)(CellValue.Empty: CellValue))
       }
   }
+
+  test("binary CLI sources use the spill-backed lookup for rows, occupied and details") {
+    val path = com.tjclp.xl.ooxml.TestFixtures.copyToTemp("poi-sample.xlsb")
+    val excel = new ExcelIO[IO](_ => IO.unit):
+      override def loadSharedStrings(path: Path, config: ReaderConfig): IO[Option[SharedStrings]] =
+        IO.raiseError(new AssertionError("binary CLI scan loaded the entire SST"))
+    val sheet = SheetName.unsafe("Sheet1")
+    for
+      source <- StreamingSource(path, excel, ReaderConfig.default)
+      rows <- source.rows(sheet, ref"A1:B1").compile.toVector
+      cells <- source.occupied(sheet).take(2).compile.toVector
+      detail <- source.detail(sheet, ref"A1", withStyle = false)
+    yield
+      assertEquals(rows.map(_.size), Vector(2))
+      assertEquals(cells.size, 2)
+      assertEquals(detail.record.value, CellValue.Text("Lorem"))
+  }

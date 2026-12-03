@@ -144,28 +144,14 @@ private[xl] final class XlsbCalculation(
         )
         out.record(354)
       definitions.foreach(out.record(39, _))
-      generatedNames.foreach(name => out.record(39, symbolRecord(name)))
+      generatedNames.foreach(name => out.record(39, XlsbCalculation.symbolRecord(name)))
       calc.foreach(out.record(157, _))
-    }
-
-  /**
-   * A future function carries the Excel-mandated #NAME? expression and hidden macro flags.
-   * LET/LAMBDA lexical operands are hidden names and are independent of the evaluator's registry.
-   */
-  private def symbolRecord(name: String): Array[Byte] =
-    val function = name.regionMatches(true, 0, "_xlfn.", 0, 6)
-    Biff12Out.encode { p =>
-      p.int(if function then 0x2000b else 1)
-      p.byte(0); p.int(-1); p.wideString(name)
-      p.int(2); p.byte(0x1c); p.byte(0x1d); p.int(0)
-      p.int(-1)
-      if function then (0 until 4).foreach(_ => p.int(-1))
     }
 
   private def nameRecord(n: DefinedName): XLResult[Array[Byte]] =
     if n.name
         .regionMatches(true, 0, "_xlfn.", 0, 6) || n.name.regionMatches(true, 0, "_xlpm.", 0, 6)
-    then Right(symbolRecord(n.name))
+    then Right(XlsbCalculation.symbolRecord(n.name))
     else ordinaryNameRecord(n)
 
   private def ordinaryNameRecord(n: DefinedName): XLResult[Array[Byte]] =
@@ -232,6 +218,20 @@ private[xl] final class XlsbCalculation(
     }
 
 private[xl] object XlsbCalculation:
+  /**
+   * A future function carries the Excel-mandated #NAME? expression and hidden macro flags.
+   * LET/LAMBDA lexical operands are hidden names and are independent of the evaluator's registry.
+   */
+  private[xlsb] def symbolRecord(name: String): Array[Byte] =
+    val function = name.regionMatches(true, 0, "_xlfn.", 0, 6)
+    Biff12Out.encode { p =>
+      p.int(if function then 0x2000b else 1)
+      p.byte(0); p.int(-1); p.wideString(name)
+      p.int(2); p.byte(0x1c); p.byte(0x1d); p.int(0)
+      p.int(-1)
+      if function then (0 until 4).foreach(_ => p.int(-1))
+    }
+
   def formulaRecord(
     f: CellValue.Formula,
     at: ARef,

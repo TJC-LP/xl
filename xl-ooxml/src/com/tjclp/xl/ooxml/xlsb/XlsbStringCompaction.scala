@@ -25,7 +25,9 @@ private[xl] object XlsbStringCompaction:
         case _ if extensions.nonEmpty => Right(())
         case 145 => grid = true; Right(())
         case 146 => grid = false; Right(())
-        case 7 if grid => r.int(8).flatMap(i => f(i, r.payloadOffset + 8))
+        case 7 | 18 if grid =>
+          val pos = if r.kind == 7 then 8 else 4
+          r.int(pos).flatMap(i => f(i, r.payloadOffset + pos))
         case _ => Right(())
     }
 

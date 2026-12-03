@@ -171,12 +171,13 @@ private[xl] object XlsbRowReader:
       if config.maxCellCount > 0 && count > config.maxCellCount then
         break(Left(XLError.SecurityError(s"cell count exceeds limit ${config.maxCellCount}")))
       if !savedRow then break(input.discard(h))
-      val col = requireRight(input.peekColumn(h))
+      val col =
+        if Biff12.shortCell(h.kind) then lastColumn + 1 else requireRight(input.peekColumn(h))
       if col <= lastColumn || col < 0 || col > Column.MaxIndex0 then
         break(Left(input.invalid(h.offset, s"invalid or out-of-order column $col")))
       lastColumn = col
       if col < firstCol || col > lastCol then break(input.discard(h))
-      val r = requireRight(input.read(h))
+      val r = requireRight(requireRight(input.read(h)).explicitCell(col))
       val style = requireRight(r.int(4)) & 0xffffff
       if style >= styleCount then break(Left(r.invalid(s"invalid cell style $style")))
       val value = requireRight(
@@ -233,7 +234,7 @@ private[xl] object XlsbRowReader:
                 while expiry.headOption.exists(_._1 < row) do active.remove(expiry.dequeue()._2)
                 if row > lastRow then done = true
                 if prev.nonEmpty then break(Right(prev))
-              case k if inside && ((k >= 1 && k <= 11) || k == 62) => requireRight(cell(h))
+              case k if inside && Biff12.cell(k) => requireRight(cell(h))
               case 49 if inside =>
                 metadataIndex = requireRight(requireRight(input.prefix(h, 4)).int(0))
               case 426 | 427 | 428 if inside =>
@@ -244,7 +245,5 @@ private[xl] object XlsbRowReader:
                     )
                   )
                 )
-              case k if inside && k >= 12 && k <= 18 =>
-                break(Left(input.invalid(h.offset, "unsupported short cell record")))
               case _ => requireRight(input.discard(h))
       Right(None)

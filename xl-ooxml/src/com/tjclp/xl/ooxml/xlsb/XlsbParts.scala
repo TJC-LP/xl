@@ -238,7 +238,8 @@ private[xl] object XlsbParts:
       finished: Boolean = false,
       row: Int = -1,
       count: Long = 0,
-      metadataIndex: Int = 0
+      metadataIndex: Int = 0,
+      lastColumn: Int = -1
     )
     Biff12
       .fold(path, bytes, 129, 130, Rows()) { (state, r) =>
@@ -251,7 +252,7 @@ private[xl] object XlsbParts:
               .flatMap(row =>
                 Either.cond(
                   row >= 0 && row <= Row.MaxIndex0,
-                  state.copy(row = row, metadataIndex = 0),
+                  state.copy(row = row, metadataIndex = 0, lastColumn = -1),
                   r.invalid(s"invalid row $row")
                 )
               )
@@ -259,7 +260,7 @@ private[xl] object XlsbParts:
             r.int(0).map(index => state.copy(metadataIndex = index))
           case 426 | 427 | 428 if state.inside =>
             groups.fold[XLResult[Rows]](Right(state))(_.group(r).map(_ => state))
-          case k if (k >= 1 && k <= 11) || k == 62 =>
+          case k if Biff12.cell(k) =>
             for
               _ <- Either.cond(
                 state.inside && state.row >= 0,
@@ -271,20 +272,21 @@ private[xl] object XlsbParts:
                 (),
                 XLError.SecurityError(s"$path exceeds cell limit ${config.maxCellCount}")
               )
-              col <- r.int(0)
+              explicit <- r.explicitCell(state.lastColumn + 1)
+              col <- explicit.int(0)
               _ <- Either.cond(
                 col >= 0 && col <= Column.MaxIndex0,
                 (),
                 r.invalid(s"invalid column $col")
               )
-              header <- r.int(4)
+              header <- explicit.int(4)
               style = header & 0xffffff
               _ <- Either.cond(
                 groups.isEmpty || style < registry.size,
                 (),
                 r.invalid(s"invalid cell style $style")
               )
-              value <- cachedCellValue(r, strings, rich, config.maxStringLength)
+              value <- cachedCellValue(explicit, strings, rich, config.maxStringLength)
               cell = Cell(
                 ARef.from0(col, state.row),
                 value,
@@ -297,9 +299,7 @@ private[xl] object XlsbParts:
                 )
             yield
               cells += typed
-              state.copy(count = state.count + 1, metadataIndex = 0)
-          case k if state.inside && k >= 12 && k <= 18 =>
-            Left(r.invalid("unsupported short cell record"))
+              state.copy(count = state.count + 1, metadataIndex = 0, lastColumn = col)
           case _ => Right(state)
       }
       .flatMap { state =>

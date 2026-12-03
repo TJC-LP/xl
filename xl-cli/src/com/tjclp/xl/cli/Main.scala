@@ -3224,6 +3224,7 @@ EXAMPLES:
                     cmd,
                     io,
                     warn,
+                    readerConfig,
                     policy.noRecalc,
                     // #952: a batch announces once its ops are known to use the default sheet
                     streamAutoSelect(excel, filePath, sheetNameOpt, cmd, mode, warn, Some(true))
@@ -3372,7 +3373,8 @@ EXAMPLES:
     outputOpt: Option[Path],
     cmd: CliCommand,
     io: CliIO,
-    warn: Warning => IO[Unit] = Diagnostics.warn(_, CliIO.system),
+    warn: Warning => IO[Unit],
+    config: ReaderConfig,
     noRecalc: Boolean = false,
     announceSheet: IO[Unit] = IO.unit
   ): IO[String] = cmd match
@@ -3423,7 +3425,8 @@ EXAMPLES:
             borderBottom,
             borderLeft,
             borderColor,
-            replace
+            replace,
+            config
           )
 
     case CliCommand.Put(refStr, values, csvSplit, detect) =>
@@ -3445,7 +3448,8 @@ EXAMPLES:
               sheetNameOpt,
               refStr,
               values,
-              detect
+              detect,
+              config
             )
 
     case CliCommand.PutFormula(refStr, formulas, array) =>
@@ -3468,7 +3472,8 @@ EXAMPLES:
               sheetNameOpt,
               refStr,
               formulas,
-              warn
+              warn,
+              config
             )
 
     // `--dry-run` never reaches here: `execute` answers it before any dispatch
@@ -3484,6 +3489,7 @@ EXAMPLES:
             source,
             io.stdin,
             warn,
+            config,
             noRecalc,
             announceSheet
           )
