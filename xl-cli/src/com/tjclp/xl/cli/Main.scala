@@ -2069,18 +2069,22 @@ EXAMPLES:
     io: CliIO,
     mode: OutputMode = OutputMode.Text
   ): IO[ExitCode] =
-    runResult(
-      filePath,
-      sheetNameOpt,
-      outputOpt,
-      displayOpt,
-      backendOpt,
-      maxSizeOpt,
-      stream,
-      cmd,
-      io = io,
-      mode = mode
-    ).flatMap(emit(_, mode, io))
+    WorkbookPasswords
+      .input(filePath, io, buildReaderConfig(maxSizeOpt)) { (actual, _) =>
+        runResult(
+          actual,
+          sheetNameOpt,
+          outputOpt,
+          displayOpt,
+          backendOpt,
+          maxSizeOpt,
+          stream,
+          cmd,
+          io = io,
+          mode = mode
+        ).flatMap(emit(_, mode, io))
+      }
+      .handleErrorWith(e => emit(Outcome.failed(cmd.verb, CliError.fromThrowable(e)), mode, io))
 
   /**
    * Execute a command into an [[contract.Outcome]] without printing, so in-place writes can commit
@@ -3001,7 +3005,18 @@ EXAMPLES:
         IO.fromEither(Resolve.validSheetName(n).left.map(CliException(_)))
       )
       wb = Workbook(names.map(Sheet(_)).toVector)
-      _ <- classifyWrite(outPath)(MemoryGuard.writer.writeWith(wb, outPath, config))
+      _ <- classifyWrite(outPath)(
+        if WorkbookPasswords.needsProtection(io) && outPath.getFileName.toString
+            .toLowerCase(java.util.Locale.ROOT)
+            .endsWith(".xlsb")
+        then
+          stagedOutput(outPath, ".xl-protect-").use { stage =>
+            MemoryGuard.writer.writeWith(wb, stage, config) *> WorkbookPasswords
+              .protect(stage, None, io) *>
+              replaceAtomically(stage, outPath)
+          }
+        else MemoryGuard.writer.writeWith(wb, outPath, config)
+      )
     yield
       val sheetList = names.map(_.value).mkString(", ")
       s"Created ${outPath.toAbsolutePath} with ${names.size} sheet(s): $sheetList"
@@ -4014,6 +4029,38 @@ EXAMPLES:
    *   - Neither: passes `None` through (for read-only subcommands that don't need output)
    *   - Both: a usage error ("mutually exclusive", exit 2, stderr); nothing is read or written
    */
+  private[cli] def runWorkbookCommand(
+    outOpt: Option[Path],
+    inPlace: Boolean,
+    file: Path,
+    sheet: Option[String],
+    backend: Option[XmlBackend],
+    maxSize: Option[Long],
+    stream: Boolean,
+    cmd: CliCommand,
+    policy: WritePolicy,
+    io: CliIO,
+    mode: OutputMode
+  ): IO[ExitCode] =
+    def staged(actual: Path, password: Option[Array[Char]]): IO[ExitCode] =
+      runWithOutput(outOpt, inPlace, file, io, mode, cmd.verb) { (out, display) =>
+        runResult(actual, sheet, out, display, backend, maxSize, stream, cmd, policy, io, mode)
+          .flatTap { result =>
+            if result.publishesOutput then out.traverse_(WorkbookPasswords.protect(_, password, io))
+            else IO.unit
+          }
+      }
+    // These modes validate their command line without opening the input workbook.
+    val noInput = (outOpt.nonEmpty && inPlace) || (cmd match
+      case CliCommand.Batch(_, dryRun, schema) => dryRun || schema
+      case _ => false)
+    val operation =
+      if noInput then staged(file, None)
+      else WorkbookPasswords.input(file, io, buildReaderConfig(maxSize))(staged)
+    operation.handleErrorWith(e =>
+      emit(Outcome.failed(cmd.verb, CliError.fromThrowable(e)), mode, io)
+    )
+
   private[cli] def runWithOutput(
     outOpt: Option[Path],
     inPlace: Boolean,
@@ -4152,7 +4199,7 @@ EXAMPLES:
       .copy(compactSharedStrings = policy.compactStrings)
 
   /** Build ReaderConfig from CLI maxSize option (in MB). 0 means unlimited. */
-  private def buildReaderConfig(maxSizeOpt: Option[Long]): ReaderConfig =
+  private[cli] def buildReaderConfig(maxSizeOpt: Option[Long]): ReaderConfig =
     maxSizeOpt match
       case Some(0) => ReaderConfig.permissive
       case Some(mb) => ReaderConfig.default.copy(maxUncompressedSize = mb * 1024 * 1024)

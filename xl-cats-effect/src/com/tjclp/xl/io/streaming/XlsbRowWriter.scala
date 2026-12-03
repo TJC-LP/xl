@@ -168,7 +168,8 @@ private[xl] object XlsbRowWriter:
                   plan.index,
                   shared.nonEmpty,
                   plan.hasFormulas,
-                  plan.hasDynamic
+                  plan.hasDynamic,
+                  plan.names
                 )
                 val shell =
                   XlsbWriter.parts(wb, Some(desc)).fold(e => throw XLException(e), identity)
@@ -241,7 +242,8 @@ private[xl] object XlsbRowWriter:
     var hasFormulas = false
     var hasDynamic = false
     def index = base.copy(fonts = fonts.toVector)
-    def sheet(i: Int): SheetRows = new SheetRows(wb.sheets(i), calc.context(Some(i)))
+    def names: Vector[String] = calc.generatedNames
+    def sheet(i: Int): SheetRows = new SheetRows(wb.sheets(i), i)
 
     private def richPayload(v: CellValue, xf: Int): XLResult[Array[Byte]] =
       v match
@@ -261,7 +263,9 @@ private[xl] object XlsbRowWriter:
           None
         )
 
-    final class SheetRows(sheet: Sheet, context: XlsbFormula.Context):
+    final class SheetRows(sheet: Sheet, sheetIndex: Int):
+      private var context = calc.context(Some(sheetIndex))
+      private var symbols = calc.symbolCount
       private var lastRow = -1
       private var minRow = Int.MaxValue
       private var maxRow = -1
@@ -295,6 +299,10 @@ private[xl] object XlsbRowWriter:
           value match
             case f: CellValue.Formula =>
               hasFormulas = true
+              calc.discover(f.expression)
+              if symbols != calc.symbolCount then
+                context = calc.context(Some(sheetIndex))
+                symbols = calc.symbolCount
               XlsbFormulaGroups
                 .forCell(ref, f, context)
                 .fold(e => throw XLException(e), identity)

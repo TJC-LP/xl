@@ -90,7 +90,7 @@ class XlsbFormulaSpec extends FunSuite:
     val ctx = Context(names = Map(17 -> "_xlfn.XLOOKUP"))
     assertEquals(
       roundtrip("_xlfn.XLOOKUP(A1,B1:B10,C1:C10)", ctx),
-      "_xlfn.XLOOKUP(A1,B1:B10,C1:C10)"
+      "XLOOKUP(A1,B1:B10,C1:C10)"
     )
   }
 
@@ -112,4 +112,85 @@ class XlsbFormulaSpec extends FunSuite:
     assert(XlsbFormula.encode("1e99999999", b10).isLeft)
     assert(XlsbFormula.encode("1+2 trailing", b10).isLeft)
     assert(XlsbFormula.encode("COUNTIFS(A1,1,B1)", b10).isLeft)
+  }
+
+  test("modern calls and lexical parameter names are allocated once, excluding quoted strings") {
+    val expressions = Vector(
+      "LET(amount,2,amount*3)",
+      "XLOOKUP(2,A1:A4,B1:B4)",
+      "LAMBDA(x,x+1)(A1)",
+      "FILTER(B1:B4,A1:A4>1)",
+      "IFNA(A1,0)&\"SEQUENCE(2)\""
+    )
+    val cells = expressions.zipWithIndex.map { (f, i) =>
+      com.tjclp.xl.cells.Cell(ARef.from0(3, i), com.tjclp.xl.cells.CellValue.Formula(f))
+    }
+    val sheet = com.tjclp.xl.sheets.Sheet(
+      com.tjclp.xl.addressing.SheetName.unsafe("Data"),
+      com.tjclp.xl.sheets.CellStore.from(cells)
+    )
+    val wb = com.tjclp.xl.workbooks.Workbook(sheet)
+    val calc = new XlsbCalculation(wb)
+    assertEquals(
+      calc.generatedNames,
+      Vector(
+        "_xlfn.LET",
+        "_xlpm.amount",
+        "_xlfn.XLOOKUP",
+        "_xlfn.LAMBDA",
+        "_xlpm.x",
+        "_xlfn._xlws.FILTER",
+        "_xlfn.IFNA"
+      )
+    )
+    assert(expressions.forall(f => roundtrip(f, calc.context(Some(0))) == f))
+    val encoded = value(XlsbWriter.parts(wb)).toMap
+    val stored =
+      value(Biff12.fold("book", encoded("xl/workbook.bin"), 131, 132, Vector.empty[(String, Int)]) {
+        (names, r) =>
+          if r.kind == 39 then
+            for
+              name <- r.string(9, 255)
+              flags <- r.int(0)
+            yield names :+ (name -> flags)
+          else Right(names)
+      })
+    assertEquals(
+      stored,
+      calc.generatedNames.map(s => s -> (if s.startsWith("_xlpm.") then 1 else 0x2000b))
+    )
+  }
+
+  test("whole rows and columns preserve mixed anchoring and match independent workbook tokens") {
+    val gold = Vector(
+      "SUM(A:A)" -> "110000002500000000ffff0f00004000401910000000000000",
+      "SUM(1:1)" -> "110000002500000000000000000080ffbf1910000000000000"
+    )
+    gold.foreach { (expr, wire) =>
+      assertEquals(text(bytes(wire)), expr)
+      assertEquals(value(XlsbFormula.encode(expr, b10)).toVector, bytes(wire).toVector)
+    }
+    val ctx = Context(sheets = Map(8 -> "Q 1"))
+    Vector("SUM($A:B)", "SUM($2:4)", "SUM('Q 1'!$A:$D)", "SUM('Q 1'!2:4)").foreach(s =>
+      assertEquals(roundtrip(s, ctx), s)
+    )
+    val master = ARef.from1(2, 2)
+    val raw = value(XlsbFormula.encode("SUM(A:B)+SUM(1:2)", master, shared = true))
+    assertEquals(text(raw, ARef.from1(4, 4), shared = true), "SUM(C:D)+SUM(3:4)")
+  }
+
+  test("unions, intersections and computed range ends round-trip with value/reference classes") {
+    val refs = Vector(
+      "SUM((A1:B1,A3:B3))",
+      "SUM(A1:A3 A2:A4)",
+      "SUM(A1:INDEX(A1:A4,2))",
+      "SUM((A:A,C:C),B:B)",
+      "SUM((A1:A3,B1:B3) B2:C3)"
+    )
+    refs.foreach(s => assertEquals(roundtrip(s), s))
+    // MS-XLSB PtgMemArea from an independently generated workbook includes an auxiliary Ref8U list.
+    val stored = bytes(
+      "2600000026000000001b0025000000000200000000c000c025010000000300000000c000c00f19100000140000000100000000000000000000000000000000000000"
+    )
+    assertEquals(text(stored), "SUM(A1:A3 A2:A4)")
   }

@@ -92,21 +92,19 @@ object Cli:
         jsonOpt,
         sheetsCmd
       ).mapN { (file, outOpt, inPlace, backend, maxSize, stream, compact, mode, cmd) =>
-        runWithOutput(outOpt, inPlace, file, io, mode, cmd.verb) { (out, display) =>
-          runResult(
-            file,
-            None,
-            out,
-            display,
-            backend,
-            maxSize,
-            stream,
-            cmd,
-            WritePolicy(compactStrings = compact),
-            io = io,
-            mode = mode
-          )
-        }
+        runWorkbookCommand(
+          outOpt,
+          inPlace,
+          file,
+          None,
+          backend,
+          maxSize,
+          stream,
+          cmd,
+          WritePolicy(compactStrings = compact),
+          io,
+          mode
+        )
       }
 
     // Headless commands: --file is optional (for constant formulas like =1+1, =PI())
@@ -115,7 +113,12 @@ object Cli:
     val headlessOpts =
       (fileOpt.orNone, sheetOpt, maxSizeOpt, jsonOpt, evalCmd orElse evalArrayCmd).mapN {
         (fileOpt, sheet, maxSize, mode, cmd) =>
-          runHeadless(fileOpt, sheet, maxSize, cmd, io, mode)
+          fileOpt match
+            case None => runHeadless(None, sheet, maxSize, cmd, io, mode)
+            case Some(path) =>
+              WorkbookPasswords.input(path, io, buildReaderConfig(maxSize))((actual, _) =>
+                runHeadless(Some(actual), sheet, maxSize, cmd, io, mode)
+              )
       }
 
     // Sheet-level read-only: --file and --sheet (no --output)
@@ -146,21 +149,19 @@ object Cli:
         jsonOpt,
         sheetWriteSubcmds
       ).mapN { (file, sheet, outOpt, inPlace, backend, maxSize, stream, policy, mode, cmd) =>
-        runWithOutput(outOpt, inPlace, file, io, mode, cmd.verb) { (out, display) =>
-          runResult(
-            file,
-            sheet,
-            out,
-            display,
-            backend,
-            maxSize,
-            stream,
-            cmd,
-            policy,
-            io = io,
-            mode = mode
-          )
-        }
+        runWorkbookCommand(
+          outOpt,
+          inPlace,
+          file,
+          sheet,
+          backend,
+          maxSize,
+          stream,
+          cmd,
+          policy,
+          io,
+          mode
+        )
       }
 
     // Standalone: no --file required (creates new files)
@@ -174,17 +175,21 @@ object Cli:
       (file, sheet, maxSize, mode, cmd) =>
         cmd match
           case CliCommand.Diff(file2, format, formulasOnly, cellsOnly) =>
-            runDiff(
-              file,
-              file2,
-              sheet,
-              maxSize,
-              CliCommand.diffFormat(format, mode),
-              formulasOnly,
-              cellsOnly,
-              io,
-              mode
-            )
+            WorkbookPasswords.input(file, io, buildReaderConfig(maxSize)) { (left, _) =>
+              WorkbookPasswords.input(file2, io, buildReaderConfig(maxSize)) { (right, _) =>
+                runDiff(
+                  left,
+                  right,
+                  sheet,
+                  maxSize,
+                  CliCommand.diffFormat(format, mode),
+                  formulasOnly,
+                  cellsOnly,
+                  io,
+                  mode
+                )
+              }
+            }
           case other => internal("diff", s"Unexpected diff command: $other", io, mode)
     }
 

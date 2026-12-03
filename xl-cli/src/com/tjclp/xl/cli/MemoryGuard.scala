@@ -528,6 +528,8 @@ object MemoryGuard:
   ): IO[XlsxWriter.WriteReport] =
     blocking(path, "write")(com.tjclp.xl.io.WorkbookFile.write(wb, path, config)).flatMap {
       case Right(report) => IO.pure(report)
+      case Left(err) if com.tjclp.xl.io.WorkbookFile.binaryOutput(wb, path) =>
+        IO.raiseError(XLException(err))
       case Left(err) => IO.raiseError(new Exception(s"Failed to write XLSX: ${err.message}"))
     }
 
