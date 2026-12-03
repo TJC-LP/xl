@@ -6,6 +6,7 @@ import scala.util.Try
 import com.tjclp.xl.context.{SourceContent, SourceFingerprint}
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.ooxml.OutputFileMode
+import com.tjclp.xl.ooxml.xlsb.XlsbWriter
 import com.tjclp.xl.workbooks.Workbook
 
 /** File operations around a binary workbook. Publish only a completely verified staged archive. */
@@ -56,20 +57,12 @@ private[io] object XlsbFiles:
           if SourceFingerprint.fromPath(temp) != ctx.fingerprint then
             Left(XLError.IOError("XLSB source changed after it was read"))
           else if workbook.copy(sourceContext = None) == binary.baseline then Right(())
-          else
-            Left(
-              XLError.UnsupportedCapability(
-                "save edited XLSB",
-                "BIFF12 record edits",
-                "This writer currently supports verbatim saves of an imported workbook"
-              )
-            )
+          else XlsbPackageEdits(temp, ctx, binary, workbook)
         }
       case None =>
-        Left(
-          XLError.UnsupportedCapability(
-            "write XLSB",
-            "binary workbook source",
-            "Use readXlsb to open a source package"
-          )
+        atomicWrite(path)(temp =>
+          XlsbWriter.writeToBytes(workbook).map { bytes =>
+            Files.write(temp, bytes)
+            ()
+          }
         )

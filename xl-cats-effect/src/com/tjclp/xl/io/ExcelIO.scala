@@ -170,8 +170,9 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
 
   /** Write workbook to XLSX file with custom configuration */
   def writeWith(wb: Workbook, path: Path, config: com.tjclp.xl.ooxml.WriterConfig): F[Unit] =
-    Sync[F].delay(XlsxWriter.writeWith(wb, path, config)).flatMap {
+    writeWithR(wb, path, config).flatMap {
       case Right(_) => Async[F].unit
+      case Left(err) if binaryOutput(wb, path) => Async[F].raiseError(XLException(err))
       case Left(err) => Async[F].raiseError(new Exception(s"Failed to write XLSX: ${err.message}"))
     }
 
@@ -1530,13 +1531,30 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
   def writeR(wb: Workbook, path: Path): F[XLResult[Unit]] =
     writeWithR(wb, path, com.tjclp.xl.ooxml.WriterConfig.default)
 
+  private def binaryOutput(wb: Workbook, path: Path): Boolean =
+    val filename = Option(path.getFileName).fold("")(_.toString.toLowerCase(java.util.Locale.ROOT))
+    filename.endsWith(".xlsb") || (wb.sourceContext.exists(_.xlsb.nonEmpty) &&
+      !filename.endsWith(".xlsx") && !filename.endsWith(".xlsm"))
+
   /** Write workbook with explicit error result and custom configuration */
   def writeWithR(
     wb: Workbook,
     path: Path,
     config: com.tjclp.xl.ooxml.WriterConfig
   ): F[XLResult[Unit]] =
-    Sync[F].delay(XlsxWriter.writeWith(wb, path, config))
+    val binary = binaryOutput(wb, path)
+    if binary && config != com.tjclp.xl.ooxml.WriterConfig.default then
+      Sync[F].pure(
+        Left(
+          XLError.UnsupportedCapability(
+            "write XLSB",
+            "custom writer configuration",
+            "Use writeXlsb for the binary package defaults"
+          )
+        )
+      )
+    else if binary then writeXlsb(wb, path)
+    else Sync[F].delay(XlsxWriter.writeWith(wb, path, config))
 
   /** Stream rows with explicit error channel */
   def readStreamR(path: Path): Stream[F, Either[XLError, RowData]] =
