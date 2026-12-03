@@ -67,9 +67,12 @@ private[xlsb] object XlsbPivotValues:
           .map((_, v) => encoded(_.byte(v)))
           .toRight(fail("unsupported pivot error"))
       case ("n", Some(s)) =>
+        // Excel writes 17 significant digits (0.10000000000000001); any decimal spelling of a
+        // finite binary64 value stores as that value, and reads back in its shortest form.
         Try(BigDecimal(s)).toOption
-          .filter(n => n.toDouble.isFinite && BigDecimal.decimal(n.toDouble) == n)
-          .map(n => encoded(_.double(n.toDouble)))
+          .map(_.toDouble)
+          .filter(_.isFinite)
+          .map(d => encoded(_.double(d)))
           .toRight(fail("invalid pivot number"))
       case ("x", Some(s)) =>
         s.toLongOption

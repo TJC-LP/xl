@@ -305,3 +305,25 @@ class XlsbPivotCacheSpec extends FunSuite:
     )
     assertEquals(result, Vector("90", "255"))
   }
+
+  test("17-digit double spellings encode as their binary64 value; non-finite numbers still fail") {
+    val fields = Vector(XlsbPivotCacheRecords.Field(24), XlsbPivotCacheRecords.Field(24))
+    val src =
+      <pivotCacheRecords count="1"><r><n v="0.10000000000000001"/><n v="2.2999999999999998"/></r></pivotCacheRecords>
+    val back = ok(
+      XlsbPivotCacheRecords
+        .fromBinary("rows", ok(XlsbPivotCacheRecords.binary("rows", src, fields)), fields)
+    )
+    assertEquals((back \\ "n").map(_ \@ "v").toVector, Vector("0.1", "2.3"))
+    val shared =
+      <pivotCacheDefinition xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="records" recordCount="1"><cacheSource type="worksheet"><worksheetSource sheet="Data" ref="A1:A2"/></cacheSource><cacheFields count="1"><cacheField name="Rate"><sharedItems count="1"><n v="0.10000000000000001"/></sharedItems></cacheField></cacheFields></pivotCacheDefinition>
+    val defn = ok(
+      XlsbPivotCacheDefinition
+        .fromBinary("cache", ok(XlsbPivotCacheDefinition.binary("cache", shared)))
+    )
+    assertEquals((defn \\ "n").map(_ \@ "v").toVector, Vector("0.1"))
+    Vector("1e400", "NaN", "Infinity", "0x1p3").foreach { bad =>
+      val e = <pivotCacheRecords count="1"><r><n v={bad}/></r></pivotCacheRecords>
+      assert(XlsbPivotCacheRecords.binary("rows", e, fields.take(1)).isLeft, bad)
+    }
+  }
