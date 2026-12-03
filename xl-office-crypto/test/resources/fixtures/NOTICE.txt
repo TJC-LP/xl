@@ -1,0 +1,4 @@
+poi-protected.xlsb is the unmodified protected_passtika.xlsb interoperability test workbook
+from Apache POI, commit cfb713df29a3f57a2f132780ec4b173e86436d47, under Apache License 2.0.
+Copyright 2003–2026 The Apache Software Foundation. The public test password is "tika".
+https://github.com/apache/poi/blob/cfb713df29a3f57a2f132780ec4b173e86436d47/test-data/spreadsheet/protected_passtika.xlsb
