@@ -1,0 +1,177 @@
+{
+  "ExcelDataReader/ExcelDataReader/src/TestData/ClipboardBiff12.xlsb": {
+    "forward": [
+      "xl/workbook.bin unconverted BIFF12 record 549"
+    ],
+    "reverse": [
+      "xl/worksheets/sheet1.xml typographic descents omitted (xl/worksheets/sheet1.xml: missing sheet-format descent)"
+    ]
+  },
+  "ExcelDataReader/ExcelDataReader/src/TestData/DocumentPropertiesPassword.xlsb": {
+    "encrypted": true
+  },
+  "ExcelDataReader/ExcelDataReader/src/TestData/EmptyZipFile.xlsb": {
+    "refusal": "missing workbook.xml"
+  },
+  "ExcelDataReader/ExcelDataReader/src/TestData/HyperlinksPassword.xlsb": {
+    "encrypted": true
+  },
+  "ExcelDataReader/ExcelDataReader/src/TestData/Issue486.xlsb": {
+    "forward": [
+      "xl/workbook.bin macro procedure name '_xlfn.SINGLE' replaced with #REF!"
+    ]
+  },
+  "ExcelDataReader/ExcelDataReader/src/TestData/Issue635.xlsb": {
+    "forward": [
+      "xl/workbook.bin unconverted BIFF12 record 549"
+    ],
+    "reverse": [
+      "xl/worksheets/sheet1.xml typographic descents omitted (xl/worksheets/sheet1.xml: missing sheet-format descent)"
+    ]
+  },
+  "ExcelDataReader/ExcelDataReader/src/TestData/agile_AES128_MD5_CBC_pwd_password.xlsb": {
+    "encrypted": true
+  },
+  "ExcelDataReader/ExcelDataReader/src/TestData/agile_AES128_SHA1_CBC_pwd_password.xlsb": {
+    "encrypted": true
+  },
+  "ExcelDataReader/ExcelDataReader/src/TestData/agile_AES128_SHA384_CBC_pwd_password.xlsb": {
+    "encrypted": true
+  },
+  "ExcelDataReader/ExcelDataReader/src/TestData/agile_AES128_SHA512_CBC_pwd_password.xlsb": {
+    "encrypted": true
+  },
+  "ExcelDataReader/ExcelDataReader/src/TestData/agile_AES192_SHA512_CBC_pwd_password.xlsb": {
+    "encrypted": true
+  },
+  "ExcelDataReader/ExcelDataReader/src/TestData/agile_AES256_SHA512_CBC_pwd_password.xlsb": {
+    "encrypted": true
+  },
+  "ExcelDataReader/ExcelDataReader/src/TestData/agile_DES_MD5_CBC_pwd_password.xlsb": {
+    "encrypted": true
+  },
+  "ExcelDataReader/ExcelDataReader/src/TestData/agile_DESede_SHA384_CBC_pwd_password.xlsb": {
+    "encrypted": true
+  },
+  "ExcelDataReader/ExcelDataReader/src/TestData/agile_RC2_SHA1_CBC_pwd_password.xlsb": {
+    "encrypted": true
+  },
+  "ExcelDataReader/ExcelDataReader/src/TestData/standard_AES128_SHA1_ECB_pwd_password.xlsb": {
+    "encrypted": true
+  },
+  "ExcelDataReader/ExcelDataReader/src/TestData/standard_AES192_SHA1_ECB_pwd_password.xlsb": {
+    "encrypted": true
+  },
+  "ExcelDataReader/ExcelDataReader/src/TestData/standard_AES256_SHA1_ECB_pwd_password.xlsb": {
+    "encrypted": true
+  },
+  "tafia/calamine/tests/empty_wb_prop_record.xlsb": {
+    "refusal": "truncated field"
+  },
+  "tafia/calamine/tests/formula_error_values.xlsb": {
+    "forward": [
+      "xl/workbook.bin macro procedure name '_xlfn.SINGLE' replaced with #REF!"
+    ]
+  },
+  "tafia/calamine/tests/formula_reference_operators.xlsb": {
+    "forward": [
+      "xl/workbook.bin macro procedure name '_xlfn.SINGLE' replaced with #REF!"
+    ]
+  },
+  "tafia/calamine/tests/formula_values.xlsb": {
+    "forward": [
+      "xl/worksheets/sheet1.bin unconverted BIFF12 record 663"
+    ]
+  },
+  "tafia/calamine/tests/password_protected.xlsb": {
+    "refusal": "password"
+  },
+  "tafia/calamine/tests/shared_string_index_out_of_range.xlsb": {
+    "refusal": "missing shared string"
+  },
+  "tafia/calamine/tests/sheet_relationship_not_found.xlsb": {
+    "refusal": "missing sheet relationship"
+  },
+  "tafia/calamine/tests/short_bundle_sh_record.xlsb": {
+    "refusal": "invalid UTF-16 length"
+  },
+  "tafia/calamine/tests/short_cell_record.xlsb": {
+    "refusal": "truncated field"
+  },
+  "tafia/calamine/tests/short_cell_records.xlsb": {
+    "expectedCells": {
+      "Sheet1": [
+        [
+          [
+            "text",
+            "Name"
+          ],
+          [
+            "text",
+            "Value"
+          ],
+          [
+            "text",
+            "Flag"
+          ]
+        ],
+        [
+          [
+            "text",
+            "a"
+          ],
+          [
+            "number",
+            1.5
+          ],
+          [
+            "boolean",
+            true
+          ]
+        ],
+        [
+          [
+            "text",
+            "b"
+          ],
+          [
+            "number",
+            2
+          ],
+          [
+            "boolean",
+            false
+          ]
+        ]
+      ]
+    },
+    "forward": [
+      "xl/worksheets/sheet1.bin unconverted BIFF12 record 648",
+      "xl/worksheets/sheet1.bin unconverted BIFF12 record 649",
+      "xl/worksheets/sheet1.bin unconverted BIFF12 record 650",
+      "xl/styles.bin source XLSB declares nonstandard built-in number format 56; its exact code was assigned a portable custom format"
+    ]
+  },
+  "tafia/calamine/tests/short_formula_record.xlsb": {
+    "refusal": "truncated field"
+  },
+  "tafia/calamine/tests/truncated_name_record.xlsb": {
+    "refusal": "overlong record header"
+  },
+  "tafia/calamine/tests/unmatched_workbook_record_does_not_lose_sheet.xlsb": {
+    "refusal": "invalid sheet id"
+  },
+  "tafia/calamine/tests/unmatched_workbook_record_does_not_panic.xlsb": {
+    "refusal": "invalid sheet id"
+  },
+  "tafia/calamine/tests/zip_local_header_mismatch.xlsb": {
+    "forward": [
+      "xl/workbook.bin macro procedure name '_xlfn.SINGLE' replaced with #REF!"
+    ]
+  },
+  "tafia/calamine/tests/zip_local_header_mismatch_vba.xlsb": {
+    "forward": [
+      "xl/worksheets/sheet1.bin unconverted BIFF12 record 663"
+    ]
+  }
+}
