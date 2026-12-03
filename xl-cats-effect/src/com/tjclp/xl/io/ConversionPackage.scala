@@ -137,7 +137,11 @@ private[io] final class ConversionPackage(
         transferredRels += relFile
         val old = source.relationships(relFile).fold(e => break(Left(e)), identity)
         val changed = old.relationships.map { r =>
-          if r.targetMode.contains("External") then r
+          // An Excel shape can point to a cell or defined name in this workbook with a
+          // fragment-only hyperlink. There is no OPC part to copy for that relationship.
+          if r.targetMode.contains("External") || r.`type` == XmlUtil.relTypeHyperlink && r.target
+              .startsWith("#")
+          then r
           else
             val dep = source.target(from, r).fold(e => break(Left(e)), identity)
             val dest = allocated(dep)

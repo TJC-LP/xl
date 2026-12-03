@@ -1110,7 +1110,9 @@ class WorkbookConversionSpec extends CatsEffectSuite:
         )
         check(WorkbookFile.write(read(src), dst, WriterConfig.default))
         val p = "xl/slicerCaches/slicerCache1.bin";
-        val model = check(XlsbSlicers.cacheFromBinary(p, zipParts(dst)(p)))
+        val model = check(XlsbSlicers.cacheFromBinary(p, zipParts(dst)(p))) match
+          case c: XlsbSlicers.Cache => c
+          case _ => fail("expected pivot slicer cache")
         assertEquals(model.pivots, Vector(XlsbSlicers.Pivot(1, "RegionalSales")))
       }
     }
@@ -1279,6 +1281,236 @@ class WorkbookConversionSpec extends CatsEffectSuite:
             Vector(thumb)
           )
           assert(new String(entries("[Content_Types].xml"), UTF_8).contains("image/png"))
+      }
+    }
+  }
+
+  test(
+    "table slicer rebinds a nonsequential source ListObject and retains its filter and drawing"
+  ) {
+    import com.tjclp.xl.ooxml.xlsb.{XlsbListSlicerSource, XlsbSlicers}
+    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx")).tupled.use { (src, bin, back) =>
+      IO.blocking {
+        val orig = zipParts(TestFixtures.copyToTemp("slicer-interop/Sales.xlsx"))
+        val table = "xl/tables/table1"; val cache = "xl/slicerCaches/slicerCache1"
+        def fixed(p: String, a: String, b: String) =
+          new String(orig(p), UTF_8).replace(a, b).getBytes(UTF_8)
+        write(
+          src,
+          orig
+            .updated(
+              table + ".xml",
+              fixed(
+                table + ".xml",
+                " id=\"1\" name=\"ActualSales\"",
+                " id=\"47\" name=\"ActualSales\""
+              )
+            )
+            .updated(cache + ".xml", fixed(cache + ".xml", "tableId=\"1\"", "tableId=\"47\""))
+        )
+        val f = check(XlsbListSlicerSource.filter(table, orig(table + ".xml"), false))
+        assert(f.isDefined)
+        check(WorkbookFile.write(read(src), bin, WriterConfig.default))
+        check(WorkbookFile.write(read(bin), back, WriterConfig.default))
+        val raw = zipParts(bin); val out = zipParts(back)
+        val c = check(XlsbSlicers.cacheFromBinary(cache, raw(cache + ".bin"))) match
+          case c: XlsbSlicers.ListCache => c
+          case _ => fail("expected table slicer")
+        assertEquals(
+          (c.name, c.field, c.tableId, c.columnId),
+          ("Slicer_Country", "Country", 1L, 1L)
+        )
+        assertEquals(check(XlsbListSlicerSource.filter(table, raw(table + ".bin"), true)), f)
+        assertEquals(check(XlsbListSlicerSource.filter(table, out(table + ".xml"), false)), f)
+        assert(raw("xl/drawings/drawing1.xml").sameElements(orig("xl/drawings/drawing1.xml")))
+        assert(out("xl/drawings/drawing1.xml").sameElements(orig("xl/drawings/drawing1.xml")))
+        val independent = zipParts(TestFixtures.copyToTemp("slicer-interop/Sales.xlsb"))
+        assertEquals(check(XlsbSlicers.cacheFromBinary(cache, independent(cache + ".bin"))), c)
+        assert(raw(cache + ".bin").sameElements(independent(cache + ".bin")))
+      }
+    }
+  }
+
+  test("unresolved table slicer field fails atomically and is reported on lossy export") {
+    (tmp(".xlsx"), tmp(".xlsb")).tupled.use { (source, dest) =>
+      IO.blocking {
+        val original = zipParts(TestFixtures.copyToTemp("slicer-interop/Sales.xlsx"))
+        val cache = "xl/slicerCaches/slicerCache1.xml"
+        write(
+          source,
+          original.updated(
+            cache,
+            new String(original(cache), UTF_8)
+              .replace(" column=\"1\"", " column=\"7\"")
+              .getBytes(UTF_8)
+          )
+        )
+        Files.writeString(dest, "existing")
+        val w = read(source)
+        assert(
+          WorkbookFile
+            .write(w, dest, WriterConfig.default)
+            .left
+            .exists(_.message.contains("unknown table slicer column ID"))
+        )
+        assertEquals(Files.readString(dest), "existing")
+        val report = check(
+          WorkbookConversion.writeSync(
+            w,
+            dest,
+            WorkbookConversion.Policy.AllowLoss,
+            WriterConfig.default
+          )
+        )
+        assert(report.losses.exists(_.part == cache))
+        assert(!zipParts(dest).contains("xl/slicerCaches/slicerCache1.bin"))
+      }
+    }
+  }
+
+  test(
+    "independent BIFF12 ListObject and table slicer retain the actual column predicate on export"
+  ) {
+    import com.tjclp.xl.ooxml.xlsb.XlsbListSlicerSource
+    (tmp(".xlsx"), tmp(".xlsb")).tupled.use { (out, back) =>
+      IO.blocking {
+        val source = TestFixtures.copyToTemp("slicer-interop/Sales.xlsb")
+        val target = check(
+          WorkbookConversion.writeSync(
+            read(source),
+            out,
+            WorkbookConversion.Policy.AllowLoss,
+            WriterConfig.default
+          )
+        )
+        assert(
+          target.losses.forall(x => x.part == "xl/styles.bin" && x.feature.contains("65535")),
+          target.losses.toString
+        )
+        check(WorkbookFile.write(read(out), back, WriterConfig.default))
+        val p = "xl/tables/table1"
+        val original = check(XlsbListSlicerSource.filter(p, zipParts(source)(p + ".bin"), true))
+        assertEquals(
+          check(XlsbListSlicerSource.filter(p, zipParts(out)(p + ".xml"), false)),
+          original
+        )
+        assertEquals(
+          check(XlsbListSlicerSource.filter(p, zipParts(back)(p + ".bin"), true)),
+          original
+        )
+        assert(
+          zipParts(back)("xl/slicerCaches/slicerCache1.bin").sameElements(
+            zipParts(source)("xl/slicerCaches/slicerCache1.bin")
+          )
+        )
+      }
+    }
+  }
+
+  test("Excel 2013 table slicer references round-trip at their source version") {
+    import com.tjclp.xl.ooxml.xlsb.XlsbSlicerRefs
+    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx")).tupled.use { (src, bin, back) =>
+      IO.blocking {
+        val source = zipParts(TestFixtures.copyToTemp("slicer-interop/Sales.xlsx"))
+        def change(part: String, book: Boolean) =
+          val old = new String(source(part), UTF_8)
+          (if book then
+             old
+               .replace(
+                 "{BBE1A952-AA13-448e-AADC-164F8A28A991}",
+                 "{46BE6895-7355-4A93-B00E-2C351335B9C9}"
+               )
+               .replace(
+                 "<x14:slicerCaches>",
+                 "<x15:slicerCaches xmlns:x15=\"http://schemas.microsoft.com/office/spreadsheetml/2010/11/main\">"
+               )
+               .replace("</x14:slicerCaches>", "</x15:slicerCaches>")
+           else
+             old.replace(
+               "{A8765BA9-456A-4dab-B4F3-ACF838C121DE}",
+               "{3A4CF648-6AED-40F4-86FF-DC5316D8AED3}"
+             )
+          ).getBytes(UTF_8)
+        val book = "xl/workbook"; val sheet = "xl/worksheets/sheet1"
+        write(
+          src,
+          source
+            .updated(book + ".xml", change(book + ".xml", true))
+            .updated(sheet + ".xml", change(sheet + ".xml", false))
+        )
+        check(WorkbookFile.write(read(src), bin, WriterConfig.default))
+        check(WorkbookFile.write(read(bin), back, WriterConfig.default))
+        val b = zipParts(bin); val x = zipParts(back)
+        for (p, w) <- Vector(book -> true, sheet -> false) do
+          assertEquals(
+            check(XlsbSlicerRefs.refsBinary(p, b(p + ".bin"), w)).map(_.table),
+            Vector(true)
+          )
+          assertEquals(
+            check(
+              XlsbSlicerRefs.refsXml(
+                p,
+                scala.xml.XML.loadString(new String(x(p + ".xml"), UTF_8)),
+                w
+              )
+            ).map(_.table),
+            Vector(true)
+          )
+        assert(b("xl/drawings/drawing1.xml").sameElements(source("xl/drawings/drawing1.xml")))
+      }
+    }
+  }
+
+  test("drawing shape links to cells within the same workbook keep their target fragments") {
+    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx")).tupled.use { (src, bin, back) =>
+      IO.blocking {
+        val original = zipParts(TestFixtures.copyToTemp("chart-bar.xlsx"))
+        val drawing = "xl/drawings/drawing1.xml"
+        val rels = ConversionPackage.relsPath(drawing)
+        val bookmark = "#'Cash Dashboard'!A1"
+        val originalRels = new String(original(rels), UTF_8)
+        val hyperlink =
+          "<Relationship Id=\"go\" Type=\"" + com.tjclp.xl.ooxml.XmlUtil.relTypeHyperlink + "\" Target=\"" + bookmark + "\"/>"
+        val updated =
+          originalRels.replace("</Relationships>", hyperlink + "</Relationships>").getBytes(UTF_8)
+        // Add a real click target to the chart's drawing properties; anchor XML is a portable asset.
+        val drawable = scala.xml.XML.loadString(new String(original(drawing), UTF_8))
+        def bind(n: scala.xml.Node): scala.xml.Node = n match
+          case e: scala.xml.Elem if e.label == "cNvPr" =>
+            e.copy(child =
+              e.child :+ <a:hlinkClick xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="go"/>
+            )
+          case e: scala.xml.Elem => e.copy(child = e.child.map(bind))
+          case other => other
+        val raw = bind(drawable).toString.getBytes(UTF_8)
+        val chart = "xl/charts/chart1.xml"
+        val book = "xl/workbook.xml"
+        val wb = new String(original(book), UTF_8)
+          .replace("name=\"ChartData\"", "name=\"Cash Dashboard\"")
+          .getBytes(UTF_8)
+        val chartXml = new String(original(chart), UTF_8)
+          .replace("'ChartData'!", "'Cash Dashboard'!")
+          .getBytes(UTF_8)
+        write(
+          src,
+          original
+            .updated(rels, updated)
+            .updated(drawing, raw)
+            .updated(book, wb)
+            .updated(chart, chartXml)
+        )
+        check(WorkbookFile.write(read(src), bin, WriterConfig.default))
+        check(WorkbookFile.write(read(bin), back, WriterConfig.default))
+        Vector(bin, back).foreach { file =>
+          val parts = zipParts(file)
+          assert(parts(rels).sameElements(updated))
+          assert(parts(drawing).sameElements(raw))
+        }
+        // The same text still cannot serve as the internal target of a chart part.
+        val bad = originalRels.replace("/xl/charts/chart1.xml", bookmark).getBytes(UTF_8)
+        write(src, original.updated(rels, bad)); Files.writeString(bin, "existing")
+        assert(WorkbookFile.write(read(src), bin, WriterConfig.default).isLeft)
+        assertEquals(Files.readString(bin), "existing")
       }
     }
   }

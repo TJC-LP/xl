@@ -1,6 +1,5 @@
 package com.tjclp.xl.io
 
-import java.nio.file.Path
 import scala.collection.mutable
 import scala.util.boundary, boundary.break
 import scala.xml.{Elem, UnprefixedAttribute, Null}
@@ -13,8 +12,7 @@ import com.tjclp.xl.ooxml.xlsb.{
   Biff12Out,
   XlsbPivotCacheDefinition,
   XlsbPivotCacheRecords,
-  XlsbPivotTable,
-  PivotDxfTable
+  XlsbPivotTable
 }
 
 /** Rebuild the workbook → cache → records and sheet → view → cache relationship graphs together. */
@@ -152,42 +150,8 @@ private[io] object ConversionPivots:
     }
     val refs = registered.result()
     if refs.nonEmpty then take(out.addPivotCaches(destMain, binary, refs))
-    var palette = Option.empty[(String, PivotDxfTable.Palette)]
-    def importDxfs(ids: Vector[Int]): XLResult[Map[Int, Int]] =
-      if ids.isEmpty then Right(Map.empty)
-      else
-        val open = palette match
-          case Some((_, table)) => Right(table)
-          case None =>
-            for
-              rel <- book
-                .findByType(XmlUtil.relTypeStyles)
-                .toRight(XLError.InvalidWorkbook("missing source pivot differential styles"))
-              src <- source.target(main, rel)
-              original <- source.part(src)
-              targetRels <- out.relations(destMain)
-              tr <- targetRels
-                .findByType(XmlUtil.relTypeStyles)
-                .toRight(XLError.InvalidWorkbook("missing destination pivot differential styles"))
-              dst = Path
-                .of(parent(destMain))
-                .resolve(tr.target)
-                .normalize()
-                .toString
-                .replace('\\', '/')
-                .stripPrefix("/")
-              fresh <- out.bytes(dst)
-              table <- PivotDxfTable.open(
-                src,
-                original,
-                dst,
-                fresh,
-                sourceBinary,
-                binary,
-                numFmtIds
-              )
-            yield { palette = Some(dst -> table); table }
-        open.flatMap(_.ids(ids))
+    val palette =
+      new ConversionStylePalette(source, out, main, destMain, book, sourceBinary, binary, numFmtIds)
     var ordinal = 0
     sheets.foreach { (src, dst) =>
       val rs = rels(src)
@@ -217,7 +181,7 @@ private[io] object ConversionPivots:
           val bytes = if binary then
             val (b, notes) = check(XlsbPivotTable.binary(path, formats(root)));
             notes.foreach(loss(path, _));
-            val mapped = check(importDxfs(dxfIds))
+            val mapped = check(palette.importDxfs(dxfIds))
             if mapped.nonEmpty then
               check(Biff12.foldFrames(path, b, ()) { (_, r) =>
                 if r.kind == 303 then
@@ -239,7 +203,7 @@ private[io] object ConversionPivots:
               })
             b
           else
-            val mapped = check(importDxfs(dxfIds)); val styled = formats(root)
+            val mapped = check(palette.importDxfs(dxfIds)); val styled = formats(root)
             xmlBytes(styled.copy(child = styled.child.map {
               case c: Elem if c.label == "formats" =>
                 c.copy(child = c.child.map {
@@ -264,12 +228,5 @@ private[io] object ConversionPivots:
             take(out.attach(dest, cacheType, cacheDst))
       }
     }
-    palette.foreach { (path, table) =>
-      if table.changed then
-        out.add(
-          path,
-          table.bytes,
-          if binary then "application/vnd.ms-excel.styles" else XmlUtil.ctStyles
-        )
-    }
+    palette.flush()
     Right(consumed.toSet)

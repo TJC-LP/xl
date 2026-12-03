@@ -33,7 +33,8 @@ private[xl] object XlsbFilters:
   def read(
     path: String,
     bytes: Array[Byte],
-    dxfs: Vector[Option[Dxf]] = Vector.empty
+    dxfs: Vector[Option[Dxf]] = Vector.empty,
+    filterPart: Boolean = false
   ): XLResult[Inspection] =
     final case class State(
       range: Option[CellRange] = None,
@@ -43,7 +44,13 @@ private[xl] object XlsbFilters:
       opaque: Vector[Int] = Vector.empty
     )
     Biff12
-      .fold(path, bytes, 129, 130, State()) { (s, r) =>
+      .fold(
+        path,
+        bytes,
+        if filterPart then 161 else 129,
+        if filterPart then 162 else 130,
+        State()
+      ) { (s, r) =>
         r.kind match
           case 161 if s.range.isEmpty =>
             XlsbSheetObjects.range(r, 0).map(v => s.copy(range = Some(v), active = true))

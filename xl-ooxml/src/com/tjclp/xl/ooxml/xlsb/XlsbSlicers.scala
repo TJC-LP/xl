@@ -9,6 +9,8 @@ import com.tjclp.xl.ooxml.XmlUtil
 /** Office 2010 slicer views and tabular slicer caches (MS-XLSB §§2.1.7.47–48). */
 private[xl] object XlsbSlicers:
   val ns = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"
+  private val x15 = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"
+  private val tableUri = "{2F2917AC-EB37-4324-AD4E-5DD8C200BD13}"
   private val mc = "http://schemas.openxmlformats.org/markup-compatibility/2006"
   private val revision = "http://schemas.microsoft.com/office/spreadsheetml/2016/revision10"
   private val rootScope =
@@ -16,6 +18,22 @@ private[xl] object XlsbSlicers:
   val crossFilters = Vector("none", "showItemsWithDataAtTop", "showItemsWithNoData")
   final case class Pivot(sheetId: Long, name: String)
   final case class Item(index: Long, selected: Boolean, noData: Boolean)
+  sealed trait Definition:
+    def name: String
+    def field: String
+    def uid: Option[String]
+
+  final case class ListCache(
+    name: String,
+    field: String,
+    tableId: Long,
+    columnId: Long,
+    ascending: Boolean,
+    customListSort: Boolean,
+    crossFilter: Int,
+    uid: Option[String]
+  ) extends Definition
+
   final case class Cache(
     name: String,
     field: String,
@@ -27,7 +45,7 @@ private[xl] object XlsbSlicers:
     crossFilter: Int,
     items: Vector[Item],
     uid: Option[String]
-  )
+  ) extends Definition
   final case class View(
     name: String,
     cache: String,
@@ -102,7 +120,13 @@ private[xl] object XlsbSlicers:
     a.end(); val value = p.get(XlsbStyleUids.text(s.read(3072).record)); s.empty(38); value
   }
 
-  def cacheFromBinary(path: String, b: Array[Byte]): XLResult[Cache] = boundary:
+  private def checkList(p: PivotPart, c: ListCache): Unit =
+    if c.name.isEmpty || c.name.length > 255 || c.field.isEmpty || c.field.length > 32767 ||
+      !Vector(c.tableId, c.columnId).forall(n => n > 0 && n <= 0xffffffffL) ||
+      !crossFilters.indices.contains(c.crossFilter)
+    then p.fail("invalid table slicer definition")
+
+  def cacheFromBinary(path: String, b: Array[Byte]): XLResult[Definition] = boundary:
     val p = new PivotPart(path, e => break(Left(e))); import p.*
     val s = new Stream(b); s.empty(1075); val uuid = uid(p)(s)
     val h = s.read(1077); val name = h.wide(255); val field = h.wide(); h.end()
@@ -112,6 +136,29 @@ private[xl] object XlsbSlicers:
         val c = s.read(1085); val n = c.int();
         if n < 0 || n > (c.record.payloadSize - 4) / 8 then fail("invalid slicer pivot count")
         val all = Vector.fill(n)(Pivot(Integer.toUnsignedLong(c.int()), c.wide(255))); c.end(); all
+    if s.nextKind == 35 then
+      val ext = s.read(35)
+      if ext.int() != 0x0f03 || pivots.nonEmpty then
+        fail("unsupported table slicer cache extension")
+      ext.end()
+      val table = s.read(2077)
+      if table.int() != 0 then fail("unsupported table slicer FRTHeader")
+      val col = Integer.toUnsignedLong(table.int())
+      val id = Integer.toUnsignedLong(table.int())
+      val flags = table.byte()
+      if (flags & 3) != 1 && (flags & 3) != 2 then fail("invalid table slicer sort order")
+      table.end(); s.empty(2078); s.empty(36); s.empty(1078); s.empty(1076); s.eof()
+      val result = ListCache(
+        name,
+        field,
+        id,
+        col,
+        (flags & 3) == 1,
+        (flags & 16) != 0,
+        (flags >>> 2) & 3,
+        uuid
+      )
+      checkList(p, result); break(Right(result))
     if s.nextKind != 1100 then fail(s"unsupported slicer cache data record ${s.nextKind}")
     val tab = s.read(1100); tab.int(); val id = Integer.toUnsignedLong(tab.int());
     val flags = tab.byte(); tab.end()
@@ -139,11 +186,11 @@ private[xl] object XlsbSlicers:
     )
     checkCache(p, result); Right(result)
 
-  def cacheFromXml(path: String, e: Elem): XLResult[Cache] = boundary:
+  def cacheFromXml(path: String, e: Elem): XLResult[Definition] = boundary:
     val p = new PivotPart(path, err => break(Left(err))); import p.*
     if e.label != "slicerCacheDefinition" || e.namespace != ns then
       fail("invalid slicer cache root")
-    check(e, Set("name", "sourceName") ++ extraAttrs(e), Set("pivotTables", "data"))
+    check(e, Set("name", "sourceName") ++ extraAttrs(e), Set("pivotTables", "data", "extLst"))
     val xs = children(e)
     def exactly(xs: Vector[Elem], k: String) = xs.filter(_.label == k) match
       case Vector(one) if one.namespace == ns => one
@@ -160,6 +207,36 @@ private[xl] object XlsbSlicers:
         )
       }
     }
+    if xs.exists(_.label == "extLst") then
+      val list = exactly(xs, "extLst")
+      check(list, Set.empty, Set("ext"))
+      if xs.exists(_.label == "data") || pivots.nonEmpty then
+        fail("mixed table and pivot slicer data")
+      val table = children(list) match
+        case Vector(ext)
+            if ext.label == "ext" && ext.namespace == "http://schemas.openxmlformats.org/spreadsheetml/2006/main" && attr(
+              ext,
+              "uri"
+            ).exists(_.equalsIgnoreCase(tableUri)) =>
+          check(ext, Set("uri"), Set("tableSlicerCache"))
+          children(ext) match
+            case Vector(t) if t.label == "tableSlicerCache" && t.namespace == x15 => t
+            case _ => fail("unsupported table slicer data")
+        case _ => fail("unsupported slicer cache extension")
+      check(table, Set("tableId", "column", "sortOrder", "customListSort", "crossFilter"))
+      val sort = attr(table, "sortOrder").getOrElse("ascending")
+      if sort != "ascending" && sort != "descending" then fail("invalid table slicer sort order")
+      val result = ListCache(
+        XmlUtil.decodeXstring(required(e, "name")),
+        XmlUtil.decodeXstring(required(e, "sourceName")),
+        Integer.toUnsignedLong(number(table, "tableId")),
+        Integer.toUnsignedLong(number(table, "column")),
+        sort == "ascending",
+        bool(table, "customListSort", true),
+        crossFilters.indexOf(attr(table, "crossFilter").getOrElse(crossFilters(1))),
+        xmlUid(e)
+      )
+      checkList(p, result); break(Right(result))
     val data = exactly(xs, "data"); check(data, Set.empty, Set("tabular"));
     val t = exactly(children(data), "tabular")
     check(
@@ -189,7 +266,30 @@ private[xl] object XlsbSlicers:
     )
     checkCache(p, cache); Right(cache)
 
-  def cacheBinary(path: String, c: Cache): XLResult[Array[Byte]] = boundary:
+  def cacheBinary(path: String, definition: Definition): XLResult[Array[Byte]] = definition match
+    case c: Cache => pivotBinary(path, c)
+    case c: ListCache =>
+      boundary:
+        val p = new PivotPart(path, e => break(Left(e))); checkList(p, c)
+        val prefix = p.get(XlsbStyleUids.prefixValue(c.uid))
+        Right(Biff12Out.encode { o =>
+          o.record(1075); o.bytes(prefix)
+          o.record(1077, Biff12Out.encode { r => r.wideString(c.name); r.wideString(c.field) })
+          o.record(1085, Biff12Out.encode(_.int(0)))
+          o.record(35, Biff12Out.encode(_.int(0x0f03)))
+          o.record(
+            2077,
+            Biff12Out.encode { r =>
+              r.int(0); r.int(c.columnId.toInt); r.int(c.tableId.toInt)
+              r.byte(
+                (if c.ascending then 1 else 2) | (c.crossFilter << 2) | (if c.customListSort then 16
+                                                                         else 0)
+              )
+            }
+          )
+          o.record(2078); o.record(36); o.record(1078); o.record(1076)
+        })
+  private def pivotBinary(path: String, c: Cache): XLResult[Array[Byte]] = boundary:
     val p = new PivotPart(path, e => break(Left(e))); checkCache(p, c);
     val u = p.get(XlsbStyleUids.prefixValue(c.uid))
     Right(Biff12Out.encode { o =>
@@ -226,7 +326,36 @@ private[xl] object XlsbSlicers:
       )
       o.record(1101); o.record(1078); o.record(1076)
     })
-  def cacheXml(c: Cache): Elem =
+  def cacheXml(definition: Definition): Elem = definition match
+    case c: Cache => pivotXml(c)
+    case c: ListCache =>
+      val scopes = NamespaceBinding(
+        "x15",
+        x15,
+        NamespaceBinding(
+          "x",
+          "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+          rootScope
+        )
+      )
+      val attrs =
+        Vector("tableId" -> c.tableId.toString, "column" -> c.columnId.toString) ++ Option.unless(
+          c.ascending
+        )("sortOrder" -> "descending") ++ Option.unless(c.customListSort)(
+          "customListSort" -> "0"
+        ) ++ Option.unless(c.crossFilter == 1)("crossFilter" -> crossFilters(c.crossFilter))
+      val table = XmlUtil.elem("tableSlicerCache", attrs*)().copy(prefix = "x15", scope = scopes)
+      val ext = XmlUtil.elem("ext", "uri" -> tableUri)(table).copy(prefix = "x", scope = scopes)
+      val list = XmlUtil.elem("extLst")(ext).copy(scope = rootScope)
+      withUid(
+        XmlUtil
+          .elem("slicerCacheDefinition", "name" -> text(c.name), "sourceName" -> text(c.field))(
+            list
+          )
+          .copy(scope = rootScope),
+        c.uid
+      )
+  private def pivotXml(c: Cache): Elem =
     def node(k: String, a: Seq[(String, String)], cs: Seq[Elem] = Vector.empty) =
       XmlUtil.elem(k, a*)(cs*).copy(scope = rootScope)
     val pivots = Option.when(c.pivots.nonEmpty)(
