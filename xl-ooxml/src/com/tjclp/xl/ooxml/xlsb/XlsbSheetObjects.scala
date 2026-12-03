@@ -4,7 +4,7 @@ import cats.syntax.all.*
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
 import com.tjclp.xl.cells.{CellValue, Comment, Hyperlink}
 import com.tjclp.xl.error.{XLError, XLResult}
-import com.tjclp.xl.ooxml.{Relationships, XmlUtil, XlsxReader}
+import com.tjclp.xl.ooxml.{OoxmlComment, OoxmlComments, Relationships, XmlUtil, XlsxReader}
 import com.tjclp.xl.richtext.RichText
 import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.styles.font.Font
@@ -94,28 +94,51 @@ private[xl] object XlsbSheetObjects:
     limit: Int,
     runProperties: Vector[Option[String]] = Vector.empty
   ): XLResult[Map[ARef, Comment]] =
-    final case class Item(ref: ARef, author: String, text: Option[RichText])
+    rawComments(path, bytes, fonts, limit, runProperties).flatMap { notes =>
+      val authors = notes.authors.map(a => if a.trim.isEmpty then "" else a)
+      XlsxReader.convertToDomainComments(notes.copy(authors = authors), path)
+    }
+
+  /** Stored authors, note bodies, formatting and revision identifiers for package conversion. */
+  def rawComments(
+    path: String,
+    bytes: Array[Byte],
+    fonts: Vector[Font],
+    limit: Int,
+    runProperties: Vector[Option[String]]
+  ): XLResult[OoxmlComments] =
+    final case class Item(ref: ARef, authorId: Int, text: Option[RichText], uid: Option[String])
     final case class State(
       authors: Vector[String] = Vector.empty,
       pending: Option[Item] = None,
-      comments: Map[ARef, Comment] = Map.empty
+      notes: Vector[OoxmlComment] = Vector.empty,
+      seen: Set[ARef] = Set.empty
     )
-    Biff12
-      .fold(path, bytes, 628, 629, State()) { (s, r) =>
+    for
+      ids <- XlsbStyleUids.read(path, bytes, 635)
+      state <- Biff12.fold(path, bytes, 628, 629, State()) { (s, r) =>
         r.kind match
           case 632 => r.string(0, 54).map(author => s.copy(authors = s.authors :+ author))
           case 635 if s.pending.isEmpty =>
             for
               id <- r.int(0)
-              author <- s.authors.lift(id).toRight(r.invalid(s"missing comment author $id"))
+              _ <- Either.cond(
+                s.authors.isDefinedAt(id),
+                (),
+                r.invalid(s"missing comment author $id")
+              )
               ref <- range(r, 4)
               _ <- Either.cond(
-                ref.start == ref.end && !s.comments.contains(ref.start),
+                ref.start == ref.end && !s.seen(ref.start),
                 (),
                 r.invalid("invalid or duplicate comment cell")
               )
-              _ <- r.byte(35) // the remainder contains the persisted GUID
-            yield s.copy(pending = Some(Item(ref.start, author, None)))
+              _ <- r.byte(
+                35
+              ) // validate the fixed-length payload, including its legacy sharing GUID
+            yield s.copy(pending =
+              Some(Item(ref.start, id, None, ids.get(r.frameOffset).map(_.text)))
+            )
           case 637 =>
             for
               item <- s.pending.filter(_.text.isEmpty).toRight(r.invalid("unexpected comment text"))
@@ -127,17 +150,16 @@ private[xl] object XlsbSheetObjects:
             yield s.copy(pending = Some(item.copy(text = Some(rt))))
           case 636 =>
             s.pending.toRight(r.invalid("missing comment start")).map { item =>
-              val text =
-                XlsxReader.stripAuthorPrefix(item.text.getOrElse(RichText.plain("")), item.author)
-              s.copy(
-                pending = None,
-                comments = s.comments.updated(
-                  item.ref,
-                  Comment(text, Option.when(item.author.trim.nonEmpty)(item.author))
-                )
+              val note = OoxmlComment(
+                item.ref,
+                item.authorId,
+                item.text.getOrElse(RichText.plain("")),
+                guid = item.uid
               )
+              s.copy(pending = None, notes = s.notes :+ note, seen = s.seen + item.ref)
             }
           case 635 | 629 if s.pending.isDefined => Left(r.invalid("unfinished comment"))
           case _ => Right(s)
       }
-      .map(_.comments)
+      _ <- Either.cond(state.pending.isEmpty, (), XLError.ParseError(path, "unfinished comment"))
+    yield OoxmlComments(state.authors, state.notes)

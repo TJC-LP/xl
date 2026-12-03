@@ -46,25 +46,25 @@ private[xlsb] object XlsbComments:
         val explicit = first.copy(font = first.font.orElse(styles.index.fonts.headOption))
         CellValue.RichText(RichText(explicit +: runs.drop(1)))
       }
-      text
-        .traverse(
+      for
+        uid <- XlsbStyleUids.prefix(c.guid)
+        rich <- text.traverse(
           XlsbRichString.write(_, styles.fontIds, 0, styles.fontCount, None, styles.rawFonts)
         )
-        .map { rich =>
-          Biff12Out.encode { out =>
-            out.record(
-              635,
-              Biff12Out.encode { p =>
-                p.int(c.authorId)
-                p.int(row)
-                p.int(row)
-                p.int(col)
-                p.int(col)
-                p.long(0L)
-                p.long(0L)
-              }
-            )
-            rich.foreach(out.record(637, _))
-            out.record(636)
+      yield Biff12Out.encode { out =>
+        out.bytes(uid)
+        out.record(
+          635,
+          Biff12Out.encode { p =>
+            p.int(c.authorId)
+            p.int(row)
+            p.int(row)
+            p.int(col)
+            p.int(col)
+            p.long(0L)
+            p.long(0L)
           }
-        }
+        )
+        rich.foreach(out.record(637, _))
+        out.record(636)
+      }

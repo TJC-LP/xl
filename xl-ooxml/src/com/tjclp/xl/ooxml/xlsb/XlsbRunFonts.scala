@@ -26,22 +26,28 @@ private[xl] object XlsbRunFonts:
 
   final case class Bound(bytes: Array[Byte], ids: Map[String, Int], fontCount: Int)
 
-  def of(wb: Workbook): XLResult[Prepared] = prepare(wb.sheets.iterator.flatMap { sheet =>
-    val cells = sheet.cells.iterator.flatMap { c =>
-      c.value match
-        case CellValue.RichText(rt) =>
-          rt.runs.iterator.flatMap(_.rawRPrXml).map(s => (s"${sheet.name.value}!${c.toA1}", s))
-        case _ => Iterator.empty
-    }
-    val notes =
-      sheet.comments.toVector.sortBy((r, _) => (r.row.index0, r.col.index0)).iterator.flatMap {
-        (r, c) =>
-          c.text.runs.iterator
+  def of(
+    wb: Workbook,
+    storedNotes: Map[Int, com.tjclp.xl.ooxml.OoxmlComments] = Map.empty
+  ): XLResult[Prepared] =
+    prepare(wb.sheets.iterator.zipWithIndex.flatMap { (sheet, index) =>
+      val cells = sheet.cells.iterator.flatMap { c =>
+        c.value match
+          case CellValue.RichText(rt) =>
+            rt.runs.iterator.flatMap(_.rawRPrXml).map(s => (s"${sheet.name.value}!${c.toA1}", s))
+          case _ => Iterator.empty
+      }
+      val noteText = storedNotes.get(index) match
+        case Some(stored) => stored.comments.map(c => c.ref -> c.text)
+        case None => sheet.comments.toVector.map((ref, c) => ref -> c.text)
+      val notes =
+        noteText.sortBy((r, _) => (r.row.index0, r.col.index0)).iterator.flatMap { (r, text) =>
+          text.runs.iterator
             .flatMap(_.rawRPrXml)
             .map(s => (s"${sheet.name.value}!${r.toA1} note", s))
-      }
-    cells ++ notes
-  })
+        }
+      cells ++ notes
+    })
 
   def prepare(items: Iterator[(String, String)]): XLResult[Prepared] =
     val unique = mutable.LinkedHashMap.empty[String, String]

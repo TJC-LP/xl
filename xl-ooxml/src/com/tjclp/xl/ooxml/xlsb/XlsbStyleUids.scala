@@ -6,12 +6,12 @@ import scala.util.Try
 import scala.xml.{Elem, NamespaceBinding, PrefixedAttribute}
 import com.tjclp.xl.error.{XLError, XLResult}
 
-/** The ACUID prefix of a BrtStyle carries its SpreadsheetML revision UID (§2.1.7.50). */
+/** An ACUID prefix identifies its following style or note in SpreadsheetML revision metadata. */
 private[xlsb] object XlsbStyleUids:
   val ns = "http://schemas.microsoft.com/office/spreadsheetml/2014/revision"
   final case class Uid(start: Int, text: String)
 
-  def read(path: String, b: Array[Byte]): XLResult[Map[Int, Uid]] =
+  def read(path: String, b: Array[Byte], owner: Int = 48): XLResult[Map[Int, Uid]] =
     final case class State(
       start: Option[Int] = None,
       uid: Option[Uid] = None,
@@ -36,7 +36,7 @@ private[xlsb] object XlsbStyleUids:
               )
             )
           case 38 if s.uid.nonEmpty => Right(s.copy(closed = true))
-          case 48 if s.closed =>
+          case kind if kind == owner && s.closed =>
             Right(State(found = s.found ++ s.uid.map(r.frameOffset -> _).toList))
           case _ => Right(State(found = s.found))
       }
@@ -49,11 +49,13 @@ private[xlsb] object XlsbStyleUids:
     )
   }
 
-  def prefix(e: Elem): XLResult[Array[Byte]] = e.attribute(ns, "uid").map(_.text) match
+  def prefix(e: Elem): XLResult[Array[Byte]] = prefix(e.attribute(ns, "uid").map(_.text))
+
+  def prefix(id: Option[String]): XLResult[Array[Byte]] = id match
     case None => Right(Array.emptyByteArray)
     case Some(v) =>
       Try(UUID.fromString(v.stripPrefix("{").stripSuffix("}"))).toOption
-        .toRight(XLError.StyleError("invalid named-style revision UID"))
+        .toRight(XLError.InvalidWorkbook("invalid revision UID"))
         .map { u =>
           val a = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
           val hi = u.getMostSignificantBits
