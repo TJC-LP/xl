@@ -183,7 +183,17 @@ object WorkbookConversion:
         )
       )
       consumed += main
-      take(ConversionAudit.parts(source, main, sourceBinary, sheet = false)).foreach(loss(main, _))
+      val slicerIds = mutable.Map.empty[String, Vector[String]]
+      val slicerOwners = mutable.Set.empty[String]
+      take(
+        ConversionAudit.parts(
+          source,
+          main,
+          sourceBinary,
+          sheet = false,
+          registerSlicers = ids => slicerIds.update(main, ids)
+        )
+      ).foreach(loss(main, _))
       val bookRels = rels(main)
       val destMain = if binary then "xl/workbook.bin" else "xl/workbook.xml"
       val macroDestination = binary || macroXml
@@ -330,6 +340,7 @@ object WorkbookConversion:
             case Left(e) => loss(path, e.message); None
       }
       val knownBook = Set(
+        com.tjclp.xl.ooxml.xlsb.XlsbSlicerRefs.cacheRel,
         ConversionPivots.cacheType,
         connectionsType,
         XmlUtil.relTypeDialogsheet,
@@ -346,6 +357,7 @@ object WorkbookConversion:
       val printer =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/printerSettings"
       val knownSheet = Set(
+        com.tjclp.xl.ooxml.xlsb.XlsbSlicerRefs.viewRel,
         printer,
         ConversionQueries.typ,
         ConversionPivots.tableType,
@@ -364,6 +376,7 @@ object WorkbookConversion:
         else loss("_rels/.rels", s"root relationship ${r.`type`}")
       }
       bookRels.relationships.foreach { r =>
+        if r.`type` == com.tjclp.xl.ooxml.xlsb.XlsbSlicerRefs.cacheRel then slicerOwners += main
         if r.`type` == XmlUtil.relTypeTheme || r.`type`.endsWith(
             "/customXml"
           ) || (r.`type` == vba && macroDestination)
@@ -375,9 +388,18 @@ object WorkbookConversion:
       }
       tabs.toVector.sortBy(_._1).foreach { (name, sheet) =>
         consumed += sheet
-        take(ConversionAudit.parts(source, sheet, sourceBinary, sheet = true))
+        take(
+          ConversionAudit.parts(
+            source,
+            sheet,
+            sourceBinary,
+            sheet = true,
+            registerSlicers = ids => slicerIds.update(sheet, ids)
+          )
+        )
           .foreach(loss(sheet, _))
         rels(sheet).relationships.foreach { r =>
+          if r.`type` == com.tjclp.xl.ooxml.xlsb.XlsbSlicerRefs.viewRel then slicerOwners += sheet
           if r.`type` == XmlUtil.relTypeDrawing then donors.update(name, dest(sheet, r))
           else if r.`type` == XmlUtil.relTypeVmlDrawing then legacy.update(name, dest(sheet, r))
           else if r.`type` == XmlUtil.relTypeHyperlink && r.targetMode.contains("External") then ()
@@ -922,6 +944,34 @@ object WorkbookConversion:
           loss
         )
       )
+      if slicerIds.nonEmpty || slicerOwners.nonEmpty then
+        val originalIds = catalog
+          .map(_.book.tabs.map(t => t.name.value -> Integer.toUnsignedLong(t.sheetId)).toMap)
+          .getOrElse(
+            bookXml.toList
+              .flatMap(_ \ "sheets" \ "sheet")
+              .flatMap(e => (e \@ "sheetId").toLongOption.map(i => (e \@ "name") -> i))
+              .toMap
+          )
+        val slicerSheets = fresh.sheets.zipWithIndex.flatMap { (s, i) =>
+          for path <- ordinary.get(s.name.value); id <- originalIds.get(s.name.value)
+          yield ConversionSlicers.Sheet(path, s"xl/worksheets/sheet${i + 1}.$destExt", id, i + 1L)
+        }
+        consumed ++= take(
+          ConversionSlicers.project(
+            source,
+            out,
+            main,
+            destMain,
+            sourceBinary,
+            binary,
+            slicerSheets,
+            slicerIds.toMap,
+            slicerOwners.toSet,
+            fresh.metadata.date1904,
+            loss
+          )
+        )
       val referenceIds = externals.map { (n, b, er) =>
         val part = s"xl/externalLinks/externalLink$n.$destExt"
         val typ =

@@ -1047,3 +1047,144 @@ class WorkbookConversionSpec extends CatsEffectSuite:
       }
     }
   }
+
+  test(
+    "interactive slicer selection, parent registrations, pivot binding and drawing remain connected in both formats"
+  ) {
+    import com.tjclp.xl.ooxml.xlsb.{XlsbSlicerRefs, XlsbSlicers}
+    (tmp(".xlsb"), tmp(".xlsx")).tupled.use { (bin, xml) =>
+      IO.blocking {
+        val src = TestFixtures.copyToTemp("slicer-interop/Revenue.xlsx")
+        check(WorkbookFile.write(read(src), bin, WriterConfig.default))
+        check(WorkbookFile.write(read(bin), xml, WriterConfig.default))
+        val in = zipParts(src); val out = zipParts(xml); val raw = zipParts(bin)
+        val cache = "xl/slicerCaches/slicerCache1"; val view = "xl/slicers/slicer1"
+        def parse(data: Array[Byte]) = scala.xml.XML.loadString(new String(data, UTF_8))
+        val expected = check(XlsbSlicers.cacheFromXml(cache, parse(in(cache + ".xml"))))
+        assertEquals(check(XlsbSlicers.cacheFromBinary(cache, raw(cache + ".bin"))), expected)
+        assertEquals(check(XlsbSlicers.cacheFromXml(cache, parse(out(cache + ".xml")))), expected)
+        assertEquals(
+          check(XlsbSlicers.viewsFromXml(view, parse(out(view + ".xml")))),
+          check(XlsbSlicers.viewsFromXml(view, parse(in(view + ".xml"))))
+        )
+        assert(raw("xl/drawings/drawing1.xml").sameElements(in("xl/drawings/drawing1.xml")))
+        assert(out("xl/drawings/drawing1.xml").sameElements(in("xl/drawings/drawing1.xml")))
+        for (owner, book) <- Vector("xl/workbook" -> true, "xl/worksheets/sheet1" -> false) do
+          val ids = check(XlsbSlicerRefs.fromBinary(owner, raw(owner + ".bin"), book))
+          val rels = parse(raw(ConversionPackage.relsPath(owner + ".bin"))) \ "Relationship"
+          assertEquals(ids.size, 1)
+          assert(
+            rels.exists(e =>
+              (e \@ "Id") == ids.head && (e \@ "Type") == (if book then XlsbSlicerRefs.cacheRel
+                                                           else XlsbSlicerRefs.viewRel)
+            )
+          )
+          assertEquals(
+            check(XlsbSlicerRefs.fromXml(owner, parse(out(owner + ".xml")), book)).size,
+            1
+          )
+        val style = parse(out("xl/styles.xml"));
+        assertEquals((style \\ "slicerStyles").head \@ "defaultSlicerStyle", "SlicerStyleLight1")
+      }
+    }
+  }
+
+  test(
+    "slicer pivot bindings follow the source's physical sheet ID when conversion renumbers tabs"
+  ) {
+    import com.tjclp.xl.ooxml.xlsb.XlsbSlicers
+    (tmp(".xlsx"), tmp(".xlsb")).tupled.use { (src, dst) =>
+      IO.blocking {
+        val original = zipParts(TestFixtures.copyToTemp("slicer-interop/Revenue.xlsx"))
+        val cache = "xl/slicerCaches/slicerCache1.xml"
+        def renamed(p: String, a: String, b: String) =
+          new String(original(p), UTF_8).replace(a, b).getBytes(UTF_8)
+        write(
+          src,
+          original
+            .updated(
+              "xl/workbook.xml",
+              renamed("xl/workbook.xml", "sheetId=\"1\"", "sheetId=\"37\"")
+            )
+            .updated(cache, renamed(cache, "tabId=\"1\"", "tabId=\"37\""))
+        )
+        check(WorkbookFile.write(read(src), dst, WriterConfig.default))
+        val p = "xl/slicerCaches/slicerCache1.bin";
+        val model = check(XlsbSlicers.cacheFromBinary(p, zipParts(dst)(p)))
+        assertEquals(model.pivots, Vector(XlsbSlicers.Pivot(1, "RegionalSales")))
+      }
+    }
+  }
+
+  test(
+    "missing slicer pivot cache refuses strict publication and removes its controls and drawing anchor under explicit loss"
+  ) {
+    (tmp(".xlsx"), tmp(".xlsb")).tupled.use { (src, dst) =>
+      IO.blocking {
+        val original = zipParts(TestFixtures.copyToTemp("slicer-interop/Revenue.xlsx"))
+        val p = "xl/slicerCaches/slicerCache1.xml"
+        write(
+          src,
+          original.updated(
+            p,
+            new String(original(p), UTF_8)
+              .replace("pivotCacheId=\"1025\"", "pivotCacheId=\"9999\"")
+              .getBytes(UTF_8)
+          )
+        )
+        Files.writeString(dst, "keep")
+        val wb = read(src)
+        assert(
+          WorkbookFile
+            .write(wb, dst, WriterConfig.default)
+            .left
+            .exists(_.message.contains("missing pivot field, cache or item"))
+        )
+        assertEquals(Files.readString(dst), "keep")
+        val report = check(
+          WorkbookConversion.writeSync(
+            wb,
+            dst,
+            WorkbookConversion.Policy.AllowLoss,
+            WriterConfig.default
+          )
+        )
+        assert(
+          report.losses.exists(l =>
+            l.part == p && l.feature.contains("missing pivot field, cache or item")
+          )
+        )
+        val parts = zipParts(dst);
+        assert(
+          !parts.keysIterator.exists(n =>
+            n.startsWith("xl/slicers/") || n.startsWith("xl/slicerCaches/")
+          )
+        )
+        assert(!new String(parts("xl/drawings/drawing1.xml"), UTF_8).contains("RegionSelector"))
+        assert(parts.contains("xl/pivotTables/pivotTable1.bin"))
+      }
+    }
+  }
+
+  test("strict conversion keeps a sparkline and a slicer declared together on the same worksheet") {
+    import com.tjclp.xl.charts.{Sparkline, SparklineGroup}
+    import com.tjclp.xl.macros.ref
+    import com.tjclp.xl.ooxml.xlsb.XlsbSlicerRefs
+    (tmp(".xlsb"), tmp(".xlsx")).tupled.use { (bin, xml) =>
+      IO.blocking {
+        val original = read(TestFixtures.copyToTemp("slicer-interop/Revenue.xlsx"))
+        val line = SparklineGroup(Vector(Sparkline(ref"M8", Some("Revenue!B2:B7"))))
+        val combined = original.put(check(original.sheets(0).withSparklineGroups(Vector(line))))
+        check(WorkbookFile.write(combined, bin, WriterConfig.default)); val native = read(bin)
+        assertEquals(
+          native.sheets(0).sparklineGroups.map(_.sparklines.map(_.location.toA1)),
+          Vector(Vector("M8"))
+        )
+        check(WorkbookFile.write(native, xml, WriterConfig.default))
+        val parts = zipParts(xml);
+        val sheet = scala.xml.XML.loadString(new String(parts("xl/worksheets/sheet1.xml"), UTF_8))
+        assert((sheet \\ "sparkline").nonEmpty)
+        assertEquals(check(XlsbSlicerRefs.fromXml("sheet", sheet, false)).size, 1)
+      }
+    }
+  }
