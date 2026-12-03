@@ -309,8 +309,8 @@ object WorkbookConversion:
               case Right(b) =>
                 b.unknown.foreach(loss(part, _))
                 val er = rels(part)
-                if !er.findById(b.id).exists(_.targetMode.contains("External")) then
-                  loss(part, "external workbook relationship is missing or internal")
+                if b.dde.isEmpty && !er.findById(b.id).exists(_.targetMode.contains("External"))
+                then loss(part, "external workbook relationship is missing or internal")
                 Some((index + 1, b, er))
       }
       val donors = mutable.Map.empty[String, String]
@@ -996,7 +996,8 @@ object WorkbookConversion:
           if binary then "application/vnd.ms-excel.externalLink"
           else "application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"
         out.add(part, if binary then take(b.binary) else xmlBytes(b.xml), typ)
-        out.add(relsPath(part), xmlBytes(er.toXml), XmlUtil.ctRelationships)
+        if er.relationships.nonEmpty then
+          out.add(relsPath(part), xmlBytes(er.toXml), XmlUtil.ctRelationships)
         take(out.attach(destMain, XmlUtil.relTypeExternalLink, part, Some(s"rIdExternal$n")))
       }
       if !binary && referenceIds.nonEmpty then

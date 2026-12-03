@@ -243,6 +243,7 @@ private[xlsb] object XlsbFormulaEncoder:
           // The XML spelling of a deleted 3-D point or area is identical. The canonical
           // RefErr3d retains the sheet and the error; a source-backed edit keeps original tokens.
           Term(token(0x5c, le16(xti) ++ Vector.fill(6)(0.toByte)), referenceClassAt = Some(0))
+        else if ch == '\'' then qualifiedTerm(sheet, quoted('\''))
         else fullAxis(Some(sheet)).getOrElse(qualifiedTerm(sheet, word()))
 
       def qualifiedTerm(sheet: String, id: String): Term =
@@ -292,7 +293,9 @@ private[xlsb] object XlsbFormulaEncoder:
         indexOf(context.names, s) match
           case Some(id) if id > 0 => Term(token(0x43, le32(id)), referenceClassAt = Some(0))
           case _ =>
-            indexOf(context.externalNames, s) match
+            indexOf(context.externalNames, s).orElse(for
+              xti <- context.selfGlobalXtis.minOption; id <- indexOf(context.selfNames, s)
+            yield (xti, id)) match
               case Some((xti, id)) if xti >= 0 && xti <= 65535 && id > 0 =>
                 Term(token(0x59, le16(xti) ++ le32(id)), referenceClassAt = Some(0))
               case _ => unsupported(s"unresolved defined name '$s'")

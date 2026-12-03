@@ -52,6 +52,43 @@ class XlsbFormulaSpec extends FunSuite:
     }
   }
 
+  test("Excel self-workbook PtgNameX keeps a sheet-scoped name qualified on its owner") {
+    import XlsbFormulaTables.{Name, Supplier, Xti}
+    val tab = XlsbParts.Tab(com.tjclp.xl.addressing.SheetName.unsafe("Sheet1"), "rId1", None)
+    val symbols = XlsbFormulaTables(
+      suppliers = Vector(Supplier.Self),
+      xtis = Vector(Xti(0, 0, 0), Xti(0, -2, -2)),
+      names = Vector(
+        Name("SHEETjs", 0, 0, 0, Vector.empty, None),
+        Name("SheetJS", -1, 0, 0, Vector.empty, None)
+      )
+    )
+    val ctx = symbols.context(Vector(tab), 0, Map.empty)
+    // SheetJS defined_names_simple.xlsb B2, Excel's local name and its same-sheet qualified form.
+    val raw = bytes("1500000043010000001940000159010001000000194000010400000000")
+    assertEquals(text(raw, b10, ctx), "SHEETjs-Sheet1!SHEETjs")
+    assertEquals(roundtrip("SHEETjs-Sheet1!SHEETjs", ctx), "SHEETjs-Sheet1!SHEETjs")
+    val names = Vector(
+      com.tjclp.xl.workbooks.DefinedName("SHEETjs", "1", Some(0)),
+      com.tjclp.xl.workbooks.DefinedName("SheetJS", "2")
+    )
+    val w = com.tjclp.xl.workbooks.Workbook(
+      Vector(com.tjclp.xl.sheets.Sheet(tab.name)),
+      com.tjclp.xl.workbooks.WorkbookMetadata(definedNames = names)
+    )
+    val calc = new XlsbCalculation(w)
+    val authored = value(XlsbFormula.encode("SHEETjs-Sheet1!SHEETjs", b10, calc.context(Some(0))))
+    assertEquals(text(authored, b10, ctx), "SHEETjs-Sheet1!SHEETjs")
+    val directory = value(
+      Biff12.foldFrames("book", value(calc.workbookRecords), Vector.empty[XlsbFormulaTables.Xti]) {
+        (entries, r) =>
+          if r.kind == 362 then symbols.copy(xtis = Vector.empty).record(r).map(_.xtis)
+          else Right(entries)
+      }
+    )
+    assertEquals(directory, symbols.xtis)
+  }
+
   test("Excel arithmetic and name function bytes from Apache POI testVarious.xlsb") {
     val ref = ARef.from1(2, 13)
     val mul = bytes("0b000000440c00000002c01e02000500000000")
