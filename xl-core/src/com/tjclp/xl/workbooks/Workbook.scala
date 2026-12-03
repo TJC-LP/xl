@@ -723,7 +723,9 @@ object Workbook:
         Drawing.ChartFrame(anchor, chart.copy(series = remappedSeries), n)
       case other => other
     }
-    if newDrawings == sheet.drawings then sheet else sheet.copy(drawings = newDrawings)
+    val sparklines = com.tjclp.xl.charts.SparklineGroup.rename(sheet.sparklineGroups, renamed)
+    if newDrawings == sheet.drawings && sparklines == sheet.sparklineGroups then sheet
+    else sheet.copy(drawings = newDrawings, sparklineGroups = sparklines)
 
   /**
    * Create workbook from a single sheet.

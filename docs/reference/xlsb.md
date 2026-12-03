@@ -48,3 +48,17 @@ bash scripts/verify-xlsb-native.sh out/xl-cli/nativeImage.dest/native-executable
 ```
 
 The original values-import experiment and its corpus are documented in the [spike notes](../design/xlsb-spike.md). The binary layout is specified by Microsoft. [MS-XLSB](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xlsb/acc8aa92-1f02-4167-99f5-84f9f676b95a)
+
+## Sparklines
+
+A worksheet exposes its sparkline groups through `sheet.sparklineGroups`. Each sparkline has a destination cell and an optional source range or defined name. Its group holds the shared colors, point markers, vertical scales, date-axis range and line weight. The XML and binary workbook APIs use the same model.
+
+```scala
+import com.tjclp.xl.{*, given}
+
+val trend = Sparkline(ref"D4", Some("Data!A2:A6"))
+val group = SparklineGroup(Vector(trend), options = Set(SparklineOption.High))
+val updated = sheet.withSparklineGroups(Vector(group))
+```
+
+Source-backed writes keep unrelated worksheet extensions and the original markup of unchanged groups. Editing a group with unmodeled vendor fields returns a diagnostic. A structural edit tracks destination cells and local range sources, including anchored references.

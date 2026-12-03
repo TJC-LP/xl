@@ -76,10 +76,12 @@ private[io] object XlsbFeatureEdits:
         axisSteps
       )
       filtered <- XlsbFilterOverlay.patch(path, rules, before.autoFilter, after.autoFilter, dxfIds)
+      sparked <- com.tjclp.xl.ooxml.xlsb.XlsbSparklines
+        .patch(path, filtered, before.sparklineGroups, after.sparklineGroups, context)
       rels <- packageAccess.relationships(path)
       notes <- XlsbAnnotationParts.patch(
         path,
-        filtered,
+        sparked,
         before,
         after,
         index,

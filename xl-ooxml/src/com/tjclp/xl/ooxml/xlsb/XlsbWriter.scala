@@ -460,6 +460,11 @@ object XlsbWriter:
         out.record(660, Biff12Out.encode(_.int(tableIds.size)))
         tableIds.foreach(id => out.record(661, Biff12Out.encode(_.wideString(s"rIdTable$id"))))
         out.record(662)
+      out.bytes(
+        XlsbSparklines
+          .write(sheet.sparklineGroups, formulaContext)
+          .fold(e => break(Left(e)), identity)
+      )
       out.record(130)
     })
 

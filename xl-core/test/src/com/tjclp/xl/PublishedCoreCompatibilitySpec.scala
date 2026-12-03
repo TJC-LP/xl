@@ -39,6 +39,14 @@ class PublishedCoreCompatibilitySpec extends FunSuite:
     check(style, style.withProtection(CellProtection(false, true)), 6)
     val sheet = Sheet(SheetName.unsafe("Model"))
     check(sheet, sheet.withProtection(SheetProtection()), 19)
+    val group = com.tjclp.xl.charts.SparklineGroup(
+      Vector(
+        com.tjclp.xl.charts.Sparkline(com.tjclp.xl.addressing.ARef.from0(0, 0), Some("A2:A3"))
+      )
+    )
+    val withSparklines = sheet.copy(sparklineGroups = Vector(group))
+    check(sheet, withSparklines, 19)
+    check(sheet, withSparklines, 20)
     val w = Some(WorkbookProtection(lockStructure = true))
     val f = Some(FileSharing(readOnlyRecommended = true))
     val meta = WorkbookMetadata(); check(meta, meta.copy(protection = w, fileSharing = f), 12)

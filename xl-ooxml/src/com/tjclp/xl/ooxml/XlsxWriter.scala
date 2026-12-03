@@ -122,7 +122,12 @@ object XlsxWriter:
       )
     else if workbook.sheets.exists(_.cells.hasOpaqueBinaryFormulas) then
       Left(XmlFormulaOutput.unsupported)
-    else writeXmlWorkbook(workbook, target, config)
+    else
+      workbook.sheets
+        .foldLeft[XLResult[Unit]](Right(())) { (result, sheet) =>
+          result.flatMap(_ => com.tjclp.xl.charts.SparklineGroup.validate(sheet.sparklineGroups))
+        }
+        .flatMap(_ => writeXmlWorkbook(workbook, target, config))
 
   private def writeXmlWorkbook(
     workbook: Workbook,
@@ -2399,6 +2404,17 @@ object XlsxWriter:
             )
             .toMap
         case None => Map.empty
+
+    // Validate source-dependent edits before emitting any ZIP member.
+    preservedWorksheets.foreach { (index, prior) =>
+      for
+        original <- prior.toOption.flatten
+        sheet <- workbook.sheets.lift(index)
+      do
+        SparklineXml
+          .checkSourceEdit(original.extLst, sheet.sparklineGroups, sheet.name.value)
+          .fold(e => throw com.tjclp.xl.error.XLException(e), identity)
+    }
 
     // GH-136: plan conditional-formatting emission + dxf-table merge BEFORE writeStyles —
     // styles.xml is written before the sheet loop, so dxf indices must be assigned up front.

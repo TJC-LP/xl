@@ -102,8 +102,12 @@ final case class Sheet(
   autoFilter: Option[AutoFilterState] = None,
   rangeHyperlinks: RangeHyperlinks = RangeHyperlinks.empty,
   @experimental @unroll protection: Option[com.tjclp.xl.protection.SheetProtection] = None,
+  @experimental @unroll sparklineGroups: Vector[com.tjclp.xl.charts.SparklineGroup] = Vector.empty,
   baseColumnWidth: Option[Int] = None
 ):
+
+  def withSparklineGroups(groups: Vector[com.tjclp.xl.charts.SparklineGroup]): XLResult[Sheet] =
+    com.tjclp.xl.charts.SparklineGroup.validate(groups).map(_ => copy(sparklineGroups = groups))
 
   def withProtection(value: com.tjclp.xl.protection.SheetProtection): Sheet =
     copy(protection = Some(value))
@@ -271,7 +275,9 @@ final case class Sheet(
     val propIndices =
       if rowAxis then rowProperties.keysIterator.map(_.index0)
       else columnProperties.keysIterator.map(_.index0)
-    ((cells.refs ++ comments.keysIterator ++ drawingRefs ++ freezeRefs).map(axisOf)
+    ((sparklineGroups.iterator.flatMap(
+      _.sparklines.iterator.map(_.location)
+    ) ++ cells.refs ++ comments.keysIterator ++ drawingRefs ++ freezeRefs).map(axisOf)
       ++ propIndices).maxOption
 
   /**
@@ -475,6 +481,8 @@ final case class Sheet(
       mergedRanges = newMerges,
       freezePane = newFreeze,
       drawings = newDrawings,
+      sparklineGroups = com.tjclp.xl.charts.SparklineGroup
+        .shift(sparklineGroups, name, name.value, rowAxis, at, count, deleting, true),
       conditionalFormats = newCondFmts,
       dataValidations = newDataValidations,
       pageSetup = newPageSetup,
@@ -1002,7 +1010,11 @@ final case class Sheet(
           )
         case other => other
       }
-      copy(drawings = newDrawings)
+      copy(
+        drawings = newDrawings,
+        sparklineGroups = com.tjclp.xl.charts.SparklineGroup
+          .shift(sparklineGroups, name, edited, isRow, at, count, deleting, false)
+      )
 
   /** Remove the drawing at `index` (z-order position); identity when out of range. */
   def removeDrawing(index: Int): Sheet =
