@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Workbook and worksheet editing protection, cell locks and write reservations now round-trip in XLSB and XLSX. Saving a detached workbook retains its worksheet permissions and password verifier.
+  Protection attributes the model cannot represent (an empty `password`, a non-boolean flag, an incomplete ISO verifier) read as their defaults and ride through saves verbatim instead of failing the read.
 
 - **`xl audit` notes three of Excel's background error-checking rules** (#865): `Formula
   inconsistent with other formulas in the region` (the formulas either side of a cell, in its row
