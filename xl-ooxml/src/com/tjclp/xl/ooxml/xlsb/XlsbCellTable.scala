@@ -37,6 +37,11 @@ private[xl] object XlsbCellTable:
     then break(Left(XLError.InvalidWorkbook("edited coordinate is outside the XLSB grid")))
     val byRow = edits.toVector.groupMap(_._1.row.index0)(kv => (kv._1.col.index0, kv._2))
     val pendingRows = mutable.TreeSet.from(byRow.keys)
+    val occupancyChanged = edits.exists((ref, cell) => before.cells.contains(ref) != cell.isDefined)
+    val rowPrefixes =
+      if occupancyChanged then read(XlsbFontMetrics.prefixes(path, original))
+      else XlsbFontMetrics.RowPrefixes(None, Map.empty)
+    val newDescent = rowPrefixes.default.map(p => read(XlsbFontMetrics.rowEnvelope(p)))
     val changes = mutable.ArrayBuffer.empty[Replacement]
     val stored = mutable.ArrayBuffer.empty[Stored]
     var header = Option.empty[Biff12.Record]
@@ -68,6 +73,7 @@ private[xl] object XlsbCellTable:
       val cells = byRow(row).sortBy(_._1).collect { case (col, Some(c)) => col -> c }
       if cells.nonEmpty then
         val bytes = Biff12Out.encode { out =>
+          newDescent.foreach(out.bytes)
           out.bytes(rowHeader(row, None, cells.map(_._1)))
           cells.foreach { (col, c) =>
             val encoded = read(encode(c, emptyHeader(col), None));
@@ -129,10 +135,11 @@ private[xl] object XlsbCellTable:
         case 148 => dimension = Some(r)
         case 145 => inside = true
         case 0 if inside =>
-          finish(r.frameOffset)
+          val insertAt = rowPrefixes.starts.getOrElse(r.frameOffset, r.frameOffset)
+          finish(insertAt)
           current = read(r.int(0)); previousColumn = -1
           pendingRows.rangeUntil(current).toVector.foreach { i =>
-            pendingRows.remove(i); addRow(i, r.frameOffset)
+            pendingRows.remove(i); addRow(i, insertAt)
           }
           header = Option.when(pendingRows.remove(current))(r)
           stored.clear(); prefix = None
@@ -171,7 +178,6 @@ private[xl] object XlsbCellTable:
       Right(())
     })
     if pendingRows.nonEmpty then break(Left(XLError.InvalidWorkbook(s"$path missing sheet data")))
-    val occupancyChanged = edits.exists((ref, cell) => before.cells.contains(ref) != cell.isDefined)
     dimension.filter(_ => occupancyChanged).foreach { r =>
       val range = after.cells.extent.getOrElse(CellRange(ARef.from0(0, 0), ARef.from0(0, 0)))
       val payload = Biff12Out.encode { p =>

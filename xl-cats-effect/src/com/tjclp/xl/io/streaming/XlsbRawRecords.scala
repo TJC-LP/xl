@@ -39,7 +39,13 @@ private[io] final class XlsbRawRecords(path: String, source: InputStream, config
     else if left == 1 then bad("overlong record header")
     else variable(octet(), left - 1, shift + 7, n)
 
-  final class Frame(val kind: Int, val size: Int, val start: Long, val semantic: Boolean):
+  final class Frame(
+    val kind: Int,
+    val size: Int,
+    val start: Long,
+    val semantic: Boolean,
+    val enclosing: List[Int]
+  ):
     def position: Long = offset
     def left: Int = remaining
 
@@ -97,6 +103,7 @@ private[io] final class XlsbRawRecords(path: String, source: InputStream, config
             )
           )
         remaining = size
+        val enclosing = ends
         val semantic = k match
           case 35 | 37 => ends = (k + 1) :: ends; false
           case 36 | 38 =>
@@ -105,6 +112,6 @@ private[io] final class XlsbRawRecords(path: String, source: InputStream, config
               case _ => bad("mismatched extension block")
             false
           case _ => ends.isEmpty
-        f(new Frame(k, size, start, semantic))
+        f(new Frame(k, size, start, semantic, enclosing))
         if remaining != 0 then bad("record not fully consumed")
     if ends.nonEmpty then bad("unterminated extension block")

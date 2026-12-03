@@ -2,7 +2,7 @@ package com.tjclp.xl.io
 
 import scala.collection.mutable
 import com.tjclp.xl.error.XLResult
-import com.tjclp.xl.ooxml.xlsb.Biff12
+import com.tjclp.xl.ooxml.xlsb.{Biff12, XlsbBookExtensions}
 
 /** Inventory unrepresented features of the source workbook or worksheet before publishing. */
 private[io] object ConversionAudit:
@@ -71,9 +71,9 @@ private[io] object ConversionAudit:
                     )).nonEmpty) =>
               "unconverted fileSharing extension"
             case e: scala.xml.Elem
-                if !known(
-                  e.label
-                ) && !(e.label == "workbookProtection" && e.attributes.isEmpty && e.child.isEmpty) =>
+                if !known(e.label) && (sheet || !XlsbBookExtensions.recognizedXml(
+                  e
+                )) && !(e.label == "workbookProtection" && e.attributes.isEmpty && e.child.isEmpty) =>
               s"unconverted ${e.label} element"
           }
           .distinct
@@ -84,20 +84,22 @@ private[io] object ConversionAudit:
         val known =
           if sheet then sheetRecords ++ Set(535, 537, 678) else bookRecords ++ bookProtection + 154
         val unknown = mutable.LinkedHashSet.empty[String]
-        var depth = 0
         Biff12
-          .foldFrames(path, bytes, ()) { (_, r) =>
-            if !sheet && depth == 0 && (r.kind == 548 || r.kind == 676) then
+          .foldWithContext(path, bytes, ()) { (_, r, blocks) =>
+            if !sheet && blocks.isEmpty && (r.kind == 548 || r.kind == 676) then
               com.tjclp.xl.ooxml.xlsb.XlsbFileSharing.hasTrailingData(r).map { extra =>
                 if extra then unknown += "unconverted file-sharing record extension"
                 ()
               }
             else
               r.kind match
-                case 35 | 37 => depth += 1
-                case 36 | 38 => depth -= 1
-                case 3072 if depth > 0 => () // optional revision UID
-                case k if depth > 0 => unknown += s"unconverted BIFF12 extension record $k"
+                case 1024 | 1045 if blocks == List(37) && sheet => ()
+                case 2071 if blocks == List(37) && !sheet => ()
+                case 2091 | 5095 | 5096 | 5097 if blocks == List(35) && !sheet => ()
+                // MS-XLSB 2.4.769 requires non-Excel consumers to ignore the runtime revision pointer.
+                case 3073 if blocks.nonEmpty && !sheet => ()
+                case 3072 if blocks.nonEmpty => () // optional revision UID
+                case k if blocks.nonEmpty => unknown += s"unconverted BIFF12 extension record $k"
                 case k if !known(k) => unknown += s"unconverted BIFF12 record $k"
                 case _ => ()
               Right(())

@@ -120,6 +120,25 @@ private[xl] object Biff12:
               case Right(updated) => loop(next, updated)
     loop(0, initial)
 
+  /**
+   * Visit extension payloads with their actual enclosing block identities. BIFF12 explicitly
+   * permits codes in a future-record block to coincide with ordinary cell records.
+   */
+  def foldWithContext[A](path: String, bytes: Array[Byte], initial: A)(
+    f: (A, Record, List[Int]) => XLResult[A]
+  ): XLResult[A] =
+    foldFrames(path, bytes, (initial, List.empty[Int])) { case ((state, blocks), r) =>
+      r.kind match
+        case 35 | 37 => Right(state -> (r.kind :: blocks))
+        case 36 | 38 =>
+          blocks match
+            case start :: rest if start + 1 == r.kind => Right(state -> rest)
+            case _ => Left(r.invalid("unexpected extension end"))
+        case _ => f(state, r, blocks).map(_ -> blocks)
+    }.flatMap { (state, blocks) =>
+      Either.cond(blocks.isEmpty, state, XLError.ParseError(path, "unterminated extension block"))
+    }
+
   /** Fold one framed part, skipping uninterpreted payloads without copying them. */
   def fold[A](path: String, bytes: Array[Byte], begin: Int, end: Int, initial: A)(
     consume: (A, Record) => XLResult[A]

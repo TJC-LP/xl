@@ -17,6 +17,7 @@ import com.tjclp.xl.error.{XLError, XLException, XLResult}
 import com.tjclp.xl.io.streaming.{
   StreamingTransform,
   XlsbRawRecords,
+  XlsbStreamDescent,
   XlsbStreamIndex,
   XlsbStreamLayouts,
   XlsbStreamSheet,
@@ -329,6 +330,16 @@ private[xl] object XlsbStreamEdits:
               )
               var typesChanged = false
               val srcStyles = ok(pkg.styles(c))
+              val knownFonts = ok(
+                pkg.optionalPart(c.main, c.rels, XmlUtil.relTypeStyles)(p =>
+                  pkg
+                    .openPart(p)
+                    .map(in =>
+                      Using.resource(in)(stream => XlsbStreamDescent.known(p, stream, config))
+                    )
+                )
+              ).contains(true)
+
               val runFonts = requested
                 .flatMap(_._2.cells.values)
                 .flatMap {
@@ -410,6 +421,12 @@ private[xl] object XlsbStreamEdits:
                       XlsbStreamLayouts.planMerges(path, in, patch.metadata, config)
                     )
                   else XlsbStreamLayouts.noMerges
+                val metrics =
+                  if knownFonts then
+                    Using.resource(ok(pkg.openPart(path)))(in =>
+                      XlsbStreamDescent.scan(path, in, srcStyles, config)
+                    )
+                  else XlsbStreamDescent.none
                 val res = Using.resource(ok(pkg.openPart(path))) { in =>
                   Using.resource(new BufferedOutputStream(Files.newOutputStream(staged))) { out =>
                     XlsbStreamSheet.write(
@@ -423,7 +440,8 @@ private[xl] object XlsbStreamEdits:
                       book.context(tab, extTabs),
                       book.date1904,
                       config,
-                      mergePlan
+                      mergePlan,
+                      metrics
                     )
                   }
                 }
