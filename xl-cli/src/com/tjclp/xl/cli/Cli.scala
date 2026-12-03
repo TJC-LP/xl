@@ -405,7 +405,7 @@ object Cli:
   /**
    * The flag decline-effect's `CommandIOApp` added: `--version`/`-v`, partially visible. Plain, it
    * prints the bare version; with `--json` (#937) it is the `ok:true` envelope whose `data.version`
-   * is that version, under the verb `""` a top-level `--help --json` uses.
+   * is that version, under the verb `"version"` (#952: not the `""` of a top-level `--help`).
    */
   private def versionFlag(io: CliIO): Opts[IO[ExitCode]] =
     val flag = Opts.flag(
@@ -418,6 +418,6 @@ object Cli:
       mode match
         case OutputMode.Json =>
           val data = ujson.Obj("version" -> ujson.Str(BuildInfo.version))
-          emit(Outcome.ok("", Payload.Json(data)), mode, io)
+          emit(Outcome.ok("version", Payload.Json(data)), mode, io)
         case OutputMode.Text => io.out(BuildInfo.version).as(ExitCode.Success)
     }
