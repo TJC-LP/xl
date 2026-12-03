@@ -41,7 +41,10 @@ private[xl] object XlsbStyles:
   ): XLResult[Extended] =
     XlsbStyleExtension(path, source, edits, runFonts)
 
-  def write(index: StyleIndex): XLResult[Array[Byte]] = XlsbStyleWriter.write(index)
+  def write(index: StyleIndex): XLResult[Array[Byte]] = XlsbStyleWriter.write(index, Vector.empty)
+
+  def write(index: StyleIndex, dxfs: Vector[com.tjclp.xl.styles.Dxf]): XLResult[Array[Byte]] =
+    XlsbStyleWriter.write(index, dxfs)
 
   def read(path: String, bytes: Array[Byte]): XLResult[WorkbookStyles] =
     for

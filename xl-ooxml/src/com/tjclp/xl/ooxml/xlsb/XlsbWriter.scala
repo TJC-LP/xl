@@ -83,7 +83,11 @@ object XlsbWriter:
         }
       }
       styleBytes <- XlsbStyles.write(styles.index)
-      strings <- XlsbWriteStrings.from(wb, styles)
+      groups <- wb.sheets.zipWithIndex.traverse { (s, i) =>
+        XlsbFormulaGroups.plan(s, calculation.context(Some(i)))
+      }
+      needsMetadata = groups.exists(_.exists(_.dynamic))
+      strings <- XlsbWriteStrings.from(wb, styles, groups)
       sst = strings.part
       drawings = XlsxWriter.planDrawingWrites(wb, None, wb.sheets.indices.toSet)
       links = wb.sheets.map(s => collectHyperlinks(s))
@@ -94,6 +98,7 @@ object XlsbWriter:
           styles,
           styles.bySheet.getOrElse(index, Map.empty),
           calculation.context(Some(index)),
+          groups(index),
           wb.metadata.date1904,
           links(index),
           drawings.sheetRelAdditions.get(index),
@@ -149,6 +154,12 @@ object XlsbWriter:
       )
       val styleRel = Relationship(s"rId${paths.size + 1}", XmlUtil.relTypeStyles, "styles.bin")
       val themeRel = Relationship(s"rId${paths.size + 3}", XmlUtil.relTypeTheme, "theme/theme1.xml")
+      val metadataRel = Option.when(needsMetadata)(
+        Relationship(s"rId${paths.size + 4}", XmlUtil.relTypeSheetMetadata, "metadata.bin")
+      )
+      val metadataPart =
+        Option.when(needsMetadata)(XlsbDynamicMetadata.path -> XlsbDynamicMetadata.part)
+      val metadataOverride = metadataPart.map(p => ("/" + p._1) -> XlsbDynamicMetadata.contentType)
       val overrides = paths.map(p => s"/$p" -> sheetType).toMap ++
         Map(
           s"/$workbookPath" -> workbookType,
@@ -165,7 +176,7 @@ object XlsbWriter:
       val types =
         ContentTypes(
           Map("rels" -> XmlUtil.ctRelationships, "xml" -> "application/xml") ++ vmlDefault,
-          overrides ++ noteOverrides ++ tableOverrides
+          overrides ++ noteOverrides ++ tableOverrides ++ metadataOverride
         )
           .withDocPropsOverrides(core.isDefined, app.isDefined)
           .withDrawingOverrides(drawings.allPartPaths)
@@ -180,9 +191,9 @@ object XlsbWriter:
           .forPalette(wb.metadata.theme)
           .getBytes(StandardCharsets.UTF_8),
         "xl/_rels/workbook.bin.rels" -> xml(
-          Relationships((sheetRels :+ styleRel :+ themeRel) ++ sstRel).toXml
+          Relationships((sheetRels :+ styleRel :+ themeRel) ++ sstRel ++ metadataRel).toXml
         )
-      ) ++ worksheets ++ worksheetRels ++ drawingParts ++ tableParts ++ commentParts.flatten ++ sst
+      ) ++ worksheets ++ worksheetRels ++ drawingParts ++ tableParts ++ metadataPart ++ commentParts.flatten ++ sst
         .map(
           stringsPath -> _
         ) ++ core.map(e => DocProps.corePath -> xml(e)) ++ app.map(e => DocProps.appPath -> xml(e))
@@ -278,6 +289,7 @@ object XlsbWriter:
     styles: XlsbWriteStyles,
     styleIds: Map[Int, Int],
     formulaContext: XlsbFormula.Context,
+    groups: Vector[XlsbFormulaGroups.Group],
     date1904: Boolean,
     links: Seq[HyperlinkEntry],
     drawing: Option[Relationship],
@@ -302,30 +314,36 @@ object XlsbWriter:
       )
     Right(Biff12Out.encode { out =>
       out.record(129)
-      out.bytes(XlsbSheetLayout.prefix(sheet, styleIds).fold(e => break(Left(e)), identity))
+      out.bytes(
+        XlsbSheetLayout
+          .prefix(sheet, styleIds, groups.map(_.range))
+          .fold(e => break(Left(e)), identity)
+      )
       out.record(145)
       val all = sheet.cells.iterator.buffered
+      val groupRows = new XlsbFormulaGroups.Rows(groups)
       val propertyRows =
         sheet.rowProperties.keysIterator.map(_.index0).toVector.sorted.iterator.buffered
-      while all.hasNext || propertyRows.hasNext do
-        val row = math.min(
+      while all.hasNext || propertyRows.hasNext || groupRows.nextRow.isDefined do
+        val storedRow = math.min(
           all.headOption.fold(Int.MaxValue)(_.row.index0),
           propertyRows.headOption.getOrElse(Int.MaxValue)
         )
+        val row = math.min(storedRow, groupRows.nextRow.getOrElse(Int.MaxValue))
         if propertyRows.headOption.contains(row) then propertyRows.next()
         val cells = Vector.newBuilder[Cell]
         while all.hasNext && all.head.row.index0 == row do cells += all.next()
-        val batch = cells.result()
-        val spans = batch.groupBy(_.col.index0 / 1024).toVector.sortBy(_._1).map { (_, segment) =>
-          segment(0).col.index0 -> segment(segment.size - 1).col.index0
-        }
+        val batch = groupRows.cells(row, cells.result()).fold(e => break(Left(e)), identity)
+        val spans =
+          batch.groupBy(_._1.col.index0 / 1024).toVector.sortBy(_._1).map { (_, segment) =>
+            segment(0)._1.col.index0 -> segment(segment.size - 1)._1.col.index0
+          }
         val hdr =
           XlsbSheetLayout.rowHeader(sheet, row, spans, styleIds).fold(e => break(Left(e)), identity)
         out.record(0, hdr)
-        batch.foreach { c =>
-          writeCell(out, c, sst, sheet, styles, styleIds, formulaContext, date1904).left.foreach(
-            e => break(Left(e))
-          )
+        batch.foreach { (c, group) =>
+          writeCell(out, c, group, sst, sheet, styles, styleIds, formulaContext, date1904).left
+            .foreach(e => break(Left(e)))
         }
       out.record(146)
       sheet.autoFilter
@@ -392,6 +410,7 @@ object XlsbWriter:
   private def writeCell(
     out: Biff12Out,
     c: Cell,
+    group: Option[XlsbFormulaGroups.Group],
     sst: XlsbWriteStrings,
     sheet: Sheet,
     styles: XlsbWriteStyles,
@@ -401,15 +420,39 @@ object XlsbWriter:
   ): XLResult[Unit] =
     styles.xf(c, sheet, ids).flatMap { xf =>
       val header = Biff12Out.encode { p => p.int(c.col.index0); p.int(xf) }
-      c.value match
-        case _: CellValue.Text | _: CellValue.RichText =>
-          sst
-            .indexOf(c.value, styles.baseFont(xf))
-            .toRight(XLError.InvalidWorkbook(s"missing shared string at ${c.toA1}"))
-            .map(i => out.record(7, Biff12Out.encode { p => p.bytes(header); p.int(i) }))
-        case f: CellValue.Formula =>
-          XlsbCalculation.formulaRecord(f, c.ref, header, formulaContext, date1904).map(out.bytes)
-        case _ => encodeLiteral(c.value, header, date1904, c.toA1).map(out.bytes)
+      group match
+        case Some(g) =>
+          val master = c.ref == g.range.start
+          val cache = c.value match
+            case f: CellValue.Formula => f.cachedValue
+            case v => Some(v)
+          if master && g.dynamic then out.record(49, Biff12Out.encode(_.int(1)))
+          val record =
+            if g.array then
+              XlsbCalculation.cachedRecord(
+                cache,
+                header,
+                g.pointer,
+                g.calculate || cache.isEmpty,
+                date1904
+              )
+            else literalRecord(cache.getOrElse(CellValue.Empty), header, date1904)
+          record.map { bytes =>
+            out.bytes(bytes)
+            if master then out.bytes(g.master)
+          }
+        case None =>
+          c.value match
+            case _: CellValue.Text | _: CellValue.RichText =>
+              sst
+                .indexOf(c.value, styles.baseFont(xf))
+                .toRight(XLError.InvalidWorkbook(s"missing shared string at ${c.toA1}"))
+                .map(i => out.record(7, Biff12Out.encode { p => p.bytes(header); p.int(i) }))
+            case f: CellValue.Formula =>
+              XlsbCalculation
+                .formulaRecord(f, c.ref, header, formulaContext, date1904)
+                .map(out.bytes)
+            case _ => encodeLiteral(c.value, header, date1904, c.toA1).map(out.bytes)
     }
 
   private def encodeLiteral(

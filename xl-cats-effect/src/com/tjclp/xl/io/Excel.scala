@@ -434,7 +434,7 @@ object Excel:
    *   (`IOError`, `ParseError`, `SecurityError`)
    */
   def readMetadata(path: String): LightMetadata =
-    WorkbookMetadataReader.read(Paths.get(path)).fold(e => throw XLException(e), identity)
+    excel.readMetadata(Paths.get(path)).unsafeRunSync()
 
   /**
    * Write workbook to file path (Easy Mode).

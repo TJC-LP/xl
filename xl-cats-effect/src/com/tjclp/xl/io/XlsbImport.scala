@@ -10,9 +10,16 @@ import scala.util.{Try, Using}
 
 import cats.syntax.all.*
 
-import com.tjclp.xl.addressing.SheetName
+import com.tjclp.xl.addressing.{ARef, SheetName}
 import com.tjclp.xl.context.{SourceContext, SourceContent, XlsbSource}
-import com.tjclp.xl.cells.CellValue
+import com.tjclp.xl.cells.{ArrayMode, CellValue}
+import com.tjclp.xl.ooxml.{SSTEntry, SharedStrings}
+import com.tjclp.xl.ooxml.xlsb.{
+  XlsbDynamicMetadata,
+  XlsbConditionalFormats,
+  XlsbValidations,
+  XlsbDxfs
+}
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.io.streaming.ZipEntryGuard
 import com.tjclp.xl.ooxml.{
@@ -62,10 +69,12 @@ private[io] object XlsbImport:
     val positions = SourceSheetIndex(tabs.map(_.kind.isEmpty))
   private[io] final case class ModelData(
     styles: WorkbookStyles,
-    strings: Vector[CellValue],
+    sst: Option[SharedStrings],
+    dynamic: Map[Int, ArrayMode.Dynamic],
     externalTabs: Map[String, Vector[String]]
   ):
-    val registry = XlsxReader.buildStyleRegistry(styles)._1
+    lazy val strings = sst.fold(Vector.empty[CellValue])(t => t.strings.map(t.toCellValue))
+    lazy val registry = XlsxReader.buildStyleRegistry(styles)._1
     def rich(r: Biff12.Record, offset: Int, limit: Int): XLResult[CellValue] =
       XlsbRichString.read(r, offset, styles.fonts, limit).map(_.value)
 
@@ -123,6 +132,10 @@ private[io] object XlsbImport:
       case e => XLError.IOError(Option(e.getMessage).getOrElse(e.toString))
     }.flatten
 
+  /** Streaming limits apply to consumed parts. Unrelated worksheet sizes are immaterial. */
+  def forStream(zip: ZipFile, config: ReaderConfig): XLResult[Package] =
+    validateArchive(zip, config.copy(maxUncompressedSize = 0L)).map(_ => new Package(zip, config))
+
   private def validateArchive(zip: ZipFile, config: ReaderConfig): XLResult[Unit] =
     if config.maxEntryCount > 0 && zip.size() > config.maxEntryCount then
       Left(XLError.SecurityError(s"XLSB archive exceeds entry limit ${config.maxEntryCount}"))
@@ -151,6 +164,12 @@ private[io] object XlsbImport:
       .build()
 
     def part(path: String): XLResult[Array[Byte]] =
+      Try(readPart(path)).toEither.left.map {
+        case e: ZipEntryGuard.LimitExceeded => e.error
+        case e => XLError.IOError(Option(e.getMessage).getOrElse(e.toString))
+      }.flatten
+
+    private def readPart(path: String): XLResult[Array[Byte]] =
       Option(zip.getEntry(path)).toRight(XLError.ParseError(path, "missing XLSB part")).flatMap {
         entry =>
           val size = entry.getSize
@@ -253,30 +272,57 @@ private[io] object XlsbImport:
         )
       yield Catalog(path, book, root, rels, tabs)
 
-    def modelData(c: Catalog): XLResult[ModelData] =
-      for
-        style <- optionalPart(c.main, c.rels, XmlUtil.relTypeStyles)(p =>
-          part(p).flatMap(XlsbStyles.read(p, _))
-        )
-        styles = style.getOrElse(WorkbookStyles.default)
-        strings <- optionalPart(c.main, c.rels, XmlUtil.relTypeSharedStrings) { p =>
-          part(p).flatMap(b =>
-            Biff12.fold(p, b, 159, 160, Vector.empty[CellValue]) { (items, r) =>
-              if r.kind == 19 then
-                XlsbRichString
-                  .read(r, 0, styles.fonts, config.maxStringLength)
-                  .map(v => items :+ v.value)
-              else Right(items)
+    def styles(c: Catalog): XLResult[WorkbookStyles] =
+      optionalPart(c.main, c.rels, XmlUtil.relTypeStyles)(p =>
+        part(p).flatMap(XlsbStyles.read(p, _))
+      )
+        .map(_.getOrElse(WorkbookStyles.default))
+
+    def sharedStrings(c: Catalog, st: WorkbookStyles): XLResult[Option[SharedStrings]] =
+      optionalPart(c.main, c.rels, XmlUtil.relTypeSharedStrings) { p =>
+        part(p).flatMap { bytes =>
+          Biff12
+            .fold(p, bytes, 159, 160, (0, Vector.empty[SSTEntry])) { (state, r) =>
+              r.kind match
+                case 159 => r.int(0).map(total => total -> state._2)
+                case 19 =>
+                  XlsbRichString.read(r, 0, st.fonts, config.maxStringLength).flatMap { v =>
+                    v.value match
+                      case CellValue.Text(t) => Right(state._1 -> (state._2 :+ Left(t)))
+                      case CellValue.RichText(t) => Right(state._1 -> (state._2 :+ Right(t)))
+                      case _ => Left(r.invalid("invalid string table item"))
+                  }
+                case _ => Right(state)
             }
-          )
+            .map((total, entries) => SharedStrings.fromDedupedEntries(entries, total))
         }
-        externals <- c.rels.findAllByType(XmlUtil.relTypeExternalLink).toVector.traverse { rel =>
+      }
+
+    def externalTabs(c: Catalog): XLResult[Map[String, Vector[String]]] =
+      c.rels
+        .findAllByType(XmlUtil.relTypeExternalLink)
+        .toVector
+        .traverse { rel =>
           for
             p <- target(c.main, rel)
             names <- part(p).flatMap(XlsbFormulaTables.externalTabNames(p, _))
           yield rel.id -> names
         }
-      yield ModelData(styles, strings.getOrElse(Vector.empty), externals.toMap)
+        .map(_.toMap)
+
+    def modelData(
+      c: Catalog,
+      cached: Option[Option[SharedStrings]] = None,
+      styleCache: Option[WorkbookStyles] = None
+    ): XLResult[ModelData] =
+      for
+        st <- styleCache.fold(styles(c))(Right(_))
+        strings <- cached.fold(sharedStrings(c, st))(Right(_))
+        dynamic <- optionalPart(c.main, c.rels, XmlUtil.relTypeSheetMetadata)(p =>
+          part(p).flatMap(XlsbDynamicMetadata.read(p, _))
+        )
+        externals <- externalTabs(c)
+      yield ModelData(st, strings, dynamic.getOrElse(Map.empty), externals)
 
     private val access = XlsbObjectReader.Access(
       part,
@@ -290,7 +336,16 @@ private[io] object XlsbImport:
     private def readModel(c: Catalog): XLResult[Workbook] =
       for
         data <- modelData(c)
+        dxfs <- optionalPart(c.main, c.rels, XmlUtil.relTypeStyles)(p =>
+          part(p).flatMap(XlsbDxfs.read(p, _))
+        )
         sheets <- c.worksheets.traverse { (tab, p) =>
+          val context = c.book.context(tab, data.externalTabs)
+          def decode(shared: Boolean)(raw: Array[Byte], at: ARef) =
+            XlsbFormula.decode(raw, at, context, shared).map {
+              case XlsbFormula.Decoded.Expression(text, _) => Some(text)
+              case _ => None
+            }
           for
             bytes <- part(p)
             cells <- XlsbParts.worksheetModel(
@@ -299,9 +354,10 @@ private[io] object XlsbImport:
               tab.name,
               data.strings,
               config,
-              c.book.context(tab, data.externalTabs),
+              context,
               data.registry,
-              (r, i) => data.rich(r, i, config.maxStringLength)
+              (r, i) => data.rich(r, i, config.maxStringLength),
+              data.dynamic
             )
             layout <- XlsbSheetLayout.read(p, bytes, cells)
             sheet <- XlsbObjectReader.sheet(
@@ -311,13 +367,16 @@ private[io] object XlsbImport:
               access,
               data.styles.fonts,
               config.maxStringLength,
-              (frame, at) =>
-                XlsbFormula.decode(frame, at, c.book.context(tab, data.externalTabs)).map {
-                  case XlsbFormula.Decoded.Expression(text, _) => Some(text)
-                  case _ => None
-                }
+              decode(false)
             )
-          yield sheet
+            formats <- XlsbConditionalFormats.read(
+              p,
+              bytes,
+              decode(true),
+              dxfs.getOrElse(Vector.empty)
+            )
+            validations <- XlsbValidations.read(p, bytes, decode(true))
+          yield sheet.copy(conditionalFormats = formats.blocks, dataValidations = validations)
         }
         names <- c.book.tables.definitions(c.book.tabs, data.externalTabs)
         theme <- optionalPart(c.main, c.rels, XmlUtil.relTypeTheme)(p =>

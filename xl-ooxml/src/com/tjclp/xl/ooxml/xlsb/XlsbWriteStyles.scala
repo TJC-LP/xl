@@ -74,14 +74,24 @@ private[xlsb] object XlsbWriteStrings:
     case CellValue.RichText(_) => value -> baseFont
     case _ => value -> 0
 
-  def from(wb: Workbook, styles: XlsbWriteStyles): XLResult[XlsbWriteStrings] = boundary:
+  def from(
+    wb: Workbook,
+    styles: XlsbWriteStyles,
+    groups: Vector[Vector[XlsbFormulaGroups.Group]]
+  ): XLResult[XlsbWriteStrings] = boundary:
     val entries = mutable.LinkedHashMap.empty[(CellValue, Int), Int]
     var count = 0L
     wb.sheets.zipWithIndex.foreach { (sheet, i) =>
       val ids = styles.bySheet.getOrElse(i, Map.empty)
+      // A text cached result of an array member belongs in BrtFmlaString, not the SST.
+      val cachedText = groups(i).iterator
+        .filter(_.array)
+        .flatMap(g => sheet.cells.inRange(g.range))
+        .collect { case Cell(ref, _: CellValue.Text | _: CellValue.RichText, _, _) => ref }
+        .toSet
       sheet.cells.iterator.foreach { c =>
         c.value match
-          case _: CellValue.Text | _: CellValue.RichText =>
+          case _: CellValue.Text | _: CellValue.RichText if !cachedText(c.ref) =>
             val xf = styles.xf(c, sheet, ids).fold(e => break(Left(e)), identity)
             val k = key(c.value, styles.baseFont(xf))
             entries.getOrElseUpdate(k, entries.size)

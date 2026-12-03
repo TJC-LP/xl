@@ -22,6 +22,16 @@ private[xl] object WorkbookFile:
    * packages are identified by the declared type of the target of the officeDocument relationship.
    */
   def binary(zip: ZipFile, config: ReaderConfig): XLResult[Boolean] =
+    declaredBinary(zip, config) match
+      case Left(e) =>
+        // A small streaming budget may be intended for the SST itself. Where the format is
+        // unambiguous, let that reader enforce its budget on the part the caller requested.
+        val xml = Option(zip.getEntry("xl/workbook.xml")).isDefined
+        val bin = Option(zip.getEntry("xl/workbook.bin")).isDefined
+        if xml != bin then Right(bin) else Left(e)
+      case success => success
+
+  private def declaredBinary(zip: ZipFile, config: ReaderConfig): XLResult[Boolean] =
     val pkg = new XlsbImport.Package(zip, config)
     if Option(zip.getEntry("[Content_Types].xml")).isEmpty then Right(false)
     else

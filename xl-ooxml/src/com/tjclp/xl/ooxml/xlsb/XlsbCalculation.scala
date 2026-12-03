@@ -112,7 +112,7 @@ private[xlsb] final class XlsbCalculation(wb: Workbook):
         })
     }
 
-private[xlsb] object XlsbCalculation:
+private[xl] object XlsbCalculation:
   def formulaRecord(
     f: CellValue.Formula,
     at: ARef,
@@ -138,7 +138,7 @@ private[xlsb] object XlsbCalculation:
    * BIFF12 requires a cached field. An uncached authored formula uses an empty string result and
    * requests recalculation when Excel opens the workbook (GrbitFmla.fAlwaysCalc).
    */
-  private def cachedRecord(
+  def cachedRecord(
     value: Option[CellValue],
     header: Array[Byte],
     tokens: Array[Byte],
