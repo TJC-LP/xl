@@ -97,6 +97,14 @@ private[xlsb] final class PivotPart(path: String, stop: XLError => Nothing):
       Biff12.foldFrames(path, data, Vector.empty[Biff12.Record])((v, r) => Right(v :+ r))
     )
     private var i = 0
+    def revisionUid(): Option[XlsbStyleUids.Uid] = Option.when(nextKind == 37) {
+      val start = read(37).record
+      if !Biff12.pivotRevisionSelector(get(Biff12.readExtension(start))) then
+        fail("unsupported pivot root extension")
+      val id = get(XlsbStyleUids.text(read(3072).record))
+      empty(38)
+      XlsbStyleUids.Uid(start.frameOffset, id)
+    }
     def nextKind: Int = records.lift(i).fold(-1)(_.kind)
     def read(kind: Int): Cursor =
       val r = records.lift(i).getOrElse(fail(s"missing pivot record $kind"))

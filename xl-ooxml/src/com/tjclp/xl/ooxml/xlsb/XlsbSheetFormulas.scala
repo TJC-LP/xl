@@ -101,6 +101,22 @@ private[xl] object XlsbSheetFormulas:
           )
     yield group
 
+  /**
+   * A shared bounding rectangle may overlap another group. Its master is the first participating
+   * formula cell, which its PtgExp identifies. Arrays and what-if tables retain a corner anchor.
+   */
+  def groupAnchor(record: Biff12.Record, g: Group, preceding: Option[ARef]): XLResult[ARef] =
+    g match
+      case _: Group.Shared =>
+        preceding
+          .filter(g.range.contains)
+          .toRight(record.invalid("shared definition without a master cell inside its bounds"))
+      case _: Group.ArrayGroup =>
+        preceding
+          .filter(_ == g.range.start)
+          .toRight(record.invalid("array definition without its corner master cell"))
+      case _: Group.Table => Right(g.range.start)
+
   def member(
     cell: Cell,
     anchor: ARef,
@@ -163,15 +179,20 @@ private[xl] object XlsbSheetFormulas:
           case other => typed(cell, other, FormulaKind.Normal(ca = ca), None)
       }
 
-    def group(r: Biff12.Record): XLResult[Unit] =
-      readGroup(r, arrayMode).flatMap { g =>
-        val anchor = g.range.start
-        Either.cond(
-          (r.kind == 428 || lastFormula.contains(anchor)) && !groups.contains(anchor),
-          groups.update(anchor, g),
-          r.invalid("group without its master formula cell")
+    def group(r: Biff12.Record, row: Int, col: Int): XLResult[Unit] =
+      for
+        g <- readGroup(r, arrayMode)
+        anchor <- groupAnchor(
+          r,
+          g,
+          lastFormula.filter(a => a.row.index0 == row && a.col.index0 == col)
         )
-      }
+        _ <- Either.cond(
+          !groups.contains(anchor),
+          groups.update(anchor, g),
+          r.invalid("duplicate formula group master")
+        )
+      yield ()
 
     def resolve(store: CellStore): XLResult[CellStore] =
       val resolved = pending.result().foldM(store) { case (cells, (cell, anchor, ca, bytes)) =>

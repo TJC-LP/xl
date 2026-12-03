@@ -25,7 +25,7 @@ private[xl] object XlsbSourceGroups:
   )
 
   private def isFormula(k: Int) = k >= 8 && k <= 11
-  private[xlsb] def formulaStart(r: Biff12.Record): XLResult[Int] = r.kind match
+  private[xl] def formulaStart(r: Biff12.Record): XLResult[Int] = r.kind match
     case 8 =>
       r.int(8)
         .flatMap(n =>
@@ -38,6 +38,29 @@ private[xl] object XlsbSourceGroups:
     case 9 => Right(18)
     case 10 | 11 => Right(11)
     case _ => Left(r.invalid("not a formula record"))
+
+  private[xl] def pointer(r: Biff12.Record): XLResult[Option[ARef]] =
+    formulaStart(r).flatMap { start =>
+      if r.payloadSize - start != 17 then Right(None)
+      else
+        for
+          n <- r.int(start)
+          token <- r.byte(start + 4)
+          aux <- r.int(start + 9)
+          master <-
+            if n != 5 || token != 1 || aux != 4 then Right(None)
+            else
+              for
+                row <- r.int(start + 5)
+                col <- r.int(start + 13)
+                _ <- Either.cond(
+                  row >= 0 && row <= Row.MaxIndex0 && col >= 0 && col <= Column.MaxIndex0,
+                  (),
+                  r.invalid("invalid shared/array master")
+                )
+              yield Some(ARef.from0(col, row))
+        yield master
+    }
 
   /**
    * Convert shared RefN/AreaN to ordinary Ref/Area while preserving absolute/mixed flags, token
@@ -107,22 +130,37 @@ private[xl] object XlsbSourceGroups:
     val drop = mutable.Map.empty[ARef, Native]
     val changes = Vector.newBuilder[Replacement]
     val changedRows = scala.collection.immutable.SortedMap
-      .from(changed.toVector.groupMap(_._1.row.index0)(_._1.col.index0))
+      .from(changed.keys.toVector.groupMap(_.row.index0)(_.col.index0))
+    val shared = mutable.Map.empty[ARef, Native]
+    val affected = mutable.Set.empty[ARef]
+    var sourceRow = -1
+    var sourceCol = -1
     get(Biff12.fold(path, source, 129, 130, ()) { (_, r) =>
-      if r.kind >= 426 && r.kind <= 428 then
+      if r.kind == 0 then
+        sourceRow = get(r.int(0))
+        sourceCol = -1
+      else if Biff12.cell(r.kind) then
+        sourceCol = if Biff12.shortCell(r.kind) then sourceCol + 1 else get(r.int(0))
+        if isFormula(r.kind) && changed.contains(ARef.from0(sourceCol, sourceRow)) then
+          get(pointer(r)).foreach(affected.add)
+      else if r.kind >= 426 && r.kind <= 428 then
         val area = get(XlsbSheetObjects.range(r, 0))
-        val intersects = changedRows
-          .rangeFrom(area.rowStart.index0)
-          .takeWhile(_._1 <= area.rowEnd.index0)
-          .exists(_._2.exists(c => c >= area.colStart.index0 && c <= area.colEnd.index0))
-        if intersects && (r.kind == 427 || changed.contains(area.start)) then
-          drop.update(
-            area.start,
-            Native(r.kind, area, r.payloadBytes.drop(if r.kind == 426 then 17 else 16), r)
-          )
-          changes += Replacement(r.frameOffset, r.endOffset, Array.emptyByteArray)
+        val master = if r.kind == 427 then ARef.from0(sourceCol, sourceRow) else area.start
+        def definition =
+          Native(r.kind, area, r.payloadBytes.drop(if r.kind == 426 then 17 else 16), r)
+        if r.kind == 427 then
+          val intersects = changedRows
+            .rangeFrom(area.rowStart.index0)
+            .takeWhile(_._1 <= area.rowEnd.index0)
+            .exists(_._2.exists(c => c >= area.colStart.index0 && c <= area.colEnd.index0))
+          if intersects then shared.update(master, definition)
+        else if changed.contains(master) then drop.update(master, definition)
       Right(())
     })
+    affected.foreach(a => shared.get(a).foreach(g => drop.update(a, g)))
+    drop.values.foreach(g =>
+      changes += Replacement(g.record.frameOffset, g.record.endOffset, Array.emptyByteArray)
+    )
     if drop.nonEmpty then
       var row = -1; var metadata = Option.empty[Biff12.Record]
       get(Biff12.fold(path, source, 129, 130, ()) { (_, r) =>

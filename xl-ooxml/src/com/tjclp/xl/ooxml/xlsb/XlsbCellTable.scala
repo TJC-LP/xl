@@ -150,7 +150,9 @@ private[xl] object XlsbCellTable:
           previousColumn = read(decoded.int(0))
           stored += Stored(r, decoded, previousColumn, prefix.getOrElse(r.frameOffset));
           prefix = None
-        case 426 | 427 | 428 =>
+        // SourceGroups already materialized each edited shared member by its PtgExp pointer.
+        // Other cells can occupy the same shared bounding rectangle.
+        case 426 | 428 =>
           val firstRow = read(r.int(0)); val lastRow = read(r.int(4))
           val firstCol = read(r.int(8)); val lastCol = read(r.int(12))
           if edits.exists { (a, c) =>

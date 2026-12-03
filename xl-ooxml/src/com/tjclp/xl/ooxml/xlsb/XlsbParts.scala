@@ -14,6 +14,13 @@ private[xl] object XlsbParts:
   // The Excel 2007 Beta 2 BrtFileVersion has a 20-byte fixed layout. A modern
   // BrtFileVersion contains a GUID followed by four counted strings (at least 32 bytes).
   private val beta2Version = Vector[Byte](4, 4, 0xb1.toByte, 15) ++ Vector.fill(16)(0.toByte)
+  private[xlsb] def isBeta2Version(r: Biff12.Record): Boolean =
+    r.payloadSize == 20 && r.payloadBytes.toVector == beta2Version
+
+  private[xlsb] def calculationFlags(r: Biff12.Record, beta2: Boolean): XLResult[Int] =
+    // Excel 2007 Beta 2 ends BrtCalcProp with one flag byte. Released BIFF12 uses two.
+    if beta2 then r.byte(24)
+    else for low <- r.byte(24); high <- r.byte(25) yield low | (high << 8)
 
   final case class Tab(
     name: SheetName,
@@ -48,7 +55,7 @@ private[xl] object XlsbParts:
           case 128 =>
             Right(
               book
-                .copy(legacyBeta2 = r.payloadSize == 20 && r.payloadBytes.toVector == beta2Version)
+                .copy(legacyBeta2 = isBeta2Version(r))
             )
           case 153 => r.int(0).map(flags => book.copy(date1904 = (flags & 1) != 0)) // BrtWbProp
           case 548 | 676 if model =>
@@ -73,7 +80,7 @@ private[xl] object XlsbParts:
                 .toRight(r.invalid("invalid calculation mode"))
               count <- r.int(8)
               delta <- r.double(12)
-              flags <- r.byte(24)
+              flags <- calculationFlags(r, book.legacyBeta2)
               _ <- Either.cond(
                 count >= 0 && delta.isFinite,
                 (),
@@ -280,7 +287,9 @@ private[xl] object XlsbParts:
           case 49 if state.inside && groups.isDefined =>
             r.int(0).map(index => state.copy(metadataIndex = index))
           case 426 | 427 | 428 if state.inside =>
-            groups.fold[XLResult[Rows]](Right(state))(_.group(r).map(_ => state))
+            groups.fold[XLResult[Rows]](Right(state))(
+              _.group(r, state.row, state.lastColumn).map(_ => state)
+            )
           case k if Biff12.cell(k) =>
             for
               _ <- Either.cond(

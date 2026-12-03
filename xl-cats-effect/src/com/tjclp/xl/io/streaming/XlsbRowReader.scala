@@ -129,6 +129,7 @@ private[xl] object XlsbRowReader:
       mutable.PriorityQueue.empty[(Int, ARef)](using Ordering.by[(Int, ARef), Int](_._1).reverse)
     private var row = -1
     private var lastColumn = -1
+    private var precedingFormula: Option[ARef] = None
     private var count = 0L
     private var inside = false
     private var metadataIndex = 0
@@ -152,15 +153,16 @@ private[xl] object XlsbRowReader:
       pending.clear()
       Right(result)
 
-    private def remember(g: Group): XLResult[Unit] =
+    private def remember(record: Biff12.Record): XLResult[Unit] = boundary:
+      val g = requireRight(XlsbSheetFormulas.readGroup(record, cellArrayMode))
       val r = g.range
-      if r.rowStart.index0 != row || active.contains(r.start) then
-        Left(XLError.ParseError(r.start.toA1, "formula group is not at its master row"))
+      val master = requireRight(XlsbSheetFormulas.groupAnchor(record, g, precedingFormula))
+      if active.contains(master) then Left(record.invalid("duplicate formula group master"))
       else
         if r.rowEnd.index0 >= firstRow && r.colStart.index0 <= lastCol && r.colEnd.index0 >= firstCol
         then
-          active.update(r.start, g)
-          expiry.enqueue((r.rowEnd.index0, r.start))
+          active.update(master, g)
+          expiry.enqueue((r.rowEnd.index0, master))
           g match
             case Group.Table(_, dt) if savedRow =>
               val col = r.start.col.index0
@@ -180,13 +182,13 @@ private[xl] object XlsbRowReader:
       count += 1
       if config.maxCellCount > 0 && count > config.maxCellCount then
         break(Left(XLError.SecurityError(s"cell count exceeds limit ${config.maxCellCount}")))
-      if !savedRow then break(input.discard(h))
       val col =
         if Biff12.shortCell(h.kind) then lastColumn + 1 else requireRight(input.peekColumn(h))
       if col <= lastColumn || col < 0 || col > Column.MaxIndex0 then
         break(Left(input.invalid(h.offset, s"invalid or out-of-order column $col")))
       lastColumn = col
-      if col < firstCol || col > lastCol then break(input.discard(h))
+      precedingFormula = Option.when(h.kind >= 8 && h.kind <= 11)(ARef.from0(col, row))
+      if !savedRow || col < firstCol || col > lastCol then break(input.discard(h))
       val r = requireRight(requireRight(input.read(h)).explicitCell(col))
       val style = requireRight(r.int(4)) & 0xffffff
       if style >= styleCount then break(Left(r.invalid(s"invalid cell style $style")))
@@ -206,9 +208,12 @@ private[xl] object XlsbRowReader:
           val (parsed, ca) = requireRight(XlsbSheetFormulas.parseCell(r, c, context))
           parsed match
             case XlsbFormula.Decoded.SharedAnchor(anchor, raw) =>
+              precedingFormula = Option.when(anchor == c.ref)(anchor)
               pending += ((c, anchor, ca, raw))
               value
-            case other => XlsbSheetFormulas.typed(c, other, FormulaKind.Normal(ca = ca), None).value
+            case other =>
+              precedingFormula = None
+              XlsbSheetFormulas.typed(c, other, FormulaKind.Normal(ca = ca), None).value
       cells.update(col, v)
       if style != 0 then styles.update(col, style)
       Right(())
@@ -242,7 +247,7 @@ private[xl] object XlsbRowReader:
                   break(Left(r.invalid(s"invalid or out-of-order row $index")))
                 val prev = requireRight(flush())
                 metadataIndex = 0
-                row = index; lastColumn = -1
+                row = index; lastColumn = -1; precedingFormula = None
                 while expiry.headOption.exists(_._1 < row) do active.remove(expiry.dequeue()._2)
                 if row > lastRow then done = true
                 if prev.nonEmpty then break(Right(prev))
@@ -250,12 +255,6 @@ private[xl] object XlsbRowReader:
               case 49 if inside =>
                 metadataIndex = requireRight(requireRight(input.prefix(h, 4)).int(0))
               case 426 | 427 | 428 if inside =>
-                requireRight(
-                  remember(
-                    requireRight(
-                      XlsbSheetFormulas.readGroup(requireRight(input.read(h)), cellArrayMode)
-                    )
-                  )
-                )
+                requireRight(remember(requireRight(input.read(h))))
               case _ => requireRight(input.discard(h))
       Right(None)

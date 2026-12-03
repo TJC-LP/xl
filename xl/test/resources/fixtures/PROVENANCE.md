@@ -19,3 +19,7 @@ SHA-256 `6638c25a474a6274ab7836a19ad00cd6bd742da9f63e73cbe5f19a82a1a9f21d`
 `calamine-local-name-mismatch.xlsb` is the unmodified Calamine fixture for a ZIP local header with a different name from the central directory. The test treats the embedded VBA project as opaque bytes. [Original workbook](https://github.com/tafia/calamine/blob/b256767cf7528313f386b1f468fdc9090941529f/tests/zip_local_header_mismatch_vba.xlsb) · [License](calamine-LICENSE.txt)
 
 SHA-256 `8ded1fa7d5b503a93f4c992743966f0c5a281fc3fccc77b27023298b3963dc60`
+
+### SheetJS sparse shared formulas
+
+`sheetjs-sparse-shared.xlsb` is the unmodified Excel 2013 conversion of Apache POI’s `ex45046-21984.xls`. Its shared formula has master G5 inside the bounding range F5:N6. The library reads the formula records and does not run the embedded VBA. The original and its Excel derivative use the Apache License 2.0. SHA-256 `b4ee24b4731508568adbf04c4d6fa4ec3a57c7e91e704a08d7ba87ac42e0b886`. [Pinned source](https://github.com/warpech/test_files/blob/ca82570ee1d5bb23aa3cf48ff47f6b8f70d5a2d2/2013/apachepoi_ex45046-21984.xls.xlsb)

@@ -8,7 +8,14 @@ import com.tjclp.xl.cells.{Cell, CellValue}
 import com.tjclp.xl.error.{XLError, XLException, XLResult}
 import com.tjclp.xl.io.XlsbStreamEdits.SheetPatch
 import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
-import com.tjclp.xl.ooxml.xlsb.{Biff12, Biff12Out, XlsbEditedCell, XlsbFormula, XlsbSheetLayout}
+import com.tjclp.xl.ooxml.xlsb.{
+  Biff12,
+  Biff12Out,
+  XlsbEditedCell,
+  XlsbFormula,
+  XlsbSheetLayout,
+  XlsbSourceGroups
+}
 import com.tjclp.xl.ooxml.style.WorkbookStyles
 import com.tjclp.xl.sheets.{RowProperties, Sheet}
 import com.tjclp.xl.styles.units.StyleId
@@ -74,6 +81,9 @@ private[io] object XlsbStreamSheet:
     var ended = false
     var seenData = false
     var active = Option.empty[ByteArrayOutputStream]
+    // Definitions are needed only when an edit removes the actual master. They expire at the
+    // bottom of the original sharing bounds, after every member pointing at that cell is seen.
+    val dissolved = mutable.Map.empty[ARef, (Int, Array[Byte])]
     var removed = 0; var occupied = false; var changedValues = false; var changedFormulas = false;
     var cellCount = 0L
     def dest: OutputStream = active.getOrElse(out)
@@ -82,13 +92,16 @@ private[io] object XlsbStreamSheet:
     )
     def released(range: CellRange): Boolean =
       patch.metadata.clearContents.exists(b => b.contains(range.start) && b.contains(range.end))
-    def checkGroup(data: Array[Byte]): Boolean =
+    def bounds(data: Array[Byte]): CellRange =
       if data.length < 16 then fail("truncated formula group")
       val r0 = number(data, 0); val r1 = number(data, 4); val c0 = number(data, 8);
       val c1 = number(data, 12)
       if r0 < 0 || r0 > r1 || r1 > Row.MaxIndex0 || c0 < 0 || c0 > c1 || c1 > Column.MaxIndex0 then
         fail("invalid group range")
-      val area = CellRange(ARef.from0(c0, r0), ARef.from0(c1, r1))
+      CellRange(ARef.from0(c0, r0), ARef.from0(c1, r1))
+    def checkGroup(area: CellRange): Boolean =
+      val r0 = area.rowStart.index0; val r1 = area.rowEnd.index0
+      val c0 = area.colStart.index0; val c1 = area.colEnd.index0
       val clear = released(area)
       if !clear && (valueRows
           .rangeFrom(r0)
@@ -142,8 +155,25 @@ private[io] object XlsbStreamSheet:
             prev = actual
             originals += Old(r, actual, prefix.getOrElse(r.frameOffset), metadata);
             prefix = None; metadata = Vector.empty
-          case 426 | 427 | 428 =>
-            if checkGroup(r.payloadBytes) then
+          case 427 =>
+            val fields = r.payloadBytes
+            val area = bounds(fields)
+            val master = ARef.from0(prev, index)
+            if !area.contains(master) || !originals.lastOption.exists(v =>
+                v.r.kind >= 8 && v.r.kind <= 11 && ok(XlsbSourceGroups.pointer(v.r))
+                  .contains(master)
+              )
+            then fail("invalid shared formula master")
+            val replaceMaster =
+              valueRows.get(index).exists(_.contains(prev)) || patch.metadata.clearContents.exists(
+                _.contains(master)
+              )
+            if replaceMaster then
+              dissolved.update(master, area.rowEnd.index0 -> fields.drop(16))
+              drop += r.frameOffset -> r.endOffset
+              changedFormulas = true
+          case 426 | 428 =>
+            if checkGroup(bounds(r.payloadBytes)) then
               releasedAnchors += ok(r.int(8))
               drop += r.frameOffset -> r.endOffset
               changedFormulas = true
@@ -186,6 +216,15 @@ private[io] object XlsbStreamSheet:
             base ++ (if occupancy then canonical.drop(13) else original.drop(13))
           case None => canonical
         edit(0, rowHeader.fold(0)(_.endOffset), encoded(0, payload))
+      def independent(v: Old): Option[Array[Byte]] =
+        if dissolved.isEmpty || v.r.kind < 8 || v.r.kind > 11 then None
+        else
+          ok(XlsbSourceGroups.pointer(v.r)).flatMap(dissolved.get).map { (_, definition) =>
+            val at = ok(XlsbSourceGroups.formulaStart(v.r))
+            v.r.payloadBytes.take(at) ++ ok(
+              XlsbSourceGroups.unshare(definition, ARef.from0(v.col, index))
+            )
+          }
       def emit(col: Int, old: Option[Old], action: CellPatch, where: Int): Unit =
         val logical = old.map(v => ok(v.r.explicitCell(col)))
         val h =
@@ -198,14 +237,25 @@ private[io] object XlsbStreamSheet:
           case CellPatch.SetStyleAndValue(id, v) => (xf(id), v, false)
         val ref = ARef.from0(col, index)
         val c = Cell(ref, value, Option.when(sid != 0)(StyleId(sid)))
-        val frame = old
-          .filter(v => styleOnly && Biff12.shortCell(v.r.kind))
-          .map { v =>
-            val payload = v.r.payloadBytes
-            payload(0) = sid.toByte; payload(1) = (sid >>> 8).toByte;
-            payload(2) = (sid >>> 16).toByte
-            encoded(v.r.kind, payload)
-          }
+        val materialized = old
+          .filter(_ => styleOnly)
+          .flatMap(v =>
+            independent(v).map { bytes =>
+              bytes(4) = sid.toByte; bytes(5) = (sid >>> 8).toByte; bytes(6) = (sid >>> 16).toByte
+              encoded(v.r.kind, bytes)
+            }
+          )
+        val frame = materialized
+          .orElse(
+            old
+              .filter(v => styleOnly && Biff12.shortCell(v.r.kind))
+              .map { v =>
+                val payload = v.r.payloadBytes
+                payload(0) = sid.toByte; payload(1) = (sid >>> 8).toByte;
+                payload(2) = (sid >>> 16).toByte
+                encoded(v.r.kind, payload)
+              }
+          )
           .getOrElse(
             ok(
               XlsbEditedCell.encode(
@@ -246,7 +296,10 @@ private[io] object XlsbStreamSheet:
           case None if Biff12.shortCell(v.r.kind) && lastEmitted + 1 != v.col =>
             val full = ok(v.r.explicitCell(v.col))
             edit(v.r.frameOffset, v.r.endOffset, encoded(full.kind, full.payloadBytes))
-          case None => ()
+          case None =>
+            independent(v).foreach(bytes =>
+              edit(v.r.frameOffset, v.r.endOffset, encoded(v.r.kind, bytes))
+            )
         lastEmitted = v.col
       }
       insert(Int.MaxValue, raw.length)
@@ -282,7 +335,9 @@ private[io] object XlsbStreamSheet:
             if next <= row || next < 0 || next > Row.MaxIndex0 then fail("out-of-order row")
             remainingBefore(next)
             descent.flush(out)
-            row = next; active = Option.when(touched(row))(new ByteArrayOutputStream())
+            dissolved.filterInPlace((_, entry) => entry._1 >= next)
+            row = next;
+            active = Option.when(touched(row) || dissolved.nonEmpty)(new ByteArrayOutputStream())
             pending.remove(row)
             f.writeHeader(dest); dest.write(coordinate); f.rest(dest)
           case k if grid && Biff12.cell(k) =>
@@ -293,7 +348,8 @@ private[io] object XlsbStreamSheet:
             f.copy(dest)
           case 426 | 427 | 428 if grid && active.isEmpty =>
             val data = f.prefix(16)
-            if checkGroup(data) then fail("release has no matching row")
+            val area = bounds(data)
+            if f.kind != 427 && checkGroup(area) then fail("release has no matching row")
             f.writeHeader(out); out.write(data); f.rest(out)
           case 130 if !grid && seenData => merges.finish(out); f.copy(out); ended = true
           case 145 | 146 | 130 => fail("unexpected worksheet boundary")

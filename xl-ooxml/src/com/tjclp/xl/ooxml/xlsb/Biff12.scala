@@ -84,6 +84,39 @@ private[xl] object Biff12:
         else if remaining == 1 then Left(invalid(at, "overlong record header"))
         else variable(at + 1, remaining - 1, shift + 7, value)
 
+    /** The PivotCache definition and PivotTable view grammars allow an ACUID before their root. */
+    def pivotRootOffset(begin: Int): XLResult[Int] = recordAt(0).flatMap { (first, next) =>
+      if first.kind == begin then Right(0)
+      else if first.kind == 37 then
+        for
+          selector <- readExtension(first)
+          _ <- Either.cond(
+            pivotRevisionSelector(selector),
+            (),
+            first.invalid("unsupported pivot root extension")
+          )
+          (uid, afterUid) <- recordAt(next)
+          _ <- Either.cond(
+            uid.kind == 3072 && uid.payloadSize == 16,
+            (),
+            uid.invalid("invalid pivot root revision UID")
+          )
+          (close, offset) <- recordAt(afterUid)
+          _ <- Either.cond(
+            close.kind == 38 && close.payloadSize == 0,
+            (),
+            close.invalid("invalid pivot root revision end")
+          )
+          (root, _) <- recordAt(offset)
+          _ <- Either.cond(
+            root.kind == begin,
+            (),
+            root.invalid(s"expected pivot root record $begin")
+          )
+        yield offset
+      else Left(invalid(0, s"expected XLSB part starting with record $begin"))
+    }
+
     val data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
 
     def recordAt(at: Int): XLResult[(Record, Int)] =
@@ -153,6 +186,9 @@ private[xl] object Biff12:
       case _ => Right(Vector.empty)
     targets.map(Extension(r.kind, r.frameOffset, _))
 
+  private[xlsb] def pivotRevisionSelector(ext: Extension): Boolean =
+    ext.kind == 37 && ext.targets == Vector(ProductVersion(0, 0x1000, true))
+
   def excelBlock(blocks: List[Extension], kind: Int): Boolean = blocks match
     case b :: Nil => b.kind == kind && b.includesExcel
     case _ => false
@@ -183,30 +219,34 @@ private[xl] object Biff12:
     val frames = new Frames(path, bytes)
     import frames.{recordAt, invalid}
 
-    @tailrec
-    def loop(at: Int, state: A, extensionEnds: List[Int]): XLResult[A] =
-      if at == bytes.length then Left(invalid(at, s"missing end record $end"))
-      else
-        recordAt(at) match
-          case Left(err) => Left(err)
-          case Right((r, _)) if at == 0 && r.kind != begin =>
-            Left(invalid(at, s"expected XLSB part starting with record $begin"))
-          // Future and alternate-content records belong to their extension, even when their
-          // numeric types coincide with ordinary cells. Both kinds of block can nest (§2.1.6).
-          case Right((r, next)) if r.kind == 35 || r.kind == 37 =>
-            loop(next, state, (r.kind + 1) :: extensionEnds)
-          case Right((r, next)) if r.kind == 36 || r.kind == 38 =>
-            extensionEnds match
-              case expected :: rest if r.kind == expected => loop(next, state, rest)
-              case _ => Left(invalid(at, "unexpected extension end record"))
-          case Right((_, next)) if extensionEnds.nonEmpty => loop(next, state, extensionEnds)
-          case Right((r, next)) if r.kind == end =>
-            if next == bytes.length then consume(state, r)
-            else Left(invalid(at, "data after end record"))
-          case Right((r, _)) if at != 0 && r.kind == begin =>
-            Left(invalid(at, s"duplicate start record $begin"))
-          case Right((r, next)) =>
-            consume(state, r) match
-              case Left(err) => Left(err)
-              case Right(updated) => loop(next, updated, Nil)
-    loop(0, initial, Nil)
+    def from(start: Int): XLResult[A] =
+      @tailrec
+      def loop(at: Int, state: A, extensionEnds: List[Int]): XLResult[A] =
+        if at == bytes.length then Left(invalid(at, s"missing end record $end"))
+        else
+          recordAt(at) match
+            case Left(err) => Left(err)
+            case Right((r, _)) if at == start && r.kind != begin =>
+              Left(invalid(at, s"expected XLSB part starting with record $begin"))
+            // Future and alternate-content records belong to their extension, even when their
+            // numeric types coincide with ordinary cells. Both kinds of block can nest (§2.1.6).
+            case Right((r, next)) if r.kind == 35 || r.kind == 37 =>
+              loop(next, state, (r.kind + 1) :: extensionEnds)
+            case Right((r, next)) if r.kind == 36 || r.kind == 38 =>
+              extensionEnds match
+                case expected :: rest if r.kind == expected => loop(next, state, rest)
+                case _ => Left(invalid(at, "unexpected extension end record"))
+            case Right((_, next)) if extensionEnds.nonEmpty => loop(next, state, extensionEnds)
+            case Right((r, next)) if r.kind == end =>
+              if next == bytes.length then consume(state, r)
+              else Left(invalid(at, "data after end record"))
+            case Right((r, _)) if at != start && r.kind == begin =>
+              Left(invalid(at, s"duplicate start record $begin"))
+            case Right((r, next)) =>
+              consume(state, r) match
+                case Left(err) => Left(err)
+                case Right(updated) => loop(next, updated, Nil)
+      loop(start, initial, Nil)
+
+    if begin == 179 || begin == 280 then frames.pivotRootOffset(begin).flatMap(from)
+    else from(0)

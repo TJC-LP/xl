@@ -510,7 +510,10 @@ object WorkbookConversion:
       // scoped name, including names scoped to a chart tab. Remap through physical identities.
       val physicalNames = catalog
         .map { c =>
-          take(c.book.tables.definitions(c.book.tabs, take(source.externalTabs(c))))
+          take(
+            c.book.tables
+              .definitions(c.book.tabs, take(source.externalTabs(c)), take(source.tableCatalog(c)))
+          )
         }
         .getOrElse(
           OoxmlWorkbook.parseDefinedNames(
