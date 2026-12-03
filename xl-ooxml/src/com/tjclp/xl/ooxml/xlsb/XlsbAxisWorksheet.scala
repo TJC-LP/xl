@@ -62,10 +62,23 @@ private[xl] object XlsbAxisWorksheet:
       val n = if Biff12.shortCell(r.kind) then prev + 1 else ok(r.int(0))
       if n <= prev || n > Column.MaxIndex0 then bad(s"invalid physical column $n")
       n
+    val anchored =
+      if local then ok(XlsbSparklineGrid.removeDestinations(path, source, edit)) else source
+    val future = ok(
+      XlsbFutureHeaders(
+        path,
+        anchored,
+        Some(owner.value),
+        edit,
+        context,
+        unaffectedXtis,
+        worksheet = true
+      )
+    )
     val members = mutable.Map.empty[ARef, mutable.ArrayBuffer[ARef]]
     val groups = mutable.Map.empty[ARef, (Biff12.Record, CellRange)]
     var row = -1; var col = -1; var inside = false
-    ok(Biff12.fold(path, source, 129, 130, ()) { (_, r) =>
+    ok(Biff12.fold(path, future, 129, 130, ()) { (_, r) =>
       r.kind match
         case 145 => inside = true
         case 146 => inside = false
@@ -109,14 +122,14 @@ private[xl] object XlsbAxisWorksheet:
           first.foreach(a => sharedDefinitions.update(anchor, a))
     }
     val resolved =
-      if dissolve.isEmpty then source
+      if dissolve.isEmpty then future
       else
         val before =
           Sheet(owner, CellStore.from(dissolve.iterator.map(a => Cell(a, CellValue.Number(0)))))
         ok(
           XlsbSourceGroups.prepare(
             path,
-            source,
+            future,
             before,
             before,
             dissolve.iterator.map(a => a -> None).toMap,
