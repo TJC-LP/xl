@@ -56,18 +56,31 @@ private[cli] object WorkbookPasswords:
             }
         }
 
-  /** The caller owns a private staging file and publishes it only after encryption succeeds. */
+  /**
+   * The caller owns a private staging file and publishes it only after encryption succeeds. An
+   * empty staging file is one a read-only verb never wrote: it stays empty, so the caller's
+   * non-empty commit rule withholds it instead of publishing an encrypted empty package over the
+   * `-o`/`-i` target.
+   */
   def protect(staged: Path, sourcePassword: Option[Array[Char]], io: CliIO): IO[Unit] =
     if !protectable(staged) then IO.unit
     else
-      def encrypt(p: Array[Char]) = OfficeCrypto
-        .encryptPackage[IO](staged, staged, p)
-        .flatMap(r =>
-          IO.fromEither(r.leftMap(e => CliException(CliError(ErrorCode.IO_WRITE, e.message))))
-        )
-      io.environment("XL_OUTPUT_PASSWORD") match
-        case Some(secret) => chars(secret).use(encrypt)
-        case None => sourcePassword.traverse_(encrypt)
+      IO.blocking(java.nio.file.Files.size(staged) > 0L)
+        .ifM(encryptStaged(staged, sourcePassword, io), IO.unit)
+
+  private def encryptStaged(
+    staged: Path,
+    sourcePassword: Option[Array[Char]],
+    io: CliIO
+  ): IO[Unit] =
+    def encrypt(p: Array[Char]) = OfficeCrypto
+      .encryptPackage[IO](staged, staged, p)
+      .flatMap(r =>
+        IO.fromEither(r.leftMap(e => CliException(CliError(ErrorCode.IO_WRITE, e.message))))
+      )
+    io.environment("XL_OUTPUT_PASSWORD") match
+      case Some(secret) => chars(secret).use(encrypt)
+      case None => sourcePassword.traverse_(encrypt)
 
   def protectable(path: Path): Boolean =
     val name = path.getFileName.toString.toLowerCase(java.util.Locale.ROOT)
