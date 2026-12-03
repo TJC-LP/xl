@@ -109,13 +109,24 @@ private[xl] final case class XlsbFormulaTables(
     val global = xtis.zipWithIndex.collect {
       case (x, i) if externalBooks.contains(i) && x.first == -2 && x.last == -2 => i
     }.toSet
+    // -1 is a missing sheet endpoint; -2 instead identifies workbook-level scope.
+    // An unrecognized supporting link remains distinct from an explicitly dead target.
+    val deleted = xtis.zipWithIndex.collect {
+      case (x, i)
+          if (x.first == -1 || x.last == -1) &&
+            suppliers.lift(x.supplier).exists {
+              case Supplier.Self | Supplier.External(_) => true; case _ => false
+            } =>
+        i
+    }.toSet
     XlsbFormula.Context(
       sheetIndex,
       nameIndex,
       externalNames,
       externalBooks = externalBooks,
       externalDefinitions = definitions,
-      externalBookScopes = global
+      externalBookScopes = global,
+      deletedXtis = deleted
     )
 
   def definitions(

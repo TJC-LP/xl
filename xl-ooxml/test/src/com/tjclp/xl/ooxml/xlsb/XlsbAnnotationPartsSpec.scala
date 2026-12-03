@@ -158,20 +158,37 @@ class XlsbAnnotationPartsSpec extends FunSuite:
     assertEquals(noteOnly.removed, Set(cp, vp)); assertEquals(noteOnly.relationships, reserved)
   }
 
-  test("delete hyperlink together with its immediately preceding Excel ACUID") {
-    val src = Biff12Out.encode { p =>
-      p.record(129); p.record(145); p.record(146)
-      p.record(37, Biff12Out.encode(_.int(0))); p.record(3072, new Array[Byte](16)); p.record(38)
-      p.record(
-        494,
-        Biff12Out.encode { q =>
-          Vector(2, 2, 1, 1).foreach(q.int);
-          Vector("", "A1", "tip", "display").foreach(q.wideString)
-        }
-      )
+  test("hyperlink deletion removes only a revision UID with an Excel producer selector") {
+    def envelope(selector: Array[Byte]) = Biff12Out.encode { p =>
+      p.record(37, selector); p.record(3072, new Array[Byte](16)); p.record(38)
+    }
+    def sheet(prefix: Array[Byte], link: Boolean) = Biff12Out.encode { p =>
+      p.record(129); p.record(145); p.record(146); p.bytes(prefix)
+      if link then
+        p.record(
+          494,
+          Biff12Out.encode { q =>
+            Vector(2, 2, 1, 1).foreach(q.int)
+            Vector("", "A1", "tip", "display").foreach(q.wideString)
+          }
+        )
       p.record(130)
     }
-    val s = base.setHyperlink(CellRange(a, a), Hyperlink("A1"))
-    val result = expect(XlsbHyperlinkOverlay.patch(path, src, s, base, Relationships.empty))
-    assertEquals(result.bytes.toVector, original.toVector)
+    val withLink = base.setHyperlink(CellRange(a, a), Hyperlink("A1"))
+    // The six-byte selector is present before BrtHLink in ExcelDataReader's Hyperlinks.xlsb.
+    val excel = Array[Byte](1, 0, 0, 16, 0, -128)
+    for (selector, owned) <- Vector(
+        excel -> true,
+        Array[Byte](1, 0, 0, 16, 1, -128) -> false,
+        new Array[Byte](4) -> false
+      )
+    do
+      val prefix = envelope(selector)
+      val result = expect(
+        XlsbHyperlinkOverlay.patch(path, sheet(prefix, true), withLink, base, Relationships.empty)
+      )
+      assertEquals(
+        result.bytes.toVector,
+        sheet(if owned then Array.emptyByteArray else prefix, false).toVector
+      )
   }

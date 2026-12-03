@@ -51,7 +51,8 @@ private[io] object XlsbFeatureEdits:
     reserved: Set[String],
     workbook: com.tjclp.xl.workbooks.Workbook,
     objects: Option[Objects],
-    rawFontIds: Map[String, Int] = Map.empty
+    rawFontIds: Map[String, Int] = Map.empty,
+    axisSteps: Vector[com.tjclp.xl.context.XlsbAxisStep] = Vector.empty
   ): XLResult[Result] =
     val packageAccess = access(pkg)
     def decode(raw: Array[Byte], at: ARef) =
@@ -71,7 +72,8 @@ private[io] object XlsbFeatureEdits:
         decode,
         (t, a) => XlsbFormula.encode(t, a, context, shared = true),
         dxfs,
-        dxfIds
+        dxfIds,
+        axisSteps
       )
       filtered <- XlsbFilterOverlay.patch(path, rules, before.autoFilter, after.autoFilter, dxfIds)
       rels <- packageAccess.relationships(path)

@@ -4,6 +4,7 @@ import java.util.Arrays
 
 import cats.syntax.all.*
 
+import com.tjclp.xl.addressing.{ARef, CellRange}
 import com.tjclp.xl.cf.ConditionalFormat
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.sheets.{DataValidation, Sheet}
@@ -23,7 +24,8 @@ private[xl] object XlsbRuleOverlay:
     until: Int,
     value: Option[A],
     raw: Array[Byte],
-    extended: Boolean
+    extended: Boolean,
+    uid: Array[Byte] = Array.emptyByteArray
   )
   private def sheet(bytes: Array[Byte]): Array[Byte] = Biff12Out.encode { o =>
     o.record(129); o.bytes(bytes); o.record(130)
@@ -37,7 +39,8 @@ private[xl] object XlsbRuleOverlay:
     decode: Decode,
     encode: Encode,
     oldDxfs: Vector[Option[Dxf]],
-    dxfIds: Map[Dxf, Int]
+    dxfIds: Map[Dxf, Int],
+    axisSteps: Vector[com.tjclp.xl.context.XlsbAxisStep] = Vector.empty
   ): XLResult[Array[Byte]] =
     val cf = before.conditionalFormats != after.conditionalFormats;
     val dv = before.dataValidations != after.dataValidations
@@ -68,7 +71,8 @@ private[xl] object XlsbRuleOverlay:
               before.dataValidations,
               after.dataValidations,
               decode,
-              encode
+              encode,
+              axisSteps
             )
           else Right(Vector.empty)
         result <- render(path, source, cps ++ dvs)
@@ -115,7 +119,8 @@ private[xl] object XlsbRuleOverlay:
     before: Vector[DataValidation],
     after: Vector[DataValidation],
     decode: Decode,
-    encode: Encode
+    encode: Encode,
+    axisSteps: Vector[com.tjclp.xl.context.XlsbAxisStep]
   ): XLResult[Vector[Patch]] =
     frames.first(573) match
       case None => XlsbValidations.write(after, encode).map(b => Vector(frames.insertion(573, b)))
@@ -134,11 +139,18 @@ private[xl] object XlsbRuleOverlay:
               val h = header.clone(); le(h).putInt(14, 1); p.record(573, h); p.bytes(raw);
               p.record(574)
             }
-            XlsbValidations
-              .inspect(path, sheet(singleton), decode)
-              .map(value =>
-                Entry(from, r.endOffset, value.values.headOption, raw, from != r.frameOffset)
-              )
+            val prefix = Arrays.copyOfRange(source, from, r.frameOffset)
+            for
+              uid <- onlyUid(path, prefix)
+              value <- XlsbValidations.inspect(path, sheet(singleton), decode)
+            yield Entry(
+              from,
+              r.endOffset,
+              value.values.headOption,
+              raw,
+              prefix.nonEmpty && !uid,
+              if uid then prefix else Array.emptyByteArray
+            )
           }
           plan <- planEntries(
             path,
@@ -153,7 +165,9 @@ private[xl] object XlsbRuleOverlay:
                     else raw
                   )
                 }
-              }
+              },
+            oldLocation = v => validationLocation(v, axisSteps),
+            newLocation = v => validationLocation(v, Vector.empty)
           )
           count = after.size + entries.count(_.value.isEmpty)
           _ <- Either.cond(count <= 65534, (), start.invalid("too many validations"))
@@ -166,12 +180,51 @@ private[xl] object XlsbRuleOverlay:
               else Vector.empty
             Vector(frame(start, header)) ++ plan._1 ++ added
 
+  private type Location = Vector[(ARef, ARef)]
+  private def validationLocation(
+    v: DataValidation,
+    steps: Vector[com.tjclp.xl.context.XlsbAxisStep]
+  ): Option[Location] = v match
+    case rule: DataValidation.Rules =>
+      val areas = steps.foldLeft(rule.ranges) { (xs, e) =>
+        xs.flatMap { r =>
+          if e.rows then
+            com.tjclp.xl.addressing.GridAxisShift
+              .interval(
+                r.rowStart.index0,
+                r.rowEnd.index0,
+                e.first,
+                e.delta,
+                com.tjclp.xl.addressing.Row.MaxIndex0
+              )
+              .map((a, b) =>
+                CellRange(ARef.from0(r.colStart.index0, a), ARef.from0(r.colEnd.index0, b))
+              )
+          else
+            com.tjclp.xl.addressing.GridAxisShift
+              .interval(
+                r.colStart.index0,
+                r.colEnd.index0,
+                e.first,
+                e.delta,
+                com.tjclp.xl.addressing.Column.MaxIndex0
+              )
+              .map((a, b) =>
+                CellRange(ARef.from0(a, r.rowStart.index0), ARef.from0(b, r.rowEnd.index0))
+              )
+        }
+      }
+      Option.when(areas.nonEmpty)(areas.map(r => r.start -> r.end))
+    case _ => None
+
   private def planEntries[A](
     path: String,
     entries: Vector[Entry[A]],
     before: Vector[A],
     after: Vector[A],
-    encode: A => XLResult[Array[Byte]]
+    encode: A => XLResult[Array[Byte]],
+    oldLocation: A => Option[Location] = (_: A) => None,
+    newLocation: A => Option[Location] = (_: A) => None
   ): XLResult[(Vector[Patch], Array[Byte])] =
     val original = entries.flatMap(e => e.value.map(_ -> e))
     if original.map(_._1) != before then
@@ -180,11 +233,35 @@ private[xl] object XlsbRuleOverlay:
       val available = scala.collection.mutable.Map.from(
         original.groupMap(_._1)(_._2).view.mapValues(scala.collection.mutable.Queue.from).toMap
       )
-      after
-        .traverse { a =>
-          available.get(a).flatMap(_.dequeueFirst(_ => true)) match
-            case Some(e) => Right(e.raw)
-            case None => encode(a)
+      // Reserve unchanged entries first. A new/edited rule cannot take the identity of an
+      // unchanged rule appearing later in the sequence.
+      val matched = after.map(a => a -> available.get(a).flatMap(_.dequeueFirst(_ => true)))
+      val uidByLocation = available.valuesIterator.flatten
+        .filter(_.uid.nonEmpty)
+        .flatMap(e => e.value.flatMap(oldLocation).map(_ -> e))
+        .toVector
+        .groupMap(_._1)(_._2)
+      val targetCounts = matched
+        .collect { case (a, None) => newLocation(a) }
+        .flatten
+        .groupMapReduce(identity)(_ => 1)(_ + _)
+      matched
+        .traverse {
+          case (_, Some(old)) => Right(old.raw)
+          case (a, None) =>
+            val loc = newLocation(a)
+            loc.flatMap(uidByLocation.get) match
+              case Some(Vector(old)) if loc.exists(k => targetCounts.get(k).contains(1)) =>
+                encode(a).map(old.uid ++ _)
+              case Some(_) =>
+                Left(
+                  XLError.UnsupportedCapability(
+                    "edit a validation",
+                    path,
+                    "several changes share the same source validation identity"
+                  )
+                )
+              case None => encode(a)
         }
         .flatMap { replacements =>
           val abandoned = available.valuesIterator.flatten.exists(_.extended)
