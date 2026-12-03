@@ -347,6 +347,7 @@ object WorkbookConversion:
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/printerSettings"
       val knownSheet = Set(
         printer,
+        ConversionQueries.typ,
         ConversionPivots.tableType,
         XmlUtil.relTypeComments,
         XmlUtil.relTypeTable,
@@ -824,7 +825,33 @@ object WorkbookConversion:
           binary,
           sheetOwners,
           connections.nonEmpty,
+          fresh.metadata.date1904,
           pivotFormats,
+          loss
+        )
+      )
+      val connectionIds = connections.flatMap { b =>
+        if binary then
+          take(
+            Biff12.foldFrames("connections", b, Vector.empty[Long])((ids, r) =>
+              if r.kind == 201 then r.int(18).map(i => ids :+ java.lang.Integer.toUnsignedLong(i))
+              else Right(ids)
+            )
+          )
+        else
+          (take(
+            com.tjclp.xl.ooxml.XmlSecurity
+              .parseSafe(new String(b, java.nio.charset.StandardCharsets.UTF_8), "connections")
+          ) \ "connection").flatMap(n => (n \@ "id").toLongOption).toVector
+      }.toSet
+      consumed ++= take(
+        ConversionQueries.project(
+          source,
+          out,
+          sheetOwners,
+          sourceBinary,
+          binary,
+          connectionIds,
           loss
         )
       )

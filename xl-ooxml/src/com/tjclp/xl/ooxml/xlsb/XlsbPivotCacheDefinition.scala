@@ -40,9 +40,26 @@ private[xl] object XlsbPivotCacheDefinition:
     Vector("slicerData", "supportSubqueryCalcMem", "supportSubqueryNonVisual", "supportAddCalcMems")
   private val types = Vector("worksheet", "external", "consolidation", "scenario")
 
-  def fromBinary(path: String, bytes: Array[Byte]): XLResult[Elem] = boundary:
+  private val nanosPerDay = 86400000000000L
+  private def serial(dt: LocalDateTime, date1904: Boolean): Double =
+    CellValue.dateTimeToExcelSerial(
+      dt.toLocalDate.atStartOfDay(),
+      date1904
+    ) + dt.toLocalTime.toNanoOfDay.toDouble / nanosPerDay.toDouble
+
+  def fromBinary(path: String, bytes: Array[Byte]): XLResult[Elem] = fromBinary(path, bytes, false)
+  def fromBinary(path: String, bytes: Array[Byte], date1904: Boolean): XLResult[Elem] = boundary:
     val p = new PivotPart(path, e => break(Left(e)))
     import p.*
+    def dateText(value: Double): String =
+      val whole = math.floor(value)
+      if whole < 0 || whole >= 2958466 || !date1904 && whole == 60 then
+        fail("invalid pivot cache date serial")
+      val date = CellValue.excelSerialToDateTime(whole, date1904).toLocalDate
+      val dt = date.atStartOfDay().plusNanos(math.round((value - whole) * nanosPerDay.toDouble))
+      if dt.getYear > 9999 || serial(dt, date1904) != value then
+        fail("pivot cache date bound cannot be represented to nanosecond precision")
+      java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(dt)
     val s = new Stream(bytes)
     val uid = Option.when(s.nextKind == 37) {
       val ac = s.read(37);
@@ -112,8 +129,8 @@ private[xl] object XlsbPivotCacheDefinition:
             val lo = d.double(); val hi = d.double()
             if (bits & 4) != 0 && (bits & 32) == 0 then
               Vector(
-                "minDate" -> CellValue.excelSerialToDateTime(lo).toString,
-                "maxDate" -> CellValue.excelSerialToDateTime(hi).toString
+                "minDate" -> dateText(lo),
+                "maxDate" -> dateText(hi)
               )
             else if (bits & 64) != 0 then
               Vector("minValue" -> lo.toString, "maxValue" -> hi.toString)
@@ -240,7 +257,8 @@ private[xl] object XlsbPivotCacheDefinition:
     )
     Right(p.withRevision(result, uid))
 
-  def binary(path: String, root: Elem): XLResult[Array[Byte]] = boundary:
+  def binary(path: String, root: Elem): XLResult[Array[Byte]] = binary(path, root, false)
+  def binary(path: String, root: Elem, date1904: Boolean): XLResult[Array[Byte]] = boundary:
     val p = new PivotPart(path, e => break(Left(e)))
     import p.*
     if root.label != "pivotCacheDefinition" then fail("expected pivotCacheDefinition")
@@ -394,7 +412,8 @@ private[xl] object XlsbPivotCacheDefinition:
             Vector(a, b).map { k =>
               val v = required(d, k)
               if k.endsWith("Date") then
-                Try(CellValue.dateTimeToExcelSerial(LocalDateTime.parse(v))).toOption
+                Try(serial(LocalDateTime.parse(v), date1904)).toOption
+                  .filter(d => d >= 0 && d < 2958466)
                   .getOrElse(fail("invalid pivot cache date bound"))
               else decimal(d, k)
             }

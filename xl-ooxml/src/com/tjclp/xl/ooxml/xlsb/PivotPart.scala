@@ -36,7 +36,7 @@ private[xlsb] final class PivotPart(path: String, stop: XLError => Nothing):
     case _ => fail(s"invalid ${e.label} $k")
   def mask(e: Elem, names: Vector[String], default: Int = 0): Int = names.zipWithIndex.foldLeft(0) {
     case (value, (name, i)) =>
-      if bool(e, name, (default & (1 << i)) != 0) then value | (1 << i) else value
+      if name.nonEmpty && bool(e, name, (default & (1 << i)) != 0) then value | (1 << i) else value
   }
   def flags(names: Vector[String], bits: Int): Vector[(String, String)] =
     names.zipWithIndex.map((n, i) => n -> ((bits >>> i) & 1).toString)

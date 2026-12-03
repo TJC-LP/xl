@@ -16,3 +16,9 @@ val saved = WorkbookDataSourceIO.edit[IO](
 ```
 
 `Edit.PivotFieldList` controls access to the pivot's field list. Read the sheet name and pivot name from the catalog to identify the intended table. Repeated requests for the same setting use the last value. A no-op produces a byte-identical archive. Unknown IDs, format mismatches, and package signatures on modified workbooks return errors before destination replacement. In XLSB, these edits replace the relevant flag bytes and preserve cache records, table fields and external-command metadata.
+
+Cross-format conversion carries classic pivot views and their cache definitions, shared dictionaries, cached rows, calculated fields and worksheet or external sources. Views that shared a cache continue to use the same workbook cache ID. Excel 16 pivot layout defaults retain their individual subtotal and blank-row settings.
+
+Database and web connections carry provider settings and prompt, literal and cell-bound parameters. Text imports carry their delimiters, column types and supported code pages. A query table stays attached to its worksheet or ListObject, together with the fields used during refresh. Conversion reads this information from the package without refreshing any data source.
+
+The standard conversion policy reports an unsupported extension or provider before replacing the destination. With `WorkbookConversion.Policy.AllowLoss`, the report identifies each omitted feature or dependent object by part name.

@@ -75,10 +75,11 @@ private[xl] object XlsbConnections:
       .filter(n => n >= 0 && n <= max)
       .map(_.toInt)
       .toRight(fail(e.label, s"invalid $k"))
-  private def bits(e: Elem, names: Vector[String]): XLResult[Int] =
+  private def bits(e: Elem, names: Vector[String], defaults: Int = 0): XLResult[Int] =
     names.zipWithIndex.foldM(0) { case (mask, (key, i)) =>
       attrs(e).get(key) match
-        case None | Some("0") | Some("false") => Right(mask)
+        case None => Right(mask | (defaults & (1 << i)))
+        case Some("0") | Some("false") => Right(mask)
         case Some("1") | Some("true") => Right(mask | (1 << i))
         case _ => Left(fail(e.label, s"invalid Boolean $key"))
     }
@@ -133,6 +134,9 @@ private[xl] object XlsbConnections:
     val children = mutable.ArrayBuffer.empty[Elem]
     val tables = mutable.ArrayBuffer.empty[Elem]
     var webProps = Option.empty[Elem]
+    var textProps = Option.empty[Elem]
+    val textFields = mutable.ArrayBuffer.empty[Elem]
+    var textCount = Option.empty[Int]
     var tableCount = Option.empty[Int]
     var parameterCount = Option.empty[Int]
     val parameters = mutable.ArrayBuffer.empty[Elem]
@@ -167,6 +171,20 @@ private[xl] object XlsbConnections:
           active = Some(take(header(r))); children.clear()
         case 202 if active.nonEmpty && webProps.isEmpty && parameterCount.isEmpty =>
           items += active.toList(0).copy(child = children.toVector); active = None
+        case 538 if active.nonEmpty && textProps.isEmpty =>
+          textProps = Some(take(XlsbTextQuery.read(r))); textFields.clear()
+        case 540 if textProps.nonEmpty && textCount.isEmpty => textCount = Some(at(0))
+        case 542 if textCount.nonEmpty => textFields += take(XlsbTextQuery.field(r))
+        case 541 if textCount.contains(textFields.size) =>
+          textProps = textProps.map(
+            _.copy(child =
+              node("textFields", Vector("count" -> textFields.size.toString), textFields.toVector)
+            )
+          )
+          textCount = None
+        case 539 if textProps.nonEmpty && textCount.isEmpty && textFields.nonEmpty =>
+          children ++= textProps.toList; textProps = None
+        case _ if textProps.nonEmpty => break(Left(r.invalid("invalid text import collection")))
         case 265 if active.nonEmpty && parameterCount.isEmpty && webProps.isEmpty =>
           val n = at(0);
           if n < 1 || n > 65535 then break(Left(r.invalid("invalid connection parameter count")))
@@ -303,6 +321,7 @@ private[xl] object XlsbConnections:
           conn.child.collect { case e: Elem => e }.foreach { child =>
             val ca = attrs(child)
             child.label match
+              case "textPr" => out.bytes(take(XlsbTextQuery.write(path, child)))
               case "dbPr" =>
                 take(
                   expect(child, Set("connection", "command", "serverCommand", "commandType"), path)
@@ -330,7 +349,7 @@ private[xl] object XlsbConnections:
                 out.record(
                   205,
                   Biff12Out.encode { p =>
-                    p.byte(take(bits(child, olap)) ^ 2);
+                    p.byte(take(bits(child, olap, 62)) ^ 2);
                     p.int(take(int(child, "rowDrillCount", 1000)))
                     p.byte(if ca.contains("localConnection") then 1 else 0);
                     ca.get("localConnection").foreach(p.wideString)

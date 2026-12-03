@@ -100,3 +100,20 @@ class XlsbPivotCacheSpec extends FunSuite:
     val bad = bytes.clone(); bad(start.payloadOffset) = 2
     assert(XlsbPivotTable.fromBinary("pivot", bad).isLeft)
   }
+
+  test("pivot cache date bounds include XML seconds and use the workbook date system") {
+    val src =
+      <pivotCacheDefinition saveData="0"><cacheSource type="worksheet"><worksheetSource name="D"/></cacheSource><cacheFields><cacheField name="Day"><sharedItems containsDate="1" containsNonDate="0" containsString="0" containsSemiMixedTypes="0" minDate="1904-01-02T00:00:00" maxDate="1904-01-02T12:00:00"/></cacheField></cacheFields></pivotCacheDefinition>
+    val bytes = ok(XlsbPivotCacheDefinition.binary("cache", src, true))
+    val bounds = ok(
+      Biff12.foldFrames("cache", bytes, Vector.empty[Double])((a, r) =>
+        if r.kind == 189 then for lo <- r.double(6); hi <- r.double(14) yield Vector(lo, hi)
+        else Right(a)
+      )
+    )
+    assertEquals(bounds, Vector(1.0, 1.5))
+    val shared =
+      (ok(XlsbPivotCacheDefinition.fromBinary("cache", bytes, true)) \\ "sharedItems").head
+    assertEquals(shared \@ "minDate", "1904-01-02T00:00:00");
+    assertEquals(shared \@ "maxDate", "1904-01-02T12:00:00")
+  }
