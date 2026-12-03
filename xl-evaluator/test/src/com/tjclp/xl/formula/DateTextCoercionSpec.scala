@@ -223,10 +223,9 @@ class DateTextCoercionSpec extends FunSuite:
     }
   }
 
-  // A 1904-system workbook mixes serials of two systems the cells cannot tell apart: the file's
-  // own (1904) and the ones xl computes (1900; docs/LIMITATIONS.md). Date text has no footing that
-  // agrees with both, so a 1904 book keeps refusing it and every other dates cell decodes as on
-  // main. 2028-01-01 is 1900 serial 46753; xl caches =B1+365 over it as 47118.
+  // #970: a 1904-system workbook's serials are all 1904 serials, the file's and the ones xl
+  // computes, so date text reads as the 1904 serial it spells. 2028-01-01 is 1904 serial 45291;
+  // xl caches =B1+365 over it as 45656.
   private def in1904(first: CellValue, second: CellValue, formula: String): Either[?, CellValue] =
     val sheet = Sheet("Flows")
       .put(ref"A1", CellValue.Number(BigDecimal(-1000)))
@@ -236,32 +235,31 @@ class DateTextCoercionSpec extends FunSuite:
     val wb = Workbook(sheet).copy(metadata = WorkbookMetadata(date1904 = true))
     sheet.evaluateFormula(formula, workbook = Some(wb))
 
-  test("#956: in a 1904 workbook, date text in the dates range stays #VALUE!") {
+  test("#970: in a 1904 workbook, date text in the dates range is the date it spells") {
     val jan1 = CellValue.DateTime(LocalDate.of(2028, 1, 1).atStartOfDay())
     List(
       CellValue.Text("12/31/2028"),
       CellValue.Formula("IF(1=2,\"x\",\"12/31/2028\")", Some(CellValue.Text("12/31/2028")))
     ).foreach { text =>
-      assertEquals(
-        in1904(jan1, text, "=XIRR(A1:A2,B1:B2)"),
-        Right(CellValue.Error(CellError.Value))
-      )
-      assertEquals(
-        in1904(jan1, text, "=XNPV(0.1,A1:A2,B1:B2)"),
-        Right(CellValue.Error(CellError.Value))
-      )
+      in1904(jan1, text, "=XIRR(A1:A2,B1:B2)") match
+        case Right(CellValue.Number(n)) => assertEqualsDouble(n.toDouble, 0.1, 1e-9)
+        case other => fail(s"expected 0.1, got $other")
+      in1904(jan1, text, "=XNPV(0.1,A1:A2,B1:B2)") match
+        case Right(CellValue.Number(n)) => assertEqualsDouble(n.toDouble, 0.0, 1e-9)
+        case other => fail(s"expected 0, got $other")
     }
   }
 
-  test("#956: in a 1904 workbook, a date xl computed keeps its true date (as on main)") {
+  test("#970: in a 1904 workbook, a date xl computed is a 1904 serial") {
     val jan1 = CellValue.DateTime(LocalDate.of(2028, 1, 1).atStartOfDay())
-    val computed = CellValue.Formula("B1+365", Some(CellValue.Number(BigDecimal(47118))))
+    val computed = CellValue.Formula("B1+365", Some(CellValue.Number(BigDecimal(45656))))
     in1904(jan1, computed, "=XIRR(A1:A2,B1:B2)") match
       case Right(CellValue.Number(n)) => assertEqualsDouble(n.toDouble, 0.1, 1e-9)
       case other => fail(s"expected 0.1, got $other")
     in1904(jan1, computed, "=XNPV(0.1,A1:A2,B1:B2)") match
       case Right(CellValue.Number(n)) => assertEqualsDouble(n.toDouble, 0.0, 1e-9)
       case other => fail(s"expected 0, got $other")
+    assertEquals(in1904(jan1, computed, "=B1+365"), Right(CellValue.Number(BigDecimal(45656))))
   }
 
   test("#956: other text in the dates range is still #VALUE!") {
