@@ -1,5 +1,6 @@
 package com.tjclp.xl.formula.eval
 
+import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.formula.ast.BindingCoercion
 
 import com.tjclp.xl.cells.{CellError, CellValue}
@@ -61,18 +62,26 @@ private[formula] object ScalarCoercion:
   val BlankDate: java.time.LocalDate = java.time.LocalDate.of(1900, 1, 1)
 
   /**
+   * #970: a blank in a date slot, in the book's date system: [[BlankDate]] in the 1900 system;
+   * serial 0 itself, 1904-01-01, in the 1904 system, which has no day-0 problem.
+   */
+  def blankDate(using system: DateSystem): java.time.LocalDate =
+    if system.is1904 then java.time.LocalDate.of(1904, 1, 1) else BlankDate
+
+  /**
    * GH-561: the text form of a date in a TEXT position (`&`, CONCATENATE, LEN, ...) is its Excel
    * serial number, never an ISO rendering — dates ARE numbers in Excel's value model and only
    * TEXT() formats them, so `">="&DATE(2026,1,1)` is `">=46023"` and matches numeric date cells in
    * COUNTIFS/SUMIFS criteria. Whole days print as integers ("46023"); times keep their fraction
    * ("46023.5"), rounded to Excel's 15 significant digits.
    *
-   * 1900 date system, like every other serial conversion in the evaluator (docs/LIMITATIONS.md): a
-   * `date1904` workbook renders the 1900-system serial here until the evaluator carries the
-   * workbook's date system.
+   * #970: in the book's date system, like every other serial conversion in the evaluator, so a
+   * `date1904` workbook renders its own 1904 serial.
    */
-  def dateSerialText(dt: java.time.LocalDateTime): String =
-    numberText(BigDecimal(CellValue.dateTimeToExcelSerial(dt)))
+  def dateSerialText(dt: java.time.LocalDateTime)(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): String =
+    numberText(summon[DateSystem].serialNumber(dt))
 
   /**
    * GH-665: the evaluator's single number → text conversion — Excel's width-independent General
@@ -85,7 +94,9 @@ private[formula] object ScalarCoercion:
   def numberText(n: BigDecimal): String = NumFmtFormatter.generalText(n)
 
   /** GH-561: see the LocalDateTime overload — a date-only value is its whole-day serial. */
-  def dateSerialText(ld: java.time.LocalDate): String = dateSerialText(ld.atStartOfDay())
+  def dateSerialText(ld: java.time.LocalDate)(using DateSystem): String = dateSerialText(
+    ld.atStartOfDay()
+  )
 
   /** Collapse an ArrayResult to its scalar value: top-left, Empty when empty (GH-302). */
   def collapseArray(ar: ArrayResult): CellValue =
@@ -102,7 +113,7 @@ private[formula] object ScalarCoercion:
     label: String,
     ar: ArrayResult,
     kind: Option[BindingCoercion]
-  ): Either[EvalError, Any] =
+  )(using xlDateSystem: DateSystem = DateSystem.Excel1900): Either[EvalError, Any] =
     val top = collapseArray(ar)
     kind.fold[Either[EvalError, Any]](Right(top))(coerce(label, top, _))
 
@@ -113,22 +124,23 @@ private[formula] object ScalarCoercion:
    * formula → its cached value. Callers check carried error values first (they propagate, never
    * stringify); arrays broadcast element-wise before reaching here.
    */
-  def concatText(value: Any): String = unwrapCellValue(value) match
-    case s: String => s
-    case b: Boolean => if b then "TRUE" else "FALSE"
-    case bd: BigDecimal => numberText(bd)
-    case i: Int => i.toString
-    // anyToCellValue admits Long/Double runtime values into Any positions — render them as numbers
-    case l: Long => numberText(BigDecimal(l))
-    // #681: a non-finite Double never gets here — both callers first read the operand through
-    // ArrayArithmetic.anyToCellValue, which makes it #NUM!, and propagate that error
-    case d: Double if d.isFinite => numberText(BigDecimal(d))
-    // GH-561: `&` on a date yields its Excel serial ("46023"), never ISO text — dates are
-    // numbers; only TEXT() formats them (the `">="&DATE(y,m,d)` criteria idiom depends on it)
-    case ld: java.time.LocalDate => dateSerialText(ld)
-    case ldt: java.time.LocalDateTime => dateSerialText(ldt)
-    case CellValue.Empty => ""
-    case other => other.toString
+  def concatText(value: Any)(using xlDateSystem: DateSystem = DateSystem.Excel1900): String =
+    unwrapCellValue(value) match
+      case s: String => s
+      case b: Boolean => if b then "TRUE" else "FALSE"
+      case bd: BigDecimal => numberText(bd)
+      case i: Int => i.toString
+      // anyToCellValue admits Long/Double runtime values into Any positions — render them as numbers
+      case l: Long => numberText(BigDecimal(l))
+      // #681: a non-finite Double never gets here — both callers first read the operand through
+      // ArrayArithmetic.anyToCellValue, which makes it #NUM!, and propagate that error
+      case d: Double if d.isFinite => numberText(BigDecimal(d))
+      // GH-561: `&` on a date yields its Excel serial ("46023"), never ISO text — dates are
+      // numbers; only TEXT() formats them (the `">="&DATE(y,m,d)` criteria idiom depends on it)
+      case ld: java.time.LocalDate => dateSerialText(ld)
+      case ldt: java.time.LocalDateTime => dateSerialText(ldt)
+      case CellValue.Empty => ""
+      case other => other.toString
 
   /**
    * GH-344 item 5: Excel coerces exactly the text literals "TRUE"/"FALSE" (case-insensitive, NO
@@ -150,7 +162,9 @@ private[formula] object ScalarCoercion:
    * @param label
    *   Position description for error messages (e.g. "LET binding 'x'", "text argument")
    */
-  def coerce(label: String, value: Any, target: BindingCoercion): Either[EvalError, Any] =
+  def coerce(label: String, value: Any, target: BindingCoercion)(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): Either[EvalError, Any] =
     unwrapCellValue(value) match
       // GH-344: an Excel error VALUE entering a typed position propagates AS that error (the
       // strict-position absorption rule) — the single highest-leverage arm: every typed argument
@@ -197,89 +211,94 @@ private[formula] object ScalarCoercion:
       )
     )
 
-  private def coerceText(label: String, value: Any): Either[EvalError, Any] = value match
-    case s: String => Right(s)
-    case bd: BigDecimal => Right(numberText(bd))
-    case i: Int => Right(i.toString)
-    // the same table concatText keeps: Long/Double runtime values are numbers under the one rule
-    case l: Long => Right(numberText(BigDecimal(l)))
-    case d: Double if d.isFinite => Right(numberText(BigDecimal(d)))
-    // #681: NaN / ±Infinity have no Excel value — #NUM!, the answer `&` gives too
-    case _: Double => Left(EvalError.ErrorValue(CellError.Num, Some(label)))
-    case b: Boolean => Right(if b then "TRUE" else "FALSE")
-    // GH-561: dates render as their Excel serial in text positions
-    case ld: java.time.LocalDate => Right(dateSerialText(ld))
-    case ldt: java.time.LocalDateTime => Right(dateSerialText(ldt))
-    case CellValue.Empty => Right("")
-    case other => mismatch(label, "text", other)
+  private def coerceText(label: String, value: Any)(using DateSystem): Either[EvalError, Any] =
+    value match
+      case s: String => Right(s)
+      case bd: BigDecimal => Right(numberText(bd))
+      case i: Int => Right(i.toString)
+      // the same table concatText keeps: Long/Double runtime values are numbers under the one rule
+      case l: Long => Right(numberText(BigDecimal(l)))
+      case d: Double if d.isFinite => Right(numberText(BigDecimal(d)))
+      // #681: NaN / ±Infinity have no Excel value — #NUM!, the answer `&` gives too
+      case _: Double => Left(EvalError.ErrorValue(CellError.Num, Some(label)))
+      case b: Boolean => Right(if b then "TRUE" else "FALSE")
+      // GH-561: dates render as their Excel serial in text positions
+      case ld: java.time.LocalDate => Right(dateSerialText(ld))
+      case ldt: java.time.LocalDateTime => Right(dateSerialText(ldt))
+      case CellValue.Empty => Right("")
+      case other => mismatch(label, "text", other)
 
-  private def coerceInteger(label: String, value: Any): Either[EvalError, Any] = value match
-    case bd: BigDecimal => truncateToInt(label, bd)
-    case i: Int => Right(i)
-    case b: Boolean => Right(if b then 1 else 0)
-    case s: String =>
-      parseValueText(s) match
-        case Some(bd) => truncateToInt(label, bd)
-        case None => textRefused(label, "a number", s)
-    case CellValue.Empty => Right(0)
-    case other => mismatch(label, "integer", other)
+  private def coerceInteger(label: String, value: Any)(using DateSystem): Either[EvalError, Any] =
+    value match
+      case bd: BigDecimal => truncateToInt(label, bd)
+      case i: Int => Right(i)
+      case b: Boolean => Right(if b then 1 else 0)
+      case s: String =>
+        parseValueText(s) match
+          case Some(bd) => truncateToInt(label, bd)
+          case None => textRefused(label, "a number", s)
+      case CellValue.Empty => Right(0)
+      case other => mismatch(label, "integer", other)
 
-  private def coerceBool(label: String, value: Any): Either[EvalError, Any] = value match
-    case b: Boolean => Right(b)
-    // Excel truthiness: 0 = FALSE, any other number = TRUE (GH-306)
-    case bd: BigDecimal => Right(bd.signum != 0)
-    case i: Int => Right(i != 0)
-    // GH-564: dates are numbers in Excel's value model — their serial is zero/non-zero, so
-    // =IF(A1,...) and =OR(A1) on a date cell are TRUE, as in Excel
-    case dt: java.time.LocalDateTime => Right(CellValue.dateTimeToExcelSerial(dt) != 0.0)
-    // GH-344 item 5: exactly "TRUE"/"FALSE" (case-insensitive, no trim) coerce; other text
-    // refuses — the [[boolTextValue]] table, aligned with decodeBool and conditionTruthy
-    case s: String =>
-      boolTextValue(s) match
-        case Some(b) => Right(b)
-        case None => textRefused(label, "TRUE or FALSE", s)
-    case CellValue.Empty => Right(false)
-    case other => mismatch(label, "boolean", other)
+  private def coerceBool(label: String, value: Any)(using DateSystem): Either[EvalError, Any] =
+    value match
+      case b: Boolean => Right(b)
+      // Excel truthiness: 0 = FALSE, any other number = TRUE (GH-306)
+      case bd: BigDecimal => Right(bd.signum != 0)
+      case i: Int => Right(i != 0)
+      // GH-564: dates are numbers in Excel's value model — their serial is zero/non-zero, so
+      // =IF(A1,...) and =OR(A1) on a date cell are TRUE, as in Excel
+      case dt: java.time.LocalDateTime => Right(summon[DateSystem].serial(dt) != 0.0)
+      // GH-344 item 5: exactly "TRUE"/"FALSE" (case-insensitive, no trim) coerce; other text
+      // refuses — the [[boolTextValue]] table, aligned with decodeBool and conditionTruthy
+      case s: String =>
+        boolTextValue(s) match
+          case Some(b) => Right(b)
+          case None => textRefused(label, "TRUE or FALSE", s)
+      case CellValue.Empty => Right(false)
+      case other => mismatch(label, "boolean", other)
 
-  private def coerceNumeric(label: String, value: Any): Either[EvalError, Any] = value match
-    case bd: BigDecimal => Right(bd)
-    case i: Int => Right(BigDecimal(i))
-    case b: Boolean => Right(if b then BigDecimal(1) else BigDecimal(0))
-    case ld: java.time.LocalDate =>
-      Right(BigDecimal(CellValue.dateTimeToExcelSerial(ld.atStartOfDay())))
-    case ldt: java.time.LocalDateTime =>
-      Right(BigDecimal(CellValue.dateTimeToExcelSerial(ldt)))
-    case s: String =>
-      parseValueText(s) match
-        case Some(bd) => Right(bd)
-        case None => textRefused(label, "a number", s)
-    case CellValue.Empty => Right(BigDecimal(0))
-    case other => mismatch(label, "number", other)
+  private def coerceNumeric(label: String, value: Any)(using DateSystem): Either[EvalError, Any] =
+    value match
+      case bd: BigDecimal => Right(bd)
+      case i: Int => Right(BigDecimal(i))
+      case b: Boolean => Right(if b then BigDecimal(1) else BigDecimal(0))
+      case ld: java.time.LocalDate =>
+        Right(summon[DateSystem].serialNumber(ld.atStartOfDay()))
+      case ldt: java.time.LocalDateTime =>
+        Right(summon[DateSystem].serialNumber(ldt))
+      case s: String =>
+        parseValueText(s) match
+          case Some(bd) => Right(bd)
+          case None => textRefused(label, "a number", s)
+      case CellValue.Empty => Right(BigDecimal(0))
+      case other => mismatch(label, "number", other)
 
-  private def coerceDate(label: String, value: Any): Either[EvalError, Any] = value match
-    case ld: java.time.LocalDate => Right(ld)
-    case ldt: java.time.LocalDateTime => Right(ldt.toLocalDate)
-    case bd: BigDecimal if bd >= 0 && bd <= MaxExcelDateSerial =>
-      Right(CellValue.excelSerialToDateTime(bd.toDouble).toLocalDate)
-    case i: Int if i >= 0 && BigDecimal(i) <= MaxExcelDateSerial =>
-      Right(CellValue.excelSerialToDateTime(i.toDouble).toLocalDate)
-    // GH-307: booleans are their Excel serial in date positions too (TRUE=1 → 1900-01-01,
-    // so =YEAR(TRUE) is 1900 like Excel) — delegate so they match the numeric branch exactly
-    case b: Boolean => coerceDate(label, if b then BigDecimal(1) else BigDecimal(0))
-    // a serial outside 0..MaxExcelDateSerial (the in-range arms above took the rest) is an error
-    // value, as through a reference (#726): #NUM! via [[dateSerialOutOfRange]]
-    case bd: BigDecimal => Left(dateSerialOutOfRange(label, bd.toString))
-    case i: Int => Left(dateSerialOutOfRange(label, i.toString))
-    // numeric text is its serial, as in a numeric slot (=YEAR("45000") is 2023), and so is date
-    // text (#953: =YEAR("12/31/2028") is 2028); other text is #VALUE! (#709)
-    case s: String =>
-      parseValueText(s) match
-        case Some(bd) => coerceDate(label, bd)
-        case None => textRefused(label, "a date serial", s)
-    // GH-396: a blank in a date position renders like Excel's serial-0 year/month (see
-    // [[BlankDate]]) — previously a clean error while decodeAsDate/other targets accepted Empty
-    case CellValue.Empty => Right(BlankDate)
-    case other => mismatch(label, "date", other)
+  private def coerceDate(label: String, value: Any)(using DateSystem): Either[EvalError, Any] =
+    value match
+      case ld: java.time.LocalDate => Right(ld)
+      case ldt: java.time.LocalDateTime => Right(ldt.toLocalDate)
+      case bd: BigDecimal if bd >= 0 && bd <= summon[DateSystem].maxSerial =>
+        Right(summon[DateSystem].dateTime(bd.toDouble).toLocalDate)
+      case i: Int if i >= 0 && BigDecimal(i) <= summon[DateSystem].maxSerial =>
+        Right(summon[DateSystem].dateTime(i.toDouble).toLocalDate)
+      // GH-307: booleans are their Excel serial in date positions too (TRUE=1 → 1900-01-01,
+      // so =YEAR(TRUE) is 1900 like Excel) — delegate so they match the numeric branch exactly
+      case b: Boolean => coerceDate(label, if b then BigDecimal(1) else BigDecimal(0))
+      // a serial outside 0..MaxExcelDateSerial (the in-range arms above took the rest) is an error
+      // value, as through a reference (#726): #NUM! via [[dateSerialOutOfRange]]
+      case bd: BigDecimal => Left(dateSerialOutOfRange(label, bd.toString))
+      case i: Int => Left(dateSerialOutOfRange(label, i.toString))
+      // numeric text is its serial, as in a numeric slot (=YEAR("45000") is 2023), and so is date
+      // text (#953: =YEAR("12/31/2028") is 2028); other text is #VALUE! (#709)
+      case s: String =>
+        parseValueText(s) match
+          case Some(bd) => coerceDate(label, bd)
+          case None => textRefused(label, "a date serial", s)
+      // GH-396: a blank in a date position renders like Excel's serial-0 year/month (see
+      // [[BlankDate]]) — previously a clean error while decodeAsDate/other targets accepted Empty
+      case CellValue.Empty => Right(blankDate)
+      case other => mismatch(label, "date", other)
 
   /** Excel truncates fractional values toward zero in integer positions; guard the Int range. */
   private def truncateToInt(label: String, bd: BigDecimal): Either[EvalError, Any] =
@@ -336,7 +355,7 @@ private[formula] object ScalarCoercion:
    * text, as its serial ([[DateText.serial]]). Range folds and aggregate arguments keep
    * [[parseNumericText]].
    */
-  private[formula] def parseValueText(s: String): Option[BigDecimal] =
+  private[formula] def parseValueText(s: String)(using DateSystem): Option[BigDecimal] =
     parseNumericText(s).orElse(DateText.serial(s))
 
   /**
