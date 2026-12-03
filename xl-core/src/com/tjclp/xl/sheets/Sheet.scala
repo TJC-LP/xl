@@ -75,6 +75,11 @@ import scala.util.boundary, boundary.break
  *   Hyperlinks applied to a range of cells (#931), such as the `<hyperlink ref="A1:A5">` Excel
  *   writes for a link over a selection. Covered cells carry no `Cell.hyperlink` of their own;
  *   [[apply]] and [[hyperlinkAt]] report the link for them. See [[RangeHyperlink]].
+ *
+ * @param baseColumnWidth
+ *   `<sheetFormatPr baseColWidth>` (#869 review): the width of an unsized column in characters of
+ *   the default font's widest digit, not counting padding (Excel's default is 8; Excel for Mac
+ *   writes 10). It sizes an unsized column only when [[defaultColumnWidth]] is absent.
  */
 final case class Sheet(
   name: SheetName,
@@ -96,7 +101,8 @@ final case class Sheet(
   dataValidations: Vector[DataValidation] = Vector.empty,
   autoFilter: Option[AutoFilterState] = None,
   rangeHyperlinks: RangeHyperlinks = RangeHyperlinks.empty,
-  @experimental @unroll protection: Option[com.tjclp.xl.protection.SheetProtection] = None
+  @experimental @unroll protection: Option[com.tjclp.xl.protection.SheetProtection] = None,
+  baseColumnWidth: Option[Int] = None
 ):
 
   def withProtection(value: com.tjclp.xl.protection.SheetProtection): Sheet =
