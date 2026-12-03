@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Workbook and worksheet editing protection, cell locks and write reservations now round-trip in XLSB and XLSX. Saving a detached workbook retains its worksheet permissions and password verifier.
 
+- **`ColumnProperties.customWidth`, `ColumnProperties.withWidth` and `Sheet.baseColumnWidth`**
+  (#869): OOXML's `customWidth` flag (true when a width was set on purpose; `withWidth` sets a
+  width and marks it so) and `<sheetFormatPr baseColWidth>`. Both have defaults, so existing code
+  compiles unchanged; code that sets a width with `copy(width = …)` should use `withWidth`.
 - **`xl audit` notes three of Excel's background error-checking rules** (#865): `Formula
   inconsistent with other formulas in the region` (the formulas either side of a cell, in its row
   or column, are the same formula in R1C1 terms and the cell's differs), `Formula omits adjacent
@@ -29,6 +33,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not read yet, and the unlocked-formula rule is not checked (xl does not model cell protection).
 
 ### Fixed
+
+- **Number-to-text paths are bounded for extreme exponents** (#797). The `RowCodec` header text,
+  the CLI's JSON number lexemes (`view --format json`, `cell`), the implicit-intersection hint and
+  `inspect` wrote a cell number in full, so `1E+999999999` built a string of a billion characters
+  and `100E+2147483647` threw. They now share `NumberText.canonical` (xl-core, the #780 rule):
+  plain without trailing zeros within a scale of ±400, scientific (`1E+999999999`) past it.
+  Output for ordinary numbers is unchanged.
+
+- **Formulas in 1904-date-system workbooks work in the book's own system** (#970). In a book with
+  `<workbookPr date1904="1"/>` the evaluator read the file's stored serials as 1900 serials while
+  date cells, dates xl computed (`=B1+365`, `DATE`) and date text were 1900 serials too, so a
+  formula mixing a stored serial with any of them was 1,462 days off (`=B2-B1` gave 1,827 for a
+  365-day span; XIRR a far smaller rate). Every serial conversion the evaluator makes now uses the
+  workbook's date system, as Excel does: a stored serial, a date cell's serial, a date a function
+  returns, date text (`DATEVALUE`, `VALUE`, the XIRR/XNPV dates range, which no longer refuses date
+  text in a 1904 book) and a date's text form in a criterion. The system comes from the workbook
+  the evaluator is given; a sheet evaluated alone keeps the 1900 system. New `DateSystem` in
+  xl-core names the two systems. `TEXT` prints a 1904 serial as its 1904 date, `DATE` before
+  1904-01-01 and a date serial past 9999-12-31 are `#NUM!` there, and a date cell on 1904-01-01 is
+  FALSE as a condition. API: `ArrayArithmetic`, `CriteriaMatcher.matches` and `DateText.serial`
+  gain a `using DateSystem` parameter defaulting to the 1900 system, and the `TExpr.decode*`
+  decoders are now `DateAwareDecoder` values that read in the book's system when handed to
+  `TExpr.ref`; calling one directly still reads in the 1900 system, so existing callers compile
+  unchanged. `TEXT(date,"General")` prints the 1904 serial. xl's own display reads a 1904 book's
+  date-formatted serials as 1904 dates: the CLI's `view`, `cell`, `search` and the HTML/SVG/raster
+  renders (in memory and under `--stream`), so a recalculated `=B2+1` no longer shows four years
+  early. API: `NumFmtFormatter.formatValue`, `RenderUtils.renderedContent`, `ResolvedCell.apply`,
+  `HtmlRenderer.toHtml` and `SvgRenderer.toSvg` gain overloads taking the `DateSystem`, and
+  `EvaluatingFormulaDisplay.forWorkbook(wb)` displays (and evaluates) in the book's system. The
+  Sheet-only display paths (`sheet.toHtml`, the `excel` interpolator's default strategy) and typed
+  codec reads still assume the 1900 system (docs/LIMITATIONS.md).
+
+- **CLI polish from the 0.28.0 dogfood** (#952):
+  - `xl merge --help` states Excel's merge rules (growth over existing merges, the cut onto an empty
+    upper-left cell, refusals, `#SPILL!`, no-ops), and `unmerge --help` says what it selects.
+  - The `merge` summary names the value the cut moved and the formulas that now read `#REF!`
+    (`Merged: A1:A3; moved A2 to A1; 2 formulas now read #REF!: C1, Other!B1`).
+  - Clearing the middle of a range link writes its one-cell remainders as `ref="A1"`, as Excel
+    does, not `ref="A1:A1"`. A link with a tooltip or display text keeps the range form, because a
+    cell link cannot carry them back on reread.
+  - `name add` and batch `define-name` spell a sheet qualifier as the tab's own name
+    (`data!$B$2` is stored as `Data!$B$2`), as #936 does for formulas.
+  - New warning code `NO_CHANGE` for a `merge` of a single cell or an already merged area, an
+    `unmerge` that finds no merge, and a batch `merge` op of one cell.
+  - `--version --json` reports `verb: "version"` instead of `""`.
+  - `SHEET_AUTOSELECTED` is raised for `batch` only when an op actually lands on the default
+    sheet, not when every op names its own sheet.
+  - Skill and docs: the `recalc --strict` row says what gates, and the scripting reference no
+    longer hard-codes the batch op count.
+- **`put`, `putf` and `batch` widen a column a formatted number would overflow** (#869). A
+  currency, percent or date written into a column too narrow for it opened in Excel as `#####`
+  until the column was autofitted. Typing the same value into Excel widens the column, so xl now
+  does what Excel's entry does: when a written number or date with a non-General format is wider
+  than its column, the column is set to the width `autofit` would give it. A width set on purpose
+  (`col --width`, `autofit`, batch `colwidth`, the API), a hidden column, text and General numbers
+  are left alone, and a column is never narrowed. A width an earlier `put` wrote is not "set on
+  purpose", so a wider value in a later command widens the column again. An unsized column's
+  width comes from the sheet's `defaultColWidth`, else its `baseColWidth` (Excel for Mac writes
+  10), else Excel's 64 px, and the overflow is judged in Excel's digit units whatever font xl
+  measures with, so a short date that Excel shows in full is not widened. The write's summary
+  names each widened column. `--stream` writes are unchanged. A `CELL("width")` reading a widened
+  column keeps its cached old width until recalculated (#1001). **Behaviour change:** a
+  put/putf/batch write of an overflowing formatted number now also writes a `<col width>` for its
+  column (without `customWidth`, as it was not set by hand), and the summary gains a
+  `Widened column(s) …` line.
+- **`customWidth` and `baseColWidth` are kept** (#869). A `<col width>` without `customWidth="1"`
+  was written back with it, and `<sheetFormatPr baseColWidth>` was dropped when a sheet was
+  written from the model alone. Both now round-trip. **Behaviour change:** written worksheets
+  carry `baseColWidth` when the source had it, and `customWidth` only when the source or the edit
+  set it.
 
 - **`IRR` finds a rate where the NPV underflows in double precision** (#971): when Newton from
   the guess fails, the bracket search (#954) sampled the NPV in `Double`, and over a long
@@ -92,6 +166,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unused rows hold 0 on a 0 or placeholder date before the first (desktop Excel agrees; `XIRR`
   over the same rows is unchanged). Dates on or after 1900-03-01 in order are unchanged.
 
+- **Streaming batch merge refuses a change that can leave a stale formula cache** (#948).
+  If a merge clears a value and a formula already in the file reads it, or its reads cannot be
+  determined from the streamed input, the batch reports `BATCH_OP_FAILED` before writing the output.
+  The in-memory batch recalculates the formula. Formulas the batch writes (which carry no cache),
+  defined names that resolve to fixed cells or constants, and caches recalculation keeps anyway
+  (data tables, cached add-in calls, closed external workbooks) do not cause a refusal. Neither
+  do a formula with no cached value, a stored `=#REF!` formula, an `OFFSET` whose base is on
+  another sheet (in a value or a criteria range slot), a spill read (`x#`), or a structured
+  reference to a table the merge cannot reach (tables resolve from their parts); `INDIRECT` and an
+  `OFFSET` with a computed base still refuse. Under `--no-recalc` / `--preserve-caches` the check
+  is skipped, since the in-memory batch keeps every cache too.
+
 - **`eval` and `evala` read a formula with whitespace before its `=` as `putf` does** (#929):
   `xl eval " =A1*2"`, `xl eval " A1*2"` and `xl eval "=A1*2 "` evaluate as `=A1*2`, as Excel reads
   ` =A1*2` typed into a cell, and as `putf`, `batch` and `SheetEvaluator.evaluateAt` already did
@@ -149,7 +235,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FunctionSpecs.NpvArgs`, `IrrArgs`, `XnpvArgs` and `XirrArgs` slots for cash flows and dates
   are now `ArgSpec.ValuesArg` (`Range(location)` or `Constant(expr)`), not `TExpr.RangeLocation`;
   the `TExpr.npv`/`irr`/`xnpv`/`xirr` builders keep their signatures.
-
 ## [0.28.1] - 2026-11-28
 
 Excel parity in the evaluator and package-manager-only rasterizer hints. `DATEVALUE` is new, and
@@ -3871,7 +3956,6 @@ ASCII-only, and `RenderUtils.toAwtFont` is removed.
   `BuildInfo` constant compiled into the binary, so every place `xl` prints a version prints the
   build version.
 
-
 ## [0.20.0] "Contract" - 2026-09-07
 
 The agent-first CLI and scripting contract (ADR-017, wave 1): one sheet rule, one error
@@ -5728,7 +5812,6 @@ CI, adversarial reviews, property seeds) surfaced and fixed eight pre-existing b
   (virtually all real files) — previously only sheets with `<pageSetup>`; modelable
   `_xlnm.Print_Area`/`_xlnm.Print_Titles` defined names are lifted into `pageSetup` instead of
   surfacing in `metadata.definedNames`.
-
 
 ### Added (scripting hardening, #252)
 
