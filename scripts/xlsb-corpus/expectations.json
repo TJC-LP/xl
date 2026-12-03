@@ -1,10 +1,7 @@
 {
   "ExcelDataReader/ExcelDataReader/src/TestData/ClipboardBiff12.xlsb": {
-    "forward": [
-      "xl/workbook.bin unconverted BIFF12 record 549"
-    ],
     "reverse": [
-      "xl/worksheets/sheet1.xml typographic descents omitted (xl/worksheets/sheet1.xml: missing sheet-format descent)"
+      "xl/worksheets/sheet1.xml missing sheet-format descent set to the measured row value of 6 pixels"
     ]
   },
   "ExcelDataReader/ExcelDataReader/src/TestData/DocumentPropertiesPassword.xlsb": {
@@ -22,11 +19,8 @@
     ]
   },
   "ExcelDataReader/ExcelDataReader/src/TestData/Issue635.xlsb": {
-    "forward": [
-      "xl/workbook.bin unconverted BIFF12 record 549"
-    ],
     "reverse": [
-      "xl/worksheets/sheet1.xml typographic descents omitted (xl/worksheets/sheet1.xml: missing sheet-format descent)"
+      "xl/worksheets/sheet1.xml missing sheet-format descent set to the measured row value of 6 pixels"
     ]
   },
   "ExcelDataReader/ExcelDataReader/src/TestData/agile_AES128_MD5_CBC_pwd_password.xlsb": {
@@ -76,11 +70,6 @@
   "tafia/calamine/tests/formula_reference_operators.xlsb": {
     "forward": [
       "xl/workbook.bin macro procedure name '_xlfn.SINGLE' replaced with #REF!"
-    ]
-  },
-  "tafia/calamine/tests/formula_values.xlsb": {
-    "forward": [
-      "xl/worksheets/sheet1.bin unconverted BIFF12 record 663"
     ]
   },
   "tafia/calamine/tests/password_protected.xlsb": {
@@ -146,9 +135,6 @@
       ]
     },
     "forward": [
-      "xl/worksheets/sheet1.bin unconverted BIFF12 record 648",
-      "xl/worksheets/sheet1.bin unconverted BIFF12 record 649",
-      "xl/worksheets/sheet1.bin unconverted BIFF12 record 650",
       "xl/styles.bin source XLSB declares nonstandard built-in number format 56; its exact code was assigned a portable custom format"
     ]
   },
@@ -167,11 +153,6 @@
   "tafia/calamine/tests/zip_local_header_mismatch.xlsb": {
     "forward": [
       "xl/workbook.bin macro procedure name '_xlfn.SINGLE' replaced with #REF!"
-    ]
-  },
-  "tafia/calamine/tests/zip_local_header_mismatch_vba.xlsb": {
-    "forward": [
-      "xl/worksheets/sheet1.bin unconverted BIFF12 record 663"
     ]
   }
 }

@@ -71,3 +71,9 @@ A tabular PivotTable slicer keeps its source field, ordered cache items, selecte
 ## Workbook palettes
 
 Cell fonts, fills and borders can reference entries in the workbook’s 64-color palette. The style API resolves those references to `Color.Rgb` in both formats. A workbook with a partial palette uses Excel’s standard colors for the remaining slots. A cell style copied to another workbook keeps its visible color. An edit to a source workbook retains the indexed references on its existing style records.
+
+## Worksheet calculation and display settings
+
+Conversion carries the worksheet’s full-calculation-on-load flag, its classic ignored-error rules and their cell ranges, and the workbook’s embedded display range. Checked XLSB row and column edits move the ignored-error ranges with the cells. A package thumbnail retains its original image bytes and relationship.
+
+Some clipboard workbooks include a descent measurement on each row and omit the sheet default required by the XLSB known-fonts record. When the measured rows agree, an explicit lossy conversion keeps those rows and reports the value used for the missing default.

@@ -30,8 +30,10 @@ class XlsbForeignFormulaConversionSpec extends CatsEffectSuite:
       Using.resource(zip.getInputStream(entry))(_.readAllBytes())
     }
 
-  private def trip(name: String)(verify: (Path, Path, Workbook) => Unit): IO[Unit] =
-    (file(".xlsb"), file(".xlsx"), file(".xlsb")).tupled.use { (source, xml, binary) =>
+  private def trip(name: String, xmlSuffix: String = ".xlsx")(
+    verify: (Path, Path, Workbook) => Unit
+  ): IO[Unit] =
+    (file(".xlsb"), file(xmlSuffix), file(".xlsb")).tupled.use { (source, xml, binary) =>
       IO.blocking {
         val stream = Option(getClass.getResourceAsStream(s"/fixtures/xlsb-interoperability/$name"))
           .getOrElse(fail(s"missing fixture $name"))
@@ -141,5 +143,18 @@ class XlsbForeignFormulaConversionSpec extends CatsEffectSuite:
         }
         .toVector
       assertEquals(reopened, expected)
+    }
+  }
+
+  test("Excel's per-sheet full calculation request survives strict conversion") {
+    trip("formula_values.xlsb", ".xlsm") { (xml, bin, _) =>
+      val sheet = checked(
+        XmlSecurity.parseSafe(new String(part(xml, "xl/worksheets/sheet1.xml"), UTF_8), "sheet")
+      )
+      assertEquals((sheet \ "sheetCalcPr").map(_ \@ "fullCalcOnLoad").toVector, Vector("1"))
+      val name = "xl/worksheets/sheet1.bin"
+      val restored =
+        checked(com.tjclp.xl.ooxml.xlsb.XlsbSheetSettings.fromBinary(name, part(bin, name)))
+      assertEquals(restored.recalculate, Some(true))
     }
   }

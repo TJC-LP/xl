@@ -16,3 +16,9 @@ These unmodified test workbooks come from the LibreOffice spreadsheet QA suite. 
 ## Calamine
 
 The unmodified Calamine workbook includes two external workbooks and an add-in supplier preceding both. It uses workbook compatibility version 2. Calamine's MIT license accompanies it in CALAMINE-LICENSE-MIT.md. [Upstream fixture](https://github.com/tafia/calamine/blob/b256767cf7528313f386b1f468fdc9090941529f/tests/formula_external_sheets_addin.xlsb)
+
+Calamine's formula-values workbook also sets the worksheet's full-calculation-on-load flag. [Upstream fixture](https://github.com/tafia/calamine/blob/b256767cf7528313f386b1f468fdc9090941529f/tests/formula_values.xlsb)
+
+## ExcelDataReader
+
+The unmodified clipboard workbook stores its embedded display range and individual row descent measurements. Its upstream license accompanies it in EXCELDATAREADER-LICENSE. [Upstream fixture](https://github.com/ExcelDataReader/ExcelDataReader/blob/f66cb156dd483723127e3b701366c895c8d3951c/src/TestData/ClipboardBiff12.xlsb)

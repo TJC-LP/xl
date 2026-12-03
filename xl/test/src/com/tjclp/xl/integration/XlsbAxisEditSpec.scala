@@ -409,3 +409,39 @@ class XlsbAxisEditSpec extends FunSuite:
       assertEquals(expr(reopened, 1, 1, 1), "SIN(Data!$A$3)")
     }
   }
+
+  test(
+    "checked native edits move error-check exclusions with their cells and drop an empty exclusion"
+  ) {
+    import com.tjclp.xl.ooxml.xlsb.XlsbSheetSettings
+    temp { (src, dst) =>
+      Excel.write(
+        Workbook(Vector(sheet(data, cell(1, 1, CellValue.Number(8))), Sheet(summary))),
+        src.toString
+      )
+      val rule = XlsbSheetSettings.Rule(Vector(CellRange(a(1, 2), a(2, 3))), 4)
+      val original = XlsbSheetSettings.Values(ignored = Vector(rule))
+      Using.resource(FileSystems.newFileSystem(src)) { fs =>
+        val path = fs.getPath("/xl/worksheets/sheet1.bin")
+        Files.write(
+          path,
+          ok(XlsbSheetSettings.toBinary(path.toString, Files.readAllBytes(path), original))
+        )
+      }
+      def settings(path: Path) = Using.resource(new ZipFile(path.toFile)) { z =>
+        val part = "xl/worksheets/sheet1.bin"
+        Using.resource(z.getInputStream(z.getEntry(part)))(in =>
+          ok(XlsbSheetSettings.fromBinary(part, in.readAllBytes()))
+        )
+      }
+      val moved = ok(StructuralEditor.insertRowsChecked(Excel.read(src.toString), data, 1, 2))
+      ok(Excel.writeXlsb(moved, dst.toString))
+      assertEquals(
+        settings(dst).ignored,
+        Vector(rule.copy(ranges = Vector(CellRange(a(1, 4), a(2, 5)))))
+      )
+      val cleared = ok(StructuralEditor.deleteRowsChecked(Excel.read(dst.toString), data, 3, 2))
+      ok(Excel.writeXlsb(cleared, src.toString))
+      assertEquals(settings(src).ignored, Vector.empty)
+    }
+  }
