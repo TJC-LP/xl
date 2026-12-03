@@ -538,7 +538,10 @@ private[xl] object XlsbStreamEdits:
                   out.putNextEntry(e)
                   prepared match
                     case Some(f) => Files.copy(f, out)
-                    case None => Using.resource(ok(pkg.openPart(p)))(_.transferTo(out))
+                    // An untouched part is only copied, never parsed: like the XLSX transformer,
+                    // copy it without the size and ratio limits that guard parsed parts.
+                    case None =>
+                      old.foreach(v => Using.resource(z.getInputStream(v))(_.transferTo(out)))
                   out.closeEntry()
                 z.entries().asScala.foreach(e => if !drops(e.getName) then emit(e.getName, Some(e)))
                 replacements.keysIterator

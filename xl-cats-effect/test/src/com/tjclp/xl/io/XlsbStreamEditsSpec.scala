@@ -368,3 +368,29 @@ class XlsbStreamEditsSpec extends FunSuite:
       }
     }
   }
+
+  test("untouched parts are copied without the size and ratio limits; parsed parts keep them") {
+    // theme1.xml inflates to 8,733 bytes and printerSettings2.bin compresses ~6:1. Neither is
+    // read by the edit, so neither limit may refuse it (the XLSX transformer copies verbatim too).
+    val tight = com.tjclp.xl.ooxml.XlsxReader.ReaderConfig.default
+      .copy(maxUncompressedSize = 5000L, maxCompressionRatio = 5)
+    val patch = SheetPatch("Sheet1", Map(a(4, 4) -> CellPatch.SetValue(CellValue.Number(7))))
+    temp { (out, spill) =>
+      ok(XlsbStreamEdits(sample, out, Vector(patch), config = tight, spillDir = Some(spill)))
+      assertEquals(read(out).sheets(0)(a(4, 4)).value, CellValue.Number(7))
+      inZip(sample) { orig =>
+        inZip(out) { dest =>
+          Vector("xl/theme/theme1.xml", "xl/printerSettings/printerSettings2.bin").foreach(p =>
+            assert(entry(orig, p).sameElements(entry(dest, p)), p)
+          )
+        }
+      }
+    }
+    // The edited worksheet is parsed, so its own limit still applies.
+    temp { (out, spill) =>
+      val parsed = tight.copy(maxUncompressedSize = 500L)
+      val result =
+        XlsbStreamEdits(sample, out, Vector(patch), config = parsed, spillDir = Some(spill))
+      assert(result.left.exists(_.isInstanceOf[XLError.SecurityError]), result.toString)
+    }
+  }
