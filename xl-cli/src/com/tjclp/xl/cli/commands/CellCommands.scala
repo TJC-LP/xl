@@ -3,9 +3,10 @@ package com.tjclp.xl.cli.commands
 import java.nio.file.Path
 
 import cats.effect.IO
+import cats.syntax.all.*
 import com.tjclp.xl.{*, given}
 import com.tjclp.xl.addressing.{ARef, CellRange}
-import com.tjclp.xl.cli.contract.{CliError, CliException, Warning}
+import com.tjclp.xl.cli.contract.{CliError, CliException, Warning, WarningCode}
 import com.tjclp.xl.cli.helpers.SheetResolver
 import com.tjclp.xl.cli.{MemoryGuard, WritePolicy}
 import com.tjclp.xl.cli.output.Format
@@ -84,12 +85,21 @@ object CellCommands:
       } ++ blockedAnchors
       // the range actually merged: grown over the merged areas it touched (absorbed)
       target = SheetEdits.mergeTarget(targetSheet, range)
-      message =
+      noOp =
         if target.start == target.end then
-          s"${target.start.toA1} is a single cell: nothing to merge"
+          Some(s"${target.start.toA1} is a single cell: nothing to merge")
         else if SheetEdits.mergeIsNoOp(targetSheet, range) then
-          s"${target.toA1} is already merged: nothing to merge"
-        else s"Merged: ${target.toA1}"
+          Some(s"${target.toA1} is already merged: nothing to merge")
+        else None
+      // #952: the summary says what the cut did: the value it moved and the readers it broke
+      moved = SheetEdits
+        .mergeWinner(targetSheet, range)
+        .map(w => s"moved ${w.ref.toA1} to ${target.start.toA1}")
+      broken = newRefErrors(wb, merged, targetSheet.name)
+      message = noOp.getOrElse(
+        (s"Merged: ${target.toA1}" +: moved.toList ++: brokenNote(broken).toList).mkString("; ")
+      )
+      _ <- noOp.traverse_(text => warn(Warning(WarningCode.NO_CHANGE, text)))
       // A merge that hides nothing (the usual title merge) changes no value: no refresh to run
       result <-
         if modified.isEmpty then
@@ -109,6 +119,47 @@ object CellCommands:
             warn
           )
     yield result
+
+  /**
+   * #952: the formula cells whose text gained a `#REF!` between `before` and `after` (the readers
+   * of the upper-left cell a merge cut onto), each as the user would address it: bare on `home`,
+   * sheet-qualified elsewhere. Cells the edit removed are not readers any more and are skipped.
+   */
+  private[commands] def newRefErrors(
+    before: Workbook,
+    after: Workbook,
+    home: SheetName
+  ): Vector[String] =
+    def refErrors(text: String): Int = text.sliding(5).count(_ == "#REF!")
+    after.sheets.toVector.flatMap { sheet =>
+      val old = before(sheet.name).toOption
+      sheet.cells.iterator
+        .collect {
+          case Cell(ref, CellValue.Formula(text, _, _), _, _)
+              if refErrors(text) > old
+                .flatMap(_.cells.get(ref))
+                .collect { case Cell(_, CellValue.Formula(t, _, _), _, _) => refErrors(t) }
+                .getOrElse(0) =>
+            ref
+        }
+        .toVector
+        .sortBy(r => (r.row.index0, r.col.index0))
+        .map(r =>
+          if sheet.name == home then r.toA1
+          else s"${SheetName.quoteForFormula(sheet.name.value)}!${r.toA1}"
+        )
+    }
+
+  /** The readers a merge broke, at most [[MaxListed]] of them named. */
+  private def brokenNote(broken: Vector[String]): Option[String] =
+    Option.when(broken.nonEmpty) {
+      val named = broken.take(MaxListed).mkString(", ")
+      val more = if broken.size > MaxListed then s" and ${broken.size - MaxListed} more" else ""
+      val noun = if broken.size == 1 then "formula" else "formulas"
+      s"${broken.size} $noun now read #REF!: $named$more"
+    }
+
+  private val MaxListed = 10
 
   /**
    * Unmerge cells in range.
@@ -137,6 +188,7 @@ object CellCommands:
       message =
         if unmerged.isEmpty then s"No merged cells in ${range.toA1}: nothing unmerged"
         else s"Unmerged: ${unmerged.map(_.toA1).mkString(", ")}"
+      _ <- warn(Warning(WarningCode.NO_CHANGE, message)).whenA(unmerged.isEmpty)
       // a dynamic array the merge blocked (#SPILL!) spills again once nothing blocks it, and its
       // readers are refreshed (writeAfterRefresh re-spills truncated arrays of the sheet)
       result <-
