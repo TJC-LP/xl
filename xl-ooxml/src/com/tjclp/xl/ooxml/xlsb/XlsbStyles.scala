@@ -54,7 +54,7 @@ private[xl] object XlsbStyles:
         (),
         XLError.ParseError(path, "unterminated styles collection")
       )
-      palette <- sections(IndexedColors).traverse(r => r.int(0).map(asRgb))
+      palette <- sections(IndexedColors).traverse(r => r.int(0).map(v => asRgb(v | 0xff000000)))
       fontTable <- sections(Fonts).traverse(font(_, palette))
       richRunProperties <- sections(Fonts).traverse(XlsbRunFonts.properties)
       fonts = if sections.contents.contains(Fonts) then fontTable else Vector(Font.default)

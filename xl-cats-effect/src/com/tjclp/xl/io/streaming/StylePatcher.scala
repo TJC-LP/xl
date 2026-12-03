@@ -9,7 +9,13 @@ import com.tjclp.xl.styles.numfmt.NumFmt
 import com.tjclp.xl.styles.alignment.{Align, HAlign, VAlign}
 import com.tjclp.xl.styles.color.Color
 import com.tjclp.xl.ooxml.{XmlSecurity, XmlUtil}
-import com.tjclp.xl.ooxml.style.{ColorHelpers, OoxmlStyles}
+import com.tjclp.xl.ooxml.style.{
+  BorderXml,
+  ColorHelpers,
+  IndexedPalette,
+  OoxmlStyles,
+  WorkbookStyles
+}
 import com.tjclp.xl.error.XLResult
 import java.util.Locale
 
@@ -173,7 +179,8 @@ object StylePatcher:
     val (updatedFills, fillId) = findOrAddFill(fills, newStyle.fill)
 
     // Find or add border
-    val (updatedBorders, borderId) = findOrAddBorder(borders, newStyle.border)
+    val (updatedBorders, borderId) =
+      findOrAddBorder(borders, newStyle.border, workbookPalette(root))
 
     // Find or add numFmt
     val (updatedNumFmts, numFmtId) = findOrAddNumFmt(numFmts, newStyle)
@@ -280,9 +287,9 @@ object StylePatcher:
         )
         (updated, existingFills.size)
 
-  private def findOrAddBorder(borders: Elem, border: Border): (Elem, Int) =
+  private def findOrAddBorder(borders: Elem, border: Border, palette: IndexedPalette): (Elem, Int) =
     val existingBorders = (borders \ "border").toSeq
-    val borderXml = borderToXml(border)
+    val borderXml = BorderXml.write(border, palette)
 
     val existing = existingBorders.zipWithIndex.find { case (b, _) =>
       XmlUtil.compact(b.asInstanceOf[Elem]) == XmlUtil.compact(borderXml)
@@ -426,7 +433,8 @@ object StylePatcher:
           Elem(null, "patternFill", pfAttrs, TopScope, minimizeEmpty = pf.isEmpty, pf.toSeq*)
         <fill>{pfElem}</fill>
 
-  private def borderToXml(border: Border): Elem = com.tjclp.xl.ooxml.style.BorderXml.write(border)
+  private def workbookPalette(root: Elem): IndexedPalette =
+    IndexedPalette.fromColors((root \ "colors").collectFirst { case e: Elem => e })
 
   private def alignmentToXml(align: Align): Elem =
     val attrs = scala.collection.mutable.ListBuffer[(String, String)]()
@@ -455,9 +463,18 @@ object StylePatcher:
       val borderId = (xf \ "@borderId").text.toIntOption.getOrElse(0)
       val numFmtId = (xf \ "@numFmtId").text.toIntOption.getOrElse(0)
 
-      val font = extractFont(root, fontId)
-      val fill = extractFill(root, fillId)
-      val border = extractBorder(root, borderId)
+      val palette = workbookPalette(root)
+      def component(table: String, item: String, id: Int) =
+        (root \ table \ item).lift(id).collect { case e: Elem => e }
+      val font = component("fonts", "font", fontId)
+        .map(WorkbookStyles.parseFont(_, palette))
+        .getOrElse(Font.default)
+      val fill = component("fills", "fill", fillId)
+        .map(WorkbookStyles.parseFill(_, palette))
+        .getOrElse(Fill.None)
+      val border = component("borders", "border", borderId)
+        .map(BorderXml.read(_, palette))
+        .getOrElse(Border.none)
       val numFmt = extractNumFmt(root, numFmtId)
       val align = extractAlignment(xf)
 
@@ -471,62 +488,6 @@ object StylePatcher:
         protection = com.tjclp.xl.ooxml.ProtectionXml.cell(xf, root \ "cellStyleXfs" \ "xf")
       )
     }
-
-  private def extractFont(root: Elem, fontId: Int): Font =
-    val fonts = (root \ "fonts" \ "font")
-    fonts
-      .lift(fontId)
-      .map { f =>
-        val bold = (f \ "b").nonEmpty
-        val italic = (f \ "i").nonEmpty
-        // u@val per ST_UnderlineValues (GH-423): bare <u/> means single; unknown tokens
-        // read lenient as Single (mirrors the DOM StyleParser)
-        val underline = (f \ "u").headOption match
-          case Some(u) =>
-            u.attribute("val")
-              .map(attr => Underline.fromToken(attr.text).getOrElse(Underline.Single))
-              .getOrElse(Underline.Single)
-          case None => Underline.None
-        // Font requires sizePt > 0; treat non-positive (or NaN) sizes from malformed files
-        // as absent so the streaming path stays total
-        val size = (f \ "sz" \ "@val").text.toDoubleOption.filter(_ > 0).getOrElse(11.0)
-        val name = (f \ "name" \ "@val").text match
-          case "" => "Calibri"
-          case n => n
-        val color = extractColor(f \ "color")
-        Font(name, size, bold, italic, underline, color)
-      }
-      .getOrElse(Font.default)
-
-  private def extractFill(root: Elem, fillId: Int): Fill =
-    val fills = (root \ "fills" \ "fill")
-    fills
-      .lift(fillId)
-      .flatMap { f =>
-        val pf = (f \ "patternFill")
-        if pf.isEmpty then None
-        else
-          // GH-566: every ST_PatternType token in any casing (the DOM StyleParser's leniency); a
-          // texture keeps whichever colours are present — an absent one is Excel's automatic
-          // colour, not a reason to read the fill back as solid or none
-          PatternType.fromToken((pf \ "@patternType").text) match
-            case None | Some(PatternType.None) => Some(Fill.None)
-            case Some(PatternType.Solid) =>
-              extractColor(pf \ "fgColor") match
-                case Some(fg) => Some(Fill.Solid(fg))
-                case None => Some(Fill.None)
-            case Some(texture) =>
-              Some(
-                Fill.Pattern(extractColor(pf \ "fgColor"), extractColor(pf \ "bgColor"), texture)
-              )
-      }
-      .getOrElse(Fill.None)
-
-  private def extractBorder(root: Elem, borderId: Int): Border =
-    (root \ "borders" \ "border")
-      .lift(borderId)
-      .collect { case e: Elem => com.tjclp.xl.ooxml.style.BorderXml.read(e) }
-      .getOrElse(Border.none)
 
   private def extractNumFmt(root: Elem, numFmtId: Int): NumFmt =
     // DOM StyleParser parity (GH-408): declared <numFmt> entries win with their code kept
@@ -563,23 +524,3 @@ object StylePatcher:
         .filter(v => (v >= 0 && v <= 180) || v == Align.VerticalTextRotation)
         .getOrElse(0)
       Align(h, v, wrap, indent, rotation)
-
-  private def extractColor(nodes: NodeSeq): Option[Color] =
-    nodes.headOption.flatMap { c =>
-      val rgb = (c \ "@rgb").text
-      val theme = (c \ "@theme").text
-      val tint = (c \ "@tint").text.toDoubleOption.getOrElse(0.0)
-
-      if rgb.nonEmpty then
-        // Parse ARGB hex string
-        try
-          val argb = java.lang.Long.parseLong(rgb, 16).toInt
-          Some(Color.Rgb(argb))
-        catch case _: Exception => None
-      else if theme.nonEmpty then
-        // the OOXML theme index → slot (the inverse of colorElem's mapping; the DOM parser's own)
-        theme.toIntOption
-          .flatMap(ColorHelpers.themeSlotFromIndex)
-          .map(slot => Color.Theme(slot, tint))
-      else None
-    }

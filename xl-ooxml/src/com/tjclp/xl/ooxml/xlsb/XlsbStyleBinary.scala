@@ -254,7 +254,7 @@ private[xlsb] object XlsbStyleBinary:
             )
             p.byte(integer(e, "builtinId", 0, 255)); p.byte(integer(e, "iLevel", 255, 255));
             p.wideString(name)
-          case `indexed` => allowed(e, Set("rgb")); putRgb(p, argb(string(e, "rgb")))
+          case `indexed` => allowed(e, Set("rgb")); putRgb(p, argb(string(e, "rgb")) & 0xffffff)
           case _ => bad("unknown style section")
       }
       Right(bytes -> losses.result().distinct)

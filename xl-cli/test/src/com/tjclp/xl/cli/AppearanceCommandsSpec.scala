@@ -56,6 +56,35 @@ class AppearanceCommandsSpec extends FunSuite:
     )
   }
 
+  test("ColorParser accepts both hyperlink theme slots with optional tint") {
+    assertEquals(ColorParser.parse("theme:hyperlink"), Right(Color.Theme(ThemeSlot.Hyperlink, 0.0)))
+    assertEquals(
+      ColorParser.parse("theme:followedHyperlink:-0.25"),
+      Right(Color.Theme(ThemeSlot.FollowedHyperlink, -0.25))
+    )
+  }
+
+  test("tab-color writes a followed hyperlink color to a native workbook") {
+    val out = Files.createTempFile("appearance-link-", ".xlsb")
+    try
+      val wb = Workbook(Sheet("Test"))
+      WriteCommands
+        .tabColor(
+          wb,
+          Some(wb.sheets(0)),
+          Some("theme:followedhyperlink"),
+          clear = false,
+          out,
+          config
+        )
+        .unsafeRunSync()
+      assertEquals(
+        readBack(out).sheets(0).tabColor,
+        Some(Color.Theme(ThemeSlot.FollowedHyperlink, 0.0))
+      )
+    finally Files.deleteIfExists(out)
+  }
+
   test("ColorParser: unknown theme slot yields clean error") {
     val result = ColorParser.parse("theme:accent9")
     assert(result.isLeft, s"Expected error, got $result")
