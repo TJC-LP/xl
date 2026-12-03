@@ -12,7 +12,7 @@ import com.tjclp.xl.ooxml.XmlUtil
  * executed. An unfamiliar provider/parameter extension refuses translation of the part.
  */
 private[xl] object XlsbConnections:
-  private val revision = "http://schemas.microsoft.com/office/spreadsheetml/2017/revision16"
+  private val revision = XlsbStyleUids.revision16
   private val common = Vector(
     "keepAlive",
     "new",
@@ -141,7 +141,8 @@ private[xl] object XlsbConnections:
     var parameterCount = Option.empty[Int]
     val parameters = mutable.ArrayBuffer.empty[Elem]
     var paramOpen = false
-    var extStack = List.empty[Int]
+    var extStack = List.empty[Biff12.Extension]
+    var nextUid = Option.empty[String]
     var hasUids = false
     var opened = false
     var closed = false
@@ -149,26 +150,28 @@ private[xl] object XlsbConnections:
       def at(i: Int) = take(r.int(i))
       def b(i: Int) = take(r.byte(i))
       r.kind match
-        case 35 | 37 => extStack = (r.kind + 1) :: extStack
+        case 35 | 37 => extStack = take(Biff12.readExtension(r)) :: extStack
         case 36 | 38 =>
           extStack match
-            case expected :: rest if expected == r.kind => extStack = rest
+            case extension :: rest if extension.kind + 1 == r.kind => extStack = rest
             case _ => break(Left(r.invalid("unexpected connection extension end")))
-        case 3072 if extStack == List(38) && active.nonEmpty =>
+        case 3072 if Biff12.excelBlock(extStack, 37) && opened && !closed =>
           val uid = take(XlsbStyleUids.text(r))
-          active = active.map(e =>
-            e.copy(
-              scope = NamespaceBinding("xr16", revision, e.scope),
-              attributes = new PrefixedAttribute("xr16", "uid", uid, e.attributes)
-            )
-          )
+          active match
+            case Some(conn) if conn.attribute(revision, "uid").isEmpty =>
+              active = Some(XlsbStyleUids.withRevision16(conn, uid))
+            case None if nextUid.isEmpty => nextUid = Some(uid)
+            case _ => break(Left(r.invalid("duplicate connection revision UID")))
           hasUids = true
         case k if extStack.nonEmpty =>
           break(Left(r.invalid(s"unsupported connections extension record $k")))
         case 429 if !opened => opened = true
-        case 430 if opened && active.isEmpty => closed = true
+        case 430 if opened && active.isEmpty && nextUid.isEmpty => closed = true
         case 201 if opened && !closed && active.isEmpty =>
-          active = Some(take(header(r))); children.clear()
+          val conn = take(header(r))
+          active = Some(nextUid.fold(conn)(uid => XlsbStyleUids.withRevision16(conn, uid)))
+          nextUid = None
+          children.clear()
         case 202 if active.nonEmpty && webProps.isEmpty && parameterCount.isEmpty =>
           items += active.toList(0).copy(child = children.toVector); active = None
         case 538 if active.nonEmpty && textProps.isEmpty =>
@@ -317,7 +320,9 @@ private[xl] object XlsbConnections:
               p.byte(cred); strings.foreach(k => a.get(k).foreach(p.wideString))
             }
           )
-          out.bytes(take(XlsbStyleUids.prefixValue(conn.attribute(revision, "uid").map(_.text))))
+          out.bytes(
+            take(XlsbStyleUids.prefixValue(conn.attribute(revision, "uid").map(_.text), 0x1104))
+          )
           conn.child.collect { case e: Elem => e }.foreach { child =>
             val ca = attrs(child)
             child.label match

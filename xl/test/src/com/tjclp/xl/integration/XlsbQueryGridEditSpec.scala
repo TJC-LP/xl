@@ -166,3 +166,45 @@ class XlsbQueryGridEditSpec extends FunSuite:
       assert(part(src, "xl/connections.bin").sameElements(part(dst, "xl/connections.bin")))
     }
   }
+
+  test(
+    "the Excel connection and query revision identifiers survive strict conversion in both directions"
+  ) {
+    setup { (src, dst) =>
+      val xml = dst.resolveSibling("query.xlsx")
+      Excel.write(Excel.read(src.toString), xml.toString)
+      val revision = "http://schemas.microsoft.com/office/spreadsheetml/2017/revision16"
+      def root(path: String) = ok(
+        com.tjclp.xl.ooxml.XmlSecurity
+          .parseSafe(new String(part(xml, path), java.nio.charset.StandardCharsets.UTF_8), path)
+      )
+      val queryXml = root("xl/queryTables/queryTable1.xml")
+      val connXml =
+        (root("xl/connections.xml") \ "connection").headOption.getOrElse(fail("missing connection"))
+      assertEquals(
+        queryXml.attribute(revision, "uid").map(_.text),
+        Some("{171CCD5C-CAD9-4787-8C43-A8B3B24812A3}")
+      )
+      assertEquals(
+        connXml.attribute(revision, "uid").map(_.text),
+        Some("{F530029E-DA1B-4356-BE5B-BAAC42B4150E}")
+      )
+      assertEquals(queryXml \@ "connectionId", connXml \@ "id")
+      assertEquals(
+        (queryXml \ "queryTableRefresh" \ "queryTableFields" \ "queryTableField")
+          .map(_ \@ "id")
+          .toVector,
+        (1 to 6).map(_.toString).toVector
+      )
+      Excel.write(Excel.read(xml.toString), dst.toString)
+      for path <- List(query, "xl/connections.bin") do
+        def uids(file: Path) =
+          frames(file, path).filter(_.kind == 3072).map(_.payloadBytes.toVector)
+        assertEquals(uids(dst), uids(src))
+      val finalBook = Excel.read(dst.toString)
+      assertEquals(
+        finalBook.sheets(0).tables.keySet,
+        Excel.read(src.toString).sheets(0).tables.keySet
+      )
+    }
+  }
