@@ -43,6 +43,10 @@ class MergeClearsHiddenCliSpec extends FunSuite:
         .put(ARef.from1(4, 1), CellValue.Formula("SUM(A1:B2)", Some(num(6))))
     )
 
+  private def withoutReader(wb: Workbook, ref: ARef): Workbook =
+    wb.update(SheetName.unsafe("Sheet1"), _.put(ref, CellValue.Empty))
+      .fold(e => fail(s"could not prepare the fixture: $e"), identity)
+
   private def write(wb: Workbook, path: Path): Unit =
     ExcelIO.instance[IO].write(wb, path).unsafeRunSync()
 
@@ -172,7 +176,7 @@ class MergeClearsHiddenCliSpec extends FunSuite:
   test("GH-935: batch ops apply in order: a put after the merge lands, one before is cleared") {
     withDir { dir =>
       val in = dir.resolve("in.xlsx")
-      write(repro, in)
+      write(withoutReader(repro, ARef.from1(4, 1)), in)
       val ops =
         """[{"op":"put","ref":"B2","value":5},{"op":"merge","range":"A1:B2"},{"op":"put","ref":"B1","value":7}]"""
       for streamed <- List(false, true) do
@@ -189,7 +193,7 @@ class MergeClearsHiddenCliSpec extends FunSuite:
     }
   }
 
-  test("GH-935: streamed batch merge clears hidden cells (no recalculation under --stream)") {
+  test("GH-948: streamed batch refuses a merge that would leave a formula cache stale") {
     withDir { dir =>
       val in = dir.resolve("in.xlsx")
       val out = dir.resolve("out.xlsx")
@@ -204,8 +208,48 @@ class MergeClearsHiddenCliSpec extends FunSuite:
         "batch",
         "-"
       )
-      assertEquals(r.exit, 0, r.stderr)
-      assertMerged(read(out))
+      assertNotEquals(r.exit, 0, r.stdout)
+      assert(r.stderr.contains("BATCH_OP_FAILED"), r.stderr)
+      assert(r.stderr.contains("drop --stream"), r.stderr)
+      assert(!Files.exists(out))
+      assertEquals(cached(read(in), "D1"), Some(num(6)))
+    }
+  }
+
+  test("GH-948: an XLSB source takes the same stale-cache refusal; a safe merge still streams") {
+    withDir { dir =>
+      val in = dir.resolve("in.xlsb")
+      val out = dir.resolve("out.xlsb")
+      val safeIn = dir.resolve("safe.xlsb")
+      val safeOut = dir.resolve("safe-out.xlsb")
+      def writeBinary(wb: Workbook, path: Path): Unit =
+        ExcelIO
+          .instance[IO]
+          .writeXlsb(wb, path)
+          .unsafeRunSync()
+          .fold(e => fail(e.message), identity)
+      def merge(from: Path, to: Path): CliRun =
+        runIn(
+          """[{"op":"merge","range":"A1:B2"}]""",
+          "-f",
+          from.toString,
+          "-o",
+          to.toString,
+          "--stream",
+          "batch",
+          "-"
+        )
+      writeBinary(repro, in)
+      val r = merge(in, out)
+      assertNotEquals(r.exit, 0, r.stdout)
+      assert(r.stderr.contains("BATCH_OP_FAILED"), r.stderr)
+      assert(r.stderr.contains("Sheet1!D1 reads B1, which the merge clears"), r.stderr)
+      assert(r.stderr.contains("drop --stream"), r.stderr)
+      assert(!Files.exists(out))
+      writeBinary(withoutReader(repro, ARef.from1(4, 1)), safeIn)
+      val safe = merge(safeIn, safeOut)
+      assertEquals(safe.exit, 0, safe.stderr)
+      assertMerged(read(safeOut))
     }
   }
 
@@ -328,7 +372,8 @@ class MergeClearsHiddenCliSpec extends FunSuite:
       assert(r.stderr.contains("streaming mode cannot do"), r.stderr)
       assert(r.stderr.contains("drop --stream"), r.stderr)
       assert(!Files.exists(out))
-      // the upper-left cell holds a value: the stream applies it
+      // The filled anchor and absence of a reader make this input safe to stream.
+      write(withoutReader(moving, ARef.from1(5, 1)), in)
       val okOps = """[{"op":"put","ref":"A1","value":1},{"op":"merge","range":"A1:B1"}]"""
       val ok = runIn(okOps, "-f", in.toString, "-o", out.toString, "--stream", "batch", "-")
       assertEquals(ok.exit, 0, ok.stderr)
