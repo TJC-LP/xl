@@ -799,7 +799,10 @@ private[io] object XlsbPackageEdits:
             plan
               .tableParts(pkg, catalog, staged, removedParts)
               .flatMap(parts =>
-                XlsbAxisFutureParts(pkg, catalog, plan.tableParts, parts, removedParts)
+                XlsbAxisFutureParts(pkg, catalog, plan.tableParts, parts, removedParts).flatMap(
+                  updated =>
+                    ThreadedCommentParts.shift(pkg, catalog, plan.tableParts, updated, removedParts)
+                )
               )
               .flatMap(parts =>
                 XlsbAxisChartParts(

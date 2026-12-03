@@ -57,6 +57,16 @@ class PublishedCoreCompatibilitySpec extends FunSuite:
       SourceFingerprint(0, ArraySeq.empty[Byte])
     )
     check(ctx, ctx.copy(protectionAsRead = Some(w), fileSharingAsRead = Some(f)), 11)
+    val shifted = ctx.copy(xmlGridEdits =
+      Map(
+        "xl/worksheets/sheet1.xml" -> Vector(
+          com.tjclp.xl.context.WorksheetGridEdit(true, 1, 2)
+        )
+      )
+    )
+    check(ctx, shifted, 11)
+    check(ctx, shifted, 13)
+
   }
 
   test("published border and style overlay entry points preserve the added diagonal") {

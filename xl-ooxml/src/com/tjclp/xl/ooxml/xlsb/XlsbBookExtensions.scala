@@ -51,6 +51,8 @@ private[xl] object XlsbBookExtensions:
     else None
 
   def recognizedXml(e: Elem): Boolean = e.label match
+    // MS-XLSX 2.4.72 directs applications other than Excel to omit its runtime revision pointer.
+    case "revisionPtr" if e.namespace == XlsbStyleUids.ns => true
     case "AlternateContent" if e.namespace == mc =>
       children(e).exists(choice) && children(e).forall(c =>
         choice(c) || (c.namespace == mc && c.label == "Fallback" && children(c).isEmpty)

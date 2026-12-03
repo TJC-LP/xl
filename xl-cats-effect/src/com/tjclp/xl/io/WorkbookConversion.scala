@@ -340,6 +340,7 @@ object WorkbookConversion:
             case Left(e) => loss(path, e.message); None
       }
       val knownBook = Set(
+        com.tjclp.xl.ooxml.ThreadedCommentsXml.peopleRel,
         com.tjclp.xl.ooxml.xlsb.XlsbSlicerRefs.cacheRel,
         ConversionPivots.cacheType,
         connectionsType,
@@ -357,6 +358,7 @@ object WorkbookConversion:
       val printer =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/printerSettings"
       val knownSheet = Set(
+        com.tjclp.xl.ooxml.ThreadedCommentsXml.threadRel,
         com.tjclp.xl.ooxml.xlsb.XlsbSlicerRefs.viewRel,
         printer,
         ConversionQueries.typ,
@@ -746,6 +748,7 @@ object WorkbookConversion:
           if binary then take(out.editBinary(to)(bytes => codec.toBinary(to, bytes, settings)))
           else take(out.editXml(to)(codec.toXml(_, settings)))
       }
+      take(ThreadedCommentParts.project(source, out, manifest, main, destMain, metricParts, loss))
       val dialogs = nonGrid.filter(_.dialog).map(_.path).toSet
       take(
         ConversionFontMetrics(

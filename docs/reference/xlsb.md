@@ -68,3 +68,7 @@ val updated = sheet.withSparklineGroups(Vector(group))
 ```
 
 Source-backed writes keep unrelated worksheet extensions and the original markup of unchanged groups. Editing a group with unmodeled vendor fields returns a diagnostic. A structural edit tracks destination cells and local range sources, including anchored references.
+
+## Threaded comments
+
+Source-backed conversion carries the workbook’s person list and each worksheet’s threaded conversations. The original XML preserves authors, timestamps, mentions, reply IDs, resolved states and extension fields. Checked row and column edits move the anchored conversation in both workbook formats. Removing a parent comment’s cell also removes its replies. [Microsoft threaded-comment schema](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/42f9b03d-9662-4204-9783-dbeb324a691c)
