@@ -1,5 +1,6 @@
 package com.tjclp.xl.formula.ast
 
+import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.formula.functions.FunctionSpecs
 import com.tjclp.xl.formula.eval.EvalError
 import com.tjclp.xl.formula.functions.EvalContext
@@ -9,6 +10,21 @@ import com.tjclp.xl.codec.CodecError
 import com.tjclp.xl.formula.eval.{ArrayArithmetic, ScalarCoercion}
 
 trait TExprDecoders:
+
+  // #970: each public decoder is a DateAwareDecoder: called directly or handed to TExpr.ref it
+  // reads in the 1900 system, and the evaluator applies it in the workbook's own system.
+  val decodeNumeric: DateAwareDecoder[BigDecimal] =
+    DateAwareDecoder((c, ds) => numericIn(c)(using ds))
+  val decodeNumericScalar: DateAwareDecoder[BigDecimal] =
+    DateAwareDecoder((c, ds) => numericScalarIn(c)(using ds))
+  val decodeAsString: DateAwareDecoder[String] =
+    DateAwareDecoder((c, ds) => asStringIn(c)(using ds))
+  val decodeAsDate: DateAwareDecoder[java.time.LocalDate] =
+    DateAwareDecoder((c, ds) => asDateIn(c)(using ds))
+  val decodeAsDateScalar: DateAwareDecoder[java.time.LocalDate] =
+    DateAwareDecoder((c, ds) => asDateScalarIn(c)(using ds))
+  val decodeAsInt: DateAwareDecoder[Int] = DateAwareDecoder((c, ds) => asIntIn(c)(using ds))
+  val decodeBool: DateAwareDecoder[Boolean] = DateAwareDecoder((c, ds) => boolIn(c)(using ds))
   // Decoder functions for cell coercion
 
   /**
@@ -24,12 +40,11 @@ trait TExprDecoders:
    * (literals, call results, LET bindings) and ArrayArithmetic.normalizeForCompare (comparisons)
    * already converted dates to serials while the direct-cell decoder refused them.
    */
-  def decodeNumeric(cell: Cell): Either[CodecError, BigDecimal] =
+  private[formula] def numericIn(cell: Cell)(using DateSystem): Either[CodecError, BigDecimal] =
     // The writer's conversion (OoxmlCell/DirectSaxEmitter serialize DateTime cells with it), so an
-    // evaluated serial and a written serial can never disagree. 1900 date system — the
-    // evaluator-wide assumption, see docs/LIMITATIONS.md.
+    // evaluated serial and a written serial can never disagree. #970: in the book's date system.
     def dateSerial(dt: java.time.LocalDateTime): Either[CodecError, BigDecimal] =
-      scala.util.Right(BigDecimal(CellValue.dateTimeToExcelSerial(dt)))
+      scala.util.Right(summon[DateSystem].serialNumber(dt))
 
     cell.value match
       case CellValue.Number(value) => scala.util.Right(value)
@@ -74,7 +89,9 @@ trait TExprDecoders:
    * folds skip text that arrives through a reference, so `=SUM(A1)` over the text `'5` is 0, where
    * this decoder reads 5 (the aggregates keep [[decodeNumeric]]; TextScalarSlotSpec pins it).
    */
-  def decodeNumericScalar(cell: Cell): Either[CodecError, BigDecimal] =
+  private[formula] def numericScalarIn(cell: Cell)(using
+    DateSystem
+  ): Either[CodecError, BigDecimal] =
     cell.value match
       // the common case first: a number skips the text lookup below (cellText + parse). Not
       // redundant with decodeNumeric's Number arm — it keeps the hot path off numericText.
@@ -83,13 +100,13 @@ trait TExprDecoders:
       case other =>
         numericText(other) match
           case Some(n) => scala.util.Right(n)
-          case None => decodeNumeric(cell)
+          case None => numericIn(cell)
 
   /**
    * #709: the number a text cell (or a formula cached as text) spells, if it spells one; date text
    * is its serial (#953).
    */
-  private def numericText(value: CellValue): Option[BigDecimal] =
+  private def numericText(value: CellValue)(using DateSystem): Option[BigDecimal] =
     ScalarCoercion.cellText(value).flatMap(ScalarCoercion.parseValueText)
 
   /**
@@ -126,20 +143,20 @@ trait TExprDecoders:
    * per-cell error). #709: rich text, and a formula's cached text, read through
    * ScalarCoercion.cellText like plain text.
    */
-  def decodeBool(cell: Cell): Either[CodecError, Boolean] =
+  private[formula] def boolIn(cell: Cell)(using DateSystem): Either[CodecError, Boolean] =
     cell.value match
       case CellValue.Bool(value) => scala.util.Right(value)
       case CellValue.Number(n) => scala.util.Right(n.signum != 0)
       // GH-564: dates are numbers in Excel's value model — their serial is zero/non-zero
       case CellValue.DateTime(dt) =>
-        scala.util.Right(CellValue.dateTimeToExcelSerial(dt) != 0.0)
+        scala.util.Right(summon[DateSystem].serial(dt) != 0.0)
       case CellValue.Empty => scala.util.Right(false)
       case CellValue.Formula(_, Some(CellValue.Bool(cached)), _) =>
         scala.util.Right(cached)
       case CellValue.Formula(_, Some(CellValue.Number(cached)), _) =>
         scala.util.Right(cached.signum != 0)
       case CellValue.Formula(_, Some(CellValue.DateTime(cached)), _) =>
-        scala.util.Right(CellValue.dateTimeToExcelSerial(cached) != 0.0)
+        scala.util.Right(summon[DateSystem].serial(cached) != 0.0)
       case other =>
         ScalarCoercion.cellText(other).flatMap(ScalarCoercion.boolTextValue) match
           case Some(b) => scala.util.Right(b)
@@ -231,14 +248,14 @@ trait TExprDecoders:
    *     before decoding)
    *   - Empty -> empty string
    */
-  def decodeAsString(cell: Cell): Either[CodecError, String] =
+  private[formula] def asStringIn(cell: Cell)(using DateSystem): Either[CodecError, String] =
     cell.value match
       case CellValue.Empty => scala.util.Right("")
       case CellValue.Text(s) => scala.util.Right(s)
       case CellValue.Number(n) => scala.util.Right(ScalarCoercion.numberText(n))
       case CellValue.Bool(b) => scala.util.Right(if b then "TRUE" else "FALSE")
       case CellValue.DateTime(dt) => scala.util.Right(ScalarCoercion.dateSerialText(dt))
-      case CellValue.Formula(_, Some(cached), _) => decodeAsString(Cell(cell.ref, cached))
+      case CellValue.Formula(_, Some(cached), _) => asStringIn(Cell(cell.ref, cached))
       case CellValue.Formula(_, None, _) => scala.util.Right("")
       case CellValue.RichText(rt) => scala.util.Right(rt.toPlainText)
       case other => scala.util.Left(CodecError.TypeMismatch("String", other))
@@ -250,8 +267,7 @@ trait TExprDecoders:
    *   - DateTime -> extract date component
    *   - Number -> Excel serial number -> date (GH-385: professional workbooks store dates
    *     exclusively as serials with date numFmts; guarded to 0..MaxExcelDateSerial like
-   *     ScalarCoercion.coerceDate, 1900 date system — the evaluator-wide assumption, see
-   *     docs/LIMITATIONS.md)
+   *     ScalarCoercion.coerceDate, in the book's date system, #970)
    *   - Boolean -> its Excel serial (GH-396: mirrors coerceDate's GH-307 arm — previously the
    *     literal =YEAR(TRUE) coerced while a TRUE cell errored)
    *   - Empty -> 1900-01-01 (GH-396: Excel's blank-as-serial-0 rendering, see
@@ -260,7 +276,9 @@ trait TExprDecoders:
    *   - Text -> error (a range fold — NETWORKDAYS/WORKDAY holidays, XIRR/XNPV dates — never reads
    *     text as a date; the single-reference slot uses [[decodeAsDateScalar]])
    */
-  def decodeAsDate(cell: Cell): Either[CodecError, java.time.LocalDate] =
+  private[formula] def asDateIn(cell: Cell)(using
+    DateSystem
+  ): Either[CodecError, java.time.LocalDate] =
     def boolToDate(b: Boolean): Either[CodecError, java.time.LocalDate] =
       serialToDate(if b then BigDecimal(1) else BigDecimal(0))
         .toRight(CodecError.TypeMismatch("Date", cell.value))
@@ -272,7 +290,7 @@ trait TExprDecoders:
       case CellValue.Number(serial) =>
         serialToDate(serial).toRight(CodecError.TypeMismatch("Date", cell.value))
       case CellValue.Bool(b) => boolToDate(b)
-      case CellValue.Empty => scala.util.Right(ScalarCoercion.BlankDate)
+      case CellValue.Empty => scala.util.Right(ScalarCoercion.blankDate)
       case CellValue.Formula(_, Some(CellValue.DateTime(cached)), _) =>
         scala.util.Right(cached.toLocalDate)
       case CellValue.Formula(_, Some(CellValue.Number(cached)), _) =>
@@ -298,18 +316,20 @@ trait TExprDecoders:
    * [[decodeAsDate]], which never reads text as a date (Excel's NETWORKDAYS holidays do not; the
    * XIRR/XNPV dates range reads date text through DateText first, #956, but not numeric text).
    */
-  def decodeAsDateScalar(cell: Cell): Either[CodecError, java.time.LocalDate] =
+  private[formula] def asDateScalarIn(cell: Cell)(using
+    DateSystem
+  ): Either[CodecError, java.time.LocalDate] =
     val serial = cell.value match
       case CellValue.Number(n) => Some(n)
       case CellValue.Formula(_, Some(CellValue.Number(n)), _) => Some(n)
       case other => numericText(other)
     serial match
       case Some(n) => serialToDate(n).toRight(ScalarCoercion.DateSerialOutOfRange)
-      case None => decodeAsDate(cell)
+      case None => asDateIn(cell)
 
-  private def serialToDate(serial: BigDecimal): Option[java.time.LocalDate] =
-    if serial >= 0 && serial <= ScalarCoercion.MaxExcelDateSerial then
-      Some(CellValue.excelSerialToDateTime(serial.toDouble).toLocalDate)
+  private def serialToDate(serial: BigDecimal)(using DateSystem): Option[java.time.LocalDate] =
+    if serial >= 0 && serial <= summon[DateSystem].maxSerial then
+      Some(summon[DateSystem].dateTime(serial.toDouble).toLocalDate)
     else None
 
   /**
@@ -328,13 +348,13 @@ trait TExprDecoders:
    *   - Formula -> cached value unwraps first, same conversions (it was the only decoder missing
    *     the cached arms)
    */
-  def decodeAsInt(cell: Cell): Either[CodecError, Int] =
+  private[formula] def asIntIn(cell: Cell)(using DateSystem): Either[CodecError, Int] =
     // #709: magnitude-guarded (ScalarCoercion.truncatedInt); out of the Int range is the
     // IntOutOfRange refusal, which the evaluator reads as the literal path's error value
     def truncateToInt(n: BigDecimal): Either[CodecError, Int] =
       ScalarCoercion.truncatedInt(n).toRight(ScalarCoercion.IntOutOfRange)
 
-    def convert(value: CellValue): Either[CodecError, Int] = value match
+    def convert(value: CellValue)(using DateSystem): Either[CodecError, Int] = value match
       case CellValue.Number(n) => truncateToInt(n)
       case CellValue.Bool(b) => scala.util.Right(ArrayArithmetic.boolToNumeric(b).toInt)
       case text @ (CellValue.Text(_) | CellValue.RichText(_)) =>
