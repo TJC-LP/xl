@@ -91,3 +91,4 @@ the error code alone. Warnings are `Warning[<CODE>]: <message>` lines on stderr 
 | `FILLED_SPILLS_OVERLAP` |
 | `INTERSECTION_SAMPLED` |
 | `ADDIN_CACHE_KEPT` |
+| `NO_CHANGE` |
