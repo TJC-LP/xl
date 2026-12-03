@@ -18,7 +18,8 @@ private[streaming] final class XlsbRecordInput(
   path: String,
   in: InputStream,
   config: ReaderConfig,
-  beginKind: Int = 129
+  beginKind: Int = 129,
+  repeatedBegin: Boolean = false
 ):
   import XlsbRecordInput.Header
 
@@ -120,7 +121,7 @@ private[streaming] final class XlsbRecordInput(
         case Right(Some(h)) =>
           if first && h.kind != beginKind then
             break(Left(invalid(h.offset, s"expected start record $beginKind")))
-          if !first && extensionEnds.isEmpty && h.kind == beginKind then
+          if !first && !repeatedBegin && extensionEnds.isEmpty && h.kind == beginKind then
             break(Left(invalid(h.offset, s"duplicate start record $beginKind")))
           first = false
           h.kind match

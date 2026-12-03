@@ -2941,7 +2941,9 @@ EXAMPLES:
     // pinned by the lint parity suite), so a million-row book lints in O(1) memory. GH-663: the
     // evaluator's parser is the `formula-unparseable` oracle (xl-ooxml carries none).
     val lint =
-      if stream then WorkbookLint.lintStream(file, LintCommands.formulaCheck)
+      if com.tjclp.xl.io.WorkbookFile.binary(file, ReaderConfig.default) then
+        com.tjclp.xl.io.XlsbPackageLint.lint(file)
+      else if stream then WorkbookLint.lintStream(file, LintCommands.formulaCheck)
       else WorkbookLint.lint(file, LintCommands.formulaCheck)
     IO.blocking(lint).flatMap {
       case Right(findings) =>
