@@ -67,3 +67,10 @@ python3 scripts/generate-fixtures.py --skip-lo  # openpyxl fixtures only
 - `xl-evaluator/test/.../DataTableSeederSpec.scala` — datatable-excel*.xlsx as the seeding oracle:
   strip caches, re-seed, compare against Excel's computed interiors (GH-419; xl-evaluator test
   resources include this directory via `xl-evaluator/package.mill`)
+
+## Binary workbook
+
+`poi-sample.xlsb` is an unmodified copy of Apache POI's three-sheet test workbook.
+Sheet1 contains text, compact numbers and a cached total of 4995. The middle sheet, `rich test`, reuses
+shared strings. Sheet3 is empty. Apache POI, copyright 2003–2026 The Apache
+Software Foundation, Apache License 2.0. [Upstream fixture](https://github.com/apache/poi/blob/cfb713df29a3f57a2f132780ec4b173e86436d47/test-data/spreadsheet/sample.xlsb).
