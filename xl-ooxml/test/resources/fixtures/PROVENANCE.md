@@ -74,3 +74,5 @@ python3 scripts/generate-fixtures.py --skip-lo  # openpyxl fixtures only
 Sheet1 contains text, compact numbers and a cached total of 4995. The middle sheet, `rich test`, reuses
 shared strings. Sheet3 is empty. Apache POI, copyright 2003–2026 The Apache
 Software Foundation, Apache License 2.0. [Upstream fixture](https://github.com/apache/poi/blob/cfb713df29a3f57a2f132780ec4b173e86436d47/test-data/spreadsheet/sample.xlsb).
+
+`poi-beta2.xlsb` is Apache POI's unmodified Excel 2007 Beta 2 workbook with three tabs. Its sole cell describes the originating Excel version. Apache POI, copyright 2003–2026 The Apache Software Foundation, Apache License 2.0. [Upstream fixture](https://github.com/apache/poi/blob/cfb713df29a3f57a2f132780ec4b173e86436d47/test-data/spreadsheet/Simple.xlsb).

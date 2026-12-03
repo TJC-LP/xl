@@ -120,6 +120,8 @@ object XlsxWriter:
           "Use the binary writer to preserve the package or readXlsbValues for a values-only export"
         )
       )
+    else if workbook.sheets.exists(_.cells.hasOpaqueBinaryFormulas) then
+      Left(XmlFormulaOutput.unsupported)
     else writeXmlWorkbook(workbook, target, config)
 
   private def writeXmlWorkbook(
@@ -162,7 +164,9 @@ object XlsxWriter:
           // No source context: safe to write directly (no surgical preservation)
           Right(unifiedWrite(normalized, None, target, config))
 
-    catch case e: Exception => Left(XLError.IOError(s"Failed to write XLSX: ${e.getMessage}"))
+    catch
+      case e: com.tjclp.xl.error.XLException => Left(e.error)
+      case e: Exception => Left(XLError.IOError(s"Failed to write XLSX: ${e.getMessage}"))
 
   /**
    * GH-785: sheet names are unique across `<sheets>`, compared case-insensitively (ECMA-376 Part 1,
@@ -420,7 +424,7 @@ object XlsxWriter:
    * Part paths are assigned separately — identity-mapped or freshly allocated above every
    * source-claimed number (GH-315) — never derived from the sheet index.
    */
-  private def buildCommentsData(workbook: Workbook): Map[Int, OoxmlComments] =
+  private[ooxml] def buildCommentsData(workbook: Workbook): Map[Int, OoxmlComments] =
     workbook.sheets.zipWithIndex.flatMap { case (sheet, idx) =>
       if sheet.comments.isEmpty then None
       else
@@ -511,7 +515,7 @@ object XlsxWriter:
    *   - Seq[Long]: every part number this write emits, ascending (content types registration)
    *   - Map[String, Long]: table name → part number
    */
-  private def buildTablesData(
+  private[ooxml] def buildTablesData(
     workbook: Workbook,
     sourcePartNumbers: Map[String, Long]
   ): (Map[Int, Seq[(TableSpec, Long)]], Seq[Long], Map[String, Long]) =

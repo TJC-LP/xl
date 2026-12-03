@@ -338,7 +338,7 @@ object MemoryGuard:
   def excel(
     handler: XlsxReader.Warning => IO[Unit],
     warn: Warning => IO[Unit] = _ => IO.unit,
-    parse: (Path, ReaderConfig) => XLResult[ReadResult] = XlsxReader.readWithWarnings(_, _),
+    parse: (Path, ReaderConfig) => XLResult[ReadResult] = com.tjclp.xl.io.WorkbookFile.read(_, _),
     heap: Long = maxHeapBytes,
     admitLoads: Boolean = true,
     spill: Either[CliError, Option[Path]] = Right(None),
@@ -526,7 +526,7 @@ object MemoryGuard:
     path: Path,
     config: WriterConfig
   ): IO[XlsxWriter.WriteReport] =
-    blocking(path, "write")(XlsxWriter.writeWithReport(wb, path, config)).flatMap {
+    blocking(path, "write")(com.tjclp.xl.io.WorkbookFile.write(wb, path, config)).flatMap {
       case Right(report) => IO.pure(report)
       case Left(err) => IO.raiseError(new Exception(s"Failed to write XLSX: ${err.message}"))
     }

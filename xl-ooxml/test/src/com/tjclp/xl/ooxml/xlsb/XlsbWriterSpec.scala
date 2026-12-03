@@ -27,7 +27,10 @@ class XlsbWriterSpec extends FunSuite:
   )
   private def workbook(cells: Vector[Cell]) = Workbook(
     Vector(Sheet(name, CellStore.from(cells)), Sheet(emptyName, CellStore.empty)),
-    WorkbookMetadata(date1904 = true, sheetStates = Map(emptyName -> Some("veryHidden")))
+    WorkbookMetadata(
+      date1904 = true,
+      sheetStates = Map(name -> Some("visible"), emptyName -> Some("veryHidden"))
+    )
   )
 
   private def unzip(bytes: Array[Byte]): Map[String, Array[Byte]] =
@@ -106,7 +109,7 @@ class XlsbWriterSpec extends FunSuite:
     for content <- Vector(
         CellValue.Number(BigDecimal("1e400")),
         CellValue.Number(BigDecimal("1.000000000000000000001")),
-        CellValue.formula("SUM(A1)", None).fold(e => fail(e.message), identity),
+        CellValue.formula("1+)", None).fold(e => fail(e.message), identity),
         CellValue.Text("x" * 32768)
       )
     do
@@ -157,4 +160,173 @@ class XlsbWriterSpec extends FunSuite:
       }
     )
     assertEquals(references, Vector("rIdHL1#total", "rIdDr1"))
+  }
+
+  test("cell styles and rich runs resolve to the workbook font table, dates use a date XF") {
+    import com.tjclp.xl.richtext.{RichText, TextRun}
+    import com.tjclp.xl.styles.{CellStyle, StyleRegistry}
+    import com.tjclp.xl.styles.font.Font
+    import com.tjclp.xl.styles.numfmt.NumFmt
+    val base = Font.default.withName("Arial")
+    val emphasis = Font.default.withItalic()
+    val (registry, id) = StyleRegistry.default.register(CellStyle.default.withFont(base))
+    val rich =
+      CellValue.RichText(RichText(Vector(TextRun("styled", Some(emphasis)), TextRun(" base"))))
+    val data = Sheet(
+      name,
+      CellStore.of(
+        Cell(ARef.from0(0, 0), rich).withStyle(id),
+        Cell(ARef.from0(1, 0), rich),
+        Cell(ARef.from0(2, 0), CellValue.DateTime(java.time.LocalDateTime.of(1904, 1, 2, 0, 0)))
+      ),
+      styleRegistry = registry
+    )
+    val wb = Workbook(Vector(data), WorkbookMetadata(date1904 = true))
+    val files = checked(XlsbWriter.parts(wb)).toMap
+    val styles = checked(XlsbStyles.read("styles", files("xl/styles.bin")))
+    assert(styles.fonts.exists(f => f.name == "Arial"))
+    val xfs = checked(
+      Biff12.fold("sheet", files("xl/worksheets/sheet1.bin"), 129, 130, Vector.empty[(Int, Int)]) {
+        (acc, r) =>
+          if r.kind == 5 || r.kind == 7 then r.int(4).map(v => acc :+ (r.kind -> v)) else Right(acc)
+      }
+    )
+    assertEquals(styles.cellStyles(xfs(2)._2).numFmt, NumFmt.DateTime)
+    val sst =
+      checked(Biff12.fold("sst", files("xl/sharedStrings.bin"), 159, 160, Vector.empty[CellValue]) {
+        (acc, r) =>
+          if r.kind == 19 then
+            XlsbRichString.read(r, 0, styles.fonts, 32767).map(v => acc :+ v.value)
+          else Right(acc)
+      })
+    assertEquals(sst.size, 2)
+    assert(sst.distinct.size == 2, "the inherited font must return to the correct XF on each cell")
+  }
+
+  test("write property-only rows around the cell data in physical row order") {
+    import com.tjclp.xl.addressing.Row
+    import com.tjclp.xl.sheets.RowProperties
+    val wb = workbook(entries)
+    val configured = wb
+      .sheets(0)
+      .copy(rowProperties =
+        Map(
+          Row.from0(0) -> RowProperties(hidden = true),
+          Row.from0(3) -> RowProperties(height = Some(26.25))
+        )
+      )
+    val parts = checked(XlsbWriter.parts(wb.copy(sheets = wb.sheets.updated(0, configured)))).toMap
+    val data = parts("xl/worksheets/sheet1.bin")
+    val rows = checked(Biff12.fold("sheet", data, 129, 130, Vector.empty[Int]) { (rows, r) =>
+      if r.kind == 0 then r.int(0).map(rows :+ _) else Right(rows)
+    })
+    assertEquals(rows, Vector(0, 1, 3, 1048575))
+    val decoded = checked(XlsbLayoutReader.read("sheet", data, Sheet(name)))
+    assert(decoded.rowProperties(Row.from0(0)).hidden)
+    assertEquals(decoded.rowProperties(Row.from0(3)).height, Some(26.25))
+  }
+
+  test("cross-sheet and defined-name formulas retain their source expressions and numeric caches") {
+    import com.tjclp.xl.macros.ref
+    import com.tjclp.xl.workbooks.DefinedName
+    val f = checked(CellValue.formula("Other!B2*Tax", Some(CellValue.Number(7))))
+    val s = Sheet(name).put(Cell(ref"B3", f))
+    val b = Workbook(
+      Vector(s, Sheet(emptyName)),
+      WorkbookMetadata(definedNames = Vector(DefinedName("Tax", "0.1")))
+    )
+    val files = checked(XlsbWriter.parts(b)).toMap
+    val data = files("xl/worksheets/sheet1.bin")
+    val r = checked(Biff12.fold("sheet", data, 129, 130, Option.empty[XlsbFormula.Decoded]) {
+      (acc, rec) =>
+        if rec.kind != 9 then Right(acc)
+        else
+          for
+            value <- rec.double(8)
+            _ = assertEquals(value, 7.0)
+            len <- rec.int(18)
+            tokens = Array.tabulate(8 + len)(i => checked(rec.byte(18 + i)).toByte)
+            decoded <- XlsbFormula
+              .decode(tokens, ref"B3", XlsbFormula.Context(Map(1 -> "Other"), Map(1 -> "Tax")))
+          yield Some(decoded)
+    })
+    r match
+      case Some(XlsbFormula.Decoded.Expression(expr, _)) => assertEquals(expr, "Other!B2*Tax")
+      case other => fail(s"missing decoded expression: $other")
+    val ids = checked(
+      Biff12.fold("book", files("xl/workbook.bin"), 131, 132, Vector.empty[Int])((seen, r) =>
+        Right(seen :+ r.kind)
+      )
+    )
+    assert(ids.containsSlice(Vector(353, 357, 362, 354, 39, 157)))
+  }
+
+  test("classic notes include binary author and rich text records and their VML attachment") {
+    import com.tjclp.xl.cells.Comment
+    import com.tjclp.xl.macros.ref
+    val wb = Workbook(Sheet(name).comment(ref"D4", Comment.plainText("Review", Some("Alice"))))
+    val files = checked(XlsbWriter.parts(wb)).toMap
+    val notes = files("xl/comments1.bin")
+    val authors =
+      checked(Biff12.fold("comments", notes, 628, 629, Vector.empty[String]) { (acc, r) =>
+        if r.kind == 632 then r.string(0, 54).map(acc :+ _) else Right(acc)
+      })
+    assertEquals(authors, Vector("Alice"))
+    val text = checked(Biff12.fold("comments", notes, 628, 629, Option.empty[String]) { (acc, r) =>
+      if r.kind != 637 then Right(acc)
+      else
+        for
+          flags <- r.byte(0)
+          _ = assertEquals(flags, 1)
+          t <- r.string(1, 32767)
+        yield Some(t)
+    })
+    assertEquals(text, Some("Alice:\nReview"))
+    assert(files.contains("xl/drawings/vmlDrawing1.vml"))
+    assert(
+      new String(
+        files("xl/worksheets/_rels/sheet1.bin.rels"),
+        java.nio.charset.StandardCharsets.UTF_8
+      ).contains("../comments1.bin")
+    )
+  }
+
+  test(
+    "table parts have workbook-unique IDs, column totals, and a filter excluding the totals row"
+  ) {
+    import com.tjclp.xl.macros.ref
+    import com.tjclp.xl.tables.*
+    val spec = TableSpec(
+      "Sales",
+      "Sales",
+      ref"B2:C5",
+      Vector(
+        TableColumn(1, "Region", totalsRowLabel = Some("All")),
+        TableColumn(2, "Amount", totalsRowFunction = Some(TotalsRowFunction.Sum))
+      ),
+      showTotalsRow = true,
+      autoFilter = Some(TableAutoFilter(true))
+    )
+    val sheet = Sheet(name).withTable(spec)
+    val pieces = checked(XlsbWriter.parts(Workbook(sheet))).toMap
+    val ids =
+      checked(Biff12.fold("table", pieces("xl/tables/table1.bin"), 343, 344, Vector.empty[Int]) {
+        (ids, r) =>
+          if r.kind == 161 then assertEquals(checked(r.int(4)), 3)
+          if r.kind == 347 && checked(r.int(0)) == 2 then assertEquals(checked(r.int(4)), 6)
+          Right(ids :+ r.kind)
+      })
+    assert(ids.containsSlice(Vector(161, 162, 345, 347, 348, 347, 348, 346, 513)))
+    val sheetIds = checked(
+      Biff12.fold("sheet", pieces("xl/worksheets/sheet1.bin"), 129, 130, Vector.empty[Int])(
+        (acc, r) => Right(acc :+ r.kind)
+      )
+    )
+    assert(sheetIds.containsSlice(Vector(660, 661, 662)))
+    assert(
+      new String(
+        pieces("xl/worksheets/_rels/sheet1.bin.rels"),
+        java.nio.charset.StandardCharsets.UTF_8
+      ).contains("../tables/table1.bin")
+    )
   }

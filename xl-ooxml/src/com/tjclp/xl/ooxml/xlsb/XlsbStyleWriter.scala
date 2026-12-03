@@ -104,11 +104,11 @@ private[xlsb] object XlsbStyleWriter:
       }
     }
 
-  private def validColor(c: Option[Color]): XLResult[Unit] = c match
+  private[xlsb] def validColor(c: Option[Color]): XLResult[Unit] = c match
     case Some(Color.Theme(_, tint)) => valid(tint >= -1 && tint <= 1, s"invalid theme tint $tint")
     case _ => Right(())
 
-  private def color(p: Biff12Out, value: Option[Color]): Unit = value match
+  private[xlsb] def color(p: Biff12Out, value: Option[Color]): Unit = value match
     case None => p.long(0)
     case Some(Color.Rgb(argb)) =>
       p.byte(5)

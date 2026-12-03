@@ -93,3 +93,19 @@ class XlsbRichStringSpec extends FunSuite:
     }
     assert(decode(truncated, fonts).isLeft)
   }
+
+  test("Excel phonetic runs use six-byte coordinates and one trailing shared format") {
+    val p = Biff12Out.encode { o =>
+      o.byte(2)
+      o.wideString("豊田")
+      o.wideString("トヨタ")
+      o.int(2)
+      Vector(0, 0, 1, 2, 1, 1, 1, 53).foreach(o.short)
+    }
+    val fonts = Vector(Font.default, Font.default.withBold())
+    val d = expect(decode(p, fonts))(0)
+    assertEquals(d.value, CellValue.Text("豊田"))
+    assertEquals(d.phonetics.flatMap(_.sharedFormat), Some(1 -> 53))
+    assertEquals(d.phonetics.map(_.runs.map(_.start)), Some(Vector(0, 2)))
+    assertEquals(expect(XlsbRichString.write(d.value, fonts, 0, d.phonetics)).toVector, p.toVector)
+  }
