@@ -17,6 +17,9 @@ import com.tjclp.xl.ooxml.{
   ContentTypes,
   DefaultTheme,
   DocProps,
+  OoxmlWorkbook,
+  PreservedSheetKind,
+  SheetKinds,
   Relationship,
   Relationships,
   WriterConfig,
@@ -25,7 +28,14 @@ import com.tjclp.xl.ooxml.{
   XmlUtil
 }
 import com.tjclp.xl.ooxml.xlsb.{Biff12, XlsbExternalBook, XlsbFormulaTables, XlsbWriter}
-import com.tjclp.xl.sheets.DataValidation
+import com.tjclp.xl.sheets.{DataValidation, Sheet}
+import com.tjclp.xl.ooxml.xlsb.{
+  XlsbChartSheet,
+  XlsbProtection,
+  XlsbPageSetup,
+  XlsbSheetHints,
+  XlsbNamedStyles
+}
 import com.tjclp.xl.workbooks.Workbook
 
 /**
@@ -171,14 +181,10 @@ object WorkbookConversion:
       val bookRels = rels(main)
       val destMain = if binary then "xl/workbook.bin" else "xl/workbook.xml"
       val macroDestination = binary || macroXml
-      bookRels.findByType(XmlUtil.relTypeStyles).foreach { rel =>
-        val sp = dest(main, rel)
-        take(ConversionAudit.styles(source, sp, sourceBinary)).foreach(loss(sp, _))
-      }
       val bookXml = Option.unless(sourceBinary)(take(source.xmlPart(main)))
       def id(n: Node) = n.attribute(XmlUtil.nsRelationships, "id").fold("")(_.text)
       val catalog = Option.when(sourceBinary)(take(source.catalog(model = true)))
-      val tabs = catalog
+      val ordinary = catalog
         .map(_.worksheets.map((t, p) => t.name.value -> p))
         .getOrElse {
           (bookXml.toList
@@ -195,7 +201,78 @@ object WorkbookConversion:
       val sourceNames = catalog
         .map(_.tabs.map(_.tab.name.value))
         .getOrElse(bookXml.toList.flatMap(_ \ "sheets" \ "sheet").map(_ \@ "name").toVector)
-      sourceNames.filterNot(tabs.contains).foreach(n => loss(main, s"non-worksheet tab '$n'"))
+      val states = catalog
+        .map(_.tabs.map(t => t.tab.name.value -> t.tab.visibility))
+        .getOrElse(
+          bookXml.toList
+            .flatMap(_ \ "sheets" \ "sheet")
+            .map(n => (n \@ "name") -> n.attribute("state").map(_.text).filterNot(_ == "visible"))
+            .toVector
+        )
+        .toMap
+      val preservedGrid = catalog
+        .map(
+          _.tabs.flatMap(t =>
+            for
+              k <- t.kind if k.isMacro || k == PreservedSheetKind.Dialog
+              path <- t.path
+              rel <- bookRels.findById(t.tab.relId)
+            yield ConversionGridTabs.Tab(t.tab.name.value, t.tab.relId, path, k, rel.`type`)
+          )
+        )
+        .getOrElse {
+          bookXml.toList
+            .flatMap(_ \ "sheets" \ "sheet")
+            .flatMap(e =>
+              for
+                rel <- bookRels.findById(id(e))
+                k <- SheetKinds.preservedKind(rel.`type`)
+                if k.isMacro || k == PreservedSheetKind.Dialog
+              yield ConversionGridTabs.Tab(e \@ "name", rel.id, dest(main, rel), k, rel.`type`)
+            )
+            .toVector
+        }
+      val nonGrid = preservedGrid.filter { t =>
+        if t.kind.isMacro && !macroDestination then
+          loss(t.path, "Excel 4.0 macro sheets require an .xlsm or .xlsb destination")
+          false
+        else true
+      }
+      val extraSheets =
+        take(ConversionGridTabs.project(source, manifest, main, bookRels, sourceBinary, nonGrid))
+      val tabs = ordinary ++ nonGrid.map(t => t.name -> t.path)
+      val chartPaths = catalog
+        .map(_.tabs.collect {
+          case t if t.kind.contains(PreservedSheetKind.Chart) && t.path.isDefined =>
+            t.tab.name.value -> t.path.getOrElse("")
+        })
+        .getOrElse(
+          bookXml.toList
+            .flatMap(_ \ "sheets" \ "sheet")
+            .flatMap(n =>
+              bookRels
+                .findById(id(n))
+                .filter(_.`type` == XmlUtil.relTypeChartsheet)
+                .map(r => (n \@ "name") -> dest(main, r))
+            )
+            .toVector
+        )
+        .toMap
+      val chartXml = chartPaths.map { (name, path) =>
+        consumed += path
+        val node = if sourceBinary then
+          val projection = take(XlsbChartSheet.fromBinary(path, take(source.part(path))))
+          projection.unknown.foreach(loss(path, _))
+          projection.xml
+        else
+          val node = take(source.xmlPart(path))
+          XlsbChartSheet.unknownXml(node).foreach(loss(path, _))
+          node
+        name -> node
+      }
+      sourceNames
+        .filterNot(n => tabs.contains(n) || chartPaths.contains(n))
+        .foreach(n => loss(main, s"non-worksheet tab '$n'"))
       val externalIds = catalog
         .map(_.book.tables.suppliers.collect { case XlsbFormulaTables.Supplier.External(rid) =>
           rid
@@ -224,6 +301,10 @@ object WorkbookConversion:
       val legacy = mutable.Map.empty[String, String]
       val assets = mutable.ArrayBuffer.empty[(String, String, String)]
       val knownBook = Set(
+        XmlUtil.relTypeDialogsheet,
+        XmlUtil.relTypeMacrosheet,
+        SheetKinds.relTypeIntlMacrosheet,
+        XmlUtil.relTypeChartsheet,
         XmlUtil.relTypeWorksheet,
         XmlUtil.relTypeStyles,
         XmlUtil.relTypeSharedStrings,
@@ -231,7 +312,10 @@ object WorkbookConversion:
         XmlUtil.relTypeSheetMetadata,
         XmlUtil.relTypeExternalLink
       )
+      val printer =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/printerSettings"
       val knownSheet = Set(
+        printer,
         XmlUtil.relTypeComments,
         XmlUtil.relTypeTable,
         XmlUtil.relTypeHyperlink,
@@ -269,9 +353,9 @@ object WorkbookConversion:
           else loss(sheet, s"worksheet relationship ${r.`type`}")
         }
       }
-      val fresh = wb.copy(
+      val grids = wb.copy(
         sourceContext = None,
-        sheets = wb.sheets.map { s =>
+        sheets = (wb.sheets ++ nonGrid.flatMap(t => extraSheets.get(t.name))).map { s =>
           val stripped =
             if donors.contains(s.name.value) then s.copy(drawings = Vector.empty) else s
           val withCells = s.cells.iterator.foldLeft(stripped.cells) { (cells, c) =>
@@ -308,6 +392,57 @@ object WorkbookConversion:
             stripped.copy(cells = withCells, conditionalFormats = cf, dataValidations = dv)
         }
       )
+      val gridByName = grids.sheets.map(s => s.name.value -> s).toMap
+      val orderedSheets = sourceNames.flatMap(n =>
+        gridByName.get(n).orElse(chartPaths.get(n).map(_ => Sheet(SheetName.unsafe(n))))
+      )
+      val destIndices = orderedSheets.zipWithIndex.map((s, i) => s.name.value -> i).toMap
+      // The typed Workbook indexes worksheets only. The staged source still holds every
+      // scoped name, including names scoped to a chart tab. Remap through physical identities.
+      val physicalNames = catalog
+        .map { c =>
+          take(c.book.tables.definitions(c.book.tabs, take(source.externalTabs(c))))
+        }
+        .getOrElse(
+          OoxmlWorkbook.parseDefinedNames(
+            bookXml.flatMap(e => (e \ "definedNames").collectFirst { case n: Elem => n })
+          )
+        )
+      val names = physicalNames.flatMap { n =>
+        n.localSheetId match
+          case None => Some(n)
+          case Some(slot) =>
+            sourceNames.lift(slot).flatMap(destIndices.get) match
+              case Some(i) => Some(n.copy(localSheetId = Some(i)))
+              case None => loss(main, s"defined name '${n.name}' is scoped to an omitted tab"); None
+      }
+      val sourceActive = catalog
+        .map(_.book.activeTab)
+        .orElse(
+          bookXml.flatMap(x =>
+            (x \ "bookViews" \ "workbookView").headOption
+              .flatMap(n => (n \@ "activeTab").toIntOption)
+          )
+        )
+        .getOrElse(0)
+      val active = sourceNames
+        .lift(sourceActive)
+        .flatMap(destIndices.get)
+        .getOrElse(
+          grids.sheets
+            .lift(grids.activeSheetIndex)
+            .flatMap(s => destIndices.get(s.name.value))
+            .getOrElse(0)
+        )
+      val chartStates = (chartPaths.keysIterator ++ nonGrid.iterator.map(_.name))
+        .flatMap(n => states.get(n).filter(_.nonEmpty).map(SheetName.unsafe(n) -> _))
+        .toMap
+      val fresh = grids.copy(
+        sheets = orderedSheets,
+        activeSheetIndex = active,
+        metadata = grids.metadata
+          .copy(definedNames = names, sheetStates = grids.metadata.sheetStates ++ chartStates)
+      )
       val raw =
         if binary then
           take(
@@ -318,6 +453,38 @@ object WorkbookConversion:
           )
         else ConversionPackage.unzip(take(XlsxWriter.writeToBytes(fresh, config)))
       val out = take(ConversionPackage.from(raw))
+      val styleMap =
+        if sourceBinary == binary then None
+        else
+          bookRels.findByType(XmlUtil.relTypeStyles).flatMap { rel =>
+            val stylePath = dest(main, rel)
+            take(out.relations(destMain)).findByType(XmlUtil.relTypeStyles) match
+              case None => loss(stylePath, "destination did not emit a style table"); None
+              case Some(destination) =>
+                val destPath = Path
+                  .of(parent(destMain))
+                  .resolve(destination.target)
+                  .normalize()
+                  .toString
+                  .replace('\\', '/')
+                  .stripPrefix("/")
+                val overlay = take(
+                  XlsbNamedStyles.transcode(
+                    stylePath,
+                    take(source.part(stylePath)),
+                    sourceBinary,
+                    take(out.bytes(destPath))
+                  )
+                )
+                overlay.losses.foreach(loss(stylePath, _))
+                out.add(
+                  destPath,
+                  overlay.bytes,
+                  if binary then "application/vnd.ms-excel.styles" else XmlUtil.ctStyles
+                )
+                Some(overlay)
+          }
+
       val destExt = if binary then "bin" else "xml"
       externals.foreach { (n, _, _) =>
         val p = s"xl/externalLinks/externalLink$n.$destExt"
@@ -353,7 +520,10 @@ object WorkbookConversion:
                 Option.empty[String]
               ) { (found, r) =>
                 if r.kind == (if sheet then 147 else 153) then
-                  r.string(if sheet then 19 else 8, 32767).map(s => Option.when(s.nonEmpty)(s))
+                  // Beta 2 predates the two four-byte synchronized scrolling coordinates in WsProp.
+                  val offset =
+                    if !sheet then 8 else if catalog.exists(_.book.legacyBeta2) then 11 else 19
+                  r.string(offset, 32767).map(s => Option.when(s.nonEmpty)(s))
                 else Right(found)
               }
             )
@@ -377,6 +547,121 @@ object WorkbookConversion:
             val rid = take(out.attach(owner, XmlUtil.relTypeVmlDrawing, moved))
             take(out.addDrawing(owner, rid, binary, legacy = true))
         }
+      }
+      def copyProtection(src: String, dst: String, owner: XlsbProtection.Owner): Unit =
+        val elem =
+          if sourceBinary then take(XlsbProtection.fromPart(src, take(source.part(src)), owner))
+          else
+            (take(source.xmlPart(src)) \ owner.tag).collectFirst {
+              case e: Elem if e.attributes.nonEmpty => e
+            }
+        elem.foreach(e => take(out.setProtection(dst, binary, owner, e)))
+      def copyHint(src: String, dst: String, sheet: Boolean): Unit =
+        val tag = if sheet then "phoneticPr" else "smartTagPr"
+        val hint =
+          if sourceBinary then take(XlsbSheetHints.read(src, take(source.part(src)), sheet))
+          else (take(source.xmlPart(src)) \ tag).collectFirst { case e: Elem => e }
+        hint.foreach { e =>
+          if sheet then
+            val original = e.attribute("fontId").map(_.text).getOrElse("0")
+            val mapped = original.toIntOption.flatMap(i =>
+              styleMap.fold(Option.when(i == 0)(0))(_.fontForSource.get(i))
+            )
+            mapped match
+              case Some(id) =>
+                take(
+                  out.setHint(
+                    dst,
+                    binary,
+                    true,
+                    e % new scala.xml.UnprefixedAttribute("fontId", id.toString, scala.xml.Null)
+                  )
+                )
+              case None => loss(src, "unmapped phonetic default font " + original)
+          else take(out.setHint(dst, binary, false, e))
+        }
+      copyHint(main, destMain, false)
+      copyProtection(main, destMain, XlsbProtection.Owner.Book)
+      tabs.foreach { (name, p) =>
+        val dst = s"xl/worksheets/sheet${destIndices(name) + 1}.$destExt"
+        styleMap.foreach { overlay =>
+          val positions = new ConversionStylePositions
+          val capture =
+            if sourceBinary then
+              positions.captureBinary(p, take(source.part(p)), overlay.cellXfForSource)
+            else positions.captureXml(take(source.xmlPart(p)), overlay.cellXfForSource)
+          take(capture)
+          take(out.applyStyles(dst, binary, positions))
+        }
+        copyProtection(p, dst, XlsbProtection.Owner.Sheet)
+        copyHint(p, dst, true)
+        val print =
+          if sourceBinary then take(XlsbPageSetup.fromBinary(p, take(source.part(p))))
+          else XlsbPageSetup.fromXml(take(source.xmlPart(p)))
+        val setup = print.setup.map { e =>
+          XlsbPageSetup.rid(e).fold(e) { rid =>
+            val r = take(
+              rels(p)
+                .findById(rid)
+                .filter(_.`type` == printer)
+                .toRight(XLError.ParseError(p, s"missing printer settings $rid"))
+            )
+            val moved = take(out.transfer(source, manifest, dest(p, r)))
+            XlsbPageSetup.related(e, take(out.attach(dst, printer, moved, Some(rid))))
+          }
+        }
+        if print.options.nonEmpty || setup.nonEmpty then
+          take(out.setPrint(dst, binary, print.copy(setup = setup)))
+      }
+      chartPaths.toVector.sortBy(p => destIndices(p._1)).foreach { (name, p) =>
+        val index = destIndices(name) + 1
+        val chartPath = s"xl/chartsheets/sheet$index.$destExt"
+        val chartRels = rels(p).relationships.flatMap { r =>
+          if r.targetMode.contains("External") then Some(r)
+          else if Set(
+              XmlUtil.relTypeDrawing,
+              XmlUtil.relTypeImage,
+              XmlUtil.relTypeVmlDrawing,
+              printer
+            )(r.`type`)
+          then
+            val moved = take(out.transfer(source, manifest, dest(p, r)))
+            Some(r.copy(target = relative(chartPath, moved)))
+          else { loss(p, s"chart sheet relationship ${r.`type`}"); None }
+        }
+        val payload =
+          if binary then take(XlsbChartSheet.binary(p, chartXml(name)))
+          else xmlBytes(chartXml(name))
+        val typ =
+          if binary then "application/vnd.ms-excel.chartsheet"
+          else "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml"
+        take(
+          out.replaceSheet(
+            destMain,
+            s"xl/worksheets/sheet$index.$destExt",
+            chartPath,
+            typ,
+            XmlUtil.relTypeChartsheet,
+            payload,
+            Relationships(chartRels)
+          )
+        )
+      }
+      nonGrid.foreach { t =>
+        val i = destIndices(t.name) + 1
+        val placeholder = s"xl/worksheets/sheet$i.$destExt"
+        val moved = s"xl/${t.directory}/sheet$i.$destExt"
+        take(
+          out.reclassifySheet(
+            destMain,
+            placeholder,
+            moved,
+            t.contentType(binary),
+            t.relType,
+            binary,
+            t.dialog
+          )
+        )
       }
       val referenceIds = externals.map { (n, b, er) =>
         val part = s"xl/externalLinks/externalLink$n.$destExt"

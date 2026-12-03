@@ -14,7 +14,7 @@ import cats.syntax.all.*
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.ooxml.{ContentTypes, Relationship, Relationships, XmlSecurity, XmlUtil}
 import com.tjclp.xl.ooxml.writer.Compression
-import com.tjclp.xl.ooxml.xlsb.{Biff12, Biff12Out}
+import com.tjclp.xl.ooxml.xlsb.{Biff12, Biff12Out, XlsbProtection, XlsbPageSetup, XlsbSheetHints}
 
 /** A destination package under construction, including byte-preserved OPC relationship closures. */
 private[io] final class ConversionPackage(
@@ -40,6 +40,18 @@ private[io] final class ConversionPackage(
 
   def contentType(name: String, typ: String): Unit =
     types = types.copy(overrides = types.overrides.updated("/" + name, typ))
+
+  def bytes(name: String): XLResult[Array[Byte]] =
+    entries.get(name).toRight(XLError.InvalidWorkbook(s"missing destination part $name"))
+
+  def applyStyles(
+    path: String,
+    binary: Boolean,
+    positions: ConversionStylePositions
+  ): XLResult[Unit] =
+    (if binary then bytes(path).flatMap(positions.applyBinary(path, _))
+     else xml(path).flatMap(positions.applyXml).map(xmlBytes))
+      .map(b => entries.update(path, b))
 
   def xml(name: String): XLResult[Elem] = entries
     .get(name)
@@ -174,6 +186,189 @@ private[io] final class ConversionPackage(
               Set("bookViews", "sheets", "workbookProtection", "definedNames", "calcPr")
             )
       }
+
+  def setPrint(owner: String, binary: Boolean, print: XlsbPageSetup.Print): XLResult[Unit] =
+    if !binary then
+      editXml(owner) { root =>
+        val late = Set(
+          "rowBreaks",
+          "colBreaks",
+          "customProperties",
+          "cellWatches",
+          "ignoredErrors",
+          "smartTags",
+          "drawing",
+          "legacyDrawing",
+          "legacyDrawingHF",
+          "picture",
+          "oleObjects",
+          "controls",
+          "webPublishItems",
+          "tableParts",
+          "extLst"
+        )
+        val without =
+          root.copy(child = root.child.filterNot(n => Set("printOptions", "pageSetup")(n.label)))
+        val a = print.options.fold(without)(e =>
+          insert(without, e, late ++ Set("pageMargins", "headerFooter"))
+        )
+        print.setup.fold(a)(e => insert(a, e, late + "headerFooter"))
+      }
+    else
+      for
+        bytes <- entries.get(owner).toRight(XLError.InvalidWorkbook(s"missing destination $owner"))
+        records <- XlsbPageSetup.records(print)
+        changed <- {
+          val out = new java.io.ByteArrayOutputStream()
+          var opts = records._1
+          var setup = records._2
+          Biff12
+            .foldFrames(owner, bytes, ()) { (_, r) =>
+              if Set(477, 476, 478, 479, 550, 551, 660, 130)(r.kind) then {
+                opts.foreach(out.write); opts = None
+              }
+              if Set(478, 479, 550, 551, 660, 130)(r.kind) then {
+                setup.foreach(out.write); setup = None
+              }
+              if r.kind != 477 && r.kind != 478 then
+                out.write(bytes, r.frameOffset, r.endOffset - r.frameOffset)
+              Right(())
+            }
+            .map(_ => out.toByteArray)
+        }
+      yield entries.update(owner, changed)
+
+  def setHint(owner: String, binary: Boolean, sheet: Boolean, e: Elem): XLResult[Unit] =
+    if !binary then
+      editXml(owner) { root =>
+        if sheet then
+          insert(
+            root,
+            e,
+            Set(
+              "conditionalFormatting",
+              "dataValidations",
+              "hyperlinks",
+              "printOptions",
+              "pageMargins",
+              "pageSetup",
+              "headerFooter",
+              "drawing",
+              "legacyDrawing",
+              "tableParts",
+              "extLst"
+            )
+          )
+        else
+          insert(
+            root,
+            e,
+            Set("smartTagTypes", "webPublishing", "fileRecoveryPr", "webPublishObjects", "extLst")
+          )
+      }
+    else
+      for
+        raw <- entries.get(owner).toRight(XLError.InvalidWorkbook(s"missing destination $owner"))
+        b <- XlsbSheetHints.record(e, sheet)
+        pos <- Biff12
+          .foldFrames(owner, raw, Option.empty[Int]) { (at, r) =>
+            val legal =
+              if sheet then Set(461, 573, 494, 477, 476, 478, 479, 550, 551, 660, 130)
+              else Set(155, 132)
+            Right(at.orElse(Option.when(legal(r.kind))(r.frameOffset)))
+          }
+          .flatMap(_.toRight(XLError.ParseError(owner, "missing sheet/workbook end")))
+      yield entries.update(owner, raw.take(pos) ++ b ++ raw.drop(pos))
+
+  def setProtection(
+    owner: String,
+    binary: Boolean,
+    kind: XlsbProtection.Owner,
+    element: Elem
+  ): XLResult[Unit] =
+    if binary then
+      for
+        payload <- XlsbProtection.binary(element, kind)
+        raw <- entries.get(owner).toRight(XLError.InvalidWorkbook(s"missing destination $owner"))
+        at <- Biff12
+          .foldFrames(owner, raw, Option.empty[Int]) { (found, r) =>
+            val index =
+              if kind == XlsbProtection.Owner.Book then
+                Option.when(r.kind == 135 || r.kind == 143)(r.frameOffset)
+              else Option.when(r.kind == 146)(r.endOffset)
+            Right(found.orElse(index))
+          }
+          .flatMap(_.toRight(XLError.ParseError(owner, "missing protection insertion point")))
+      yield entries.update(owner, raw.take(at) ++ payload ++ raw.drop(at))
+    else
+      editXml(owner) { root =>
+        val cleaned = root.copy(child = root.child.filterNot(_.label == element.label))
+        if kind == XlsbProtection.Owner.Book then
+          insert(cleaned, element, Set("bookViews", "sheets", "definedNames", "calcPr", "extLst"))
+        else
+          val last =
+            cleaned.child.lastIndexWhere(n => n.label == "sheetData" || n.label == "sheetCalcPr")
+          cleaned.copy(child = cleaned.child.patch(last + 1, Seq(element), 0))
+      }
+
+  def reclassifySheet(
+    main: String,
+    from: String,
+    to: String,
+    typeName: String,
+    relType: String,
+    binary: Boolean,
+    dialog: Boolean
+  ): XLResult[Unit] =
+    for
+      raw <- entries.get(from).toRight(XLError.InvalidWorkbook(s"missing generated sheet $from"))
+      changed <-
+        if binary then ConversionGridTabs.asBinary(raw, from, dialog, false)
+        else xml(from).map(e => xmlBytes(ConversionGridTabs.specialXml(e, dialog)))
+      saved <- relations(from)
+      adjusted = saved.relationships.map { r =>
+        if r.targetMode.contains("External") then r
+        else
+          val resolved = Path
+            .of(parent(from))
+            .resolve(r.target)
+            .normalize()
+            .toString
+            .replace('\\', '/')
+            .stripPrefix("/")
+          r.copy(target = relative(to, resolved))
+      }
+      _ <- replaceSheet(main, from, to, typeName, relType, changed, Relationships(adjusted))
+    yield ()
+
+  def replaceSheet(
+    main: String,
+    placeholder: String,
+    destination: String,
+    mime: String,
+    relType: String,
+    bytes: Array[Byte],
+    sheetRels: Relationships
+  ): XLResult[Unit] =
+    relations(main).flatMap { current =>
+      val expected = relative(main, placeholder)
+      current.relationships
+        .find(r => r.target == expected || r.target == "/" + placeholder)
+        .toRight(XLError.InvalidWorkbook(s"missing placeholder sheet relationship $placeholder"))
+        .map { rel =>
+          entries.remove(placeholder)
+          entries.remove(relsPath(placeholder))
+          types = types.copy(overrides = types.overrides.removed("/" + placeholder))
+          add(destination, bytes, mime)
+          if sheetRels.relationships.nonEmpty then
+            entries.update(relsPath(destination), xmlBytes(sheetRels.toXml))
+          val changed = current.relationships.map(r =>
+            if r.id == rel.id then r.copy(`type` = relType, target = relative(main, destination))
+            else r
+          )
+          entries.update(relsPath(main), xmlBytes(Relationships(changed).toXml))
+        }
+    }
 
   def addDrawing(
     sheetPath: String,
