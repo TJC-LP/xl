@@ -435,6 +435,19 @@ final case class Sheet(
     val newAutoFilter = autoFilter.map {
       case AutoFilterState.Ranged(r) =>
         shiftRangeOnAxis(r).fold(AutoFilterState.Remove)(AutoFilterState.Ranged.apply)
+      case AutoFilterState.Filtered(r, columns) =>
+        shiftRangeOnAxis(r).fold[AutoFilterState](AutoFilterState.Remove) { moved =>
+          val shifted =
+            if rowAxis then columns
+            else
+              columns.flatMap { column =>
+                idx(r.colStart.index0 + column.colId)
+                  .filter(c => c >= moved.colStart.index0 && c <= moved.colEnd.index0)
+                  .map(c => column.copy(colId = c - moved.colStart.index0))
+              }
+          if shifted.isEmpty then AutoFilterState.Ranged(moved)
+          else AutoFilterState.Filtered(moved, shifted)
+        }
       case AutoFilterState.Remove => AutoFilterState.Remove
     }
 

@@ -897,6 +897,7 @@ private[ooxml] def mergeAutoFilterElem(
   state match
     case None => existing
     case Some(AutoFilterState.Remove) => None
+    case Some(f: AutoFilterState.Filtered) => Some(AutoFilterCodec.merge(existing, f))
     case Some(AutoFilterState.Ranged(range)) =>
       existing match
         case Some(e) if parseAutoFilterRef(e).contains(range) => Some(e)

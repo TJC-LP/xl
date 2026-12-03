@@ -1318,8 +1318,10 @@ object XlsxReader:
     // stays passive (None = the source element rides the preservedKnown passthrough verbatim).
     val autoFilter = ooxmlSheet.preservedKnown
       .get("autoFilter")
-      .flatMap(com.tjclp.xl.ooxml.worksheet.parseAutoFilterRef)
-      .map(com.tjclp.xl.sheets.AutoFilterState.Ranged.apply)
+      .flatMap(e =>
+        com.tjclp.xl.ooxml.worksheet.AutoFilterCodec
+          .read(e, styles.dxfs.map(com.tjclp.xl.ooxml.style.DxfCodec.parse))
+      )
 
     Right(
       Sheet(

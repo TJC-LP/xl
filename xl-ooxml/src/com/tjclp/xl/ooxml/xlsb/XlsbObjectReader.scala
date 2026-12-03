@@ -34,10 +34,12 @@ private[xl] object XlsbObjectReader:
     access: Access,
     fonts: Vector[Font],
     stringLimit: Int,
-    decodeFormula: (Array[Byte], ARef) => XLResult[Option[String]]
+    decodeFormula: (Array[Byte], ARef) => XLResult[Option[String]],
+    dxfs: Vector[Option[com.tjclp.xl.styles.Dxf]] = Vector.empty
   ): XLResult[Sheet] =
     for
       refs <- XlsbSheetObjects.references(path, bytes)
+      filter <- XlsbFilters.read(path, bytes, dxfs)
       rels <- access.relationships(path)
       linked <- XlsbSheetObjects.withHyperlinks(path, initial, refs, rels)
       notes <- rels.findByType(XmlUtil.relTypeComments).traverse { r =>
@@ -68,6 +70,7 @@ private[xl] object XlsbObjectReader:
         yield drawings
       }
     yield linked.copy(
+      autoFilter = filter.state.orElse(linked.autoFilter),
       comments = notes.getOrElse(initial.comments),
       tables = initial.tables ++ tableParts.map(t => t.name -> t),
       drawings = drawing.fold(initial.drawings)(d => initial.drawings ++ d)

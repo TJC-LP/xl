@@ -1793,7 +1793,8 @@ object XlsxWriter:
    */
   private final case class CfWritePlan(
     condFmtBySheet: Map[Int, Seq[Elem]],
-    mergedDxfs: Option[Elem]
+    mergedDxfs: Option[Elem],
+    dxfIds: Map[com.tjclp.xl.styles.Dxf, Int]
   )
 
   /**
@@ -1841,7 +1842,9 @@ object XlsxWriter:
     val neededDxfs: Vector[com.tjclp.xl.styles.Dxf] =
       decisions.collect { case (_, Right(sheet)) =>
         CfCodec.collectDxfs(sheet.conditionalFormats)
-      }.flatten
+      }.flatten ++ sheetsToRegenerate.toVector.sorted.flatMap(i =>
+        com.tjclp.xl.ooxml.worksheet.AutoFilterCodec.dxfs(workbook.sheets(i).autoFilter)
+      )
     val dxfPlan = DxfTable.plan(preservedDxfs, neededDxfs)
     // GH-471: on a FRESH write (no source styles part) the dxfs table preserved rules' dxfId
     // refs were baked against is gone — the rebuilt table would hold only the modeled dxfs and
@@ -1886,7 +1889,7 @@ object XlsxWriter:
       case (idx, Right(sheet)) =>
         idx -> CfCodec.toElems(sheet.conditionalFormats, dxfPlan.dxfIds, preservedDxfIds)
     }.toMap
-    CfWritePlan(condFmt, mergedDxfs)
+    CfWritePlan(condFmt, mergedDxfs, dxfPlan.dxfIds)
 
   /**
    * Pre-pass for the data-validation slot (GH-375, the planCfWrites contract): per regenerated
@@ -3051,7 +3054,10 @@ object XlsxWriter:
                 case _ => keptHyperlinks.orElse(modeled)
               val ooxmlSheet =
                 OoxmlWorksheet.fromDomainWithPlannedHyperlinks(
-                  sheet,
+                  sheet.copy(autoFilter =
+                    com.tjclp.xl.ooxml.worksheet.AutoFilterCodec
+                      .remap(sheet.autoFilter, cfPlan.dxfIds)
+                  ),
                   sstForSheets,
                   remapping,
                   preservedMetadata,

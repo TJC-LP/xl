@@ -367,7 +367,8 @@ private[io] object XlsbImport:
               access,
               data.styles.fonts,
               config.maxStringLength,
-              decode(false)
+              decode(false),
+              dxfs.getOrElse(Vector.empty)
             )
             formats <- XlsbConditionalFormats.read(
               p,
