@@ -126,3 +126,75 @@ class EditingProtectionSpec extends CatsEffectSuite:
     assertEquals(ProtectionXml.cell(dormant, Vector.empty), None)
     assertEquals(ProtectionXml.cell(own, Vector(master)), Some(CellProtection()))
   }
+
+  /** A package with one part's text rewritten; every other part as it was. */
+  private def rewrite(bytes: Array[Byte], edits: Map[String, String => String]): Array[Byte] =
+    import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
+    import java.nio.charset.StandardCharsets.UTF_8
+    import java.util.zip.{ZipEntry, ZipInputStream, ZipOutputStream}
+    val in = new ZipInputStream(new ByteArrayInputStream(bytes))
+    val buffer = new ByteArrayOutputStream(); val out = new ZipOutputStream(buffer)
+    Iterator.continually(in.getNextEntry).takeWhile(_ != null).foreach { e =>
+      val content = in.readAllBytes()
+      out.putNextEntry(new ZipEntry(e.getName))
+      out.write(
+        edits.get(e.getName).fold(content)(f => f(new String(content, UTF_8)).getBytes(UTF_8))
+      )
+      out.closeEntry()
+    }
+    out.close(); buffer.toByteArray
+  private def part(bytes: Array[Byte], name: String): String =
+    import java.util.zip.ZipInputStream
+    val in = new ZipInputStream(new java.io.ByteArrayInputStream(bytes))
+    Iterator
+      .continually(in.getNextEntry)
+      .takeWhile(_ != null)
+      .find(_.getName == name)
+      .map(_ => new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8))
+      .getOrElse(fail(s"missing $name"))
+
+  test("unrepresentable protection fields degrade on read and ride verbatim through a rewrite") {
+    import com.tjclp.xl.ooxml.{XlsxReader, XlsxWriter}
+    val source = ok(XlsxWriter.writeToBytes(Workbook(Sheet("Input").put("A1" -> 2))))
+    def inject(at: String, xml: String)(text: String): String = {
+      assert(text.contains(at), s"missing $at")
+      text.replaceFirst(
+        java.util.regex.Pattern.quote(at),
+        java.util.regex.Matcher.quoteReplacement(xml + at)
+      )
+    }
+    val sheetTag = """<sheetProtection sheet="1" password="" formatCells="yes"/>"""
+    val sharing = """<fileSharing readOnlyRecommended="1" reservationPassword="zz"/>"""
+    val bookTag =
+      """<workbookProtection lockStructure="1" workbookAlgorithmName="SHA-512" workbookHashValue="AAAA"/>"""
+    val bytes = rewrite(
+      source,
+      Map(
+        "xl/worksheets/sheet1.xml" -> inject("</sheetData>", "")
+          .andThen(_.replace("</sheetData>", "</sheetData>" + sheetTag)),
+        "xl/workbook.xml" -> { s =>
+          val withSharing =
+            if s.contains("<workbookPr") then inject("<workbookPr", sharing)(s)
+            else inject("<bookViews", sharing)(s)
+          inject("<bookViews", bookTag)(withSharing)
+        }
+      )
+    )
+    val wb = ok(XlsxReader.readFromBytes(bytes))
+    val sheet = ok(wb("Input"))
+    assertEquals(sheet.protection.map(_.enabled), Some(true))
+    assertEquals(sheet.protection.map(_.password), Some(ProtectionPassword()))
+    assertEquals(wb.metadata.protection.map(_.lockStructure), Some(true))
+    assertEquals(wb.metadata.fileSharing.map(_.readOnlyRecommended), Some(true))
+    // Regenerate the sheet: the unparseable verifier and the non-boolean flag stay as written.
+    // A new tab regenerates workbook.xml as well.
+    val edited = ok(wb.updateAt(0, _.put("B1" -> 3))).put(Sheet("Extra"))
+    val written = ok(XlsxWriter.writeToBytes(edited))
+    val sheetXml = part(written, "xl/worksheets/sheet1.xml")
+    assert(sheetXml.contains("password=\"\""), sheetXml)
+    assert(sheetXml.contains("formatCells=\"yes\""), sheetXml)
+    val bookXml = part(written, "xl/workbook.xml")
+    assert(bookXml.contains("reservationPassword=\"zz\""), bookXml)
+    assert(bookXml.contains("workbookHashValue=\"AAAA\""), bookXml)
+    assert(bookXml.contains("Extra"), bookXml)
+  }

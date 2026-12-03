@@ -60,8 +60,32 @@ private[xl] object SparklineXml:
       .flatMap(children)
       .filter(matches) match
       case Nil => Right(Vector.empty)
-      case List(e) => groups(e)
-      case _ => Left(XLError.InvalidWorkbook("duplicate sparkline group extension"))
+      case List(e) => Right(accepted(e).flatMap(_._2))
+      // Two sparkline extensions: neither is modelled, both ride verbatim.
+      case _ => Right(Vector.empty)
+
+  /**
+   * Every source group in document order, with its model when the model can hold it. A group the
+   * model cannot represent (a CT_Color `auto`, an unknown type, a location another group already
+   * claims, anything [[SparklineGroup.validate]] refuses) is not modelled: it is never a read
+   * failure, it rides as source XML, and the modelled groups always pass the writer's validation.
+   */
+  private def accepted(ext: Elem): Vector[(Elem, Option[SparklineGroup])] =
+    val lists = children(ext).filter(named(_, "sparklineGroups"))
+    val nodes = lists.flatMap(children).filter(named(_, "sparklineGroup"))
+    if lists.size != 1 then nodes.map(_ -> None)
+    else
+      nodes
+        .foldLeft((Set.empty[ARef], Vector.empty[(Elem, Option[SparklineGroup])])) {
+          case ((seen, out), node) =>
+            group(node).toOption.filter(g =>
+              SparklineGroup.validate(Vector(g)).isRight &&
+                g.sparklines.forall(l => !seen(l.location))
+            ) match
+              case Some(g) => (seen ++ g.sparklines.map(_.location), out :+ (node -> Some(g)))
+              case None => (seen, out :+ (node -> None))
+        }
+        ._2
 
   private def named(node: Elem, label: String): Boolean =
     node.namespace == ns && node.label == label
@@ -83,11 +107,15 @@ private[xl] object SparklineXml:
   ): XLResult[Unit] =
     if next.isEmpty || readList(previous).contains(next) then Right(())
     else
+      // Unmodelled groups ride verbatim (see overlay); only a modelled group with extra fields
+      // would lose them when it changes.
       val opaqueChanged = previous.toList
         .flatMap(children)
         .filter(matches)
-        .flatMap(sourceGroups)
-        .find(old => unsupported(old).nonEmpty && !group(old).exists(next.contains))
+        .flatMap(accepted)
+        .collectFirst {
+          case (old, Some(g)) if unsupported(old).nonEmpty && !next.contains(g) => old
+        }
       opaqueChanged match
         case None => Right(())
         case Some(old) =>
@@ -105,20 +133,23 @@ private[xl] object SparklineXml:
     else
       val base = previous.getOrElse(XmlUtil.elem("extLst")())
       val original = children(base).find(matches)
+      val sources = original.fold(Vector.empty[(Elem, Option[SparklineGroup])])(accepted)
       val replacement = Option
-        .when(next.nonEmpty) {
+        .when(next.nonEmpty || sources.exists(_._2.isEmpty)) {
           val fresh = extension(next, base.scope)
           original.fold(fresh) { old =>
-            val existing =
-              sourceGroups(old).flatMap(node => group(node).toOption.map(_ -> node)).toMap
+            val existing = sources.collect { case (node, Some(g)) => g -> node }.toMap
             val nodes =
               next.zip(sourceGroups(fresh)).map((model, node) => existing.getOrElse(model, node))
+            // Modelled groups take the model's groups in order; unmodelled ones stay in place.
+            val modelled = sources.iterator.map(_._2.isDefined)
+            val remaining = nodes.iterator
             val revised = children(old).map { child =>
               if !named(child, "sparklineGroups") then child
               else
-                val remaining = nodes.iterator
                 val content = children(child).flatMap { originalGroup =>
-                  if named(originalGroup, "sparklineGroup") then remaining.nextOption().toList
+                  if !named(originalGroup, "sparklineGroup") then List(originalGroup)
+                  else if modelled.nextOption().getOrElse(true) then remaining.nextOption().toList
                   else List(originalGroup)
                 }
                 child.copy(child = content ++ remaining)
