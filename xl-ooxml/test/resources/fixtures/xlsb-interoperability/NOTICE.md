@@ -12,3 +12,7 @@ These unmodified test workbooks come from the LibreOffice spreadsheet QA suite. 
 - [tdf122473_PivotTableLabelRotation.xlsx](https://github.com/LibreOffice/core/blob/766e4da2bbce7a6bc2ae4c9ddb5889cdee73be6f/sc/qa/unit/data/xlsx/pivot-table/tdf122473_PivotTableLabelRotation.xlsx) uses two pivot-only differential formats for rotated headings.
 
 - [PivotTableCellFormatsTest_12_WholeLabelColumnSelected.xlsx](https://github.com/LibreOffice/core/blob/97449d4906f6a23a691a2bd472949a50000c6715/sc/qa/unit/data/xlsx/pivot-table/PivotTableCellFormatsTest_12_WholeLabelColumnSelected.xlsx) colors a selected label column with a pivot-only differential fill.
+
+## Calamine
+
+The unmodified Calamine workbook includes two external workbooks and an add-in supplier preceding both. It uses workbook compatibility version 2. Calamine's MIT license accompanies it in CALAMINE-LICENSE-MIT.md. [Upstream fixture](https://github.com/tafia/calamine/blob/b256767cf7528313f386b1f468fdc9090941529f/tests/formula_external_sheets_addin.xlsb)

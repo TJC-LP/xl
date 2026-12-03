@@ -95,3 +95,51 @@ class XlsbForeignFormulaConversionSpec extends CatsEffectSuite:
         case value => fail(s"expected the named reference in A4, found $value")
     }
   }
+
+  test(
+    "a compatibility version and both external workbooks survive an empty leading add-in supplier"
+  ) {
+    trip("formula_external_sheets_addin.xlsb") { (xml, binary, workbook) =>
+      val book =
+        checked(XmlSecurity.parseSafe(new String(part(xml, "xl/workbook.xml"), UTF_8), "book"))
+      val versions = book \ "extLst" \ "ext" \ "version"
+      assertEquals(versions.size, 1)
+      assertEquals(versions.map(_ \@ "setVersion").toVector, Vector("2"))
+      assertEquals(
+        versions.map(_.namespace).toVector,
+        Vector(
+          "http://schemas.microsoft.com/office/spreadsheetml/2024/workbookCompatibilityVersion"
+        )
+      )
+      val native =
+        checked(XlsbBookExtensions.fromBinary("xl/workbook.bin", part(binary, "xl/workbook.bin")))
+      assertEquals(native.compatibility.map(s => s.warnBelow -> s.version), Some(0L -> 2L))
+      val expected = Vector(
+        "[1]Data!$A$1",
+        "SUM([1]Second!$A$1:$A$2)",
+        "[2]Data!$A$1",
+        "Sheet2!$A$1",
+        "'[1]My Sheet'!$A$1"
+      )
+      // Legal single quotes around simple external qualifiers are optional.
+      def normalize(f: String) = f
+        .replace("'[1]Data'", "[1]Data")
+        .replace("'[2]Data'", "[2]Data")
+        .replace("'[1]Second'", "[1]Second")
+      val sheet = checked(
+        XmlSecurity.parseSafe(new String(part(xml, "xl/worksheets/sheet1.xml"), UTF_8), "sheet")
+      )
+      val formulas = sheet \ "sheetData" \ "row" \ "c" \ "f"
+      assertEquals(formulas.map(n => normalize(n.text)).toVector, expected)
+      val reopened = workbook
+        .sheets(0)
+        .cells
+        .iterator
+        .map(_.value)
+        .collect { case CellValue.Formula(text, _, _) =>
+          normalize(text)
+        }
+        .toVector
+      assertEquals(reopened, expected)
+    }
+  }

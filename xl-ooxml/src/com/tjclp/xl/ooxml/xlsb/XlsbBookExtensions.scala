@@ -19,7 +19,8 @@ private[xl] object XlsbBookExtensions:
     chartTracking: Option[Boolean] = None,
     calcFeatures: Vector[String] = Vector.empty,
     web: Option[XlsbWebPublishing.Settings] = None,
-    image: Option[XlsbImageOptions.Settings] = None
+    image: Option[XlsbImageOptions.Settings] = None,
+    compatibility: Option[XlsbCompatibilityVersion.Settings] = None
   )
 
   private def children(n: Node) = n.child.collect { case e: Elem => e }.toVector
@@ -50,7 +51,9 @@ private[xl] object XlsbBookExtensions:
     case "webPublishing" => XlsbWebPublishing.fromXml(e).isDefined
     case "extLst" =>
       children(e).nonEmpty && children(e).forall(ext =>
-        tracking(ext) || calculation(ext) || XlsbImageOptions.fromXml(ext).nonEmpty
+        tracking(ext) || calculation(ext) || XlsbImageOptions
+          .fromXml(ext)
+          .nonEmpty || XlsbCompatibilityVersion.fromXml(ext).nonEmpty
       )
     case _ => false
 
@@ -62,37 +65,46 @@ private[xl] object XlsbBookExtensions:
       .filter(choice)
       .flatMap(children)
       .map(_ \@ "url")
-    val images =
-      children(root).filter(_.label == "extLst").flatMap(children).flatMap(XlsbImageOptions.fromXml)
-    val flags = children(root)
-      .filter(_.label == "extLst")
-      .flatMap(children)
+    val extensions = children(root).filter(_.label == "extLst").flatMap(children)
+    val images = extensions.flatMap(XlsbImageOptions.fromXml)
+    val versions = extensions.flatMap(XlsbCompatibilityVersion.fromXml)
+    val flags = extensions
       .filter(tracking)
       .flatMap(children)
       .map(e => e.attribute("chartTrackingRefBase").fold("false")(_.text))
-    val groups = children(root).filter(_.label == "extLst").flatMap(children).filter(calculation)
+    val groups = extensions.filter(calculation)
     val features = groups.flatMap(children).flatMap(children).map(_ \@ "name")
-    if locations.size > 1 || flags.size > 1 || groups.size > 1 || web.size > 1 || images.size > 1
+    if Seq(locations.size, flags.size, groups.size, web.size, images.size, versions.size).exists(
+        _ > 1
+      )
     then Left(XLError.InvalidWorkbook("duplicate workbook extension"))
     else
-      flags.headOption match
-        case Some("1" | "true") =>
-          Right(
-            Values(locations.headOption, Some(true), features, web.headOption, images.headOption)
-          )
-        case Some("0" | "false") =>
-          Right(
-            Values(locations.headOption, Some(false), features, web.headOption, images.headOption)
-          )
-        case None =>
-          Right(Values(locations.headOption, None, features, web.headOption, images.headOption))
+      val trackingValue: XLResult[Option[Boolean]] = flags.headOption match
+        case Some("1" | "true") => Right(Some(true))
+        case Some("0" | "false") => Right(Some(false))
+        case None => Right(None)
         case _ => Left(XLError.InvalidWorkbook("invalid chartTrackingRefBase flag"))
+      trackingValue.map(flag =>
+        Values(
+          locations.headOption,
+          flag,
+          features,
+          web.headOption,
+          images.headOption,
+          versions.headOption
+        )
+      )
 
   def fromBinary(path: String, bytes: Array[Byte]): XLResult[Values] =
     type Reading = (Values, Option[Vector[String]])
     Biff12
       .foldWithContext[Reading](path, bytes, (Values(), None)) { case ((v, pending), r, blocks) =>
         r.kind match
+          case 5135 if XlsbCompatibilityVersion.owns(blocks) =>
+            if v.compatibility.nonEmpty then
+              Left(r.invalid("duplicate workbook compatibility version"))
+            else
+              XlsbCompatibilityVersion.read(r).map(s => v.copy(compatibility = Some(s)) -> pending)
           case 553 if blocks.isEmpty =>
             XlsbWebPublishing.read(r).map(s => v.copy(web = Some(s)) -> pending)
           case 1117 if Biff12.excelBlock(blocks, 35) =>
@@ -155,7 +167,10 @@ private[xl] object XlsbBookExtensions:
         v.calcFeatures.map(name => <xcalcf:feature name={name}/>)
       }</xcalcf:calcFeatures></ext>
     }
-    val extensions = v.image.toList.map(XlsbImageOptions.xml) ++ tracker ++ features.toList
+    val extensions =
+      v.image.toList.map(XlsbImageOptions.xml) ++ tracker ++ features.toList ++ v.compatibility.map(
+        XlsbCompatibilityVersion.xml
+      )
     val withWeb = v.web.fold(withPath) { settings =>
       val at = withPath.child.indexWhere(n =>
         Set("fileRecoveryPr", "webPublishObjects", "extLst").contains(n.label)
@@ -226,11 +241,13 @@ private[xl] object XlsbBookExtensions:
             }
             XlsbRecordEdits.Replacement(end, end, frame)
           }
+          val compatibility = v.compatibility
+            .map(s => XlsbRecordEdits.Replacement(end, end, XlsbCompatibilityVersion.frame(s)))
           val web = v.web.map(s =>
             XlsbRecordEdits.Replacement(afterBookData, afterBookData, XlsbWebPublishing.frame(s))
           )
           XlsbRecordEdits.replace(
             bytes,
-            (location ++ web ++ images ++ tracking ++ calculation).sortBy(_.from)
+            (location ++ web ++ images ++ tracking ++ calculation ++ compatibility).sortBy(_.from)
           )
         }

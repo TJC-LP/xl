@@ -53,3 +53,7 @@ Cell and named-style XFs retain the source built-in number-format ID, including 
 ## Diagonal borders
 
 `Border.withDiagonal` sets a shared line style and color for the rising, falling or crossed lines of a cell. For example, `Border.none.withDiagonal(DiagonalBorder.both(BorderSide(BorderStyle.Thin, Color.Rgb(0xff287799))))` applies a blue cross. `withoutDiagonal` clears that line and its direction flags. Both workbook formats retain their four edge borders independently. HTML and SVG render active lines, including on blank styled cells and merged cells.
+
+## Workbook compatibility version
+
+Converting an Excel workbook preserves its saved compatibility version and its minimum version for warnings. Both fields use unsigned 32-bit values. A future record with a different producer at the same record number is reported as an unknown extension. [Microsoft workbook compatibility schema](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/294f537a-8085-415a-82ad-979e2912c316)
