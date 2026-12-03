@@ -1,8 +1,9 @@
 package com.tjclp.xl.formula.eval
 
 import scala.annotation.tailrec
+import cats.syntax.all.*
 
-import com.tjclp.xl.workbooks.Workbook
+import com.tjclp.xl.workbooks.{DefinedName, Workbook}
 import com.tjclp.xl.sheets.{CellStore, DataValidation, DvKind, Sheet}
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row, SheetName}
 import com.tjclp.xl.cells.{Cell, CellError, CellValue, FormulaKind}
@@ -171,36 +172,8 @@ object StructuralEditor:
     for
       _ <- boundsRefusal(wb, target, isRow, at, delta)
       _ <- dataTableRefusal(wb, target, isRow, at, delta)
-      _ <- definedNameRefusal(wb, target, delta)
-    yield applyEdit(wb, target, isRow, at, delta, policy)
-
-  /**
-   * An unknown reference expression must not survive an edit with silently changed meaning. The
-   * text gate is `FormulaOps.mentionsSheet` — the one qualifier scan the renamer (GH-559) shares;
-   * the reason carries the parser's diagnostic (`ParseError.describe`), as the renamer's does.
-   */
-  private def definedNameRefusal(wb: Workbook, target: SheetName, delta: Int): XLResult[Unit] =
-    val unsupported =
-      if delta == 0 then None
-      else
-        wb.metadata.definedNames.iterator
-          .flatMap { name =>
-            splitTopLevelCommas(name.formula).iterator
-              .filter(FormulaOps.mentionsSheet(_, target))
-              .flatMap(segment =>
-                FormulaParser.parse(segment).swap.toOption.map(err => (name, err))
-              )
-          }
-          .nextOption()
-    unsupported
-      .map((name, err) =>
-        XLError.FormulaError(
-          name.formula,
-          s"Cannot safely rewrite defined name '${name.name}' during a structural edit of ${target.value}: " +
-            ParseError.describe(err)
-        )
-      )
-      .toLeft(())
+      edited <- applyEdit(wb, target, isRow, at, delta, policy)
+    yield edited
 
   /**
    * GH-472: REFUSE an insert that would shift any populated position (cell, comment, row/column
@@ -337,7 +310,7 @@ object StructuralEditor:
     at: Int,
     delta: Int,
     policy: StructuralCachePolicy
-  ): Workbook =
+  ): XLResult[Workbook] =
     val editedName = target.value
     val preserveUntouchedCaches = policy == StructuralCachePolicy.PreserveUntouched
     // One PRE-edit graph build per edit at most, shared by whichever closure the policy needs and
@@ -399,7 +372,7 @@ object StructuralEditor:
       case StructuralCachePolicy.CarryForward => q => blindCaches.contains(q)
       case StructuralCachePolicy.Invalidate | StructuralCachePolicy.PreserveUntouched =>
         q => staleCaches.contains(q)
-    val positioned = wb.sheets.map { s =>
+    lazy val positioned = wb.sheets.map { s =>
       // 1. Pure cell/merge/property shift — only on the edited sheet. Its own typed charts
       //    (anchors + same-sheet data refs) are handled INSIDE the shift (GH-222).
       if s.name == target then
@@ -421,7 +394,7 @@ object StructuralEditor:
           .flatMap(_.cells.gridTrace.iterator.flatMap(_.syntax.iterator))
           .nextOption()
       )
-    val updatedSheets = wb.sheets.zip(positioned).map { (s, shifted) =>
+    lazy val updatedSheets = wb.sheets.zip(positioned).map { (s, shifted) =>
       lazy val native =
         sourceSyntax.map(_.forSheet(wb, positioned, s.name, target, isRow, at, delta))
       // 2. Rewrite formula references on every sheet (local refs only on the edited sheet;
@@ -450,27 +423,49 @@ object StructuralEditor:
     // with it, a fully-deleted target degrades to "#REF!", and constants / other-sheet references
     // ride byte-identical. (Lifted print names live in typed PageSetup, not here — no double
     // shift.)
-    val updatedNames = wb.metadata.definedNames.map { dn =>
-      dn.copy(formula = shiftDefinedNameText(dn.formula, editedName, isRow, at, delta))
+    val nativeScopes =
+      scala.collection.mutable.Map.empty[Option[SheetName], String => Option[String]]
+    def nativeName(owner: Option[SheetName], text: String) = sourceSyntax.flatMap { syntax =>
+      nativeScopes.getOrElseUpdate(
+        owner,
+        syntax.forNames(wb, positioned, owner, target, isRow, at, delta)
+      )(text)
     }
-    val namesChanged = updatedNames != wb.metadata.definedNames
-    // A structural edit can touch any sheet's formulas (cross-sheet refs), so mark every sheet
-    // modified — otherwise the writer's clean/verbatim fast-path would copy stale bytes from the
-    // source file and silently drop the edit. A defined-name rewrite lives in workbook.xml, so
-    // mark metadata modified too when one changed.
-    val updatedContext =
-      wb.sourceContext.map { ctx =>
-        val marked = wb.sheets.indices.foldLeft(ctx)((c, i) => c.markSheetModified(i))
-        (if namesChanged then marked.markMetadataModified else marked).recordAxisStep(
+    wb.metadata.definedNames
+      .traverse { dn =>
+        val owner = dn.localSheetId.flatMap(wb.sheets.lift).map(_.name)
+        val shiftLocal = sourceSyntax.isDefined && owner.contains(target)
+        shiftDefinedNameText(
+          dn,
           target,
           isRow,
           at,
-          delta
+          delta,
+          shiftLocal,
+          text => nativeName(owner, text)
         )
+          .map(text => if text == dn.formula then dn else dn.copy(formula = text))
       }
-    val updatedMetadata =
-      if namesChanged then wb.metadata.copy(definedNames = updatedNames) else wb.metadata
-    wb.copy(sheets = updatedSheets, metadata = updatedMetadata, sourceContext = updatedContext)
+      .map { updatedNames =>
+        val namesChanged = updatedNames != wb.metadata.definedNames
+        // A structural edit can touch any sheet's formulas (cross-sheet refs), so mark every sheet
+        // modified — otherwise the writer's clean/verbatim fast-path would copy stale bytes from the
+        // source file and silently drop the edit. A defined-name rewrite lives in workbook.xml, so
+        // mark metadata modified too when one changed.
+        val updatedContext =
+          wb.sourceContext.map { ctx =>
+            val marked = wb.sheets.indices.foldLeft(ctx)((c, i) => c.markSheetModified(i))
+            (if namesChanged then marked.markMetadataModified else marked).recordAxisStep(
+              target,
+              isRow,
+              at,
+              delta
+            )
+          }
+        val updatedMetadata =
+          if namesChanged then wb.metadata.copy(definedNames = updatedNames) else wb.metadata
+        wb.copy(sheets = updatedSheets, metadata = updatedMetadata, sourceContext = updatedContext)
+      }
 
   /**
    * `stale` is the policy's withdrawal set, keyed on PRE-edit addresses (it is built from the
@@ -799,17 +794,41 @@ object StructuralEditor:
    * non-participation gates as CF/DV).
    */
   private def shiftDefinedNameText(
-    formula: String,
-    editedSheet: String,
+    name: DefinedName,
+    target: SheetName,
     isRow: Boolean,
     at: Int,
-    delta: Int
-  ): String =
-    if !mentionsSheet(formula, editedSheet) then formula
+    delta: Int,
+    shiftLocal: Boolean,
+    native: String => Option[String]
+  ): XLResult[String] =
+    val formula = name.formula
+    if delta == 0 || (!shiftLocal && !mentionsSheet(formula, target.value)) || formula.isEmpty then
+      Right(formula)
     else
       splitTopLevelCommas(formula)
-        .map(seg => shiftFormulaText(seg, shiftLocal = false, editedSheet, isRow, at, delta))
-        .mkString(",")
+        .traverse { segment =>
+          if !shiftLocal && !mentionsSheet(segment, target.value) then Right(segment)
+          else
+            FormulaParser.parse(segment) match
+              case Right(expr) =>
+                if !shiftLocal && !FormulaShifter.referencesSheet(expr, target.value) then
+                  Right(segment)
+                else
+                  val shifted =
+                    FormulaShifter.shiftStructural(expr, shiftLocal, target.value, isRow, at, delta)
+                  Right(if shifted == expr then segment else FormulaPrinter.printFileForm(shifted))
+              case Left(err) if shiftLocal || FormulaOps.mentionsSheet(segment, target) =>
+                native(segment).toRight(
+                  XLError.FormulaError(
+                    formula,
+                    s"Cannot safely rewrite defined name '${name.name}' during a structural edit of ${target.value}: " +
+                      ParseError.describe(err)
+                  )
+                )
+              case Left(_) => Right(segment)
+        }
+        .map(_.mkString(","))
 
   /**
    * Split refersTo text on TOP-LEVEL commas (the multi-range union). Commas inside quoted sheet
