@@ -13,6 +13,7 @@ import com.tjclp.xl.cli.helpers.Resolve
 import com.tjclp.xl.cli.{CliIO, MemoryGuard, WritePolicy}
 import com.tjclp.xl.cli.output.Format
 import com.tjclp.xl.formula.eval.SheetRenamer
+import com.tjclp.xl.formula.printer.FormulaOps
 import com.tjclp.xl.ooxml.writer.WriterConfig
 
 /**
@@ -392,7 +393,8 @@ object SheetCommands:
       WriteCommands.writeAfterNameEdit(
         wb,
         updated,
-        s"Added named range '$name' -> $refersTo${scopeSuffix(scope)}",
+        s"Added named range '$name' -> ${canonicalRefersTo(refersTo, wb.sheets.map(_.name))}" +
+          scopeSuffix(scope),
         outputPath,
         config,
         stream,
@@ -432,20 +434,31 @@ object SheetCommands:
 
   /**
    * The mutation behind `name add` and the batch `define-name`: `SHEET_NOT_FOUND` (with the sheets
-   * as candidates) for an unknown scope; otherwise total.
+   * as candidates) for an unknown scope; otherwise total. #952: the sheet qualifiers of `refersTo`
+   * are spelled as the tabs' own names, as Excel stores a name it is given and as GH-936 does for
+   * an entered formula (`data!$B$2` becomes `Data!$B$2`).
    */
   private[cli] def defineName(
     wb: Workbook,
     scope: Option[SheetName],
     name: String,
-    refersTo: String
+    typed: String
   ): Either[CliException, Workbook] =
+    val refersTo = canonicalRefersTo(typed, wb.sheets.map(_.name))
     scope
       .fold[XLResult[Workbook]](Right(wb.withDefinedName(name, refersTo)))(s =>
         wb.withDefinedName(name, refersTo, s)
       )
       .left
       .map(nameFailure(wb))
+
+  /**
+   * #952: `text` (with or without its leading `=`) with every sheet qualifier respelled by
+   * [[FormulaOps.canonicalSheets]]; text that needs no respelling comes back byte-identical.
+   */
+  private[cli] def canonicalRefersTo(text: String, tabs: IndexedSeq[SheetName]): String =
+    if text.startsWith("=") then FormulaOps.canonicalSheets(text, tabs)
+    else FormulaOps.canonicalSheets("=" + text, tabs).drop(1)
 
   /**
    * The mutation behind `name rm` and the batch `remove-name`. GH-626: `NAME_NOT_FOUND` (exit 3)
