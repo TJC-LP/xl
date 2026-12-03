@@ -81,7 +81,7 @@ private[io] object XlsbImport:
     lazy val strings = sst.fold(Vector.empty[CellValue])(t => t.strings.map(t.toCellValue))
     lazy val registry = XlsxReader.buildStyleRegistry(styles)._1
     def rich(r: Biff12.Record, offset: Int, limit: Int): XLResult[CellValue] =
-      XlsbRichString.read(r, offset, styles.fonts, limit).map(_.value)
+      XlsbRichString.read(r, offset, styles.fonts, limit, styles.richRunProperties).map(_.value)
 
   private final case class Loaded(
     workbook: Workbook,
@@ -291,12 +291,14 @@ private[io] object XlsbImport:
               r.kind match
                 case 159 => r.int(0).map(total => total -> state._2)
                 case 19 =>
-                  XlsbRichString.read(r, 0, st.fonts, config.maxStringLength).flatMap { v =>
-                    v.value match
-                      case CellValue.Text(t) => Right(state._1 -> (state._2 :+ Left(t)))
-                      case CellValue.RichText(t) => Right(state._1 -> (state._2 :+ Right(t)))
-                      case _ => Left(r.invalid("invalid string table item"))
-                  }
+                  XlsbRichString
+                    .read(r, 0, st.fonts, config.maxStringLength, st.richRunProperties)
+                    .flatMap { v =>
+                      v.value match
+                        case CellValue.Text(t) => Right(state._1 -> (state._2 :+ Left(t)))
+                        case CellValue.RichText(t) => Right(state._1 -> (state._2 :+ Right(t)))
+                        case _ => Left(r.invalid("invalid string table item"))
+                    }
                 case _ => Right(state)
             }
             .map((total, entries) => SharedStrings.fromDedupedEntries(entries, total))
@@ -399,7 +401,8 @@ private[io] object XlsbImport:
               data.styles.fonts,
               config.maxStringLength,
               decode(false),
-              dxfs.getOrElse(Vector.empty)
+              dxfs.getOrElse(Vector.empty),
+              data.styles.richRunProperties
             )
             formats <- XlsbConditionalFormats.read(
               p,

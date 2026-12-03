@@ -31,14 +31,25 @@ private[xl] object XlsbRowReader:
     styleCount: Int,
     config: ReaderConfig,
     range: Option[CellRange] = None,
-    dynamicMetadata: Map[Int, ArrayMode.Dynamic] = Map.empty
+    dynamicMetadata: Map[Int, ArrayMode.Dynamic] = Map.empty,
+    runProperties: Vector[Option[String]] = Vector.empty
   ): Stream[F, RowData] =
     Stream
       .resource(input)
       .flatMap { in =>
         val source = new XlsbRecordInput(path, new BufferedInputStream(in), config)
         val scanner =
-          new Scanner(source, strings, context, fonts, styleCount, config, range, dynamicMetadata)
+          new Scanner(
+            source,
+            strings,
+            context,
+            fonts,
+            styleCount,
+            config,
+            range,
+            dynamicMetadata,
+            runProperties
+          )
         Stream
           .repeatEval(
             Sync[F]
@@ -104,7 +115,8 @@ private[xl] object XlsbRowReader:
     styleCount: Int,
     config: ReaderConfig,
     range: Option[CellRange],
-    dynamicMetadata: Map[Int, ArrayMode.Dynamic]
+    dynamicMetadata: Map[Int, ArrayMode.Dynamic],
+    runProperties: Vector[Option[String]]
   ):
     import XlsbSheetFormulas.Group
     private val firstRow = range.fold(0)(_.rowStart.index0)
@@ -184,7 +196,8 @@ private[xl] object XlsbRowReader:
         XlsbParts.cachedCellValue(
           r,
           strings,
-          rec => XlsbRichString.read(rec, 8, fonts, config.maxStringLength).map(_.value),
+          rec =>
+            XlsbRichString.read(rec, 8, fonts, config.maxStringLength, runProperties).map(_.value),
           config.maxStringLength
         )
       )

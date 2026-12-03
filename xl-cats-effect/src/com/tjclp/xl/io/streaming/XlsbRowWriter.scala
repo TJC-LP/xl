@@ -30,12 +30,12 @@ import com.tjclp.xl.ooxml.xlsb.{
   XlsbFormula,
   XlsbFormulaGroups,
   XlsbRichString,
+  XlsbRunFonts,
   XlsbSheetLayout,
   XlsbWriter
 }
 import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.styles.CellStyle
-import com.tjclp.xl.styles.font.Font
 import com.tjclp.xl.styles.numfmt.NumFmt
 import com.tjclp.xl.styles.units.StyleId
 import com.tjclp.xl.workbooks.Workbook
@@ -169,7 +169,8 @@ private[xl] object XlsbRowWriter:
                   shared.nonEmpty,
                   plan.hasFormulas,
                   plan.hasDynamic,
-                  plan.names
+                  plan.names,
+                  plan.extraFonts
                 )
                 val shell =
                   XlsbWriter.parts(wb, Some(desc)).fold(e => throw XLException(e), identity)
@@ -236,32 +237,29 @@ private[xl] object XlsbRowWriter:
     private val dateStyle = CellStyle.default.withNumFmt(NumFmt.DateTime)
     private val (styleTable, xfIds) = StreamingXmlWriter.buildStyleTable(styles :+ dateStyle)
     private val base = styleTable.index
-    private var fontIds = base.fonts.zipWithIndex.toMap
-    private val fonts = mutable.ArrayBuffer.from(base.fonts)
+    private val registry = new XlsbRunFonts.StreamRegistry(base.fonts)
     private val calc = new XlsbCalculation(wb)
     var hasFormulas = false
     var hasDynamic = false
-    def index = base.copy(fonts = fonts.toVector)
+    def index = base
+    def extraFonts = registry.appended
     def names: Vector[String] = calc.generatedNames
     def sheet(i: Int): SheetRows = new SheetRows(wb.sheets(i), i)
 
     private def richPayload(v: CellValue, xf: Int): XLResult[Array[Byte]] =
-      v match
-        case CellValue.RichText(rt) =>
-          rt.runs.iterator.flatMap(_.font).foreach { f =>
-            if !fontIds.contains(f) then
-              fontIds = fontIds.updated(f, fonts.size); fonts += f
-          }
-        case _ => ()
-      if fonts.size > 65535 then Left(XLError.StyleError("too many XLSB fonts"))
-      else
+      val register = v match
+        case CellValue.RichText(rt) => registry.register(rt.runs)
+        case _ => Right(())
+      register.flatMap(_ =>
         XlsbRichString.write(
           v,
-          fontIds,
-          fontIds.getOrElse(base.cellStyles(xf).font, 0),
-          fonts.size,
-          None
+          registry.fontIds,
+          registry.fontIds.getOrElse(base.cellStyles(xf).font, 0),
+          registry.count,
+          None,
+          registry.rawIds
         )
+      )
 
     final class SheetRows(sheet: Sheet, sheetIndex: Int):
       private var context = calc.context(Some(sheetIndex))

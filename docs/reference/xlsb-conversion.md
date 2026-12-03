@@ -29,3 +29,9 @@ val converted = WorkbookConversion.convert[IO](
 ```
 
 Each reported loss includes its source part or cell and the affected feature. The report also lists compatible source assets copied to the destination. Where an expression cannot be represented, the explicit lossy path can retain its stored value. Some invalid workbook structures cannot be converted.
+
+## Rich text
+
+Rich text in cells, shared strings and notes uses the workbook’s indexed font table. Conversion retains run boundaries and native formatting, including theme colors and tints, underline styles, superscript and subscript, font family, charset and scheme. Source-backed cell and note edits and streamed rows use the same font indexing rules.
+
+Strict conversion identifies an unsupported run property and its cell or note location. AllowLoss records that property in the conversion report and retains its supported siblings.

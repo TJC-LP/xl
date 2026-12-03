@@ -56,6 +56,7 @@ private[xl] object XlsbStyles:
       )
       palette <- sections(IndexedColors).traverse(r => r.int(0).map(asRgb))
       fontTable <- sections(Fonts).traverse(font(_, palette))
+      richRunProperties <- sections(Fonts).traverse(XlsbRunFonts.properties)
       fonts = if sections.contents.contains(Fonts) then fontTable else Vector(Font.default)
       fillTable <- sections(Fills).traverse(fill(_, palette))
       fills = if sections.contents.contains(Fills) then fillTable else Vector(Fill.default)
@@ -86,7 +87,9 @@ private[xl] object XlsbStyles:
       borders = borders,
       customNumFmts = numFmts,
       xfIds = entries.map(_._1),
-      normalFont = masters.headOption.filter(_ == 0).flatMap(fonts.lift)
+      normalFont = masters.headOption.filter(_ == 0).flatMap(fonts.lift),
+      richRunProperties =
+        if richRunProperties.exists(_.isDefined) then richRunProperties else Vector.empty
     )
 
   private def asRgb(rgba: Int): Color.Rgb =
@@ -190,7 +193,10 @@ private[xl] object XlsbStyles:
     for
       parent <- r.u16(0)
       _ <- Either.cond(parent < masterCount, (), r.invalid(s"missing style XF $parent"))
-      fmt <- r.u16(2)
+      storedFormat <- r.u16(2)
+      // Aspose can put 0xffff on a synthesized XF without declaring a BrtFmt. Keep its
+      // original bytes on a preserving save and expose the General display fallback.
+      fmt = if storedFormat == 0xffff && !formats.contains(storedFormat) then 0 else storedFormat
       numFmt <- formats
         .get(fmt)
         .orElse(NumFmt.fromId(fmt))

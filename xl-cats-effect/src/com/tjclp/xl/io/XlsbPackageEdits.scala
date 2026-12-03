@@ -84,7 +84,8 @@ private[io] object XlsbPackageEdits:
     parts: Map[String, Array[Byte]],
     dxfs: Vector[Option[Dxf]] = Vector.empty,
     dxfIds: Map[Dxf, Int] = Map.empty,
-    newStylePath: Option[String] = None
+    newStylePath: Option[String] = None,
+    runFonts: Map[String, Int] = Map.empty
   ):
     def layout(sheet: Sheet): Map[Int, Int] =
       sheet.styleRegistry.styles.zipWithIndex.flatMap { (style, i) =>
@@ -148,9 +149,32 @@ private[io] object XlsbPackageEdits:
           }
         )
         .distinct
-      needsTable = newStyles.nonEmpty || rowAndColStyles.nonEmpty || !moreFonts.forall(
-        table.fonts.contains
-      ) || ruleStyles.nonEmpty
+      rawRuns <- com.tjclp.xl.ooxml.xlsb.XlsbRunFonts
+        .prepare(deltas.iterator.flatMap { d =>
+          val cells = d.ordered.iterator.collect {
+            case (ref, Some(cell @ Cell(_, CellValue.RichText(rt), _, _)))
+                if !d.before.cells.get(ref).exists(_.value == cell.value) =>
+              rt.runs.iterator
+                .flatMap(_.rawRPrXml)
+                .map(s => s"${d.after.name.value}!${ref.toA1}" -> s)
+          }.flatten
+          val notes = d.after.comments.toVector
+            .sortBy((r, _) => (r.row.index0, r.col.index0))
+            .iterator
+            .filterNot((ref, n) => d.before.comments.get(ref).exists(_.text == n.text))
+            .flatMap { (ref, n) =>
+              n.text.runs.iterator
+                .flatMap(_.rawRPrXml)
+                .map(s => s"${d.after.name.value}!${ref.toA1} note" -> s)
+            }
+          cells ++ notes
+        })
+        .flatMap(_.strict)
+      needsTable =
+        rawRuns.values.nonEmpty || newStyles.nonEmpty || rowAndColStyles.nonEmpty || !moreFonts
+          .forall(
+            table.fonts.contains
+          ) || ruleStyles.nonEmpty
       base <- source match
         case None if needsTable =>
           val parent = c.main.take(c.main.lastIndexOf('/') + 1)
@@ -205,13 +229,30 @@ private[io] object XlsbPackageEdits:
         case None if ruleStyles.nonEmpty =>
           Left(unsupported("adding the first differential styles part"))
         case None => Right(plan)
+      withRuns <- base match
+        case Some((path, original, _)) if rawRuns.values.nonEmpty =>
+          val current = withRules.parts.getOrElse(path, original)
+          for
+            bound <- com.tjclp.xl.ooxml.xlsb.XlsbRunFonts
+              .bind(path, current, rawRuns, withRules.table.fonts.size)
+            table <-
+              if java.util.Arrays.equals(current, bound.bytes) then Right(withRules.table)
+              else XlsbStyles.read(path, bound.bytes)
+          yield withRules.copy(
+            table = table,
+            runFonts = bound.ids,
+            parts =
+              if java.util.Arrays.equals(current, bound.bytes) then withRules.parts
+              else withRules.parts.updated(path, bound.bytes)
+          )
+        case _ => Right(withRules)
     yield (source, base) match
       case (None, Some((p, initial, _))) =>
-        withRules.copy(
-          parts = withRules.parts.updated(p, withRules.parts.getOrElse(p, initial)),
+        withRuns.copy(
+          parts = withRuns.parts.updated(p, withRuns.parts.getOrElse(p, initial)),
           newStylePath = Some(p)
         )
-      case _ => withRules
+      case _ => withRuns
 
   private def newSheetMetrics(
     pkg: XlsbImport.Package,
@@ -294,7 +335,8 @@ private[io] object XlsbPackageEdits:
             styles.table.fonts,
             styles.table.styleAt(xf).map(_.font),
             context,
-            date1904
+            date1904,
+            rawFontIds = styles.runFonts
           )
         }
       )
@@ -312,7 +354,8 @@ private[io] object XlsbPackageEdits:
         styles.dxfIds,
         reserved,
         workbook,
-        objects
+        objects,
+        rawFontIds = styles.runFonts
       )
       rels = XlsbImport.relsPath(d.path)
       indexParts <-

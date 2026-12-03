@@ -51,7 +51,8 @@ private[io] object XlsbFeatureEdits:
     dxfIds: Map[Dxf, Int],
     reserved: Set[String],
     workbook: com.tjclp.xl.workbooks.Workbook,
-    objects: Option[Objects]
+    objects: Option[Objects],
+    rawFontIds: Map[String, Int] = Map.empty
   ): XLResult[Result] =
     val packageAccess = access(pkg)
     def decode(raw: Array[Byte], at: ARef) =
@@ -84,7 +85,8 @@ private[io] object XlsbFeatureEdits:
         rels,
         packageAccess,
         p => reserved(p) || Option(pkg.zip.getEntry(p)).isDefined,
-        fonts
+        fonts,
+        rawFontIds
       )
       changes <-
         if before.tables == after.tables && before.drawings == after.drawings then Right(notes)

@@ -35,7 +35,8 @@ private[xl] object XlsbObjectReader:
     fonts: Vector[Font],
     stringLimit: Int,
     decodeFormula: (Array[Byte], ARef) => XLResult[Option[String]],
-    dxfs: Vector[Option[com.tjclp.xl.styles.Dxf]] = Vector.empty
+    dxfs: Vector[Option[com.tjclp.xl.styles.Dxf]] = Vector.empty,
+    runProperties: Vector[Option[String]] = Vector.empty
   ): XLResult[Sheet] =
     for
       refs <- XlsbSheetObjects.references(path, bytes)
@@ -46,7 +47,7 @@ private[xl] object XlsbObjectReader:
         for
           p <- access.resolve(path, r)
           b <- access.bytes(p)
-          c <- XlsbSheetObjects.readComments(p, b, fonts, stringLimit)
+          c <- XlsbSheetObjects.readComments(p, b, fonts, stringLimit, runProperties)
         yield c
       }
       tableParts <- refs.tables.traverse { id =>

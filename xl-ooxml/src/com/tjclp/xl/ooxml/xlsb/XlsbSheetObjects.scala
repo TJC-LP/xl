@@ -91,7 +91,8 @@ private[xl] object XlsbSheetObjects:
     path: String,
     bytes: Array[Byte],
     fonts: Vector[Font],
-    limit: Int
+    limit: Int,
+    runProperties: Vector[Option[String]] = Vector.empty
   ): XLResult[Map[ARef, Comment]] =
     final case class Item(ref: ARef, author: String, text: Option[RichText])
     final case class State(
@@ -118,7 +119,7 @@ private[xl] object XlsbSheetObjects:
           case 637 =>
             for
               item <- s.pending.filter(_.text.isEmpty).toRight(r.invalid("unexpected comment text"))
-              decoded <- XlsbRichString.read(r, 0, fonts, limit)
+              decoded <- XlsbRichString.read(r, 0, fonts, limit, runProperties)
               rt <- decoded.value match
                 case CellValue.Text(t) => Right(RichText.plain(t))
                 case CellValue.RichText(t) => Right(t)

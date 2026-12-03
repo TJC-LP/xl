@@ -29,7 +29,8 @@ private[xl] object XlsbNoteOverlay:
     source: Option[Array[Byte]],
     before: Map[ARef, Comment],
     after: Map[ARef, Comment],
-    fonts: Vector[Font]
+    fonts: Vector[Font],
+    rawFontIds: Map[String, Int] = Map.empty
   ): XLResult[Option[Array[Byte]]] =
     if before == after then Right(source)
     else if after.isEmpty then Right(None)
@@ -64,9 +65,9 @@ private[xl] object XlsbNoteOverlay:
           XLError.InvalidWorkbook("XLSB note author exceeds 54 UTF-16 code units")
         )
         ids = (names ++ newAuthors).zipWithIndex.toMap
-        fontIds = fonts.zipWithIndex.toMap
+        fontIds = fonts.zipWithIndex.reverseIterator.toMap
         existing <- notes.traverse(n =>
-          changes(n, before(n.ref), after.get(n.ref), ids, fonts, fontIds)
+          changes(n, before(n.ref), after.get(n.ref), ids, fonts, fontIds, rawFontIds)
         )
         added <- (after.keySet -- before.keySet).toVector
           .sortBy(a => (a.row.index0, a.col.index0))
@@ -77,7 +78,7 @@ private[xl] object XlsbNoteOverlay:
                 (),
                 XLError.InvalidWorkbook("note outside worksheet bounds")
               )
-              body <- text(after(ref), fonts, fontIds)
+              body <- text(after(ref), fonts, fontIds, rawFontIds)
             yield Biff12Out.encode { p =>
               p.record(
                 635,
@@ -138,7 +139,8 @@ private[xl] object XlsbNoteOverlay:
     updated: Option[Comment],
     authors: Map[String, Int],
     fonts: Vector[Font],
-    fontIds: Map[Font, Int]
+    fontIds: Map[Font, Int],
+    rawFontIds: Map[String, Int]
   ): XLResult[Vector[Patch]] = updated match
     case None => Right(Vector(Patch(n.prefix, n.end.endOffset, Array.emptyByteArray)))
     case Some(now) if now == old => Right(Vector.empty)
@@ -155,7 +157,7 @@ private[xl] object XlsbNoteOverlay:
         else Vector.empty
       if now.text == old.text then Right(names)
       else
-        text(now, fonts, fontIds).map { raw =>
+        text(now, fonts, fontIds, rawFontIds).map { raw =>
           val patch = n.text.fold(Patch(n.end.frameOffset, n.end.frameOffset, raw))(t =>
             Patch(t.frameOffset, t.endOffset, raw)
           )
@@ -165,7 +167,8 @@ private[xl] object XlsbNoteOverlay:
   private def text(
     comment: Comment,
     fonts: Vector[Font],
-    ids: Map[Font, Int]
+    ids: Map[Font, Int],
+    rawFontIds: Map[String, Int]
   ): XLResult[Array[Byte]] =
     val runs = comment.text.runs.filter(_.text.nonEmpty)
     runs.headOption match
@@ -181,7 +184,8 @@ private[xl] object XlsbNoteOverlay:
             ids,
             0,
             fonts.size,
-            None
+            None,
+            rawFontIds
           )
         yield Biff12Out.encode(_.record(637, raw))
 

@@ -37,13 +37,14 @@ private[xl] object XlsbAnnotationParts:
     rels: Relationships,
     access: XlsbObjectReader.Access,
     exists: String => Boolean,
-    fonts: Vector[Font]
+    fonts: Vector[Font],
+    rawFontIds: Map[String, Int] = Map.empty
   ): XLResult[Plan] =
     XlsbHyperlinkOverlay.patch(path, bytes, before, after, rels).flatMap { links =>
       val initial =
         Plan(links.bytes, links.relationships, Map.empty, Set.empty, Map.empty, Map.empty)
       if before.comments == after.comments then Right(initial)
-      else notes(path, initial, before, after, sheetIndex, access, exists, fonts)
+      else notes(path, initial, before, after, sheetIndex, access, exists, fonts, rawFontIds)
     }
 
   private def notes(
@@ -54,7 +55,8 @@ private[xl] object XlsbAnnotationParts:
     index: Int,
     access: XlsbObjectReader.Access,
     exists: String => Boolean,
-    fonts: Vector[Font]
+    fonts: Vector[Font],
+    rawFontIds: Map[String, Int]
   ): XLResult[Plan] =
     val rels = initial.relationships
     val commentRel = rels.findByType(XmlUtil.relTypeComments)
@@ -82,7 +84,8 @@ private[xl] object XlsbAnnotationParts:
         oldNotes,
         before.comments,
         after.comments,
-        fonts
+        fonts,
+        rawFontIds
       )
       vml <-
         if oldRefs == newRefs then Right(Map.empty[String, Array[Byte]])

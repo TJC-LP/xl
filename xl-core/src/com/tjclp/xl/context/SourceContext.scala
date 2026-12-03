@@ -1,5 +1,7 @@
 package com.tjclp.xl.context
 
+import scala.annotation.{experimental, unroll}
+
 import com.tjclp.xl.addressing.SheetName
 import com.tjclp.xl.charts.Chart
 import com.tjclp.xl.drawings.Drawing
@@ -117,8 +119,11 @@ final case class SourceContext(
   sheetPathMapping: Map[SheetName, String] = Map.empty,
   definedNamesAsRead: Option[Vector[DefinedName]] = None,
   preservedSheetNames: Set[SheetName] = Set.empty,
-  protectionAsRead: Option[Option[com.tjclp.xl.protection.WorkbookProtection]] = None,
-  fileSharingAsRead: Option[Option[com.tjclp.xl.protection.FileSharing]] = None
+  @experimental @unroll protectionAsRead: Option[
+    Option[com.tjclp.xl.protection.WorkbookProtection]
+  ] = None,
+  @experimental @unroll fileSharingAsRead: Option[Option[com.tjclp.xl.protection.FileSharing]] =
+    None
 ) derives CanEqual:
 
   def xlsb: Option[XlsbSource] = content match

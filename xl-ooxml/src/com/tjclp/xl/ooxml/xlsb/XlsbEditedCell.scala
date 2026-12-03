@@ -64,7 +64,8 @@ private[xl] object XlsbEditedCell:
     fonts: Vector[Font],
     baseFont: Option[Font],
     context: XlsbFormula.Context,
-    date1904: Boolean
+    date1904: Boolean,
+    rawFontIds: Map[String, Int] = Map.empty
   ): XLResult[Array[Byte]] =
     if header.length != 8 || xf < 0 || xf > 0xffffff then
       Left(XLError.InvalidWorkbook("invalid BIFF12 cell header"))
@@ -86,7 +87,18 @@ private[xl] object XlsbEditedCell:
               XlsbCalculation.formulaRecord(f, cell.ref, h, context, date1904)
             case rich: CellValue.RichText =>
               val fontId = baseFont.fold(0)(font => fonts.indexOf(font).max(0))
-              XlsbRichString.write(rich, fonts, fontId).map { data =>
-                Biff12Out.encode(_.record(62, Biff12Out.encode(p => { p.bytes(h); p.bytes(data) })))
-              }
+              XlsbRichString
+                .write(
+                  rich,
+                  fonts.zipWithIndex.reverseIterator.toMap,
+                  fontId,
+                  fonts.size,
+                  None,
+                  rawFontIds
+                )
+                .map { data =>
+                  Biff12Out.encode(
+                    _.record(62, Biff12Out.encode(p => { p.bytes(h); p.bytes(data) }))
+                  )
+                }
             case value => XlsbWriter.literalRecord(value, h, date1904)

@@ -513,7 +513,7 @@ object DirectSaxEmitter:
         XmlSecurity
           .parseSafe(xmlString, "worksheet richtext rPr")
           .toOption
-          .map(XmlUtil.stripNamespaces)
+          .map(XmlUtil.richRunNamespaces)
       }
 
       preservedRpr match

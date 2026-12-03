@@ -69,13 +69,15 @@ object XlsbWriter:
     hasStrings: Boolean,
     hasFormulas: Boolean,
     hasDynamic: Boolean,
-    generatedNames: Vector[String] = Vector.empty
+    generatedNames: Vector[String] = Vector.empty,
+    extraFontRecords: Vector[Vector[Byte]] = Vector.empty
   )
 
   private[xl] def parts(
     wb: Workbook,
     stream: Option[StreamParts] = None,
-    externalBooks: Vector[(String, Vector[String])] = Vector.empty
+    externalBooks: Vector[(String, Vector[String])] = Vector.empty,
+    runFonts: Option[XlsbRunFonts.Prepared] = None
   ): XLResult[Vector[(String, Array[Byte])]] =
     for
       _ <- validateBook(wb)
@@ -102,7 +104,28 @@ object XlsbWriter:
         }
       }
       comments = XlsxWriter.buildCommentsData(wb)
-      styles = XlsbWriteStyles.from(wb, comments)
+      basicStyles = XlsbWriteStyles.from(wb, comments)
+      dxfs = wb.sheets
+        .flatMap(s =>
+          CfCodec.collectDxfs(s.conditionalFormats) ++ AutoFilterCodec.dxfs(s.autoFilter)
+        )
+        .distinct
+      dxfIds = dxfs.zipWithIndex.toMap
+      index = stream.fold(basicStyles.index)(_.styles)
+      basicBytes <- XlsbStyles.write(index, dxfs)
+      prepared <- runFonts.fold(XlsbRunFonts.of(wb).flatMap(_.strict))(Right(_))
+      streamed = stream
+        .fold(Vector.empty[Vector[Byte]])(_.extraFontRecords)
+        .zipWithIndex
+        .map((b, i) => s"native stream font $i" -> b)
+      rich <- XlsbRunFonts.bind(
+        "xl/styles.bin",
+        basicBytes,
+        prepared.copy(values = streamed ++ prepared.values),
+        index.fonts.size
+      )
+      styleBytes = rich.bytes
+      styles = basicStyles.copy(rawFonts = rich.ids, extraFonts = rich.fontCount - index.fonts.size)
       commentParts <- comments.toVector.sortBy(_._1).traverse { (i, notes) =>
         XlsbComments.write(notes, styles).map { data =>
           Vector(
@@ -112,13 +135,6 @@ object XlsbWriter:
           )
         }
       }
-      dxfs = wb.sheets
-        .flatMap(s =>
-          CfCodec.collectDxfs(s.conditionalFormats) ++ AutoFilterCodec.dxfs(s.autoFilter)
-        )
-        .distinct
-      dxfIds = dxfs.zipWithIndex.toMap
-      styleBytes <- XlsbStyles.write(stream.fold(styles.index)(_.styles), dxfs)
       groups <- wb.sheets.zipWithIndex.traverse { (s, i) =>
         XlsbFormulaGroups.plan(s, calculation.context(Some(i)))
       }

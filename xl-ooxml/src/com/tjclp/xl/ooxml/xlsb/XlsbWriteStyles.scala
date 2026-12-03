@@ -17,8 +17,11 @@ import com.tjclp.xl.workbooks.Workbook
 private[xlsb] final case class XlsbWriteStyles(
   index: StyleIndex,
   bySheet: Map[Int, Map[Int, Int]],
-  dateStyle: Int
+  dateStyle: Int,
+  rawFonts: Map[String, Int] = Map.empty,
+  extraFonts: Int = 0
 ):
+  def fontCount: Int = index.fonts.size + extraFonts
   val fontIds: Map[Font, Int] = index.fonts.zipWithIndex.toMap
 
   def xf(c: Cell, sheet: Sheet, ids: Map[Int, Int]): XLResult[Int] =
@@ -105,7 +108,7 @@ private[xlsb] object XlsbWriteStrings:
       out.record(159, Biff12Out.encode { p => p.int(count.toInt); p.int(entries.size) })
       entries.keysIterator.foreach { (v, font) =>
         val payload = XlsbRichString
-          .write(v, styles.fontIds, font, styles.index.fonts.size, None)
+          .write(v, styles.fontIds, font, styles.fontCount, None, styles.rawFonts)
           .fold(e => break(Left(e)), identity)
         out.record(19, payload)
       }
