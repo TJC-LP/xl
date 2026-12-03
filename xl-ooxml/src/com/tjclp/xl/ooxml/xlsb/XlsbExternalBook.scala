@@ -83,9 +83,7 @@ private[xl] final case class XlsbExternalBook(
               out.record(k, Biff12Out.encode(p => { p.int(col); f(p) }))
             v match
               case CellValue.Empty => cell(367)(_ => ())
-              case CellValue.Number(n)
-                  if n.toDouble.isFinite && BigDecimal.decimal(n.toDouble) == n =>
-                cell(368)(_.double(n.toDouble))
+              case CellValue.Number(n) if n.toDouble.isFinite => cell(368)(_.double(n.toDouble))
               case CellValue.Bool(b) => cell(369)(_.byte(if b then 1 else 0))
               case CellValue.Error(e) =>
                 cell(370)(
@@ -171,10 +169,13 @@ private[xl] object XlsbExternalBook:
                         case Some(s) if typ == "e" =>
                           CellError.parse(s).left.map(invalid).map(CellValue.Error.apply)
                         case Some(s) if typ == "n" || typ == "" =>
+                          // The cache holds a binary64 value; Excel spells it with up to
+                          // 17 digits. Keep the value the BIFF12 record will store.
                           scala.util
-                            .Try(BigDecimal(s))
+                            .Try(BigDecimal(s).toDouble)
                             .toOption
-                            .map(CellValue.Number.apply)
+                            .filter(_.isFinite)
+                            .map(d => CellValue.Number(BigDecimal.decimal(d)))
                             .toRight(invalid("invalid external number"))
                         case _ => Left(invalid(s"unsupported external cell type $typ"))
                     yield ref.col.index0 -> v

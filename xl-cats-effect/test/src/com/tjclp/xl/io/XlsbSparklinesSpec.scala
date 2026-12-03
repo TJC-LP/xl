@@ -181,3 +181,83 @@ class XlsbSparklinesSpec extends CatsEffectSuite:
       yield assertEquals(groups(out), Vector(group))
     }
   }
+
+  private def rezip(bytes: Array[Byte], name: String, f: String => String): Array[Byte] =
+    import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
+    import java.nio.charset.StandardCharsets.UTF_8
+    import java.util.zip.{ZipEntry, ZipInputStream, ZipOutputStream}
+    val in = new ZipInputStream(new ByteArrayInputStream(bytes))
+    val buffer = new ByteArrayOutputStream(); val out = new ZipOutputStream(buffer)
+    Iterator.continually(in.getNextEntry).takeWhile(_ != null).foreach { e =>
+      val content = in.readAllBytes()
+      out.putNextEntry(new ZipEntry(e.getName))
+      out.write(
+        if e.getName == name then f(new String(content, UTF_8)).getBytes(UTF_8) else content
+      )
+      out.closeEntry()
+    }
+    out.close(); buffer.toByteArray
+  private def zipPart(bytes: Array[Byte], name: String): String =
+    val in = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(bytes))
+    Iterator
+      .continually(in.getNextEntry)
+      .takeWhile(_ != null)
+      .find(_.getName == name)
+      .map(_ => new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8))
+      .getOrElse(fail(s"missing $name"))
+  private def sparklineXml(groups: String) =
+    """<extLst><ext uri="{05C60535-1F16-4fd2-B633-F4F36F0B64E0}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">""" +
+      """<x14:sparklineGroups xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">""" +
+      groups + "</x14:sparklineGroups></ext></extLst>"
+  private def lineGroup(at: String, extra: String = "") =
+    s"""<x14:sparklineGroup>$extra<x14:sparklines><x14:sparkline><xm:f>Data!A2:A6</xm:f><xm:sqref>$at</xm:sqref></x14:sparkline></x14:sparklines></x14:sparklineGroup>"""
+
+  test("spec-legal sparkline groups the model cannot hold read leniently and survive rewrites") {
+    import com.tjclp.xl.ooxml.{XlsxReader, XlsxWriter}
+    val source = check(
+      XlsxWriter.writeToBytes(
+        Workbook(Vector(Sheet("Trends").put(ref"A1", CellValue.Number(1)), data))
+      )
+    )
+    val auto = lineGroup("D4", """<x14:colorMarkers auto="1"/>""")
+    val cases = Vector(
+      // CT_Color allows auto; the model cannot carry it.
+      sparklineXml(auto) -> Vector.empty[Sparkline],
+      // Two groups claim D4: the first is modelled, the duplicate rides as source XML.
+      sparklineXml(lineGroup("D4") + lineGroup("D4")) -> Vector(
+        Sparkline(ref"D4", Some("Data!A2:A6"))
+      ),
+      // An unreadable neighbour does not hide a readable group.
+      sparklineXml(auto + lineGroup("D5")) -> Vector(Sparkline(ref"D5", Some("Data!A2:A6")))
+    )
+    cases.foreach { (ext, modelled) =>
+      val bytes = rezip(
+        source,
+        "xl/worksheets/sheet1.xml",
+        s => { assert(s.contains("</worksheet>")); s.replace("</worksheet>", ext + "</worksheet>") }
+      )
+      val wb = check(XlsxReader.readFromBytes(bytes))
+      assertEquals(check(wb("Trends")).sparklineGroups.flatMap(_.sparklines), modelled, ext)
+      // A cell edit regenerates the sheet; the source extension rides through unchanged.
+      val edited = check(wb.updateAt(0, _.put(ref"B1", CellValue.Number(2))))
+      val out = zipPart(check(XlsxWriter.writeToBytes(edited)), "xl/worksheets/sheet1.xml")
+      assertEquals(out.split("sparklineGroup>").length, ext.split("sparklineGroup>").length, out)
+      if ext.contains("auto=") then assert(out.contains("auto=\"1\""), out)
+      // Editing the modelled groups keeps every group the model does not hold.
+      val restyled = check(
+        wb.updateAt(
+          0,
+          s => s.copy(sparklineGroups = s.sparklineGroups.map(_.copy(kind = SparklineType.Column)))
+        )
+      )
+      val again = zipPart(check(XlsxWriter.writeToBytes(restyled)), "xl/worksheets/sheet1.xml")
+      if ext.contains("auto=") then assert(again.contains("auto=\"1\""), again)
+      assertEquals(
+        check(
+          XlsxReader.readFromBytes(check(XlsxWriter.writeToBytes(restyled))).flatMap(_("Trends"))
+        ).sparklineGroups
+          .flatMap(_.sparklines),
+        modelled
+      )
+    }
+  }

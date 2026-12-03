@@ -39,6 +39,6 @@ private[xl] final class SaxPhonetics(
       val e = XmlSecurity
         .parseSafe("<si>" + xml.toString + "</si>", "phonetic string")
         .fold(x => throw new SAXException(x.message), identity)
-      PhoneticXml.attach(e, value).fold(x => throw new SAXException(x), identity) match
+      PhoneticXml.attach(e, value) match
         case CellValue.RichText(t) => CellValue.RichText(resolve(t))
         case v => v

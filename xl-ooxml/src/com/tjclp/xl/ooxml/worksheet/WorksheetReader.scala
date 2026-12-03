@@ -388,7 +388,7 @@ object WorksheetReader extends XmlReadable[OoxmlWorksheet]:
                   .map(e => decodeXstring(getTextPreservingWhitespace(e))) match
                   case Some(text) => Right(CellValue.Text(text))
                   case None => Right(CellValue.Text(""))
-            base.flatMap(com.tjclp.xl.ooxml.PhoneticXml.attach(isElem, _))
+            base.map(com.tjclp.xl.ooxml.PhoneticXml.attach(isElem, _))
           case _ => Left(s"$cellType <is> is not an Elem")
 
       case "s" =>

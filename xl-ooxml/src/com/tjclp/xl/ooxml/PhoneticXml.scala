@@ -25,37 +25,43 @@ private[xl] object PhoneticXml:
         .toRight("invalid phonetic alignment")
     yield PhoneticStyle(font, kind, align)
 
-  def read(parent: Elem, base: String): Either[String, Option[PhoneticText]] =
+  /**
+   * Ruby is display data, so it never refuses the string that carries it. Readings go stale when a
+   * tool edits the base text without regenerating them; an invalid set of runs is dropped whole
+   * (dropping single runs would leave reading text no run owns), keeping valid display settings.
+   */
+  def read(parent: Elem, base: String): Option[PhoneticText] =
     val spans = children(parent, "rPh"); val props = children(parent, "phoneticPr")
-    if spans.isEmpty && props.isEmpty then Right(None)
+    if spans.isEmpty && props.isEmpty then None
     else
-      for
-        _ <- Either.cond(props.size <= 1, (), "duplicate phoneticPr")
-        common <- props.headOption.traverse(style)
-        parts <- spans.traverse { ruby =>
-          for
-            from <- ruby.attribute("sb").flatMap(_.text.toIntOption).toRight("invalid rPh sb")
-            until <- ruby.attribute("eb").flatMap(_.text.toIntOption).toRight("invalid rPh eb")
-            t <- children(ruby, "t").headOption.toRight("missing rPh text")
-          yield (from, until, XmlUtil.decodeXstring(XmlUtil.getTextPreservingWhitespace(t)))
-        }
-        parsed = parts.foldLeft((new java.lang.StringBuilder(), Vector.empty[PhoneticRun])) {
-          case ((text, rs), (from, until, reading)) =>
-            val first = text.length(); text.append(reading);
-            (text, rs :+ PhoneticRun(first, from, until - from))
-        }
-        ph = PhoneticText(parsed._1.toString, parsed._2, common)
-        _ <- ph.validate(base).left.map(_.message)
-      yield Some(ph)
+      val common = props.headOption.flatMap(style(_).toOption)
+      val parts = spans.traverse { ruby =>
+        for
+          from <- ruby.attribute("sb").flatMap(_.text.toIntOption)
+          until <- ruby.attribute("eb").flatMap(_.text.toIntOption)
+          t <- children(ruby, "t").headOption
+        yield (from, until, XmlUtil.decodeXstring(XmlUtil.getTextPreservingWhitespace(t)))
+      }
+      val full = parts.map { ps =>
+        val (text, runs) =
+          ps.foldLeft((new java.lang.StringBuilder(), Vector.empty[PhoneticRun])) {
+            case ((text, rs), (from, until, reading)) =>
+              val first = text.length(); text.append(reading);
+              (text, rs :+ PhoneticRun(first, from, until - from))
+          }
+        PhoneticText(text.toString, runs, common)
+      }
+      full
+        .filter(_.validate(base).isRight)
+        .orElse(common.map(c => PhoneticText("", Vector.empty, Some(c))))
+        .filter(p => p.runs.nonEmpty || p.style.isDefined)
 
-  def attach(parent: Elem, value: CellValue): Either[String, CellValue] = value match
+  def attach(parent: Elem, value: CellValue): CellValue = value match
     case CellValue.Text(s) =>
-      read(parent, s).map(
-        _.fold(value)(p => CellValue.RichText(RichText.plain(s).withPhonetics(p)))
-      )
+      read(parent, s).fold(value)(p => CellValue.RichText(RichText.plain(s).withPhonetics(p)))
     case CellValue.RichText(rt) =>
-      read(parent, rt.toPlainText).map(_.fold(value)(p => CellValue.RichText(rt.withPhonetics(p))))
-    case _ => Right(value)
+      read(parent, rt.toPlainText).fold(value)(p => CellValue.RichText(rt.withPhonetics(p)))
+    case _ => value
 
   /**
    * A worksheet default supplies the effective font/type/alignment when the string has none.

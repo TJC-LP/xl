@@ -333,12 +333,17 @@ object ContentTypes extends XmlReadable[ContentTypes]:
     else
       val ds = defaults.collect { case Right(pair) => pair }
       val os = overrides.collect { case Right(pair) => pair }
+      // OPC names compare case-insensitively. Spellings that agree on the content type are one
+      // declaration (keep the first, so the written package never repeats it); only spellings
+      // that declare different types are ambiguous.
       def ambiguous(pairs: Seq[(String, String)]) =
         pairs
           .groupBy((name, _) => OpcPartName.key(name))
-          .exists((_, group) => group.distinct.size > 1)
+          .exists((_, group) => group.map(_._2).distinct.size > 1)
+      def canonical(pairs: Seq[(String, String)]) =
+        pairs.distinctBy((name, _) => OpcPartName.key(name)).toMap
       if ambiguous(ds) || ambiguous(os) then Left("ambiguous OPC content type declarations")
-      else Right(ContentTypes(ds.toMap, os.toMap))
+      else Right(ContentTypes(canonical(ds), canonical(os)))
 
   private def commentOverrides(sheetsWithComments: Set[Int]): Seq[(String, String)] =
     sheetsWithComments.toSeq.sorted.map { idx =>

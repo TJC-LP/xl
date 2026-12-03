@@ -204,7 +204,7 @@ object OoxmlComments extends XmlReadable[OoxmlComments]:
         // Rich text comment - parse runs
         parseTextRuns(runElems)
 
-    base.flatMap(rt => PhoneticXml.read(textElem, rt.toPlainText).map(_.fold(rt)(rt.withPhonetics)))
+    base.map(rt => PhoneticXml.read(textElem, rt.toPlainText).fold(rt)(rt.withPhonetics))
 
   /**
    * Write comments to XML.

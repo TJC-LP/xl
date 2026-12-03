@@ -39,3 +39,41 @@ class XlsbExternalBookSpec extends FunSuite:
     assert(first.sameElements(quoted))
     assert(ok(XlsbFormula.encode("'[2]Sales Q2'!B7", at, ctx)).nonEmpty)
   }
+
+  test("17-digit external cache numbers read as their binary64 value and encode to BIFF12") {
+    val book = XlsbExternalBook(
+      "external",
+      Vector("Jan"),
+      Vector(
+        XlsbExternalBook.Cache(0, false, Vector(0 -> Vector(0 -> CellValue.Number(BigDecimal(19)))))
+      ),
+      Vector.empty
+    )
+    val spelled = scala.xml.XML.loadString(
+      com.tjclp.xl.ooxml.XmlUtil.compact(book.xml).replace("<v>19</v>", "<v>2.2999999999999998</v>")
+    )
+    assertNotEquals(spelled, book.xml)
+    val parsed = ok(XlsbExternalBook.fromXml("link.xml", spelled))
+    val expected = book.copy(caches =
+      Vector(
+        XlsbExternalBook.Cache(
+          0,
+          false,
+          Vector(0 -> Vector(0 -> CellValue.Number(BigDecimal("2.3"))))
+        )
+      )
+    )
+    assertEquals(parsed, expected)
+    assertEquals(ok(XlsbExternalBook.fromBinary("link.bin", ok(parsed.binary))), expected)
+    // An exact-BigDecimal model value that is not a double's shortest spelling still encodes.
+    val exact = book.copy(caches =
+      Vector(
+        XlsbExternalBook.Cache(
+          0,
+          false,
+          Vector(0 -> Vector(0 -> CellValue.Number(BigDecimal("0.10000000000000001"))))
+        )
+      )
+    )
+    assert(exact.binary.isRight)
+  }

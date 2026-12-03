@@ -389,3 +389,41 @@ class PhoneticStringsSpec extends CatsEffectSuite:
         assertEquals(parsed.text.phonetics.flatMap(_.style).flatMap(_.font), style.font)
     }
   }
+
+  test("a stale rPh span degrades in the streaming and in-memory readers instead of failing") {
+    import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
+    import java.nio.charset.StandardCharsets.UTF_8
+    import java.util.zip.{ZipEntry, ZipInputStream, ZipOutputStream}
+    import com.tjclp.xl.ooxml.SstPolicy
+    val stale = """<si><t>AB</t><rPh sb="2" eb="3"><t>エー</t></rPh></si>"""
+    temp(".xlsx").use { p =>
+      for
+        _ <- IO.blocking {
+          val plain = Workbook(Sheet("S").put(ARef.from0(0, 0), CellValue.Text("AB")))
+          val source =
+            ok(XlsxWriter.writeToBytes(plain, WriterConfig(sstPolicy = SstPolicy.Always)))
+          val in = new ZipInputStream(new ByteArrayInputStream(source))
+          val buffer = new ByteArrayOutputStream(); val out = new ZipOutputStream(buffer)
+          Iterator.continually(in.getNextEntry).takeWhile(_ != null).foreach { e =>
+            val content = in.readAllBytes()
+            out.putNextEntry(new ZipEntry(e.getName))
+            out.write(
+              if e.getName != "xl/sharedStrings.xml" then content
+              else
+                val text = new String(content, UTF_8)
+                assert(text.contains(">AB</t>"), text)
+                text
+                  .replaceFirst("<si>.*?</si>", java.util.regex.Matcher.quoteReplacement(stale))
+                  .getBytes(UTF_8)
+            )
+            out.closeEntry()
+          }
+          out.close(); Files.write(p, buffer.toByteArray)
+        }
+        rows <- api.readStream(p).compile.toVector
+        loaded <- api.read(p)
+      yield
+        assertEquals(rows.flatMap(_.cells.valuesIterator).toVector, Vector(CellValue.Text("AB")))
+        assertEquals(ok(loaded("S"))(ARef.from0(0, 0)).value, CellValue.Text("AB"))
+    }
+  }

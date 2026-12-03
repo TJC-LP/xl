@@ -79,6 +79,7 @@ object ArrayArithmetic:
    *     [[normalizeForCompare]] convention extended to the broadcast operand path so `=A1:A3-B1`
    *     over date cells agrees with the scalar `=A1-B1`)
    *   - Text containing a number or a date -> its value (a date's serial, #953)
+   *   - RichText -> as its plain text (phonetic guides and run fonts do not change the value)
    *   - Other -> error
    */
   def cellValueToNumeric(cv: CellValue)(using
@@ -93,6 +94,9 @@ object ArrayArithmetic:
       ScalarCoercion.parseValueText(s) match
         case Some(n) => Right(n)
         case None => Left(EvalError.TypeMismatch("arithmetic", "number", s"text: $s"))
+    // Run formatting and phonetic guides are display data: Excel coerces the visible text
+    // (the same flattening normalizeForCompare and conditionTruthy apply).
+    case CellValue.RichText(rt) => cellValueToNumeric(CellValue.Text(rt.toPlainText))
     case other =>
       Left(EvalError.TypeMismatch("arithmetic", "number", other.toString))
 
