@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.{AtomicLong, AtomicReference}
 
 import scala.collection.immutable.ArraySeq
 
+import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.addressing.{ARef, CellRange, Row, SheetName}
 import com.tjclp.xl.cells.CellValue
 import com.tjclp.xl.formula.ast.TExpr
@@ -473,7 +474,9 @@ private[formula] final class PassCache(
    * The equality index of `slice`, built once per slice (single flight). `None` when indexing is
    * off or the index would take the pass past `maxIndexBytes`.
    */
-  def eqIndex(slice: ColumnSlice): Option[EqIndex] =
+  def eqIndex(
+    slice: ColumnSlice
+  )(using xlDateSystem: DateSystem = DateSystem.Excel1900): Option[EqIndex] =
     if !indexing then scala.None
     else indexes.computeIfAbsent(slice.id, _ => new IndexEntry(slice)).value
 
@@ -482,7 +485,9 @@ private[formula] final class PassCache(
    * window lookup. `None` when indexing is off or the index would take the pass past
    * `maxIndexBytes`.
    */
-  def orderIndex(slice: ColumnSlice): Option[OrderIndex] =
+  def orderIndex(
+    slice: ColumnSlice
+  )(using xlDateSystem: DateSystem = DateSystem.Excel1900): Option[OrderIndex] =
     if !indexing then scala.None
     else orderIndexes.computeIfAbsent(slice.id, _ => new OrderEntry(slice)).value
 
@@ -490,7 +495,7 @@ private[formula] final class PassCache(
   private def selection(
     slice: ColumnSlice,
     lookup: IndexLookup
-  ): Option[CriteriaCandidates.Selection] =
+  )(using DateSystem): Option[CriteriaCandidates.Selection] =
     lookup match
       case IndexLookup.Keys(keys) =>
         eqIndex(slice).map(index => CriteriaCandidates.Postings(index.postings(keys)))
@@ -506,7 +511,7 @@ private[formula] final class PassCache(
   def candidates(
     pairs: List[(ColumnSlice, IndexLookup, Int)],
     n: Int
-  ): Option[ArraySeq.ofInt] =
+  )(using xlDateSystem: DateSystem = DateSystem.Excel1900): Option[ArraySeq.ofInt] =
     val indexed = pairs.flatMap { (slice, lookup, offset) =>
       selection(slice, lookup).map { rows =>
         CriteriaCandidates.PairKey(slice.id, lookup, offset) -> CriteriaCandidates.Pair(
@@ -527,7 +532,7 @@ private[formula] final class PassCache(
       result
 
   /** A slice's index, built on first use and charged against the pass's index budget. */
-  private final class IndexEntry(slice: ColumnSlice):
+  private final class IndexEntry(slice: ColumnSlice)(using DateSystem):
     lazy val value: Option[EqIndex] =
       val index = EqIndex.build(slice)
       if indexBytes.addAndGet(index.bytes) > limits.maxIndexBytes then
@@ -536,7 +541,7 @@ private[formula] final class PassCache(
       else Some(index)
 
   /** #920: a slice's order index, built on first use and charged like an [[IndexEntry]]. */
-  private final class OrderEntry(slice: ColumnSlice):
+  private final class OrderEntry(slice: ColumnSlice)(using DateSystem):
     lazy val value: Option[OrderIndex] =
       val index = OrderIndex.build(slice)
       if indexBytes.addAndGet(index.bytes) > limits.maxIndexBytes then
