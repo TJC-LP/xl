@@ -127,7 +127,14 @@ private[xlsb] object XlsbFormulaEncoder:
         if !m.lookingAt() then fail("invalid number")
         val n = m.group()
         i = m.end()
-        n -> n.toDoubleOption.filter(_.isFinite).getOrElse(fail("non-finite number"))
+        // Numeric formula constants use Xnum too. Guard against underflow to zero as well
+        // as denormals and infinities. A literal zero with a very small exponent remains zero.
+        val value = n.toDoubleOption
+          .filter(XlsbNumber.normalOrZero)
+          .getOrElse(fail("number outside the Excel binary64 range"))
+        if value == 0.0 && n.takeWhile(c => c != 'E' && c != 'e').exists(c => c >= '1' && c <= '9')
+        then fail("nonzero formula literal underflows Excel binary64")
+        n -> value
       def error(): Int =
         val found = errors.toVector.sortBy(-_._2.length).find { (_, s) =>
           text.regionMatches(true, i, s, 0, s.length)

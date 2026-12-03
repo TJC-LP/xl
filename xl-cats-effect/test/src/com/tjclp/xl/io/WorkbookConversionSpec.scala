@@ -541,7 +541,7 @@ class WorkbookConversionSpec extends CatsEffectSuite:
         val c =
           <connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xr16="http://schemas.microsoft.com/office/spreadsheetml/2017/revision16"><connection id="17" name="BI" type="5" refreshedVersion="6" xr16:uid={
             "{00000000-0000-0000-0000-00000000000F}"
-          } interval="30"><dbPr connection="DSN=Demo" command="SELECT 7" commandType="2"/></connection></connections>
+          } interval="30"><dbPr connection="DSN=Demo" command="SELECT 7" commandType="2"/><parameters count="1"><parameter name="Period" parameterType="cell" cell="Values!$A$1" refreshOnChange="1"/></parameters></connection></connections>
         val rel = new String(old("xl/_rels/workbook.xml.rels"), UTF_8).replace(
           "</Relationships>",
           s"""<Relationship Id="db" Type="$uri" Target="connections.xml"/></Relationships>"""
@@ -565,6 +565,8 @@ class WorkbookConversionSpec extends CatsEffectSuite:
         val conn = (end \ "connection").head
         assertEquals(conn \@ "id", "17"); assertEquals(conn \@ "interval", "30")
         assertEquals((conn \ "dbPr").head \@ "command", "SELECT 7")
+        assertEquals((conn \\ "parameter").head \@ "cell", "Values!$A$1")
+        assertEquals((conn \\ "parameter").head \@ "refreshOnChange", "1")
         assertEquals(
           conn
             .attribute("http://schemas.microsoft.com/office/spreadsheetml/2017/revision16", "uid")
@@ -683,6 +685,60 @@ class WorkbookConversionSpec extends CatsEffectSuite:
             "1"
           )
         }
+      }
+    }
+  }
+
+  test(
+    "finite binary rounding is reported for values and formula caches before publishing; overflow never clobbers"
+  ) {
+    import com.tjclp.xl.addressing.SheetName
+    import com.tjclp.xl.cells.{Cell, CellValue}
+    import com.tjclp.xl.macros.ref
+    import com.tjclp.xl.ooxml.XlsxWriter
+    import com.tjclp.xl.sheets.Sheet
+    import com.tjclp.xl.workbooks.Workbook
+    (tmp(".xlsx"), tmp(".xlsb")).tupled.use { (src, dst) =>
+      IO.blocking {
+        val value = CellValue.Number(BigDecimal("70.523399999999995"))
+        val sh = Sheet(SheetName.unsafe("Amounts"))
+          .put(Cell(ref"A1", value))
+          .put(Cell(ref"B1", CellValue.Formula("A1", Some(value))))
+        check(XlsxWriter.write(Workbook(sh), src))
+        Files.writeString(dst, "prior")
+        val strict = WorkbookFile.write(read(src), dst, WriterConfig.default)
+        assert(strict.left.exists(_.message.contains("absolute error")))
+        assertEquals(Files.readString(dst), "prior")
+        val report = check(
+          WorkbookConversion.writeSync(
+            read(src),
+            dst,
+            WorkbookConversion.Policy.AllowLoss,
+            WriterConfig.default
+          )
+        )
+        assertEquals(report.losses.map(_.part).toSet, Set("Amounts!A1", "Amounts!B1"))
+        assert(report.losses.forall(_.feature.contains("half an ULP")))
+        val result = read(dst).sheets(0)
+        val expected = CellValue.Number(BigDecimal.decimal(70.523399999999995d))
+        assertEquals(result(ref"A1").value, expected)
+        assertEquals(
+          result(ref"B1").value.asInstanceOf[CellValue.Formula].cachedValue,
+          Some(expected)
+        )
+        val before = Files.readAllBytes(dst);
+        check(
+          XlsxWriter.write(
+            Workbook(sh.put(Cell(ref"A1", CellValue.Number(BigDecimal("1e309"))))),
+            src
+          )
+        )
+        assert(
+          WorkbookConversion
+            .writeSync(read(src), dst, WorkbookConversion.Policy.AllowLoss, WriterConfig.default)
+            .isLeft
+        )
+        assert(Files.readAllBytes(dst).sameElements(before))
       }
     }
   }

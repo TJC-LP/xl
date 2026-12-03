@@ -120,7 +120,13 @@ private[xl] object XlsbConnections:
     ) ++ flag(f, common) ++ values
   )
 
-  def fromBinary(path: String, bytes: Array[Byte]): XLResult[Elem] = boundary:
+  def fromBinary(path: String, bytes: Array[Byte]): XLResult[Elem] =
+    fromBinary(path, bytes, XlsbFormula.Context())
+  def fromBinary(
+    path: String,
+    bytes: Array[Byte],
+    formulaContext: XlsbFormula.Context
+  ): XLResult[Elem] = boundary:
     def take[A](r: XLResult[A]): A = r.fold(e => break(Left(e)), identity)
     val items = Vector.newBuilder[Elem]
     var active = Option.empty[Elem]
@@ -128,6 +134,9 @@ private[xl] object XlsbConnections:
     val tables = mutable.ArrayBuffer.empty[Elem]
     var webProps = Option.empty[Elem]
     var tableCount = Option.empty[Int]
+    var parameterCount = Option.empty[Int]
+    val parameters = mutable.ArrayBuffer.empty[Elem]
+    var paramOpen = false
     var extStack = List.empty[Int]
     var hasUids = false
     var opened = false
@@ -156,8 +165,24 @@ private[xl] object XlsbConnections:
         case 430 if opened && active.isEmpty => closed = true
         case 201 if opened && !closed && active.isEmpty =>
           active = Some(take(header(r))); children.clear()
-        case 202 if active.nonEmpty && webProps.isEmpty =>
+        case 202 if active.nonEmpty && webProps.isEmpty && parameterCount.isEmpty =>
           items += active.toList(0).copy(child = children.toVector); active = None
+        case 265 if active.nonEmpty && parameterCount.isEmpty && webProps.isEmpty =>
+          val n = at(0);
+          if n < 1 || n > 65535 then break(Left(r.invalid("invalid connection parameter count")))
+          parameterCount = Some(n); parameters.clear()
+        case 267 if parameterCount.nonEmpty && !paramOpen =>
+          parameters += take(XlsbQueryParameter.read(r, formulaContext)); paramOpen = true
+        case 268 if paramOpen && r.payloadSize == 0 => paramOpen = false
+        case 266 if !paramOpen && parameterCount.contains(parameters.size) =>
+          children += node(
+            "parameters",
+            Seq("count" -> parameters.size.toString),
+            parameters.toVector
+          )
+          parameterCount = None
+        case _ if parameterCount.nonEmpty =>
+          break(Left(r.invalid("unexpected record in query parameters")))
         case 203 if active.nonEmpty =>
           val f = b(4)
           val v = take(
@@ -237,116 +262,133 @@ private[xl] object XlsbConnections:
       fail(path, "incomplete connections part")
     )
 
-  def binary(path: String, xml: Elem): XLResult[Array[Byte]] = boundary:
-    def take[A](r: XLResult[A]): A = r.fold(e => break(Left(e)), identity)
-    def reject(msg: String): Nothing = break(Left(fail(path, msg)))
-    val rootChildren = xml.child.collect { case e: Elem => e }.toVector
-    if rootChildren.exists(_.label != "connection") then
-      reject("unsupported top-level connections extension")
-    Right(Biff12Out.encode { out =>
-      out.record(429)
-      rootChildren.foreach { conn =>
-        val uidKey = attrs(conn).keySet.filter(k =>
-          k.endsWith(":uid") && conn.scope.getURI(k.takeWhile(_ != ':')) == revision
-        )
-        take(expect(conn, connAttrs ++ uidKey, path))
-        val a = attrs(conn)
-        if !a.get("name").exists(n => n.nonEmpty && n.length <= 255) then
-          reject("missing or invalid connection name")
-        val sf = strings.zipWithIndex.foldLeft(0) { case (m, (k, i)) =>
-          if a.contains(k) then m | (1 << i) else m
-        }
-        val cred = credentials.indexOf(a.getOrElse("credentials", "integrated"))
-        if cred < 0 then reject("unsupported credentials method")
-        out.record(
-          201,
-          Biff12Out.encode { p =>
-            p.byte(take(int(conn, "refreshedVersion", 0, 255)));
-            p.byte(take(int(conn, "minRefreshableVersion", 0, 255)))
-            p.byte(take(bits(conn, Vector("savePassword")))); p.byte(0);
-            p.short(take(int(conn, "interval", 0, 32767)))
-            p.short(take(bits(conn, common))); p.short(sf)
-            p.int(take(int(conn, "type", 0))); p.int(take(int(conn, "reconnectionMethod", 1)));
-            p.int(take(int(conn, "id", -1)))
-            p.byte(cred); strings.foreach(k => a.get(k).foreach(p.wideString))
+  def binary(path: String, xml: Elem): XLResult[Array[Byte]] =
+    binary(path, xml, XlsbFormula.Context())
+  def binary(path: String, xml: Elem, formulaContext: XlsbFormula.Context): XLResult[Array[Byte]] =
+    boundary:
+      def take[A](r: XLResult[A]): A = r.fold(e => break(Left(e)), identity)
+      def reject(msg: String): Nothing = break(Left(fail(path, msg)))
+      val rootChildren = xml.child.collect { case e: Elem => e }.toVector
+      if rootChildren.exists(_.label != "connection") then
+        reject("unsupported top-level connections extension")
+      Right(Biff12Out.encode { out =>
+        out.record(429)
+        rootChildren.foreach { conn =>
+          val uidKey = attrs(conn).keySet.filter(k =>
+            k.endsWith(":uid") && conn.scope.getURI(k.takeWhile(_ != ':')) == revision
+          )
+          take(expect(conn, connAttrs ++ uidKey, path))
+          val a = attrs(conn)
+          if !a.get("name").exists(n => n.nonEmpty && n.length <= 255) then
+            reject("missing or invalid connection name")
+          val sf = strings.zipWithIndex.foldLeft(0) { case (m, (k, i)) =>
+            if a.contains(k) then m | (1 << i) else m
           }
-        )
-        out.bytes(take(XlsbStyleUids.prefixValue(conn.attribute(revision, "uid").map(_.text))))
-        conn.child.collect { case e: Elem => e }.foreach { child =>
-          val ca = attrs(child)
-          child.label match
-            case "dbPr" =>
-              take(
-                expect(child, Set("connection", "command", "serverCommand", "commandType"), path)
-              )
-              if child.child.exists(_.isInstanceOf[Elem]) then
-                reject("unsupported database query extension")
-              val cx = ca.getOrElse("connection", reject("dbPr requires a connection string"))
-              out.record(
-                203,
-                Biff12Out.encode { p =>
-                  p.int(take(int(child, "commandType", 2)));
-                  p.byte(
-                    (if ca.contains("command") then 2
-                     else 0) | (if ca.contains("serverCommand") then 1 else 0)
-                  )
-                  p.wideString(cx); ca.get("command").foreach(p.wideString);
-                  ca.get("serverCommand").foreach(p.wideString)
-                }
-              );
-              out.record(204)
-            case "olapPr" =>
-              take(expect(child, olap.toSet ++ Set("rowDrillCount", "localConnection"), path))
-              if child.child.exists(_.isInstanceOf[Elem]) then reject("unsupported OLAP extension")
-              out.record(
-                205,
-                Biff12Out.encode { p =>
-                  p.byte(take(bits(child, olap)) ^ 2);
-                  p.int(take(int(child, "rowDrillCount", 1000)))
-                  p.byte(if ca.contains("localConnection") then 1 else 0);
-                  ca.get("localConnection").foreach(p.wideString)
-                }
-              );
-              out.record(206)
-            case "webPr" =>
-              take(expect(child, web.toSet ++ Set("htmlFormat", "url", "post", "editPage"), path))
-              val mode = html.indexOf(ca.getOrElse("htmlFormat", "none"));
-              if mode < 0 then reject("unsupported web query HTML format")
-              out.record(
-                261,
-                Biff12Out.encode { p =>
-                  p.int(mode | (take(bits(child, web)) << 8))
-                  p.byte(
-                    (if ca.contains("url") then 4
-                     else 0) | (if ca.contains("post") then 1
-                                else 0) | (if ca.contains("editPage") then 2 else 0)
-                  )
-                  Vector("url", "post", "editPage").foreach(k => ca.get(k).foreach(p.wideString))
-                }
-              )
-              child.child.collect { case e: Elem => e }.foreach { table =>
-                if table.label != "tables" then reject("unsupported web query child")
-                val xs = table.child.collect { case e: Elem => e }.toVector
-                out.record(263, Biff12Out.encode(_.int(xs.size)))
-                xs.foreach { e =>
-                  e.label match
-                    case "m" => out.record(20)
-                    case "x" => out.record(26, Biff12Out.encode(_.int(take(int(e, "v", -1)))))
-                    case "s" =>
-                      out.record(
-                        24,
-                        Biff12Out.encode(
-                          _.wideString(attrs(e).getOrElse("v", reject("missing web table name")))
+          val cred = credentials.indexOf(a.getOrElse("credentials", "integrated"))
+          if cred < 0 then reject("unsupported credentials method")
+          out.record(
+            201,
+            Biff12Out.encode { p =>
+              p.byte(take(int(conn, "refreshedVersion", 0, 255)));
+              p.byte(take(int(conn, "minRefreshableVersion", 0, 255)))
+              p.byte(take(bits(conn, Vector("savePassword")))); p.byte(0);
+              p.short(take(int(conn, "interval", 0, 32767)))
+              p.short(take(bits(conn, common))); p.short(sf)
+              p.int(take(int(conn, "type", 0))); p.int(take(int(conn, "reconnectionMethod", 1)));
+              p.int(take(int(conn, "id", -1)))
+              p.byte(cred); strings.foreach(k => a.get(k).foreach(p.wideString))
+            }
+          )
+          out.bytes(take(XlsbStyleUids.prefixValue(conn.attribute(revision, "uid").map(_.text))))
+          conn.child.collect { case e: Elem => e }.foreach { child =>
+            val ca = attrs(child)
+            child.label match
+              case "dbPr" =>
+                take(
+                  expect(child, Set("connection", "command", "serverCommand", "commandType"), path)
+                )
+                if child.child.exists(_.isInstanceOf[Elem]) then
+                  reject("unsupported database query extension")
+                val cx = ca.getOrElse("connection", reject("dbPr requires a connection string"))
+                out.record(
+                  203,
+                  Biff12Out.encode { p =>
+                    p.int(take(int(child, "commandType", 2)));
+                    p.byte(
+                      (if ca.contains("command") then 2
+                       else 0) | (if ca.contains("serverCommand") then 1 else 0)
+                    )
+                    p.wideString(cx); ca.get("command").foreach(p.wideString);
+                    ca.get("serverCommand").foreach(p.wideString)
+                  }
+                );
+                out.record(204)
+              case "olapPr" =>
+                take(expect(child, olap.toSet ++ Set("rowDrillCount", "localConnection"), path))
+                if child.child.exists(_.isInstanceOf[Elem]) then
+                  reject("unsupported OLAP extension")
+                out.record(
+                  205,
+                  Biff12Out.encode { p =>
+                    p.byte(take(bits(child, olap)) ^ 2);
+                    p.int(take(int(child, "rowDrillCount", 1000)))
+                    p.byte(if ca.contains("localConnection") then 1 else 0);
+                    ca.get("localConnection").foreach(p.wideString)
+                  }
+                );
+                out.record(206)
+              case "webPr" =>
+                take(expect(child, web.toSet ++ Set("htmlFormat", "url", "post", "editPage"), path))
+                val mode = html.indexOf(ca.getOrElse("htmlFormat", "none"));
+                if mode < 0 then reject("unsupported web query HTML format")
+                out.record(
+                  261,
+                  Biff12Out.encode { p =>
+                    p.int(mode | (take(bits(child, web)) << 8))
+                    p.byte(
+                      (if ca.contains("url") then 4
+                       else 0) | (if ca.contains("post") then 1
+                                  else 0) | (if ca.contains("editPage") then 2 else 0)
+                    )
+                    Vector("url", "post", "editPage").foreach(k => ca.get(k).foreach(p.wideString))
+                  }
+                )
+                child.child.collect { case e: Elem => e }.foreach { table =>
+                  if table.label != "tables" then reject("unsupported web query child")
+                  val xs = table.child.collect { case e: Elem => e }.toVector
+                  out.record(263, Biff12Out.encode(_.int(xs.size)))
+                  xs.foreach { e =>
+                    e.label match
+                      case "m" => out.record(20)
+                      case "x" => out.record(26, Biff12Out.encode(_.int(take(int(e, "v", -1)))))
+                      case "s" =>
+                        out.record(
+                          24,
+                          Biff12Out.encode(
+                            _.wideString(attrs(e).getOrElse("v", reject("missing web table name")))
+                          )
                         )
-                      )
-                    case _ => reject("unsupported web table selector")
+                      case _ => reject("unsupported web table selector")
+                  };
+                  out.record(264)
                 };
-                out.record(264)
-              };
-              out.record(262)
-            case kind => reject(s"unsupported connection feature $kind")
-        }
-        out.record(202)
-      };
-      out.record(430)
-    })
+                out.record(262)
+              case "parameters" =>
+                take(expect(child, Set("count"), path))
+                val entries = child.child.collect { case e: Elem => e }
+                if entries.isEmpty || entries.size > 65535 || !entries.forall(
+                    _.label == "parameter"
+                  ) || take(int(child, "count", entries.size)) != entries.size
+                then reject("invalid connection parameters")
+                out.record(265, Biff12Out.encode(_.int(entries.size)))
+                entries.foreach { entry =>
+                  out.record(267, take(XlsbQueryParameter.write(path, entry, formulaContext)));
+                  out.record(268)
+                }
+                out.record(266)
+              case kind => reject(s"unsupported connection feature $kind")
+          }
+          out.record(202)
+        };
+        out.record(430)
+      })

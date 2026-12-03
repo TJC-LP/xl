@@ -314,8 +314,8 @@ private[xl] object XlsbCalculation:
     value.getOrElse(CellValue.Empty) match
       case CellValue.Empty => record(8)(_.wideString(""))
       case CellValue.Text(s) if s.length < 32768 => record(8)(_.wideString(s))
-      case CellValue.Number(n) if n.toDouble.isFinite && BigDecimal.decimal(n.toDouble) == n =>
-        record(9)(_.double(n.toDouble))
+      case CellValue.Number(n) =>
+        XlsbNumber.exact(n, "formula cache").flatMap(d => record(9)(_.double(d)))
       case CellValue.DateTime(t) =>
         record(9)(_.double(CellValue.dateTimeToExcelSerial(t, date1904)))
       case CellValue.Bool(b) => record(10)(_.byte(if b then 1 else 0))

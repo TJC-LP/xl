@@ -199,7 +199,7 @@ private[xl] object XlsbNamedStyles:
         fmts.flatMap(e => prop(e, "formatCode").map(_ -> value(id(e, "numFmtId"))))
       )
       val limit = if binaryTarget then 382 else 65535
-      val fmtMap = source(formats).map { fmt =>
+      val declaredFormats = source(formats).map { fmt =>
         val i = value(id(fmt, "numFmtId"));
         val code = prop(fmt, "formatCode").getOrElse(error("missing custom number format"))
         val slot = byCode.getOrElseUpdate(
@@ -215,6 +215,14 @@ private[xl] object XlsbNamedStyles:
         )
         i -> slot
       }.toMap
+      val fmtMap =
+        if source.bin.isDefined && !declaredFormats.contains(65535) && (source(cells) ++ source(
+            masters
+          )).exists(e => prop(e, "numFmtId").contains("65535"))
+        then
+          losses += "undeclared source XF number format 65535 was replaced with General"
+          declaredFormats.updated(65535, 0)
+        else declaredFormats
       result.update(formats, fmts.toVector)
 
       def xf(e: Elem, parent: Option[Map[Int, Int]]): Elem =

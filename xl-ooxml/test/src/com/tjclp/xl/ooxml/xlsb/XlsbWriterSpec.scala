@@ -431,3 +431,30 @@ class XlsbWriterSpec extends FunSuite:
     assertEquals(ids.count(_ == 428), 1)
     assertEquals(ids.count(_ == 5), 4)
   }
+
+  test("Xnum accepts canonical decimals and exact binary expansions and enforces ties-to-even") {
+    val binaryExpansion = BigDecimal(new java.math.BigDecimal(0.1d))
+    assertEquals(XlsbNumber.exact(binaryExpansion, "A1"), Right(0.1d))
+    assertEquals(XlsbNumber.exact(BigDecimal("0.1"), "A1"), Right(0.1d))
+    val high = java.lang.Math.nextUp(1.0)
+    val midpoint = BigDecimal(
+      new java.math.BigDecimal(1.0)
+        .add(new java.math.BigDecimal(high))
+        .divide(java.math.BigDecimal.valueOf(2))
+    )
+    val projection = XlsbNumber.nearest(midpoint, "A1").fold(e => fail(e.message), identity)
+    assertEquals(projection.value, 1.0d)
+    assertEquals(
+      projection.absoluteError,
+      Some(
+        new java.math.BigDecimal(java.lang.Math.ulp(1.0)).divide(java.math.BigDecimal.valueOf(2))
+      )
+    )
+    assert(XlsbNumber.exact(midpoint, "A1").isLeft)
+    List("1e-400", "1e-310", "-1e-310", "1e309").foreach(s =>
+      assert(XlsbNumber.nearest(BigDecimal(s), "A1").isLeft, s)
+    )
+    assert(!XlsbNumber.normalOrZero(-0.0d))
+    assert(XlsbFormula.encode("1e-400", com.tjclp.xl.addressing.ARef.from0(0, 0)).isLeft)
+    assert(XlsbFormula.encode("1e-310", com.tjclp.xl.addressing.ARef.from0(0, 0)).isLeft)
+  }
