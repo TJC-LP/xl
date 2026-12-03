@@ -508,7 +508,7 @@ private[io] object XlsbPackageEdits:
             else changes(slot.path, base.getOrElse(Sheet(after.name)), after).map(Vector(_))
           }
           book <- pkg.part(binary.workbookPart)
-          renamed <-
+          linked <-
             if topology || deltas.exists(_.formulaChanged) then
               XlsbTabs.rewrite(
                 catalog.main,
@@ -519,7 +519,25 @@ private[io] object XlsbPackageEdits:
                 ensureSelf = deltas.exists(_.formulaChanged)
               )
             else Right(book)
-          outputBook <- XlsbParts.workbook(catalog.main, renamed, model = true)
+          scopes = directory.slots.zipWithIndex
+            .map((slot, index) => slot.ref.relationshipId -> index)
+            .toMap
+          scopeByPath = directory.worksheets
+            .map(slot => slot.path -> scopes(slot.ref.relationshipId))
+            .toMap
+          symbols = deltas.iterator.flatMap { d =>
+            val extra = Vector.newBuilder[String]
+            com.tjclp.xl.ooxml.xlsb.XlsbCalculation.visitFeatureFormulas(d.after)(s => {
+              extra += s; ()
+            })
+            val formulaCells = d.edits.valuesIterator.flatMap(_.iterator).map(_.value).collect {
+              case f: CellValue.Formula => f.expression
+            }
+            (formulaCells ++ extra.result()).map(scopeByPath(d.path) -> _)
+          }
+          allocation <- com.tjclp.xl.ooxml.xlsb.XlsbFutureSymbols
+            .appendScoped(catalog.main, linked, symbols)
+          (renamed, outputBook) = allocation
           byPath = directory.worksheets
             .map(s => s.path -> outputBook.tabs.find(_.relId == s.ref.relationshipId))
             .collect { case (p, Some(t)) => p -> t }

@@ -14,7 +14,8 @@ import com.tjclp.xl.workbooks.DefinedName
 private[xl] final case class XlsbFormulaTables(
   suppliers: Vector[XlsbFormulaTables.Supplier] = Vector.empty,
   xtis: Vector[XlsbFormulaTables.Xti] = Vector.empty,
-  names: Vector[XlsbFormulaTables.Name] = Vector.empty
+  names: Vector[XlsbFormulaTables.Name] = Vector.empty,
+  placeholders: Map[Int, Vector[String]] = Map.empty
 ):
   import XlsbFormulaTables.*
 
@@ -23,6 +24,17 @@ private[xl] final case class XlsbFormulaTables(
     case 358 => Right(copy(suppliers = suppliers :+ Supplier.CurrentSheet))
     case 667 => Right(copy(suppliers = suppliers :+ Supplier.Addin))
     case 355 => r.string(0, 255).map(id => copy(suppliers = suppliers :+ Supplier.External(id)))
+    case 361 =>
+      val supplier = suppliers.size - 1
+      suppliers.lastOption match
+        case Some(Supplier.Addin | Supplier.CurrentSheet) =>
+          r.string(0, 255)
+            .map(n =>
+              copy(placeholders =
+                placeholders.updated(supplier, placeholders.getOrElse(supplier, Vector.empty) :+ n)
+              )
+            )
+        case _ => Left(r.invalid("external placeholder name has no supporting link"))
     case 362 =>
       r.int(0).flatMap { n =>
         if n < 0 || n >= 65536 || r.payloadSize != 4 + n * 12 then
@@ -83,7 +95,10 @@ private[xl] final case class XlsbFormulaTables(
       else
         localNames.lift(n.scope).map(s => (i + 1) -> (SheetName.quoteForFormula(s) + "!" + n.name))
     }.toMap
-    XlsbFormula.Context(sheetIndex, nameIndex)
+    val externalNames = xtis.zipWithIndex.flatMap { (x, i) =>
+      placeholders.getOrElse(x.supplier, Vector.empty).zipWithIndex.map((s, j) => (i, j + 1) -> s)
+    }.toMap
+    XlsbFormula.Context(sheetIndex, nameIndex, externalNames)
 
   def definitions(
     tabs: Vector[XlsbParts.Tab],
@@ -102,36 +117,34 @@ private[xl] final case class XlsbFormulaTables(
       .traverse { n =>
         if n.scope < -1 || n.scope >= tabs.length then
           Left(XLError.InvalidWorkbook(s"invalid local sheet for name ${n.name}"))
-        else if n.formula.isEmpty then Right(None)
         else
-          XlsbFormula
-            .decode(
-              n.formula.toArray,
-              ARef.from0(0, 0),
-              contexts(n.scope),
-              shared = true
+          val expression: XLResult[Option[String]] =
+            if n.formula.isEmpty then Right(Some(""))
+            else
+              XlsbFormula
+                .decode(n.formula.toArray, ARef.from0(0, 0), contexts(n.scope), shared = true)
+                .map {
+                  case XlsbFormula.Decoded.Expression(text, _) => Some(text)
+                  case _ => None // Raw BrtName remains in the original workbook part.
+                }
+          expression.map(
+            _.map(text =>
+              DefinedName(
+                n.name,
+                text,
+                Option.when(n.scope >= 0)(n.scope),
+                (n.flags & 1) != 0,
+                n.comment,
+                function = (n.flags & 8) != 0,
+                vbProcedure = (n.flags & 4) != 0,
+                xlm = (n.flags & 2) != 0,
+                functionGroupId = Option.when((n.flags & 8) != 0)((n.flags >>> 6 & 0x1ff).toLong),
+                shortcutKey = Option.when(n.key != 0)(n.key.toChar.toString),
+                publishToServer = (n.flags & 0x8000) != 0,
+                workbookParameter = (n.flags & 0x10000) != 0
+              )
             )
-            .map {
-              case XlsbFormula.Decoded.Expression(expr, _) =>
-                Some(
-                  DefinedName(
-                    n.name,
-                    expr,
-                    Option.when(n.scope >= 0)(n.scope),
-                    (n.flags & 1) != 0,
-                    n.comment,
-                    function = (n.flags & 8) != 0,
-                    vbProcedure = (n.flags & 4) != 0,
-                    xlm = (n.flags & 2) != 0,
-                    functionGroupId =
-                      Option.when((n.flags & 8) != 0)((n.flags >>> 6 & 0x1ff).toLong),
-                    shortcutKey = Option.when(n.key != 0)(n.key.toChar.toString),
-                    publishToServer = (n.flags & 0x8000) != 0,
-                    workbookParameter = (n.flags & 0x10000) != 0
-                  )
-                )
-              case _ => None // raw BrtName remains in the original workbook part
-            }
+          )
       }
       .map(_.flatten)
 

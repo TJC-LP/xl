@@ -392,9 +392,12 @@ private[xl] object XlsbStreamEdits:
                   added
                     .lift(id - srcStyles.cellStyles.size)
                     .getOrElse(invalid(s"unknown cell style $id"))
-              val formulas = requested.flatMap(_._2.cells.values).collect {
-                case CellPatch.SetValue(f: CellValue.Formula, _) => f.expression
-                case CellPatch.SetStyleAndValue(_, f: CellValue.Formula) => f.expression
+              val formulas = requested.flatMap { case ((tab, _), patch) =>
+                val scope = c.book.tabs.indexWhere(_.relId == tab.relId)
+                patch.cells.values.collect {
+                  case CellPatch.SetValue(f: CellValue.Formula, _) => scope -> f.expression
+                  case CellPatch.SetStyleAndValue(_, f: CellValue.Formula) => scope -> f.expression
+                }
               }
               val rawBook = ok(pkg.part(c.main))
               val (bookBytes, book) =
@@ -408,7 +411,7 @@ private[xl] object XlsbStreamEdits:
                     XlsbTabs
                       .rewrite(c.main, rawBook, c.book, slots, c.book.activeTab, ensureSelf = true)
                   )
-                  ok(XlsbFutureSymbols.append(c.main, linked, formulas))
+                  ok(XlsbFutureSymbols.appendScoped(c.main, linked, formulas))
               val extTabs =
                 if formulas.nonEmpty then ok(pkg.externalTabs(c))
                 else Map.empty[String, Vector[String]]
