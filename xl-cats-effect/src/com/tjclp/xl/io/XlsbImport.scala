@@ -10,6 +10,7 @@ import scala.util.{Try, Using}
 
 import cats.syntax.all.*
 
+import com.tjclp.xl.ooxml.OpcPartName
 import com.tjclp.xl.addressing.{ARef, SheetName}
 import com.tjclp.xl.context.{SourceContext, SourceContent, XlsbSource}
 import com.tjclp.xl.cells.{ArrayMode, CellValue}
@@ -154,7 +155,7 @@ private[io] object XlsbImport:
       Left(XLError.SecurityError(s"XLSB archive exceeds entry limit ${config.maxEntryCount}"))
     else
       val entries = zip.entries().asScala.toVector
-      if entries.distinctBy(_.getName).size != entries.size then
+      if entries.distinctBy(e => OpcPartName.key(e.getName)).size != entries.size then
         Left(XLError.InvalidWorkbook("duplicate XLSB ZIP part name"))
       else if config.maxUncompressedSize > 0 && entries.iterator
           .map(e => BigInt(e.getSize))
@@ -169,6 +170,16 @@ private[io] object XlsbImport:
 
   private[io] final class Package(val zip: ZipFile, config: ReaderConfig):
     def stringLimit: Int = config.maxStringLength
+    private lazy val names: Map[String, java.util.zip.ZipEntry] = zip
+      .entries()
+      .asScala
+      .map(e => OpcPartName.key(e.getName) -> e)
+      .toMap
+
+    def entry(path: String): Option[java.util.zip.ZipEntry] =
+      Option(zip.getEntry(path)).orElse(names.get(OpcPartName.key(path)))
+
+    def physicalName(path: String): String = entry(path).fold(path)(_.getName)
 
     def manifest = zip
       .entries()
@@ -185,24 +196,23 @@ private[io] object XlsbImport:
       }.flatten
 
     private def readPart(path: String): XLResult[Array[Byte]] =
-      Option(zip.getEntry(path)).toRight(XLError.ParseError(path, "missing XLSB part")).flatMap {
-        entry =>
-          val size = entry.getSize
-          if size < 0 || size >= Int.MaxValue then
-            Left(XLError.InvalidWorkbook(s"invalid in-memory part size for $path"))
-          else
-            Using.resource(ZipEntryGuard.open(zip, entry, config)) { in =>
-              val bytes = in.readNBytes(size.toInt + 1)
-              Either.cond(
-                bytes.length.toLong == size,
-                bytes,
-                XLError.ParseError(path, "ZIP size mismatch")
-              )
-            }
+      entry(path).toRight(XLError.ParseError(path, "missing XLSB part")).flatMap { entry =>
+        val size = entry.getSize
+        if size < 0 || size >= Int.MaxValue then
+          Left(XLError.InvalidWorkbook(s"invalid in-memory part size for $path"))
+        else
+          Using.resource(ZipEntryGuard.open(zip, entry, config)) { in =>
+            val bytes = in.readNBytes(size.toInt + 1)
+            Either.cond(
+              bytes.length.toLong == size,
+              bytes,
+              XLError.ParseError(path, "ZIP size mismatch")
+            )
+          }
       }
 
     def openPart(path: String): XLResult[InputStream] =
-      Option(zip.getEntry(path))
+      entry(path)
         .toRight(XLError.ParseError(path, "missing XLSB part"))
         .map(entry => ZipEntryGuard.open(zip, entry, config))
 
@@ -235,7 +245,7 @@ private[io] object XlsbImport:
         if Option(resolved.getQuery).isEmpty && Option(resolved.getFragment).isEmpty
         raw <- Option(resolved.getRawPath)
         if raw.startsWith("/") && !raw.startsWith("/../") && raw != "/.."
-      yield raw.drop(1)
+      yield physicalName(raw.drop(1))
       path.toRight(
         XLError.ParseError(owner, s"invalid internal relationship target '${rel.target}'")
       )
@@ -277,7 +287,7 @@ private[io] object XlsbImport:
               )
               sheetPath <- target(path, rel)
               _ <- Either.cond(
-                Option(zip.getEntry(sheetPath)).nonEmpty,
+                entry(sheetPath).nonEmpty,
                 (),
                 XLError.ParseError(sheetPath, "missing sheet part")
               )
@@ -345,7 +355,7 @@ private[io] object XlsbImport:
       c.worksheets
         .flatTraverse { (tab, sheetPath) =>
           val rp = relsPath(sheetPath)
-          if Option(zip.getEntry(rp)).isEmpty then Right(Vector.empty)
+          if entry(rp).isEmpty then Right(Vector.empty)
           else
             for
               rs <- relationships(rp)
@@ -384,7 +394,7 @@ private[io] object XlsbImport:
       hasRels,
       target
     )
-    private def hasRels(owner: String): Boolean = Option(zip.getEntry(relsPath(owner))).nonEmpty
+    private def hasRels(owner: String): Boolean = entry(relsPath(owner)).nonEmpty
 
     private def readModel(c: Catalog): XLResult[Workbook] =
       for

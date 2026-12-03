@@ -71,7 +71,7 @@ private[io] object ConversionQueries:
     val walked = mutable.Set.empty[String]
     def rels(owner: String): Relationships =
       val path = relsPath(owner)
-      if Option(source.zip.getEntry(path)).isEmpty then Relationships.empty
+      if source.entry(path).isEmpty then Relationships.empty
       else { walked += path; take(source.relationships(path)) }
     var number = 0
     def attach(src: String, dst: String, links: Relationships, table: Option[Binding]): Unit =

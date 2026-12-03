@@ -26,14 +26,15 @@ private[xl] object WorkbookFile:
       case Left(e) =>
         // A small streaming budget may be intended for the SST itself. Where the format is
         // unambiguous, let that reader enforce its budget on the part the caller requested.
-        val xml = Option(zip.getEntry("xl/workbook.xml")).isDefined
-        val bin = Option(zip.getEntry("xl/workbook.bin")).isDefined
+        val parts = new XlsbImport.Package(zip, config)
+        val xml = parts.entry("xl/workbook.xml").isDefined
+        val bin = parts.entry("xl/workbook.bin").isDefined
         if xml != bin then Right(bin) else Left(e)
       case success => success
 
   private def declaredBinary(zip: ZipFile, config: ReaderConfig): XLResult[Boolean] =
     val pkg = new XlsbImport.Package(zip, config)
-    if Option(zip.getEntry("[Content_Types].xml")).isEmpty then Right(false)
+    if pkg.entry("[Content_Types].xml").isEmpty then Right(false)
     else
       for
         xml <- pkg.xmlPart("[Content_Types].xml")
@@ -48,9 +49,7 @@ private[xl] object WorkbookFile:
                 .findByType(XmlUtil.relTypeOfficeDocument)
                 .toRight(XLError.InvalidWorkbook("missing officeDocument"))
               path <- pkg.target("", rel)
-              typ = types.overrides
-                .get("/" + path)
-                .orElse(types.defaults.get(path.split('.').lastOption.getOrElse("")))
+              typ = types.contentType(path)
             yield typ.exists(t => binaryTypes(t.toLowerCase(Locale.ROOT)))
       yield result
 

@@ -26,7 +26,7 @@ private[io] object ConversionNotes:
               bytes <- source.part(path)
               _ <- Biff12.foldWithContext(path, bytes, ()) { (_, record, block) =>
                 if !(block.isEmpty && record.kind >= 628 && record.kind <= 637) &&
-                  !(block == List(37) && record.kind == 3072)
+                  !(Biff12.excelBlock(block, 37) && record.kind == 3072)
                 then loss(path, s"unconverted binary comment record ${record.kind}")
                 Right(())
               }

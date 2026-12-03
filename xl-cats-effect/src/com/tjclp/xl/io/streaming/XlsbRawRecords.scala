@@ -19,7 +19,7 @@ private[io] final class XlsbRawRecords(path: String, source: InputStream, config
   private var headerSize = 0
   private var offset = 0L
   private var remaining = 0
-  private var ends = List.empty[Int]
+  private var blocks = List.empty[Biff12.Extension]
 
   private def bad(why: String): Nothing = throw XLException(
     XLError.ParseError(s"$path byte $offset", why)
@@ -44,7 +44,8 @@ private[io] final class XlsbRawRecords(path: String, source: InputStream, config
     val size: Int,
     val start: Long,
     val semantic: Boolean,
-    val enclosing: List[Int]
+    val enclosing: List[Biff12.Extension],
+    val opening: Option[Biff12.Extension]
   ):
     def position: Long = offset
     def left: Int = remaining
@@ -103,15 +104,35 @@ private[io] final class XlsbRawRecords(path: String, source: InputStream, config
             )
           )
         remaining = size
-        val enclosing = ends
+        val enclosing = blocks
+        val opening = Option.when(k == 35 || k == 37) {
+          // Peek only valid-sized producer selectors, bounded by the 16-bit AC count.
+          // Resetting the buffered stream leaves the original frame available to the copier.
+          if (k == 35 && size == 4) || (k == 37 && size >= 2 && size <= 2 + 4 * 65535) then
+            in.mark(size)
+            val payload = in.readNBytes(size)
+            if payload.length != size then bad("truncated extension selector")
+            in.reset()
+            val record = new Biff12.Record(
+              k,
+              path,
+              0,
+              ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN),
+              0,
+              size,
+              start
+            )
+            Biff12.readExtension(record).fold(e => throw XLException(e), identity)
+          else Biff12.Extension(k, 0, Vector.empty)
+        }
         val semantic = k match
-          case 35 | 37 => ends = (k + 1) :: ends; false
+          case 35 | 37 => blocks = opening.toList ++ blocks; false
           case 36 | 38 =>
-            ends match
-              case x :: xs if x == k => ends = xs
-              case _ => bad("mismatched extension block")
+            blocks match
+              case x :: xs if x.kind + 1 == k => blocks = xs
+              case _ => bad("unexpected extension end")
             false
-          case _ => ends.isEmpty
-        f(new Frame(k, size, start, semantic, enclosing))
+          case _ => blocks.isEmpty
+        f(new Frame(k, size, start, semantic, enclosing, opening))
         if remaining != 0 then bad("record not fully consumed")
-    if ends.nonEmpty then bad("unterminated extension block")
+    if blocks.nonEmpty then bad("unterminated extension block")

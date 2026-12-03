@@ -43,7 +43,7 @@ private[io] object ConversionPivots:
     val consumed = mutable.Set.empty[String]
     def rels(owner: String): Relationships =
       val path = relsPath(owner)
-      if Option(source.zip.getEntry(path)).isDefined then {
+      if source.entry(path).isDefined then {
         consumed += path; take(source.relationships(path))
       } else Relationships.empty
     def located(owner: String, r: com.tjclp.xl.ooxml.Relationship): String =

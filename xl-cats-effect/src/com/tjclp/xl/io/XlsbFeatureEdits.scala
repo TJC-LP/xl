@@ -30,10 +30,9 @@ private[io] object XlsbFeatureEdits:
     XlsbObjectReader.Access(
       pkg.part,
       p =>
-        if Option(pkg.zip.getEntry(XlsbImport.relsPath(p))).nonEmpty then
-          pkg.relationships(XlsbImport.relsPath(p))
+        if pkg.entry(XlsbImport.relsPath(p)).nonEmpty then pkg.relationships(XlsbImport.relsPath(p))
         else Right(Relationships.empty),
-      p => Option(pkg.zip.getEntry(XlsbImport.relsPath(p))).nonEmpty,
+      p => pkg.entry(XlsbImport.relsPath(p)).nonEmpty,
       pkg.target
     )
 
@@ -84,7 +83,7 @@ private[io] object XlsbFeatureEdits:
         index,
         rels,
         packageAccess,
-        p => reserved(p) || Option(pkg.zip.getEntry(p)).isDefined,
+        p => reserved(p) || pkg.entry(p).isDefined,
         fonts,
         rawFontIds
       )

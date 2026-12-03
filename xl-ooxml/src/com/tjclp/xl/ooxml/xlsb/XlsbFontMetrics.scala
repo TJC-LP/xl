@@ -32,22 +32,22 @@ private[xl] object XlsbFontMetrics:
    * Inserting new cells or rows after that envelope would attach it to another row.
    */
   def prefixes(path: String, bytes: Array[Byte]): XLResult[RowPrefixes] =
-    var blocks = List.empty[(Int, Int)]
+    var blocks = List.empty[Biff12.Extension]
     var nextPrefix = Option.empty[Int]
     var default = Option.empty[Int]
     val slots = Map.newBuilder[Int, Int]
     Biff12
       .foldFrames(path, bytes, ()) { (_, r) =>
         r.kind match
-          case 35 | 37 => blocks = (r.kind, r.frameOffset) :: blocks; Right(())
+          case 35 | 37 => Biff12.readExtension(r).map(b => blocks = b :: blocks)
           case 36 | 38 =>
             blocks match
-              case (start, _) :: tail if start + 1 == r.kind => blocks = tail; Right(())
+              case first :: tail if first.kind + 1 == r.kind => blocks = tail; Right(())
               case _ => Left(r.invalid("mismatched row metadata envelope"))
-          case 1024 if blocks.size == 1 && blocks.headOption.exists(_._1 == 37) =>
-            nextPrefix = blocks.headOption.map(_._2)
+          case 1024 if Biff12.excelBlock(blocks, 37) =>
+            nextPrefix = blocks.headOption.map(_.offset)
             Right(())
-          case 1045 if blocks.size == 1 && blocks.headOption.exists(_._1 == 37) =>
+          case 1045 if Biff12.excelBlock(blocks, 37) =>
             for
               lo <- r.byte(0); hi <- r.byte(1);
               _ <- Either.cond(hi == 0, (), r.invalid("invalid sheet descent"))
@@ -61,32 +61,50 @@ private[xl] object XlsbFontMetrics:
 
   def knownBinary(path: String, b: Array[Byte]): XLResult[Boolean] =
     Biff12.foldWithContext(path, b, false)((found, r, blocks) =>
-      Right(found || (r.kind == 1025 && blocks == List(37)))
+      Right(found || (r.kind == 1025 && Biff12.excelBlock(blocks, 37)))
     )
 
   /** A chart-only source can have the marker without any worksheet metrics to inherit. */
   def clearKnown(path: String, b: Array[Byte]): XLResult[Array[Byte]] =
-    var active = Option.empty[Int]
-    var marker = Option.empty[Biff12.Record]
-    var others = false
+    var blocks = List.empty[Biff12.Extension]
+    var markers = Vector.empty[Biff12.Record]
+    var hasSibling = false
     val edits = Vector.newBuilder[XlsbRecordEdits.Replacement]
     Biff12
       .foldFrames(path, b, ()) { (_, r) =>
         r.kind match
-          case 37 => active = Some(r.frameOffset); marker = None; others = false
-          case 1025 if active.isDefined => marker = Some(r)
-          case 38 if active.isDefined =>
-            marker.foreach { m =>
-              val start = if others then m.frameOffset else active.getOrElse(m.frameOffset)
-              val end = if others then m.endOffset else r.endOffset
-              edits += XlsbRecordEdits.Replacement(start, end, Array.emptyByteArray)
-            }
-            active = None
-          case _ if active.isDefined => others = true
-          case _ => ()
-        Right(())
+          case 35 | 37 =>
+            if blocks.isEmpty then { markers = Vector.empty; hasSibling = false }
+            else hasSibling = true
+            Biff12.readExtension(r).map(block => blocks = block :: blocks)
+          case 36 | 38 =>
+            blocks match
+              case first :: tail if first.kind + 1 == r.kind =>
+                if tail.isEmpty && markers.nonEmpty then
+                  if hasSibling then
+                    markers.foreach(m =>
+                      edits += XlsbRecordEdits
+                        .Replacement(m.frameOffset, m.endOffset, Array.emptyByteArray)
+                    )
+                  else
+                    edits += XlsbRecordEdits.Replacement(
+                      first.offset,
+                      r.endOffset,
+                      Array.emptyByteArray
+                    )
+                blocks = tail
+                Right(())
+              case _ => Left(r.invalid("mismatched font metadata envelope"))
+          case 1025 if Biff12.excelBlock(blocks, 37) => markers :+= r; Right(())
+          case _ => hasSibling = true; Right(())
       }
-      .map(_ => XlsbRecordEdits.replace(b, edits.result()))
+      .flatMap { _ =>
+        Either.cond(
+          blocks.isEmpty,
+          XlsbRecordEdits.replace(b, edits.result()),
+          XLError.ParseError(path, "unterminated font metadata envelope")
+        )
+      }
 
   def fromBinary(path: String, b: Array[Byte]): XLResult[Sheet] =
     // ACRWDESC and ACWSFMT precede their BrtRowHdr and BrtWsFmtInfo owners.
@@ -101,7 +119,7 @@ private[xl] object XlsbFontMetrics:
               pending = None
               next
             }
-          case 1045 | 1024 if blocks == List(37) =>
+          case 1045 | 1024 if Biff12.excelBlock(blocks, 37) =>
             for
               low <- r.byte(0)
               high <- r.byte(1)

@@ -129,8 +129,9 @@ private[xl] object XlsbAxisWorksheet:
     if local && rowAxis && edit.delta < 0 then
       var stage = 0; var at = 0
       ok(Biff12.foldFrames(path, resolved, ()) { (_, r) =>
-        if r.kind == 37 then { stage = 1; at = r.frameOffset }
-        else if stage == 1 && r.kind == 1024 then stage = 2
+        if r.kind == 37 then {
+          stage = if ok(Biff12.readExtension(r)).includesExcel then 1 else 0; at = r.frameOffset
+        } else if stage == 1 && r.kind == 1024 then stage = 2
         else if stage == 2 && r.kind == 38 then stage = 3
         else
           if stage == 3 && r.kind == 0 then rowPrefixes.update(r.frameOffset, at)

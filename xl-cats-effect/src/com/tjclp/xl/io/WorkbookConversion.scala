@@ -164,8 +164,8 @@ object WorkbookConversion:
       def take[A](r: XLResult[A]): A = r.fold(e => break(Left(e)), identity)
       def rels(owner: String): Relationships =
         val path = relsPath(owner)
-        if Option(source.zip.getEntry(path)).isEmpty then Relationships.empty
-        else { consumed += path; take(source.relationships(path)) }
+        if source.entry(path).isEmpty then Relationships.empty
+        else { consumed += source.physicalName(path); take(source.relationships(path)) }
       def dest(owner: String, r: Relationship): String = take(source.target(owner, r))
       val manifest = take(
         ContentTypes
@@ -941,9 +941,10 @@ object WorkbookConversion:
             Set("definedNames", "calcPr", "oleSize", "customWorkbookViews", "pivotCaches", "extLst")
           )
         })
+      val represented = consumed.iterator.map(com.tjclp.xl.ooxml.OpcPartName.key).toSet
       source.zip.entries().asScala.filterNot(_.isDirectory).foreach { entry =>
         val name = entry.getName
-        if !consumed(name) && !out.wasTransferred(name) then
+        if !represented(com.tjclp.xl.ooxml.OpcPartName.key(name)) && !out.wasTransferred(name) then
           loss(name, "unmapped source package part")
       }
       val report = Report(out.copied, losses.toVector)

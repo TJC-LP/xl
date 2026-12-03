@@ -19,7 +19,7 @@ private[io] final case class XlsbAxisTableParts(
   ): XLResult[Map[String, Array[Byte]]] =
     c.worksheets.foldM(staged) { case (parts, (tab, sheet)) =>
       val rp = XlsbImport.relsPath(sheet)
-      if Option(pkg.zip.getEntry(rp)).isEmpty then Right(parts)
+      if pkg.entry(rp).isEmpty then Right(parts)
       else
         for
           rels <- pkg.relationships(rp)

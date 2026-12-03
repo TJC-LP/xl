@@ -65,7 +65,7 @@ private[io] final case class XlsbAxisPivotParts(
       locations <- c.worksheets.flatTraverse { (tab, p) =>
         val local = edits.filter(_.sheet.equalsIgnoreCase(tab.name.value))
         val links = XlsbImport.relsPath(p)
-        if local.isEmpty || Option(pkg.zip.getEntry(links)).isEmpty then Right(Vector.empty)
+        if local.isEmpty || pkg.entry(links).isEmpty then Right(Vector.empty)
         else
           pkg
             .relationships(links)

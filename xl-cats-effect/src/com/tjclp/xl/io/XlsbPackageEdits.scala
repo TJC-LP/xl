@@ -201,7 +201,7 @@ private[io] object XlsbPackageEdits:
           val path = Iterator
             .from(1)
             .map(n => parent + (if n == 1 then "styles.bin" else s"styles$n.bin"))
-            .find(p => Option(pkg.zip.getEntry(p)).isEmpty)
+            .find(p => pkg.entry(p).isEmpty)
           for
             p <- path.toRight(XLError.InvalidWorkbook("cannot allocate a style part"))
             bytes <- XlsbStyles.write(
@@ -331,7 +331,7 @@ private[io] object XlsbPackageEdits:
     for
       source <-
         if d.grid.isDefined then Right(d.grid.fold(Array.emptyByteArray)(_.bytes))
-        else if Option(pkg.zip.getEntry(d.path)).isDefined then pkg.part(d.path)
+        else if pkg.entry(d.path).isDefined then pkg.part(d.path)
         else
           newSheetDescent.fold[XLResult[Array[Byte]]](Right(XlsbTabs.blankWorksheet))(i =>
             XlsbFontMetrics.sheetBinary(
@@ -388,7 +388,7 @@ private[io] object XlsbPackageEdits:
       )
       rels = XlsbImport.relsPath(d.path)
       indexParts <-
-        if Option(pkg.zip.getEntry(rels)).isEmpty then Right(List.empty)
+        if pkg.entry(rels).isEmpty then Right(List.empty)
         else
           pkg
             .relationships(rels)
@@ -806,7 +806,10 @@ private[io] object XlsbPackageEdits:
                 )
               )
           )
-        yield (complete, removedParts)
+        yield (
+          complete.map((p, bytes) => pkg.physicalName(p) -> bytes),
+          removedParts.map(pkg.physicalName)
+        )
       }
       planned.map { (replacements, removed) =>
         Using.resource(FileSystems.newFileSystem(temp)) { fs =>
