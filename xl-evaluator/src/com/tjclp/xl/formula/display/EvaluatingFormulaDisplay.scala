@@ -1,13 +1,14 @@
 package com.tjclp.xl.formula.display
 
 import com.tjclp.xl.addressing.ARef
-import com.tjclp.xl.cells.CellValue
+import com.tjclp.xl.cells.{CellValue, DateSystem}
 import com.tjclp.xl.display.{FormulaDisplayStrategy, LowPriorityFormulaDisplay, NumFmtFormatter}
 import com.tjclp.xl.error.XLResult
 import com.tjclp.xl.formula.Clock
 import com.tjclp.xl.formula.eval.SheetEvaluator
 import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.styles.numfmt.NumFmt
+import com.tjclp.xl.workbooks.Workbook
 
 /**
  * Formula display strategy with automatic evaluation.
@@ -53,50 +54,75 @@ object EvaluatingFormulaDisplay extends LowPriorityFormulaDisplay:
    * @return
    *   A FormulaDisplayStrategy that evaluates formulas using the given clock
    */
-  def withClock(clock: Clock): FormulaDisplayStrategy = new FormulaDisplayStrategy:
-    def format(formula: String, sheet: Sheet): String =
-      import SheetEvaluator.*
+  def withClock(clock: Clock): FormulaDisplayStrategy = strategy(clock, None)
 
-      // Ensure formula has "=" prefix for evaluator
-      val formulaWithEquals = withEquals(formula)
+  /**
+   * An evaluating strategy for the sheets of `workbook` (#970): cached values display in the
+   * workbook's date system — a date serial in a 1904 book shows its 1904 date — and an uncached
+   * formula evaluates with the workbook as context (cross-sheet references, defined names, its date
+   * system). The Sheet-only strategies ([[evaluating]], [[withClock]]) cannot see the workbook and
+   * read every serial in the 1900 system.
+   * {{{
+   * given FormulaDisplayStrategy = EvaluatingFormulaDisplay.forWorkbook(wb)
+   * }}}
+   */
+  def forWorkbook(workbook: Workbook, clock: Clock = Clock.system): FormulaDisplayStrategy =
+    strategy(clock, Some(workbook))
 
-      // Evaluate the formula using provided clock. No cell position: it evaluates as a new
-      // Excel 365 cell would, as a dynamic array (formatAt evaluates a real cell at its position)
-      displayEvaluated(sheet.evaluateFormula(formulaWithEquals, clock), formulaWithEquals)
+  private def strategy(clock: Clock, workbook: Option[Workbook]): FormulaDisplayStrategy =
+    val system = DateSystem.of(workbook.exists(_.metadata.date1904))
+    new FormulaDisplayStrategy:
+      def format(formula: String, sheet: Sheet): String =
+        import SheetEvaluator.*
 
-    override def formatCached(
-      formula: String,
-      cached: Option[CellValue],
-      numFmt: NumFmt,
-      sheet: Sheet
-    ): String =
-      // Prefer the cached value (populated by Workbook.recalculate() or read from
-      // disk): sheet-local re-evaluation has no workbook context, so cross-sheet
-      // formulas would degrade to raw text despite a correct cached value (GH-275).
-      // Only uncached formulas fall back to local evaluation.
-      cached match
-        case Some(value) => displayCached(value, numFmt)
-        case None => format(formula, sheet)
+        // Ensure formula has "=" prefix for evaluator
+        val formulaWithEquals = withEquals(formula)
 
-    override def formatAt(
-      formula: CellValue.Formula,
-      numFmt: NumFmt,
-      sheet: Sheet,
-      at: ARef
-    ): String =
-      formula.cachedValue match
-        case Some(value) => displayCached(value, numFmt)
-        case None =>
-          import SheetEvaluator.*
-          // An uncached cell evaluates as recalculate() would evaluate it: at its position (a
-          // plain formula is Excel's legacy formula, its references implicitly intersected) and by
-          // its kind (an array-formula record evaluates as an array and shows element (0,0)). A
-          // cell the sheet does not hold (a detached Cell given to the interpolator) is placed at
-          // its position first.
-          val holder =
-            if sheet.cells.get(at).exists(_.value == formula) then sheet
-            else sheet.put(at, formula)
-          displayEvaluated(holder.evaluateCell(at, clock), withEquals(formula.expression))
+        // Evaluate the formula using provided clock. No cell position: it evaluates as a new
+        // Excel 365 cell would, as a dynamic array (formatAt evaluates a real cell at its position)
+        displayEvaluated(
+          sheet.evaluateFormula(formulaWithEquals, clock, workbook),
+          formulaWithEquals,
+          system
+        )
+
+      override def formatCached(
+        formula: String,
+        cached: Option[CellValue],
+        numFmt: NumFmt,
+        sheet: Sheet
+      ): String =
+        // Prefer the cached value (populated by Workbook.recalculate() or read from
+        // disk): sheet-local re-evaluation has no workbook context, so cross-sheet
+        // formulas would degrade to raw text despite a correct cached value (GH-275).
+        // Only uncached formulas fall back to local evaluation.
+        cached match
+          case Some(value) => displayCached(value, numFmt, system)
+          case None => format(formula, sheet)
+
+      override def formatAt(
+        formula: CellValue.Formula,
+        numFmt: NumFmt,
+        sheet: Sheet,
+        at: ARef
+      ): String =
+        formula.cachedValue match
+          case Some(value) => displayCached(value, numFmt, system)
+          case None =>
+            import SheetEvaluator.*
+            // An uncached cell evaluates as recalculate() would evaluate it: at its position (a
+            // plain formula is Excel's legacy formula, its references implicitly intersected) and by
+            // its kind (an array-formula record evaluates as an array and shows element (0,0)). A
+            // cell the sheet does not hold (a detached Cell given to the interpolator) is placed at
+            // its position first.
+            val holder =
+              if sheet.cells.get(at).exists(_.value == formula) then sheet
+              else sheet.put(at, formula)
+            displayEvaluated(
+              holder.evaluateCell(at, clock, workbook),
+              withEquals(formula.expression),
+              system
+            )
 
   /** The formula text with its leading `=`, the display of a formula that fails to evaluate. */
   private def withEquals(formula: String): String =
@@ -106,17 +132,25 @@ object EvaluatingFormulaDisplay extends LowPriorityFormulaDisplay:
    * An evaluated formula formatted by the NumFmt its value suggests; a formula that fails to
    * evaluate shows its raw text.
    */
-  private def displayEvaluated(result: XLResult[CellValue], rawText: String): String =
+  private def displayEvaluated(
+    result: XLResult[CellValue],
+    rawText: String,
+    system: DateSystem
+  ): String =
     result match
-      case Right(value) => NumFmtFormatter.formatValue(value, inferFormatFromValue(value))
+      case Right(value) => formatIn(value, inferFormatFromValue(value), system)
       case Left(_) => rawText
 
   /** A cached value formatted by the cell's NumFmt, or the one its value suggests under General. */
-  private def displayCached(value: CellValue, numFmt: NumFmt): String =
+  private def displayCached(value: CellValue, numFmt: NumFmt, system: DateSystem): String =
     val effectiveFmt = numFmt match
       case NumFmt.General => inferFormatFromValue(value)
       case explicit => explicit
-    NumFmtFormatter.formatValue(value, effectiveFmt)
+    formatIn(value, effectiveFmt, system)
+
+  /** `value` displayed under `numFmt`, its date serials read in `system`. */
+  private def formatIn(value: CellValue, numFmt: NumFmt, system: DateSystem): String =
+    NumFmtFormatter.formatValue(value, numFmt, NumFmtFormatter.GeneralRule.CellDisplay, system)
 
   /**
    * Infer appropriate NumFmt from a computed value.
