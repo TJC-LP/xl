@@ -186,3 +186,122 @@ class XlsbPivotCacheSpec extends FunSuite:
     )
     assert(XlsbPivotCacheDefinition.binary("cache", missing).isLeft)
   }
+
+  test(
+    "Microsoft OLAP PivotChart retains every one of its 207 formatting areas and 414 member selections"
+  ) {
+    import scala.util.Using
+    import java.util.zip.GZIPInputStream
+    import java.nio.charset.StandardCharsets.UTF_8
+    val resource = "/fixtures/openxml-sdk/OlapPivotA3-pivotTable1.xml.gz"
+    val src = Using.resource(
+      new GZIPInputStream(
+        Option(getClass.getResourceAsStream(resource))
+          .getOrElse(fail("missing pivot chart fixture"))
+      )
+    ) { stream => scala.xml.XML.loadString(new String(stream.readAllBytes(), UTF_8)) }
+    val (wire, notes) = ok(XlsbPivotTable.binary("view.xml", src));
+    assertEquals(notes, Vector.empty)
+    val (result, losses) = ok(XlsbPivotTable.fromBinary("view.bin", wire));
+    assertEquals(losses, Vector.empty)
+    def areas(doc: scala.xml.Elem) = (doc \\ "chartFormat").map { f =>
+      val area = (f \ "pivotArea").head
+      (
+        f \@ "chart",
+        f \@ "format",
+        f \@ "series",
+        area \@ "type",
+        area \@ "outline",
+        area \@ "fieldPosition",
+        (area \\ "reference")
+          .map(r => (r \@ "field", r \@ "selected", (r \ "x").map(_ \@ "v").toVector))
+          .toVector
+      )
+    }.toVector
+    assertEquals(areas(result), areas(src)); assertEquals(areas(src).size, 207)
+    val frames =
+      ok(Biff12.foldFrames("view", wire, Vector.empty[Int])((k, r) => Right(k :+ r.kind)))
+    assertEquals(frames.count(_ == 481), 207); assertEquals(frames.count(_ == 251), 414)
+  }
+
+  test("pivot area reference offsets and subtotals occupy the documented PRuleHeaderData bits") {
+    val x =
+      <pivotTableDefinition name="Sample" cacheId="0" dataCaption="Values"><location ref="A1:C5" firstHeaderRow="0" firstDataRow="1" firstDataCol="1"/><chartFormats><chartFormat chart="1" format="2" series="1"><pivotArea field="2" type="normal" dataOnly="0" labelOnly="1" outline="1" offset="A2:B4" axis="axisRow" fieldPosition="7" collapsedLevelsAreSubtotals="1"><references><reference field="2" sumSubtotal="1"><x v="5"/></reference></references></pivotArea></chartFormat></chartFormats></pivotTableDefinition>
+    val (bytes, _) = ok(XlsbPivotTable.binary("view", x));
+    val frame = ok(
+      Biff12.foldFrames("view", bytes, Vector.empty[Byte])((out, r) =>
+        Right(if r.kind == 247 then r.payloadBytes.toVector else out)
+      )
+    )
+    assertEquals(frame.take(8), Vector[Byte](2, 0, 0, 0, 1, 0xe2.toByte, 0x71, 0))
+    val (round, _) = ok(XlsbPivotTable.fromBinary("view", bytes));
+    assertEquals((round \\ "pivotArea").head \@ "offset", "A2:B4")
+    assertEquals((round \\ "reference").head \@ "sumSubtotal", "1")
+  }
+
+  test(
+    "pivot DXFs append transactionally, preserving destination indices, sparse fill colors and internal borders"
+  ) {
+    import java.nio.charset.StandardCharsets.UTF_8
+    val source =
+      <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dxfs><dxf><fill><patternFill patternType="solid"><bgColor rgb="FFFF0000"/></patternFill></fill><border><vertical style="dashed"><color indexed="8"/></vertical></border><alignment textRotation="255"/><protection locked="0"/></dxf><dxf><fill><gradientFill/></fill></dxf></dxfs></styleSheet>
+    val existing = <dxf><font><b/></font></dxf>
+    val rb = ok(PivotDxfProperties.encode("original", existing))
+    val target = Biff12Out.encode { o =>
+      o.record(278); o.record(505, Biff12Out.encode(_.int(1))); o.record(507, rb); o.record(506);
+      o.record(279)
+    }
+    val plan = ok(
+      PivotDxfTable.open(
+        "source.xml",
+        source.toString.getBytes(UTF_8),
+        "styles.bin",
+        target,
+        false,
+        true,
+        Map.empty
+      )
+    )
+    assert(plan.ids(Vector(0, 1)).isLeft); assert(!plan.changed)
+    assertEquals(ok(plan.ids(Vector(0))), Map(0 -> 1));
+    assertEquals(ok(plan.ids(Vector(0))), Map(0 -> 1))
+    val entries = ok(
+      Biff12.foldFrames("styles", plan.bytes, Vector.empty[Biff12.Record])((a, r) =>
+        Right(if r.kind == 507 then a :+ r else a)
+      )
+    )
+    assertEquals(entries.size, 2); assert(entries(0).payloadBytes.sameElements(rb));
+    assertEquals(entries(1).payloadBytes(0).toInt, 1)
+    val x = ok(PivotDxfProperties.decode("styles", entries(1)))
+    assertEquals((x \\ "bgColor").head \@ "rgb", "FFFF0000"); assert((x \\ "fgColor").isEmpty)
+    assertEquals((x \\ "vertical" \ "color").head \@ "indexed", "8");
+    assertEquals((x \ "alignment").head \@ "textRotation", "255")
+    assertEquals((x \ "protection").head \@ "locked", "0")
+  }
+
+  test(
+    "the two original LibreOffice label-rotation DXFs survive the sparse binary representation"
+  ) {
+    import java.util.zip.ZipFile
+    import java.nio.charset.StandardCharsets.UTF_8
+    import scala.util.Using
+    import com.tjclp.xl.ooxml.TestFixtures
+    val file =
+      TestFixtures.copyToTemp("xlsb-interoperability/tdf122473_PivotTableLabelRotation.xlsx")
+    val source = Using.resource(new ZipFile(file.toFile))(z =>
+      Using.resource(z.getInputStream(z.getEntry("xl/styles.xml")))(_.readAllBytes())
+    )
+    val target = Biff12Out.encode { o => o.record(278); o.record(279) }
+    val plan =
+      ok(PivotDxfTable.open("styles.xml", source, "styles.bin", target, false, true, Map.empty))
+    assertEquals(ok(plan.ids(Vector(0, 1))), Map(0 -> 0, 1 -> 1))
+    val records = ok(
+      Biff12.foldFrames("styles", plan.bytes, Vector.empty[Biff12.Record])((rs, r) =>
+        Right(if r.kind == 507 then rs :+ r else rs)
+      )
+    )
+    val result = records.map(r =>
+      (ok(PivotDxfProperties.decode("styles", r)) \ "alignment").head \@ "textRotation"
+    )
+    assertEquals(result, Vector("90", "255"))
+  }

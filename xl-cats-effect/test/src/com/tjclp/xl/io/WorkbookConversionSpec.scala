@@ -1014,3 +1014,36 @@ class WorkbookConversionSpec extends CatsEffectSuite:
       }
     }
   }
+
+  test(
+    "a pivot-only differential format retains a sparse background color and its label selector"
+  ) {
+    (tmp(".xlsb"), tmp(".xlsx")).tupled.use { (bin, dst) =>
+      IO.blocking {
+        val src =
+          TestFixtures.copyToTemp(
+            "xlsb-interoperability/PivotTableCellFormatsTest_12_WholeLabelColumnSelected.xlsx"
+          )
+        val r = check(
+          WorkbookConversion.writeSync(
+            read(src),
+            bin,
+            WorkbookConversion.Policy.AllowLoss,
+            WriterConfig.default
+          )
+        )
+        assert(r.losses.forall(l => !l.part.startsWith("xl/pivot") && !l.part.contains("styles")))
+        check(WorkbookFile.write(read(bin), dst, WriterConfig.default))
+        val out = zipParts(dst)
+        def xml(n: String) = scala.xml.XML.loadString(new String(out(n), UTF_8))
+        val styles = (xml("xl/styles.xml") \ "dxfs" \ "dxf").toVector
+        val formats = xml("xl/pivotTables/pivotTable1.xml") \ "formats" \ "format"
+        assertEquals(formats.size, 1)
+        val format = formats.head
+        val d = styles((format \@ "dxfId").toInt)
+        assertEquals((d \\ "bgColor").head \@ "rgb", "FFFF0000"); assert((d \\ "fgColor").isEmpty)
+        assertEquals((format \ "pivotArea").head \@ "labelOnly", "1")
+
+      }
+    }
+  }

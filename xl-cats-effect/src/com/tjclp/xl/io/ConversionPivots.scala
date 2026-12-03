@@ -13,7 +13,8 @@ import com.tjclp.xl.ooxml.xlsb.{
   Biff12Out,
   XlsbPivotCacheDefinition,
   XlsbPivotCacheRecords,
-  XlsbPivotTable
+  XlsbPivotTable,
+  PivotDxfTable
 }
 
 /** Rebuild the workbook → cache → records and sheet → view → cache relationship graphs together. */
@@ -151,6 +152,42 @@ private[io] object ConversionPivots:
     }
     val refs = registered.result()
     if refs.nonEmpty then take(out.addPivotCaches(destMain, binary, refs))
+    var palette = Option.empty[(String, PivotDxfTable.Palette)]
+    def importDxfs(ids: Vector[Int]): XLResult[Map[Int, Int]] =
+      if ids.isEmpty then Right(Map.empty)
+      else
+        val open = palette match
+          case Some((_, table)) => Right(table)
+          case None =>
+            for
+              rel <- book
+                .findByType(XmlUtil.relTypeStyles)
+                .toRight(XLError.InvalidWorkbook("missing source pivot differential styles"))
+              src <- source.target(main, rel)
+              original <- source.part(src)
+              targetRels <- out.relations(destMain)
+              tr <- targetRels
+                .findByType(XmlUtil.relTypeStyles)
+                .toRight(XLError.InvalidWorkbook("missing destination pivot differential styles"))
+              dst = Path
+                .of(parent(destMain))
+                .resolve(tr.target)
+                .normalize()
+                .toString
+                .replace('\\', '/')
+                .stripPrefix("/")
+              fresh <- out.bytes(dst)
+              table <- PivotDxfTable.open(
+                src,
+                original,
+                dst,
+                fresh,
+                sourceBinary,
+                binary,
+                numFmtIds
+              )
+            yield { palette = Some(dst -> table); table }
+        open.flatMap(_.ids(ids))
     var ordinal = 0
     sheets.foreach { (src, dst) =>
       val rs = rels(src)
@@ -171,11 +208,54 @@ private[io] object ConversionPivots:
             .getOrElse(bad("pivot view references an omitted or missing cache"))
           if links.relationships.exists(e => located(path, e) != cacheSrc) then
             bad("pivot view cache ID and relationship disagree")
+          val dxfIds = (root \ "formats" \ "format")
+            .flatMap(_.attribute("dxfId").map(_.text))
+            .map(v =>
+              v.toIntOption.filter(_ >= 0).getOrElse(bad("invalid pivot differential style index"))
+            )
+            .toVector
           val bytes = if binary then
             val (b, notes) = check(XlsbPivotTable.binary(path, formats(root)));
             notes.foreach(loss(path, _));
+            val mapped = check(importDxfs(dxfIds))
+            if mapped.nonEmpty then
+              check(Biff12.foldFrames(path, b, ()) { (_, r) =>
+                if r.kind == 303 then
+                  r.int(2).flatMap { id =>
+                    if id == -1 then Right(())
+                    else
+                      mapped
+                        .get(id)
+                        .toRight(XLError.ParseError(path, "missing pivot differential style"))
+                        .map(i => {
+                          java.nio.ByteBuffer
+                            .wrap(b)
+                            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                            .putInt(r.payloadOffset + 2, i);
+                          ()
+                        })
+                  }
+                else Right(())
+              })
             b
-          else xmlBytes(formats(root))
+          else
+            val mapped = check(importDxfs(dxfIds)); val styled = formats(root)
+            xmlBytes(styled.copy(child = styled.child.map {
+              case c: Elem if c.label == "formats" =>
+                c.copy(child = c.child.map {
+                  case f: Elem if f.label == "format" =>
+                    f.attribute("dxfId")
+                      .flatMap(_.text.toIntOption)
+                      .flatMap(mapped.get)
+                      .fold(f)(i =>
+                        f.copy(attributes =
+                          new UnprefixedAttribute("dxfId", i.toString, f.attributes.remove("dxfId"))
+                        )
+                      )
+                  case n => n
+                })
+              case n => n
+            }))
           Right(bytes -> cacheDst)
         view() match
           case Left(e) => loss(path, e.message)
@@ -183,5 +263,13 @@ private[io] object ConversionPivots:
             out.add(dest, data, typ("pivotTable", binary)); take(out.attach(dst, tableType, dest));
             take(out.attach(dest, cacheType, cacheDst))
       }
+    }
+    palette.foreach { (path, table) =>
+      if table.changed then
+        out.add(
+          path,
+          table.bytes,
+          if binary then "application/vnd.ms-excel.styles" else XmlUtil.ctStyles
+        )
     }
     Right(consumed.toSet)

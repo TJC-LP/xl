@@ -75,7 +75,7 @@ private[xlsb] object XlsbStyleXml:
   def rgba(bytes: Int): String =
     f"${(bytes >>> 24) & 255}%02X${bytes & 255}%02X${(bytes >>> 8) & 255}%02X${(bytes >>> 16) & 255}%02X"
 
-  private def color(r: Biff12.Record, at: Int, label: String): XLResult[Option[Elem]] = for
+  private[xlsb] def color(r: Biff12.Record, at: Int, label: String): XLResult[Option[Elem]] = for
     flags <- r.byte(at); id <- r.byte(at + 1); t <- r.u16(at + 2); value <- r.int(at + 4)
     kind = flags >>> 1
     _ <- Either.cond(kind <= 3, (), r.invalid("unknown style color"))

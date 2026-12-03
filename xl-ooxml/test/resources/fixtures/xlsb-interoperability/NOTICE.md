@@ -8,3 +8,7 @@ These unmodified test workbooks come from the LibreOffice spreadsheet QA suite. 
 - [tdf151505.xlsb](https://github.com/LibreOffice/core/blob/e73fc4335bf2/sc/qa/unit/data/xlsb/tdf151505.xlsb) contains a worksheet filter on A1:B5 with values 1, 3 and 4 selected in the first column.
 
 - [groupwithcalcfields.xlsx](https://github.com/LibreOffice/core/blob/8c8e52feebcc2f48c2212351e783015021281b78/sc/qa/unit/data/xlsx/pivot-table/groupwithcalcfields.xlsx) pairs manually grouped cache fields with a calculated measure.
+
+- [tdf122473_PivotTableLabelRotation.xlsx](https://github.com/LibreOffice/core/blob/766e4da2bbce7a6bc2ae4c9ddb5889cdee73be6f/sc/qa/unit/data/xlsx/pivot-table/tdf122473_PivotTableLabelRotation.xlsx) uses two pivot-only differential formats for rotated headings.
+
+- [PivotTableCellFormatsTest_12_WholeLabelColumnSelected.xlsx](https://github.com/LibreOffice/core/blob/97449d4906f6a23a691a2bd472949a50000c6715/sc/qa/unit/data/xlsx/pivot-table/PivotTableCellFormatsTest_12_WholeLabelColumnSelected.xlsx) colors a selected label column with a pivot-only differential fill.
