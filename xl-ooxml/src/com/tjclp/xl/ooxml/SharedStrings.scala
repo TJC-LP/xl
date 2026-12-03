@@ -166,7 +166,7 @@ final case class SharedStrings(
           elem("r")(rPrElems ++ Seq(textElem)*)
         }
 
-        elem("si")(runElems*)
+        elem("si")((runElems ++ PhoneticXml.elements(richText))*)
     }
 
     elem(
@@ -219,6 +219,7 @@ final case class SharedStrings(
 
             writer.endElement() // r
           }
+          PhoneticXml.elements(richText).foreach(writer.writeElem)
           writer.endElement() // si
       }
     }
@@ -452,17 +453,19 @@ object SharedStrings extends XmlReadable[SharedStrings]:
     val entries = siElems.map { si =>
       val rElems = getChildren(si, "r")
 
-      if rElems.nonEmpty then
-        // RichText: parse runs with formatting
-        parseTextRuns(rElems).map(rt => Right(rt): SSTEntry)
-      else
-        // Simple text: extract from <t> (preserving whitespace, NO normalization for storage,
-        // decoding _xHHHH_ escapes — GH-288)
-        (si \ "t").headOption
-          .collect { case elem: Elem => elem }
-          .map(e => decodeXstring(getTextPreservingWhitespace(e))) match
-          case Some(text) => Right(Left(text): SSTEntry)
-          case None => Left("SharedString <si> missing <t> element and has no <r> runs")
+      val base: Either[String, CellValue] =
+        if rElems.nonEmpty then parseTextRuns(rElems).map(CellValue.RichText.apply)
+        else
+          (si \ "t").headOption
+            .collect { case e: Elem =>
+              CellValue.Text(decodeXstring(getTextPreservingWhitespace(e)))
+            }
+            .toRight("SharedString <si> missing <t> element and has no <r> runs")
+      base.flatMap(PhoneticXml.attach(si, _)).flatMap {
+        case CellValue.Text(text) => Right(Left(text): SSTEntry)
+        case CellValue.RichText(t) => Right(Right(t): SSTEntry)
+        case _ => Left("invalid shared string value")
+      }
     }
 
     val errors = entries.collect { case Left(err) => err }

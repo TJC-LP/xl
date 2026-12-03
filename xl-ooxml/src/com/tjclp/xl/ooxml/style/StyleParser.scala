@@ -65,6 +65,17 @@ object WorkbookStyles:
     val fonts = parseFonts(elem)
     val fills = parseFills(elem)
     val borders = parseBorders(elem)
+    val phoneticFonts = (elem \ "fonts" \ "font").collect { case f: Elem =>
+      val extra = f.child
+        .collect { case c: Elem => c }
+        .exists(c =>
+          !Set("name", "b", "i", "u", "sz", "color")(
+            c.label
+          ) || (c.label == "color" && !c.attributes.asAttrMap.keySet
+            .subsetOf(Set("rgb", "theme", "tint")))
+        )
+      Option.when(extra)(com.tjclp.xl.ooxml.PhoneticXml.fontProperties(f))
+    }.toVector
     val cellStyles = parseCellXfs(elem, fonts, fills, borders, numFmts)
     val dxfs = (elem \ "dxfs").headOption
       .collect { case e: Elem => getChildren(e, "dxf").toVector }
@@ -79,7 +90,9 @@ object WorkbookStyles:
         dxfs = dxfs,
         normalFont = parseNormalFont(elem, fonts),
         xfIds = parseXfIds(elem),
-        preserved = PreservedStyleParts.fromXml(elem)
+        preserved = PreservedStyleParts.fromXml(elem),
+        richRunProperties =
+          if phoneticFonts.exists(_.isDefined) then phoneticFonts else Vector.empty
       )
     )
 

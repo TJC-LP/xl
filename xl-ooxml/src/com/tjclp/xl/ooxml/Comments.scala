@@ -192,14 +192,17 @@ object OoxmlComments extends XmlReadable[OoxmlComments]:
   private def parseCommentText(textElem: Elem): Either[String, RichText] =
     val runElems = textElem.child.collect { case e: Elem if e.label == "r" => e }
 
-    if runElems.isEmpty then
-      // Plain text comment (no rich formatting) - create single run
-      val text = decodeXstring((textElem \ "t").headOption.fold(textElem.text.trim)(_.text))
-      if text.isEmpty then Left("Comment <text> element is empty")
-      else Right(RichText.plain(text))
-    else
-      // Rich text comment - parse runs
-      parseTextRuns(runElems)
+    val base: Either[String, RichText] =
+      if runElems.isEmpty then
+        // Plain text comment (no rich formatting) - create single run
+        val text = decodeXstring((textElem \ "t").headOption.fold(textElem.text.trim)(_.text))
+        if text.isEmpty then Left("Comment <text> element is empty")
+        else Right(RichText.plain(text))
+      else
+        // Rich text comment - parse runs
+        parseTextRuns(runElems)
+
+    base.flatMap(rt => PhoneticXml.read(textElem, rt.toPlainText).map(_.fold(rt)(rt.withPhonetics)))
 
   /**
    * Write comments to XML.
@@ -351,4 +354,4 @@ object OoxmlComments extends XmlReadable[OoxmlComments]:
       elem("r")(rPrElem.toList :+ textElem*)
     }
 
-    elem("text")(runElems*)
+    elem("text")((runElems ++ PhoneticXml.elements(text))*)

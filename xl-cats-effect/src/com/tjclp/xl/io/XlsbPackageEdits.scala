@@ -142,13 +142,13 @@ private[io] object XlsbPackageEdits:
         .flatMap(
           _.ordered
             .collect { case (_, Some(Cell(_, CellValue.RichText(rt), _, _))) =>
-              rt.runs.flatMap(_.font)
+              rt.fontSources.flatMap(_._1).toVector
             }
             .flatten
         )
         .distinct
       moreFonts = (fonts ++ deltas.flatMap(
-        _.after.comments.valuesIterator.flatMap(_.text.runs.flatMap(_.font))
+        _.after.comments.valuesIterator.flatMap(_.text.fontSources.flatMap(_._1))
       )).distinct
       rowAndColStyles = deltas
         .flatMap(d =>
@@ -174,8 +174,8 @@ private[io] object XlsbPackageEdits:
           val cells = d.ordered.iterator.collect {
             case (ref, Some(cell @ Cell(_, CellValue.RichText(rt), _, _)))
                 if !d.before.cells.get(ref).exists(_.value == cell.value) =>
-              rt.runs.iterator
-                .flatMap(_.rawRPrXml)
+              rt.fontSources
+                .flatMap(_._2)
                 .map(s => s"${d.after.name.value}!${ref.toA1}" -> s)
           }.flatten
           val notes = d.after.comments.toVector
@@ -183,8 +183,8 @@ private[io] object XlsbPackageEdits:
             .iterator
             .filterNot((ref, n) => d.before.comments.get(ref).exists(_.text == n.text))
             .flatMap { (ref, n) =>
-              n.text.runs.iterator
-                .flatMap(_.rawRPrXml)
+              n.text.fontSources
+                .flatMap(_._2)
                 .map(s => s"${d.after.name.value}!${ref.toA1} note" -> s)
             }
           cells ++ notes

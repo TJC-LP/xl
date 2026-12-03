@@ -248,7 +248,7 @@ private[xl] object XlsbRowWriter:
 
     private def richPayload(v: CellValue, xf: Int): XLResult[Array[Byte]] =
       val register = v match
-        case CellValue.RichText(rt) => registry.register(rt.runs)
+        case CellValue.RichText(rt) => registry.register(rt)
         case _ => Right(())
       register.flatMap(_ =>
         XlsbRichString.write(

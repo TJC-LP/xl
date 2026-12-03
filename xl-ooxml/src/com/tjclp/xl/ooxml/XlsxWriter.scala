@@ -151,7 +151,7 @@ object XlsxWriter:
 
         case Some(ctx) =>
           // GH-785: refused before any byte is written
-          keptSheetNameClash(normalized, ctx).map { _ =>
+          PhoneticXml.check(normalized).flatMap(_ => keptSheetNameClash(normalized, ctx)).map { _ =>
             // Surgical mode with source: use atomic temp file to prevent corruption
             target match
               case OutputPath(destPath) =>
@@ -162,7 +162,7 @@ object XlsxWriter:
 
         case None =>
           // No source context: safe to write directly (no surgical preservation)
-          Right(unifiedWrite(normalized, None, target, config))
+          PhoneticXml.check(normalized).map(_ => unifiedWrite(normalized, None, target, config))
 
     catch
       case e: com.tjclp.xl.error.XLException => Left(e.error)
@@ -480,7 +480,11 @@ object XlsxWriter:
                       com.tjclp.xl.richtext.TextRun("\n")
                     )
                   )
-              textWithNewline
+              textWithNewline.copy(phonetics =
+                comment.text.phonetics.map(
+                  _.explicit(comment.text.toPlainText.length).shifted(authorRun.text.length + 1)
+                )
+              )
             case _ =>
               // Unauthored, or the text already leads with its own author-prefix run
               // (file-authored comment) — never synthesize a second prefix (GH-433).
@@ -2340,7 +2344,7 @@ object XlsxWriter:
       if plan.extraRegenerated.isEmpty then (plan, regen)
       else settleSharedStrings(regen ++ plan.extraRegenerated)
     val (sstPlan, sheetsToRegenerate) = settleSharedStrings(baseRegeneratedSheets)
-    val sst = sstPlan.sst
+    val unboundSst = sstPlan.sst
     val regenerateSharedStrings = sstPlan.regenerate
 
     // xl/calcChain.xml lists every formula cell by sheet id, and Excel checks it on open: an entry
@@ -2363,12 +2367,15 @@ object XlsxWriter:
     // combined, or freshly generated. The old `if regenerateSharedStrings then sst else None`
     // orphaned a verbatim-copied SST: modified sheets re-inlined every string while
     // sharedStrings.xml still shipped (GH-277).
-    val sstForSheets = sst
 
     // Build style index (automatic optimization based on sourceContext). Any sheet regenerated
     // from a source-backed workbook needs a local-to-workbook style remapping.
-    val (styleIndex, sheetRemappings) =
+    val (baseStyleIndex, sheetRemappings) =
       StyleIndex.fromWorkbook(workbook, sheetsRequiringRemapping = sheetsToRegenerate)
+    val phonetic = PhoneticXml.bind(workbook, baseStyleIndex)
+    val styleIndex = phonetic.index
+    val sst = unboundSst.map(phonetic.sst)
+    val sstForSheets = sst
 
     // Parse preserved styles metadata (namespaces, dxfs, named styles, palette) if source available
     val (preservedStylesAttrs, preservedStylesScope, preservedDxfs, preservedStyleParts) =
@@ -2406,7 +2413,8 @@ object XlsxWriter:
       preservedStylesAttrs,
       preservedStylesScope,
       cfPlan.mergedDxfs,
-      preservedStyleParts
+      preservedStyleParts,
+      phonetic.raw
     )
 
     // GH-387: a scratch write (no source theme to copy) whose emitted artifacts reference theme
@@ -2436,7 +2444,12 @@ object XlsxWriter:
       }
 
     // Build comments data and VML drawings
-    val commentsBySheet = buildCommentsData(workbook)
+    val commentsBySheet = buildCommentsData(workbook).view
+      .mapValues(c =>
+        if phonetic.ids.isEmpty then c
+        else c.copy(comments = c.comments.map(n => n.copy(text = phonetic.text(n.text))))
+      )
+      .toMap
     val vmlDrawings = commentsBySheet.map { case (idx, comments) =>
       idx -> VmlDrawing.generateForComments(comments, idx)
     }
@@ -2890,7 +2903,9 @@ object XlsxWriter:
         sourceContext.foreach(ctx => copyPreservedPart(ctx.content, sharedStringsPath, zip))
 
       // Write sheets: regenerate modified, copy unmodified (if source available)
-      workbook.sheets.zipWithIndex.foreach { case (sheet, idx) =>
+      workbook.sheets.zipWithIndex.foreach { case (originalSheet, idx) =>
+        val sheet =
+          if sheetsToRegenerate.contains(idx) then phonetic.sheet(originalSheet) else originalSheet
         if sheetsToRegenerate.contains(idx) then
           // Regenerate modified sheet with preserved metadata (if available, via the GH-136
           // pre-pass cache — parsed once, consumed by both the cf plan and this loop).

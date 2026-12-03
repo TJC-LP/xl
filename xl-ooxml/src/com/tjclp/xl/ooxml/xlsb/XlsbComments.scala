@@ -44,7 +44,7 @@ private[xlsb] object XlsbComments:
       val text = runs.headOption.map { first =>
         // BrtCommentText requires fRichStr, even for a wholly unformatted note.
         val explicit = first.copy(font = first.font.orElse(styles.index.fonts.headOption))
-        CellValue.RichText(RichText(explicit +: runs.drop(1)))
+        CellValue.RichText(c.text.copy(runs = explicit +: runs.drop(1)))
       }
       for
         uid <- XlsbStyleUids.prefixValue(c.guid)

@@ -402,7 +402,13 @@ private[io] object XlsbImport:
               (r, i) => data.rich(r, i, config.maxStringLength),
               data.dynamic
             )
-            layout <- XlsbSheetLayout.read(p, bytes, cells)
+            annotated <- com.tjclp.xl.ooxml.PhoneticXml.inheritSheet(
+              cells,
+              data.styles,
+              p,
+              com.tjclp.xl.ooxml.xlsb.XlsbSheetHints.read(p, bytes, sheet = true)
+            )
+            layout <- XlsbSheetLayout.read(p, bytes, annotated)
             sheet <- XlsbObjectReader.sheet(
               p,
               bytes,

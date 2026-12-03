@@ -33,6 +33,8 @@ class PublishedCoreCompatibilitySpec extends FunSuite:
     assertEquals(companion.fromProduct(Tuple.fromArray(args)), base)
 
   test("0.28.1 case-class callers keep their binary entry points and later editing metadata") {
+    val string = com.tjclp.xl.richtext.RichText.plain("A")
+    check(string, string.withPhonetics(com.tjclp.xl.richtext.PhoneticText.ruby(0, 1, "a")), 1)
     val style = CellStyle()
     check(style, style.withProtection(CellProtection(false, true)), 6)
     val sheet = Sheet(SheetName.unsafe("Model"))

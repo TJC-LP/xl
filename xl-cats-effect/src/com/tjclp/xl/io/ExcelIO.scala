@@ -516,11 +516,18 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
 
   // Helper: Load styles.xml and parse into WorkbookStyles
   private def loadStylesSync(zipFile: ZipFile): Either[String, WorkbookStyles] =
+    loadStylesSync(zipFile, XlsxReader.ReaderConfig.permissive)
+  private def loadStylesSync(
+    zipFile: ZipFile,
+    config: XlsxReader.ReaderConfig
+  ): Either[String, WorkbookStyles] =
     val stylesEntry = Option(zipFile.getEntry("xl/styles.xml"))
     stylesEntry match
       case None => Right(WorkbookStyles.default)
       case Some(entry) =>
-        val xml = new String(zipFile.getInputStream(entry).readAllBytes(), "UTF-8")
+        val xml = scala.util.Using.resource(ZipEntryGuard.open(zipFile, entry, config))(in =>
+          new String(in.readAllBytes(), "UTF-8")
+        )
         XmlSecurity.parseSafe(xml, "xl/styles.xml") match
           case Left(err) => Left(s"Failed to parse styles.xml: ${err.message}")
           case Right(elem) => WorkbookStyles.fromXml(elem)
@@ -541,6 +548,15 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
         val stream = ZipEntryGuard.open(zipFile, entry, config)
         try
           SaxSharedStringsReader.parse(stream) match
+            case Right(sst) if sst.strings.exists(_.toOption.exists(_.phonetics.isDefined)) =>
+              loadStylesSync(zipFile, config).left.map(new Exception(_)).map { styles =>
+                Some(
+                  SharedStrings.fromDedupedEntries(
+                    sst.strings.map(_.map(t => com.tjclp.xl.ooxml.PhoneticXml.resolve(t, styles))),
+                    sst.totalCount
+                  )
+                )
+              }
             case Right(sst) => Right(Some(sst))
             case Left(err) => Left(new Exception(s"Failed to parse shared strings: $err"))
         catch case limit: ZipEntryGuard.LimitExceeded => Left(new XLException(limit.error))
@@ -771,12 +787,15 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
               .flatMap { stream =>
                 val rowBounds = range.map(r => (r.start.row.index1, r.end.row.index1))
                 val colBounds = range.map(r => (r.start.col.index0, r.end.col.index0))
-                SaxStreamingReader.parseWorksheetStream[F](
+                lazy val phoneticFonts = loadStylesSync(zipFile, XlsxReader.ReaderConfig.permissive)
+                  .fold(e => throw new Exception(e), identity)
+                SaxStreamingReader.parseWorksheetWithRuby[F](
                   stream,
                   sst,
                   rowBounds,
                   colBounds,
-                  cellMetadata
+                  cellMetadata,
+                  t => com.tjclp.xl.ooxml.PhoneticXml.resolve(t, phoneticFonts)
                 )
               }
           case None =>

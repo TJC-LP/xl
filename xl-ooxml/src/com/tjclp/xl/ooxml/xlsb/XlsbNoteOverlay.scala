@@ -180,7 +180,7 @@ private[xl] object XlsbNoteOverlay:
           )
           initial = first.copy(font = first.font.orElse(Some(default)))
           raw <- XlsbRichString.write(
-            CellValue.RichText(RichText(initial +: runs.drop(1))),
+            CellValue.RichText(comment.text.copy(runs = initial +: runs.drop(1))),
             ids,
             0,
             fonts.size,

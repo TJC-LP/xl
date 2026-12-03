@@ -52,7 +52,7 @@ private[xlsb] object XlsbWriteStyles:
     val runFonts = wb.sheets.iterator.flatMap { sheet =>
       sheet.cells.iterator.flatMap { c =>
         c.value match
-          case CellValue.RichText(rt) => rt.runs.iterator.flatMap(_.font)
+          case CellValue.RichText(rt) => rt.fontSources.flatMap(_._1)
           case _ => Iterator.empty
       }
     }
@@ -60,7 +60,7 @@ private[xlsb] object XlsbWriteStyles:
       .sortBy(_._1)
       .iterator
       .flatMap(_._2.comments.iterator)
-      .flatMap(_.text.runs.iterator.flatMap(_.font))
+      .flatMap(_.text.fontSources.flatMap(_._1))
     val allFonts = (base.fonts.iterator ++ runFonts ++ commentFonts).distinct.toVector
     XlsbWriteStyles(base.copy(fonts = allFonts), ids, base.indexOf(dateStyle).value)
 

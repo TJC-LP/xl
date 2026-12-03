@@ -34,7 +34,7 @@ private[xl] object XlsbRunFonts:
       val cells = sheet.cells.iterator.flatMap { c =>
         c.value match
           case CellValue.RichText(rt) =>
-            rt.runs.iterator.flatMap(_.rawRPrXml).map(s => (s"${sheet.name.value}!${c.toA1}", s))
+            rt.fontSources.flatMap(_._2).map(s => (s"${sheet.name.value}!${c.toA1}", s))
           case _ => Iterator.empty
       }
       val noteText = storedNotes.get(index) match
@@ -42,8 +42,8 @@ private[xl] object XlsbRunFonts:
         case None => sheet.comments.toVector.map((ref, c) => ref -> c.text)
       val notes =
         noteText.sortBy((r, _) => (r.row.index0, r.col.index0)).iterator.flatMap { (r, text) =>
-          text.runs.iterator
-            .flatMap(_.rawRPrXml)
+          text.fontSources
+            .flatMap(_._2)
             .map(s => (s"${sheet.name.value}!${r.toA1} note", s))
         }
       cells ++ notes
@@ -105,8 +105,17 @@ private[xl] object XlsbRunFonts:
     yield result
 
   private def fontKey(bytes: Vector[Byte]): Vector[Byte] =
-    // BrtFont.grbit bit 0 is reserved; Excel's font weight lives at byte 4.
-    if bytes.size > 2 then bytes.updated(2, (bytes(2) & 0xfe).toByte) else bytes
+    // Compare the meaningful font fields. An indexed/automatic/theme color can carry a
+    // cached RGB value, and FontFlags has three ignored fields (§§2.4.337 and 2.5.53).
+    if bytes.size < 20 then bytes
+    else
+      val b = bytes.toArray
+      b(2) = (b(2) & 0xfa).toByte; b(3) = 0
+      val color = (b(12) & 255) >>> 1
+      b(12) = ((color << 1) | (if color == 2 then 1 else 0)).toByte
+      if color == 0 || color == 2 then b(13) = 0
+      if color != 2 then java.util.Arrays.fill(b, 16, 20, 0.toByte)
+      b.toVector
 
   def resolve(xml: String, fonts: Map[com.tjclp.xl.styles.font.Font, Int]): XLResult[Int] =
     for
@@ -150,10 +159,10 @@ private[xl] object XlsbRunFonts:
           Left(XLError.StyleError("too many XLSB fonts for streaming rich text"))
         case None =>
           val id = count; extra += bytes; native.update(key, id); Right(id)
-    def register(runs: Vector[TextRun]): XLResult[Unit] =
+    def register(rich: com.tjclp.xl.richtext.RichText): XLResult[Unit] =
       initialized.flatMap(_ =>
-        runs.traverse_ { run =>
-          run.rawRPrXml match
+        rich.fontSources.toVector.traverse_ { (font, props) =>
+          props match
             case Some(xml) if !raw.contains(xml) =>
               encode(xml, "streamed rich text").flatMap { (bytes, loss) =>
                 loss.headOption match
@@ -165,7 +174,7 @@ private[xl] object XlsbRunFonts:
               }
             case Some(_) => Right(())
             case None =>
-              run.font.filterNot(typed.contains).traverse_ { font =>
+              font.filterNot(typed.contains).traverse_ { font =>
                 XlsbStyleWriter
                   .fontRecord(font)
                   .flatMap(b => intern(b.toVector))
