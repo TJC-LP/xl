@@ -59,6 +59,14 @@ private[io] object XlsbFiles:
           else if workbook.copy(sourceContext = None) == binary.baseline then Right(())
           else XlsbPackageEdits(temp, ctx, binary, workbook)
         }
+      case None if workbook.sourceContext.isDefined =>
+        Left(
+          XLError.UnsupportedCapability(
+            "write XLSB",
+            "XML source package",
+            "Use Excel.write with an .xlsb output or WorkbookConversion.convert for a conversion report."
+          )
+        )
       case None =>
         atomicWrite(path)(temp =>
           XlsbWriter.writeToBytes(workbook).map { bytes =>

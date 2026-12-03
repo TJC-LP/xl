@@ -5,7 +5,7 @@ import java.nio.charset.StandardCharsets
 import scala.util.boundary
 import scala.util.boundary.break
 
-import com.tjclp.xl.addressing.{ARef, Column, Row, SheetName}
+import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row, SheetName}
 import com.tjclp.xl.error.{XLError, XLResult}
 
 /**
@@ -14,12 +14,34 @@ import com.tjclp.xl.error.{XLError, XLResult}
  * Unresolved workbook indices and unmodeled tokens stay opaque.
  */
 object XlsbFormula:
-  /** Sheet keys are XTI indices, name keys are one-based BrtName indices. */
+  /** Workbook-resident ListObject addressed by a PtgList. Columns are in physical table order. */
+  final case class Table(
+    sheet: String,
+    name: String,
+    displayName: String,
+    range: CellRange,
+    columns: Vector[String]
+  )
+
+  /**
+   * Sheet keys are XTI indices, name keys are one-based BrtName indices. Table map keys preserve
+   * the 32-bit idList field (including its upper bit).
+   */
+
   final case class Context(
     sheets: Map[Int, String] = Map.empty,
     names: Map[Int, String] = Map.empty,
-    externalNames: Map[(Int, Int), String] = Map.empty
-  )
+    externalNames: Map[(Int, Int), String] = Map.empty,
+    tables: Map[Int, Table] = Map.empty,
+    currentSheet: Option[String] = None
+  ):
+    private[xlsb] lazy val tableByName: Map[String, (Int, Table)] =
+      val aliases = tables.toVector.flatMap { (i, t) =>
+        Vector(t.name, t.displayName)
+          .distinctBy(_.toUpperCase(java.util.Locale.ROOT))
+          .map(n => n.toUpperCase(java.util.Locale.ROOT) -> (i, t))
+      }
+      aliases.groupMap(_._1)(_._2).collect { case (key, Vector(only)) => key -> only }
 
   enum Decoded(val original: Vector[Byte]):
     case Expression(text: String, bytes: Vector[Byte]) extends Decoded(bytes)
@@ -203,13 +225,29 @@ object XlsbFormula:
           case 0x15 => push(Expr("(" + pop().text + ")"))
           case 0x16 => push(Expr(""))
           case 0x17 => push(Expr(quote(tokens.string())))
+          case 0x18 =>
+            val ext = tokens.u8()
+            if ext != 0x19 then opaque(f"unmodeled extended token 0x$ext%02x")
+            val ixti = tokens.u16()
+            val flags = tokens.u16()
+            val id = tokens.i32()
+            val a = tokens.u16()
+            val b = tokens.u16()
+            if (flags & 0x1000) != 0 then push(Expr("#REF!"))
+            else if (flags & 0x2000) != 0 then opaque(s"external table reference in XTI $ixti")
+            else
+              val table = context.tables.getOrElse(
+                id,
+                opaque(s"unresolved table ${Integer.toUnsignedLong(id)}")
+              )
+              push(Expr(XlsbStructuredReference.render(table, flags, a, b).fold(bad, identity)))
           case 0x19 =>
             val attr = tokens.u8()
             val value = tokens.u16()
             attr match
               case 0x10 => push(Expr("SUM" + argList(1).mkString("(", ",", ")")))
               case 0x04 => tokens.take(2 * (1 + value)); ()
-              case 0x00 | 0x01 | 0x02 | 0x08 | 0x20 | 0x40 | 0x41 | 0x80 => ()
+              case 0x00 | 0x01 | 0x02 | 0x08 | 0x20 | 0x21 | 0x40 | 0x41 | 0x80 => ()
               case _ => opaque(s"unmodeled PtgAttr $attr")
           case 0x1c => push(Expr(err(tokens)))
           case 0x1d => push(Expr(bool(tokens)))

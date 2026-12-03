@@ -15,9 +15,31 @@ import com.tjclp.xl.workbooks.{CalcMode, CalcPr, DefinedName, Workbook}
 private[xl] final class XlsbCalculation(
   wb: Workbook,
   streamHasFormulas: Boolean = false,
-  streamedSymbols: Vector[String] = Vector.empty
+  streamedSymbols: Vector[String] = Vector.empty,
+  externalBooks: Vector[(String, Vector[String])] = Vector.empty
 ):
   private val sheets = wb.sheets.zipWithIndex.map((s, i) => i -> s.name.value).toMap
+  private val extXtis = externalBooks.zipWithIndex.flatMap { case ((_, tabs), book) =>
+    tabs.zipWithIndex.map((name, tab) => (book + 1, tab, s"[${book + 1}]$name"))
+  }
+  private val qualified = sheets ++ extXtis.zipWithIndex.map { (x, i) =>
+    (wb.sheets.size + i) -> x._3
+  }
+  private val tableSymbols =
+    if !wb.sheets.exists(_.tables.nonEmpty) then Map.empty[Int, XlsbFormula.Table]
+    else
+      val (ordered, _, _) = com.tjclp.xl.ooxml.XlsxWriter.buildTablesData(wb, Map.empty)
+      ordered.iterator.flatMap { (i, entries) =>
+        entries.iterator.map { (t, id) =>
+          id.toInt -> XlsbFormula.Table(
+            wb.sheets(i).name.value,
+            t.name,
+            t.displayName,
+            t.range,
+            t.columns.map(_.name)
+          )
+        }
+      }.toMap
   private val names = wb.effectiveDefinedNames.zipWithIndex.map((n, i) => (i + 1) -> n)
   private val hasFormulas =
     streamHasFormulas || wb.sheets.exists(_.cells.hasTag(CellStore.FormulaTags))
@@ -87,7 +109,12 @@ private[xl] final class XlsbCalculation(
     val resolved =
       visible.iterator.map((i, n) => n.name.toLowerCase(Locale.ROOT) -> (i, n.name)).toMap
     val extras = generatedNames.zipWithIndex.map((s, i) => (names.size + i + 1) -> s)
-    XlsbFormula.Context(sheets, resolved.valuesIterator.toMap ++ extras)
+    XlsbFormula.Context(
+      qualified,
+      resolved.valuesIterator.toMap ++ extras,
+      tables = tableSymbols,
+      currentSheet = scope.flatMap(sheets.get)
+    )
 
   def workbookRecords: XLResult[Array[Byte]] =
     for
@@ -99,18 +126,20 @@ private[xl] final class XlsbCalculation(
       )
       calc <- calcProperties
     yield Biff12Out.encode { out =>
-      if hasFormulas || names.nonEmpty then
+      if hasFormulas || names.nonEmpty || externalBooks.nonEmpty then
         out.record(353) // BrtBeginExternals
         out.record(357) // BrtSupSelf
+        externalBooks.foreach { (rid, _) => out.record(355, Biff12Out.encode(_.wideString(rid))) }
         out.record(
           362,
           Biff12Out.encode { p =>
-            p.int(sheets.size)
+            p.int(sheets.size + extXtis.size)
             wb.sheets.indices.foreach { i =>
               p.int(0) // BrtSupSelf is the first supporting book
               p.int(i)
               p.int(i)
             }
+            extXtis.foreach((book, tab, _) => { p.int(book); p.int(tab); p.int(tab) })
           }
         )
         out.record(354)
