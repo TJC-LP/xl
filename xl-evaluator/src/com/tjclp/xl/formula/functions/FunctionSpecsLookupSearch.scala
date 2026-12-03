@@ -1,5 +1,6 @@
 package com.tjclp.xl.formula.functions
 
+import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.formula.ast.{TExpr, ExprValue}
 import com.tjclp.xl.formula.eval.{ArrayResult, EvalError, RangeOperand}
 import com.tjclp.xl.formula.parser.ParseError
@@ -34,6 +35,7 @@ trait FunctionSpecsLookupSearch extends FunctionSpecsBase:
     call: => String,
     ctx: EvalContext
   ): Either[EvalError, Option[Int]] =
+    import ctx.given
     val vertical = lookupArray.width == 1
     val size = if vertical then lookupArray.height else lookupArray.width
     def at(i: Int): ARef =
@@ -123,7 +125,7 @@ trait FunctionSpecsLookupSearch extends FunctionSpecsBase:
     line: LookupLine,
     lookup: ExprValue,
     rangeMatch: Boolean
-  ): Either[EvalError, Option[Int]] =
+  )(using DateSystem): Either[EvalError, Option[Int]] =
     if rangeMatch then
       line.storedKeys.map(keys =>
         approximateMatch(keys.zipWithIndex.map(_.swap), lookup, -1, lastOnTie = true)
@@ -136,6 +138,7 @@ trait FunctionSpecsLookupSearch extends FunctionSpecsBase:
       Arity.Range(3, 4),
       flags = FunctionFlags(lift = ArrayLift.all)
     ) { (args, ctx) =>
+      import ctx.given
       val (lookupExpr, table, colIndexExpr, rangeLookupOpt) = args
       val rangeLookupExpr = rangeLookupOpt.getOrElse(TExpr.Lit(true))
       for
@@ -206,6 +209,7 @@ trait FunctionSpecsLookupSearch extends FunctionSpecsBase:
       Arity.Range(3, 4),
       flags = FunctionFlags(lift = ArrayLift.all)
     ) { (args, ctx) =>
+      import ctx.given
       val (lookupExpr, table, rowIndexExpr, rangeLookupOpt) = args
       val rangeLookupExpr = rangeLookupOpt.getOrElse(TExpr.Lit(true))
       for
@@ -291,6 +295,7 @@ trait FunctionSpecsLookupSearch extends FunctionSpecsBase:
     args: XLookupArgs,
     ctx: EvalContext
   ): Either[EvalError, Either[CellValue, RangeOperand]] =
+    import ctx.given
     val (lookupValue, lookupLoc, returnLoc, ifNotFoundSlot, matchModeSlot, searchModeSlot) = args
     // GH-654: XLOOKUP reads an empty optional slot as omitted — `XLOOKUP(x,a,b,,0)` is #N/A
     // when nothing matches, not a blank result (Excel and LibreOffice agree)
@@ -357,6 +362,7 @@ trait FunctionSpecsLookupSearch extends FunctionSpecsBase:
       Arity.Range(2, 3),
       flags = FunctionFlags(lift = ArrayLift.slots(0))
     ) { (args, ctx) =>
+      import ctx.given
       val (lookupExpr, lookupLoc, resultLocOpt) = args
       // position i of a range's line: the first row of a range wider than it is tall, otherwise
       // the first column (a vector is its own line)
