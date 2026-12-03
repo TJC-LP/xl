@@ -8,6 +8,7 @@ import fs2.{Chunk, Pull, Stream}
 import org.xml.sax.SAXParseException
 
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
+import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.cli.contract.{CliError, CliException, ErrorCode, Location, Warning}
 import com.tjclp.xl.error.{XLError, XLException}
 import com.tjclp.xl.io.{ExcelIO, RowData}
@@ -57,15 +58,19 @@ final class StreamingSource private (
         case _ => scanBounds(sheet)
     }
 
+  /** The book's date system, from `workbook.xml`: date-formatted serials display in it (#970). */
+  private def dateSystem: IO[DateSystem] = metadata.map(meta => DateSystem.of(meta.date1904))
+
   def rows(sheet: SheetName, window: CellRange): Stream[IO, Vector[CellRecord]] =
     Stream
-      .eval((sharedStrings, styles).tupled)
-      .flatMap { (table, st) =>
+      .eval((sharedStrings, styles, dateSystem).tupled)
+      .flatMap { (table, st, system) =>
         StreamingSource.dense(
           excel.readSheetStreamRange(path, sheet.value, window, table),
           sheet,
           window,
-          st
+          st,
+          system
         )
       }
       .handleErrorWith(e => Stream.raiseError[IO](located(sheet)(e)))
@@ -88,21 +93,29 @@ final class StreamingSource private (
 
   def occupied(sheet: SheetName): Stream[IO, CellRecord] =
     Stream
-      .eval((sharedStrings, styles).tupled)
-      .flatMap { (table, st) =>
+      .eval((sharedStrings, styles, dateSystem).tupled)
+      .flatMap { (table, st, system) =>
         excel.readSheetStream(path, sheet.value, table).flatMap { row =>
-          Stream.emits(StreamingSource.records(row, sheet, st))
+          Stream.emits(StreamingSource.records(row, sheet, st, system))
         }
       }
       .handleErrorWith(e => Stream.raiseError[IO](located(sheet)(e)))
 
   def detail(sheet: SheetName, ref: ARef, withStyle: Boolean): IO[CellDetail] =
-    (sharedStrings, styles).tupled.flatMap { (table, st) =>
+    (sharedStrings, styles, dateSystem).tupled.flatMap { (table, st, system) =>
       excel.streamCellDetails(path, sheet.value, ref, table, st).adaptError(located(sheet)).map {
         details =>
           val style = if withStyle then details.style else None
           CellDetail(
-            CellRecord.of(sheet, ref, details.value, style, hidden = None, mergedInto = None),
+            CellRecord.of(
+              sheet,
+              ref,
+              details.value,
+              style,
+              hidden = None,
+              mergedInto = None,
+              dateSystem = system
+            ),
             details.comment,
             hyperlink = None,
             // No graph without the workbook: the reader's token list is not the precedent set (a
@@ -238,7 +251,12 @@ object StreamingSource:
     }
 
   /** One streamed row's occupied cells as records, left to right. */
-  private def records(row: RowData, sheet: SheetName, styles: WorkbookStyles): Vector[CellRecord] =
+  private def records(
+    row: RowData,
+    sheet: SheetName,
+    styles: WorkbookStyles,
+    dateSystem: DateSystem
+  ): Vector[CellRecord] =
     row.cells.toVector.sortBy(_._1).map { (col, value) =>
       CellRecord.of(
         sheet,
@@ -246,7 +264,8 @@ object StreamingSource:
         value,
         row.cellStyles.get(col).flatMap(styles.styleAt),
         hidden = None,
-        mergedInto = None
+        mergedInto = None,
+        dateSystem = dateSystem
       )
     }
 
@@ -258,7 +277,8 @@ object StreamingSource:
     streamed: Stream[IO, RowData],
     sheet: SheetName,
     window: CellRange,
-    styles: WorkbookStyles
+    styles: WorkbookStyles,
+    dateSystem: DateSystem = DateSystem.Excel1900
   ): Stream[IO, Vector[CellRecord]] =
     val firstRow = window.start.row.index0
     val lastRow = window.end.row.index0
@@ -276,7 +296,8 @@ object StreamingSource:
               value,
               row.cellStyles.get(col).flatMap(styles.styleAt),
               hidden = None,
-              mergedInto = None
+              mergedInto = None,
+              dateSystem = dateSystem
             )
           case None => CellRecord.empty(sheet, ref, hidden = None, None)
       }
