@@ -35,3 +35,5 @@ Each reported loss includes its source part or cell and the affected feature. Th
 Rich text in cells, shared strings and notes uses the workbook’s indexed font table. Conversion retains run boundaries and native formatting, including theme colors and tints, underline styles, superscript and subscript, font family, charset and scheme. Source-backed cell and note edits and streamed rows use the same font indexing rules.
 
 Strict conversion identifies an unsupported run property and its cell or note location. AllowLoss records that property in the conversion report and retains its supported siblings.
+
+Worksheet AutoFilters retain their range and selected values, custom comparisons, date groups, top-ten and dynamic conditions, colors and icons. An Office 2010 alternate-content column exposes its modern condition and its older Excel fallback as `FilterCriteria.Alternate`. Strict conversion reports unrecognized criteria with their column IDs. An explicit lossy conversion can retain the other columns, and a native source-backed edit preserves untouched column records.
