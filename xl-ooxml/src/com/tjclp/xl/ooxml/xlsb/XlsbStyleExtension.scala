@@ -45,18 +45,17 @@ private[xlsb] object XlsbStyleExtension:
   private final case class Tables(
     rows: Map[Int, Table],
     codeIds: Map[NumFmt, Int],
-    usedFormatIds: Set[Int]
+    usedFormatIds: Set[Int],
+    originalFormats: Map[Int, NumFmt]
   ):
     def intern(section: Int, payload: Array[Byte]): (Tables, Int) =
       val (t, id) = rows(section).intern(payload)
       copy(rows = rows.updated(section, t)) -> id
     def format(style: CellStyle): XLResult[(Tables, Int)] = style.numFmt match
       case custom: NumFmt.Custom =>
-        codeIds
-          .get(custom)
-          .orElse(
-            style.numFmtId.filter(i => !usedFormatIds(i) && NumFmt.fromId(i).contains(custom))
-          ) match
+        NumFmt
+          .existingId(style.numFmtId, custom, originalFormats)
+          .orElse(codeIds.get(custom)) match
           case Some(id) => Right(this -> id)
           case None =>
             for
@@ -70,11 +69,14 @@ private[xlsb] object XlsbStyleExtension:
               usedFormatIds = usedFormatIds + id
             ) -> id
       case fmt =>
-        style.numFmtId
-          .filter(i => !usedFormatIds(i) && i >= 0 && i < 164)
+        val requested = style.numFmtId
+          .filter(i => i >= 0 && i < NumFmt.FirstCustomId)
           .orElse(NumFmt.builtInId(fmt))
-          .toRight(error("missing number format"))
-          .map(this -> _)
+        requested match
+          case Some(id) if originalFormats.get(id).exists(_ != fmt) =>
+            format(style.withNumFmt(NumFmt.Custom(NumFmt.formatCode(fmt))))
+          case Some(id) => Right(this -> id)
+          case None => Left(error("missing number format"))
 
   private final case class Layout(
     sections: Map[Int, Vector[Biff12.Record]],
@@ -134,8 +136,9 @@ private[xlsb] object XlsbStyleExtension:
     }.toMap
     val tables = Tables(
       existing,
-      model.customNumFmts.iterator.map(_.swap).toMap,
-      model.customNumFmts.map(_._1).toSet
+      model.customNumFmts.iterator.filter(_._1 >= NumFmt.FirstCustomId).map(_.swap).toMap,
+      model.customNumFmts.map(_._1).toSet,
+      model.customNumFmts.toMap
     )
     // When an optional table is absent its implicit slot zero must precede any newly added entry.
     for
@@ -222,12 +225,13 @@ private[xlsb] object XlsbStyleExtension:
             .fold(withBorder.format(style))(i => Right(withBorder -> i))
           (tables, format) = n
           encoded <- xfRecord(
-            style,
+            style.copy(numFmtId = Some(format)),
             Components(
               Map(style.font -> font),
               Map(style.fill -> fill),
               Map(style.border -> border),
-              Map(style.numFmt -> format)
+              Map(style.numFmt -> format),
+              Set(format)
             )
           )
           _ <- origin.traverse_ { (i, _, r) =>

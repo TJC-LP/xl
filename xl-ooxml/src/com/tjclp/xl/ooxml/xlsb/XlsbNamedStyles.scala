@@ -128,15 +128,17 @@ private[xl] object XlsbNamedStyles:
       val losses = Vector.newBuilder[String]
       val sourcePalette = source(indexed).map(e => prop(e, "rgb").map(_.toUpperCase(Locale.ROOT)))
       val targetPalette = target(indexed).map(e => prop(e, "rgb").map(_.toUpperCase(Locale.ROOT)))
-      if sourcePalette.nonEmpty && sourcePalette.size != 64 then
-        error("indexed palette must have 64 entries")
+      if sourcePalette.size > 64 || (source.bin.isDefined && sourcePalette.nonEmpty && sourcePalette.size != 64)
+      then error("native indexed palettes require 64 entries")
       val systemPalette = Vector.tabulate(64)(i =>
         com.tjclp.xl.ooxml.style.ColorHelpers.indexedColorToRgb(i).collect {
           case com.tjclp.xl.styles.color.Color.Rgb(v) => f"$v%08X"
         }
       )
-      val originalColors = if sourcePalette.isEmpty then systemPalette else sourcePalette
-      val targetColors = if targetPalette.isEmpty then systemPalette else targetPalette
+      // Some XML producers write only the initial palette positions. POI indexes these from
+      // zero; LibreOffice resolves the remaining slots against the default 64-color table.
+      val originalColors = sourcePalette ++ systemPalette.drop(sourcePalette.size)
+      val targetColors = targetPalette ++ systemPalette.drop(targetPalette.size)
       val different =
         originalColors.indices
           .filter(i =>
@@ -160,7 +162,15 @@ private[xl] object XlsbNamedStyles:
       if materialize && sourceUses.exists(different) then
         losses += "source and target use different indexed colors; imported named-style colors at conflicting indices were resolved to RGB"
       else if sourcePalette.nonEmpty && !keepTarget && sourcePalette != targetPalette then
-        result.update(indexed, source(indexed))
+        val rows = source(indexed)
+        val completed =
+          if binaryTarget then
+            rows ++ systemPalette
+              .drop(rows.size)
+              .flatten
+              .map(rgb => elem("rgbColor", "rgb" -> rgb)())
+          else rows
+        result.update(indexed, completed)
       def palette(e: Elem): Elem =
         val children = e.child.map { case n: Elem => palette(n); case x => x }
         val base = e.copy(child = children)
@@ -194,25 +204,48 @@ private[xl] object XlsbNamedStyles:
       val g = intern(fills, source(fills).map(palette))
       val b = intern(borders, source(borders).map(palette))
       val fmts = mutable.ArrayBuffer.from(target(formats))
-      val used = mutable.Set.from(fmts.map(e => value(id(e, "numFmtId"))))
-      val byCode = mutable.Map.from(
-        fmts.flatMap(e => prop(e, "formatCode").map(_ -> value(id(e, "numFmtId"))))
+      val declared = mutable.Map.from(
+        fmts.map(e =>
+          value(id(e, "numFmtId")) -> prop(e, "formatCode").getOrElse(
+            error("missing target format code")
+          )
+        )
       )
+      // A custom format and a localized built-in can have identical format strings but carry
+      // different Excel identities. Deduplicate custom definitions against other customs only.
+      val customByCode = mutable.LinkedHashMap.empty[String, Int]
+      fmts.foreach { e =>
+        val slot = value(id(e, "numFmtId"))
+        if slot >= 164 then
+          prop(e, "formatCode").foreach(code => customByCode.getOrElseUpdate(code, slot))
+      }
       val limit = if binaryTarget then 382 else 65535
+      def internCustom(fmt: Elem, sourceId: Int, code: String): Int = customByCode.getOrElseUpdate(
+        code, {
+          val n =
+            if sourceId >= 164 && sourceId <= limit && !declared.contains(sourceId) then sourceId
+            else
+              (164 to limit)
+                .find(i => !declared.contains(i))
+                .getOrElse(error("too many custom number formats"))
+          fmts += set(fmt, "numFmtId", n.toString); declared.update(n, code); n
+        }
+      )
       val declaredFormats = source(formats).map { fmt =>
         val i = value(id(fmt, "numFmtId"));
-        val code = prop(fmt, "formatCode").getOrElse(error("missing custom number format"))
-        val slot = byCode.getOrElseUpdate(
-          code, {
-            val n =
-              if i >= 164 && i <= limit && !used(i) then i
-              else
-                (164 to limit)
-                  .find(n => !used(n))
-                  .getOrElse(error("too many custom number formats"))
-            used += n; fmts += set(fmt, "numFmtId", n.toString); n
-          }
-        )
+        val code = prop(fmt, "formatCode").getOrElse(error("missing source format code"))
+        val slot =
+          if i >= 164 then internCustom(fmt, i, code)
+          else if binaryTarget && !XlsbStyleWriter.permitsBuiltInDeclaration(i) then
+            losses += s"XLSB cannot declare a localized override at built-in number format $i; its code was assigned a custom format"
+            internCustom(fmt, i, code)
+          else
+            declared.get(i) match
+              case None => fmts += fmt; declared.update(i, code); i
+              case Some(existing) if existing == code => i
+              case Some(_) =>
+                losses += s"target already declares a different code for built-in number format $i; the source code was assigned a custom format"
+                internCustom(fmt, i, code)
         i -> slot
       }.toMap
       val fmtMap =

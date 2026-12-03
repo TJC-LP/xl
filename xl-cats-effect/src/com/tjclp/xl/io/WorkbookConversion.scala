@@ -596,7 +596,8 @@ object WorkbookConversion:
               packageHasFormulas = hasQueryFormulas,
               runFonts = Some(rich),
               storedNotes = storedNotes,
-              externalDefinitions = externalDefinitions
+              externalDefinitions = externalDefinitions,
+              remapUnsupportedFormatIds = true
             )
           )
         else ConversionPackage.unzip(take(XlsxWriter.writeToBytes(fresh, config)))

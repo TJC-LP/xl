@@ -26,7 +26,8 @@ private[xlsb] object XlsbStyleWriter:
       fonts.zipWithIndex.toMap,
       fills.zipWithIndex.toMap,
       borders.zipWithIndex.toMap,
-      fmtByCode
+      fmtByCode,
+      index.numFmts.iterator.map(_._1).toSet
     )
     for
       _ <- valid(
@@ -90,11 +91,49 @@ private[xlsb] object XlsbStyleWriter:
     payloads.foreach(out.record(item, _))
     out.record(begin + 1)
 
+  /** MS-XLSB §2.4.688 permits overrides for these reserved number-format slots. */
+  private[xlsb] def permitsBuiltInDeclaration(id: Int): Boolean =
+    (5 to 8).contains(id) || (23 to 26).contains(id) || (41 to 44).contains(id) || (63 to 66)
+      .contains(id)
+
+  /**
+   * A cross-format source may have an XML declaration in a reserved slot BIFF12 cannot write. Give
+   * its code a legal custom slot; XlsbNamedStyles reports this identity change to the policy.
+   */
+  def conversionIndex(index: StyleIndex): XLResult[StyleIndex] =
+    val (unsupported, kept) = index.numFmts.partition((id, _) =>
+      id < NumFmt.FirstCustomId && !permitsBuiltInDeclaration(id)
+    )
+    if unsupported.isEmpty then Right(index)
+    else
+      val used = scala.collection.mutable.Set.from(kept.map(_._1))
+      val ids = scala.collection.mutable.Map.from(kept.collect {
+        case (i, f) if i >= NumFmt.FirstCustomId => f -> i
+      })
+      val extra = Vector.newBuilder[(Int, NumFmt)]
+      unsupported
+        .traverse { (old, fmt) =>
+          ids
+            .get(fmt)
+            .orElse((NumFmt.FirstCustomId to 382).find(i => !used(i)))
+            .toRight(XLError.StyleError("too many XLSB custom number formats"))
+            .map { id =>
+              if !used(id) then { used += id; ids.update(fmt, id); extra += id -> fmt }
+              old -> id
+            }
+        }
+        .map { pairs =>
+          val remap = pairs.toMap
+          index.copy(
+            numFmts = kept ++ extra.result(),
+            cellStyles = index.cellStyles
+              .map(s => s.numFmtId.flatMap(remap.get).fold(s)(i => s.copy(numFmtId = Some(i))))
+          )
+        }
+
   private[xlsb] def formatRecord(id: Int, fmt: NumFmt): XLResult[Array[Byte]] =
     val code = NumFmt.formatCode(fmt)
-    val legal = (5 to 8).contains(id) || (23 to 26).contains(id) || (41 to 44).contains(
-      id
-    ) || (63 to 66).contains(id) || (164 to 382).contains(id)
+    val legal = permitsBuiltInDeclaration(id) || (164 to 382).contains(id)
     valid(
       legal && code.nonEmpty && code.length <= 255,
       s"number format $id exceeds XLSB format ID or code limits"
@@ -182,7 +221,8 @@ private[xlsb] object XlsbStyleWriter:
     fontIds: Map[Font, Int],
     fillIds: Map[Fill, Int],
     borderIds: Map[Border, Int],
-    formatIds: Map[NumFmt, Int]
+    formatIds: Map[NumFmt, Int],
+    declaredIds: Set[Int]
   )
 
   private[xlsb] def xfRecord(style: CellStyle, components: Components): XLResult[Array[Byte]] =
@@ -197,9 +237,9 @@ private[xlsb] object XlsbStyleWriter:
       border <- components.borderIds
         .get(style.border)
         .toRight(XLError.StyleError("border missing from style table"))
-      format <- components.formatIds
-        .get(style.numFmt)
-        .orElse(style.numFmtId.filter(i => i >= 0 && i < NumFmt.FirstCustomId))
+      format <- style.numFmtId
+        .filter(i => (i >= 0 && i < NumFmt.FirstCustomId) || components.declaredIds(i))
+        .orElse(components.formatIds.get(style.numFmt))
         .orElse(NumFmt.builtInId(style.numFmt))
         .toRight(XLError.StyleError("number format missing from style table"))
       _ <- valid(style.align.indent <= 250, "XLSB indentation exceeds 250")

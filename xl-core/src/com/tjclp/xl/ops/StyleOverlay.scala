@@ -17,7 +17,7 @@ import com.tjclp.xl.styles.numfmt.NumFmt
  *
  * Laws (EditModelSpec): `++` is a right-biased monoid with [[StyleOverlay.empty]] as identity, and
  * it acts on styles — `(a ++ b).applyTo(s) == b.applyTo(a.applyTo(s))`; `of(s).applyTo(default)
- * == s` for every style (`numFmtId` excepted: it is writer-assigned and outside the canonical key).
+ * == s` for every style except its raw format slot, which the overlay does not specify.
  */
 final case class StyleOverlay(
   fontName: Option[String] = None,

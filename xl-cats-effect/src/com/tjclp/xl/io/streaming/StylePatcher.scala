@@ -121,9 +121,9 @@ object StylePatcher:
     val mergedBorder = mergeBorders(existing.border, overlay.border)
 
     // Merge numFmt - prefer overlay if not General
-    val mergedNumFmt = overlay.numFmt match
-      case NumFmt.General => existing.numFmt
-      case other => other
+    val keepFormat = overlay.numFmt == NumFmt.General && overlay.numFmtId.isEmpty
+    val mergedNumFmt = if keepFormat then existing.numFmt else overlay.numFmt
+    val mergedFormatId = if keepFormat then existing.numFmtId else overlay.numFmtId
 
     // Merge alignment
     val mergedAlign =
@@ -149,6 +149,7 @@ object StylePatcher:
       mergedFill,
       mergedBorder,
       mergedNumFmt,
+      numFmtId = mergedFormatId,
       align = mergedAlign,
       protection = overlay.protection.orElse(existing.protection)
     )
@@ -186,7 +187,7 @@ object StylePatcher:
     val (updatedBorders, borderId) = findOrAddBorder(borders, newStyle.border)
 
     // Find or add numFmt
-    val (updatedNumFmts, numFmtId) = findOrAddNumFmt(numFmts, newStyle.numFmt)
+    val (updatedNumFmts, numFmtId) = findOrAddNumFmt(numFmts, newStyle)
 
     // Add new cellXf
     val existingXfs = (cellXfs \ "xf").toSeq
@@ -312,57 +313,38 @@ object StylePatcher:
         )
         (updated, existingBorders.size)
 
-  private def findOrAddNumFmt(
-    numFmts: Option[Elem],
-    numFmt: NumFmt
-  ): (Option[Elem], Int) =
-    numFmt match
-      case NumFmt.Custom(code) =>
-        val existing = numFmts.map(n => (n \ "numFmt").toSeq).getOrElse(Seq.empty)
-
-        // Check if custom format already exists
-        val found = existing.find(nf => (nf \ "@formatCode").text == code)
-        found match
-          case Some(nf) =>
-            val id = (nf \ "@numFmtId").text.toIntOption.getOrElse(164)
-            (numFmts, id)
+  private def findOrAddNumFmt(numFmts: Option[Elem], style: CellStyle): (Option[Elem], Int) =
+    val existing = numFmts.toList.flatMap(n => (n \ "numFmt").toList)
+    val declarations = existing
+      .flatMap(n => (n \@ "numFmtId").toIntOption.map(_ -> NumFmt.Custom(n \@ "formatCode")))
+      .toMap
+    val requested = style.numFmtId.orElse(NumFmt.builtInId(style.numFmt))
+    NumFmt.existingId(requested, style.numFmt, declarations) match
+      case Some(i) => numFmts -> i
+      case None =>
+        val code = NumFmt.formatCode(style.numFmt)
+        existing.collectFirst {
+          case e
+              if (e \@ "numFmtId").toIntOption.exists(
+                _ >= NumFmt.FirstCustomId
+              ) && (e \@ "formatCode") == code =>
+            (e \@ "numFmtId").toInt
+        } match
+          case Some(i) => numFmts -> i
           case None =>
-            val nextId = existing
-              .flatMap(nf => (nf \ "@numFmtId").text.toIntOption)
+            val nextId = declarations.keysIterator
+              .filter(_ >= NumFmt.FirstCustomId)
               .maxOption
-              .map(_ + 1)
-              .getOrElse(164)
-
-            val newNumFmt =
+              .fold(NumFmt.FirstCustomId)(_ + 1)
+            val newFmt =
               XmlUtil.elem("numFmt", "numFmtId" -> nextId.toString, "formatCode" -> code)()
-
-            val updated = numFmts match
-              case Some(elem) =>
-                Elem(
-                  null,
-                  "numFmts",
-                  new UnprefixedAttribute("count", (existing.size + 1).toString, Null),
-                  TopScope,
-                  minimizeEmpty = false,
-                  (existing :+ newNumFmt)*
-                )
-              case None =>
-                Elem(
-                  null,
-                  "numFmts",
-                  new UnprefixedAttribute("count", "1", Null),
-                  TopScope,
-                  minimizeEmpty = false,
-                  newNumFmt
-                )
-
-            (Some(updated), nextId)
-
-      case builtin =>
-        // One source of truth (GH-408): the canonical NumFmt.builtInId table — the same one
-        // the in-memory StyleSerializer writes — so both write paths emit identical ids.
-        // builtInId is total for every non-Custom variant; the fallback is unreachable.
-        (numFmts, NumFmt.builtInId(builtin).getOrElse(0))
+            val holder = numFmts.getOrElse(<numFmts/>)
+            val updated = holder.copy(child = holder.child :+ newFmt) % new UnprefixedAttribute(
+              "count",
+              (existing.size + 1).toString,
+              Null
+            )
+            Some(updated) -> nextId
 
   private def createCellXf(
     fontId: Int,
@@ -519,6 +501,7 @@ object StylePatcher:
         fill,
         border,
         numFmt,
+        numFmtId = Some(numFmtId),
         align = align,
         protection = com.tjclp.xl.ooxml.ProtectionXml.cell(xf, root \ "cellStyleXfs" \ "xf")
       )
