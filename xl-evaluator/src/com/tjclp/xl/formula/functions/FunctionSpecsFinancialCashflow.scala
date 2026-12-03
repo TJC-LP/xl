@@ -1,5 +1,6 @@
 package com.tjclp.xl.formula.functions
 
+import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.formula.ast.{TExpr, ExprValue}
 import com.tjclp.xl.formula.eval.{ArrayResult, DateText, EvalError, ScalarCoercion}
 import com.tjclp.xl.formula.parser.ParseError
@@ -230,12 +231,14 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
     arg: ArgSpec.ValuesArg,
     ctx: EvalContext
   ): Either[EvalError, Vector[(Cell, FlowAt)]] =
+    import ctx.given
     // a LET name bound to an array value, not a reference (LET(x, {-100,50}, IRR(x))): its
     // elements, as INDEX reads such a binding
-    def boundArray(location: TExpr.RangeLocation): Option[ArrayResult] = location match
-      case TExpr.RangeLocation.Binding(name) =>
-        ctx.bindings.get(name).collect { case array: ArrayResult => array }
-      case _ => None
+    def boundArray(location: TExpr.RangeLocation)(using DateSystem): Option[ArrayResult] =
+      location match
+        case TExpr.RangeLocation.Binding(name) =>
+          ctx.bindings.get(name).collect { case array: ArrayResult => array }
+        case _ => None
     arg match
       case ArgSpec.ValuesArg.Range(location) =>
         boundArray(location) match
@@ -255,7 +258,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
         ctx.evalArrayExpr(expr).map(value => arrayCells(toCellArray(value)))
 
   /** An array's elements as cells at their offset in it, row-major, named "array element n". */
-  private def arrayCells(array: ArrayResult): Vector[(Cell, FlowAt)] =
+  private def arrayCells(array: ArrayResult)(using DateSystem): Vector[(Cell, FlowAt)] =
     Vector
       .tabulate(array.rows, array.cols) { (row, col) =>
         (
@@ -274,6 +277,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
     arg: ArgSpec.ValuesArg,
     ctx: EvalContext
   ): Either[EvalError, List[BigDecimal]] =
+    import ctx.given
     flowCells(arg, ctx).flatMap { cells =>
       cells
         .foldLeft[Either[EvalError, List[BigDecimal]]](Right(Nil)) { case (result, (cell, at)) =>
@@ -286,7 +290,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
               case CellValue.Error(error) => Left(EvalError.ErrorValue(error, Some(function)))
               case _ =>
                 TExpr
-                  .decodeNumeric(cell)
+                  .numericIn(cell)
                   .left
                   .map { error =>
                     at match
@@ -311,13 +315,13 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
     datesArg: ArgSpec.ValuesArg,
     ctx: EvalContext
   ): Either[EvalError, (List[BigDecimal], List[Long], Boolean)] =
+    import ctx.given
     // The Boolean: the first (value, date) pair is blank in both ranges, which the result drops
     // but XIRR's date-order rule reads (#963). Excel: differing counts are #NUM!, a value or date it cannot read #VALUE!
     def mismatched(message: String): EvalError =
       EvalError.ErrorValue(CellError.Num, Some(s"$function: $message"))
     def invalid(message: String): EvalError =
       EvalError.ErrorValue(CellError.Value, Some(s"$function: $message"))
-    val date1904 = ctx.workbook.exists(_.metadata.date1904)
 
     for
       values <- flowCells(valuesArg, ctx)
@@ -348,7 +352,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
                           Left(EvalError.ErrorValue(error, Some(function)))
                         case _ =>
                           TExpr
-                            .decodeNumeric(valueCell)
+                            .numericIn(valueCell)
                             .left
                             .map(_ => invalid(s"invalid cash flow at ${valueAt.label}"))
                       date <- dateCell.value match
@@ -356,18 +360,14 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
                           Left(EvalError.ErrorValue(error, Some(function)))
                         case other =>
                           // #956: date text, typed or a formula's text, is the date it spells, as
-                          // in Excel; numeric text stays refused (docs/LIMITATIONS.md). Not in a
-                          // 1904 book: its serials mix two systems (the file's, and the 1900 ones
-                          // xl computes), so no reading of the text agrees with both, and the text
-                          // stays #VALUE! as before rather than a wrong rate
-                          val fromText =
-                            if date1904 then None
-                            else ScalarCoercion.cellText(other).flatMap(DateText.serial)
+                          // in Excel; numeric text stays refused (docs/LIMITATIONS.md). #970: in
+                          // the book's date system, like every other serial here
+                          val fromText = ScalarCoercion.cellText(other).flatMap(DateText.serial)
                           fromText match
                             case Some(serial) => Right(wholeDays(serial))
                             case None =>
                               TExpr
-                                .decodeAsDate(dateCell)
+                                .asDateIn(dateCell)
                                 .left
                                 .map(_ => invalid(s"invalid date at ${dateAt.label}"))
                                 .map(decoded => dateSerial(other, decoded))
@@ -388,11 +388,11 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
    * serials and includes the phantom 1900-02-29 (serial 60) for dates before 1900-03-01. A number
    * is its own serial; a LocalDate cannot hold serial 60 and would make 59 and 60 the same day.
    */
-  private def dateSerial(value: CellValue, decoded: LocalDate): Long =
+  private def dateSerial(value: CellValue, decoded: LocalDate)(using DateSystem): Long =
     value match
       case CellValue.Number(n) => wholeDays(n)
       case CellValue.Formula(_, Some(CellValue.Number(n)), _) => wholeDays(n)
-      case _ => wholeDays(BigDecimal(CellValue.dateTimeToExcelSerial(decoded.atStartOfDay)))
+      case _ => wholeDays(summon[DateSystem].serialNumber(decoded.atStartOfDay))
 
   /**
    * #963: whether a flow with a non-zero amount is dated before the first row's date, which Excel's
@@ -587,6 +587,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
       Arity.Range(2, 3),
       flags = FunctionFlags(returnsNumeric = true)
     ) { (args, ctx) =>
+      import ctx.given
       val (valuesRange, datesRange, guessOpt) = args
       for
         flows <- datedValues("XIRR", valuesRange, datesRange, ctx)
