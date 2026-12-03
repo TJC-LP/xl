@@ -1,7 +1,7 @@
 package com.tjclp.xl.cli.contract
 
 import com.tjclp.xl.addressing.SheetName
-import com.tjclp.xl.cells.{CellError, CellValue}
+import com.tjclp.xl.cells.{CellError, CellValue, NumberText}
 import com.tjclp.xl.formula.eval.ImplicitIntersection.{Divergence, Report}
 
 /**
@@ -22,7 +22,7 @@ object IntersectionHit:
 
   /** A value as Excel writes it in a formula: text quoted, its own quotes doubled (`"a""b"`). */
   private def show(v: CellValue): String = v match
-    case CellValue.Number(n) => n.bigDecimal.stripTrailingZeros.toPlainString
+    case CellValue.Number(n) => NumberText.canonical(n)
     case CellValue.Text(s) => s"\"${s.replace("\"", "\"\"")}\""
     case CellValue.Bool(b) => if b then "TRUE" else "FALSE"
     case CellValue.Error(e) =>

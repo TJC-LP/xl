@@ -90,3 +90,40 @@ class XlsbPasswordCliSpec extends CatsEffectSuite:
         assertEquals(after, before)
     }
   }
+
+  test("a read-only verb never encrypts its untouched staging file over the -o or -i target") {
+    val src = TestFixtures.copyToTemp("poi-sample.xlsb")
+    file.use { protectedFile =>
+      file.use { existing =>
+        for
+          _ <- OfficeCrypto.encryptPackage[IO](src, protectedFile, "pw".toCharArray)
+          _ <- IO.blocking(
+            Files.copy(src, existing, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+          )
+          sourceBefore <- IO.blocking(Files.readAllBytes(protectedFile).toVector)
+          targetBefore <- IO.blocking(Files.readAllBytes(existing).toVector)
+          inPlace <- run(
+            Map("XL_INPUT_PASSWORD" -> "pw"),
+            "-f",
+            protectedFile.toString,
+            "-i",
+            "sheets"
+          )
+          output <- run(
+            Map("XL_OUTPUT_PASSWORD" -> "x"),
+            "-f",
+            src.toString,
+            "-o",
+            existing.toString,
+            "sheets"
+          )
+          sourceAfter <- IO.blocking(Files.readAllBytes(protectedFile).toVector)
+          targetAfter <- IO.blocking(Files.readAllBytes(existing).toVector)
+        yield
+          assertEquals(inPlace._1, 0, inPlace._3)
+          assertEquals(output._1, 0, output._3)
+          assertEquals(sourceAfter, sourceBefore)
+          assertEquals(targetAfter, targetBefore)
+      }
+    }
+  }
