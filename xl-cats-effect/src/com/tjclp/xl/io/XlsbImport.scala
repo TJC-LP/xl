@@ -10,9 +10,18 @@ import scala.util.{Try, Using}
 
 import cats.syntax.all.*
 
+import com.tjclp.xl.addressing.SheetName
+import com.tjclp.xl.context.{SourceContext, SourceContent, XlsbSource}
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.io.streaming.ZipEntryGuard
-import com.tjclp.xl.ooxml.{Relationship, Relationships, XmlSecurity, XmlUtil}
+import com.tjclp.xl.ooxml.{
+  Relationship,
+  Relationships,
+  PartManifestBuilder,
+  SheetKinds,
+  XmlSecurity,
+  XmlUtil
+}
 import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
 import com.tjclp.xl.ooxml.xlsb.XlsbParts
 import com.tjclp.xl.workbooks.{Workbook, WorkbookMetadata}
@@ -20,10 +29,46 @@ import com.tjclp.xl.workbooks.{Workbook, WorkbookMetadata}
 /** ZIP I/O boundary for the experimental, in-memory BIFF12 values importer. */
 private[io] object XlsbImport:
   def read(path: Path, config: ReaderConfig): XLResult[Workbook] =
+    withPackage(path, config)(_.readWorkbook(preserve = false).map(_.workbook))
+
+  private final case class Loaded(
+    workbook: Workbook,
+    workbookPart: String,
+    sheetPaths: Map[SheetName, String],
+    preservedTabs: Set[SheetName]
+  )
+
+  /** Parse exactly the archive that is fingerprinted, even if the source pathname changes. */
+  def readPreserving(path: Path, config: ReaderConfig): XLResult[Workbook] =
+    XlsbFiles.withSnapshot(path) { (snapshot, fingerprint) =>
+      withPackage(snapshot, config) { pkg =>
+        pkg.readWorkbook(preserve = true).map { loaded =>
+          val ctx = SourceContext.fromFile(
+            path.toAbsolutePath.normalize,
+            pkg.manifest,
+            fingerprint,
+            sheetPathMapping = loaded.sheetPaths
+          )
+          loaded.workbook.copy(sourceContext =
+            Some(
+              ctx.copy(
+                preservedSheetNames = loaded.preservedTabs,
+                content = SourceContent
+                  .Xlsb(ctx.content.physical, XlsbSource(loaded.workbookPart, loaded.workbook))
+              )
+            )
+          )
+        }
+      }
+    }
+
+  private[io] def withPackage[A](path: Path, config: ReaderConfig)(
+    f: Package => XLResult[A]
+  ): XLResult[A] =
     Using(new ZipFile(path.toFile)) { zip =>
       for
         _ <- validateArchive(zip, config)
-        wb <- new Package(zip, config).workbook()
+        wb <- f(new Package(zip, config))
       yield wb
     }.toEither.left.map {
       case e: ZipEntryGuard.LimitExceeded => e.error
@@ -49,8 +94,16 @@ private[io] object XlsbImport:
         )
       else Right(())
 
-  private final class Package(zip: ZipFile, config: ReaderConfig):
-    private def part(path: String): XLResult[Array[Byte]] =
+  private[io] final class Package(val zip: ZipFile, config: ReaderConfig):
+    def manifest = zip
+      .entries()
+      .asScala
+      .foldLeft(PartManifestBuilder.empty) { (builder, e) =>
+        builder.recordZipMetadata(e.getName, e.getSize, e.getCompressedSize, e.getCrc, e.getMethod)
+      }
+      .build()
+
+    def part(path: String): XLResult[Array[Byte]] =
       Option(zip.getEntry(path)).toRight(XLError.ParseError(path, "missing XLSB part")).flatMap {
         entry =>
           val size = entry.getSize
@@ -67,7 +120,7 @@ private[io] object XlsbImport:
             }
       }
 
-    private def relationships(path: String): XLResult[Relationships] =
+    def relationships(path: String): XLResult[Relationships] =
       for
         bytes <- part(path)
         xml <- Try {
@@ -83,7 +136,7 @@ private[io] object XlsbImport:
       yield rels
 
     /** Resolve inside the ZIP only. A leading slash names an absolute package part. */
-    private def target(owner: String, rel: Relationship): XLResult[String] =
+    def target(owner: String, rel: Relationship): XLResult[String] =
       val path = for
         _ <- Option.when(rel.targetMode.forall(_ == "Internal") && rel.target.nonEmpty)(())
         base <- Try(new URI("/" + owner)).toOption
@@ -97,7 +150,7 @@ private[io] object XlsbImport:
         XLError.ParseError(owner, s"invalid internal relationship target '${rel.target}'")
       )
 
-    def workbook(): XLResult[Workbook] =
+    private[XlsbImport] def readWorkbook(preserve: Boolean): XLResult[Loaded] =
       for
         root <- relationships("_rels/.rels")
         main <- root
@@ -119,26 +172,35 @@ private[io] object XlsbImport:
               .get(tab.relId)
               .toRight(XLError.ParseError(path, s"missing sheet relationship ${tab.relId}"))
             _ <- Either.cond(
-              rel.`type` == XmlUtil.relTypeWorksheet,
+              rel.`type` == XmlUtil.relTypeWorksheet || (preserve && SheetKinds.nonWorksheetRelTypes
+                .contains(rel.`type`)),
               (),
               XLError.InvalidWorkbook(s"unsupported XLSB sheet '${tab.name.value}' (${rel.`type`})")
             )
             sheetPath <- target(path, rel)
-          yield tab -> sheetPath
+          yield (tab, sheetPath, rel.`type` == XmlUtil.relTypeWorksheet)
         }
         _ <- Either.cond(
           tabs.distinctBy(_._2).size == tabs.size,
           (),
           XLError.InvalidWorkbook("duplicate XLSB worksheet target")
         )
-        sheets <- tabs.traverse { (tab, sheetPath) =>
+        worksheets = tabs.collect { case (tab, sheetPath, true) => tab -> sheetPath }
+        sheets <- worksheets.traverse { (tab, sheetPath) =>
           part(sheetPath).flatMap(
             XlsbParts.worksheet(sheetPath, _, tab.name, strings.getOrElse(Vector.empty), config)
           )
         }
       yield
-        val states = book.tabs.collect {
-          case t if t.visibility.nonEmpty => t.name -> t.visibility
+        val states = worksheets.collect {
+          case (t, _) if t.visibility.nonEmpty => t.name -> t.visibility
         }.toMap
-        val active = book.tabs.indexWhere(_.visibility.isEmpty).max(0)
-        Workbook(sheets, WorkbookMetadata(sheetStates = states, date1904 = book.date1904), active)
+        val active = worksheets.indexWhere(_._1.visibility.isEmpty).max(0)
+        val workbook =
+          Workbook(sheets, WorkbookMetadata(sheetStates = states, date1904 = book.date1904), active)
+        Loaded(
+          workbook,
+          path,
+          worksheets.map((t, p) => t.name -> p).toMap,
+          tabs.collect { case (t, _, false) => t.name }.toSet
+        )

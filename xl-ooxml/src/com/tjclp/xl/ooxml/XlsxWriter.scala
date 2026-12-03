@@ -112,6 +112,21 @@ object XlsxWriter:
     target: OutputTarget,
     config: WriterConfig
   ): XLResult[WriteReport] =
+    if workbook.sourceContext.exists(_.xlsb.nonEmpty) then
+      Left(
+        XLError.UnsupportedCapability(
+          "write XLSX",
+          "conversion from XLSB",
+          "Use the binary writer to preserve the package or readXlsbValues for a values-only export"
+        )
+      )
+    else writeXmlWorkbook(workbook, target, config)
+
+  private def writeXmlWorkbook(
+    workbook: Workbook,
+    target: OutputTarget,
+    config: WriterConfig
+  ): XLResult[WriteReport] =
     try
       val escapeFormulas = formulaEscapingRequested(config)
       // GH-243: serialize DateTime cells with the workbook's date system before any write path.
@@ -328,7 +343,7 @@ object XlsxWriter:
    * bytes and the failure is the caller's signal to discard them.
    */
   private def copyVerbatim(ctx: SourceContext, target: OutputTarget): Unit =
-    ctx.content match
+    ctx.content.physical match
       case SourceContent.OnDisk(source) =>
         if !target.asPathOption.contains(source) then
           val fingerprint = ctx.fingerprint
@@ -1497,7 +1512,7 @@ object XlsxWriter:
 
   /** Open the source archive with automatic resource management. */
   private def withSourceZip[A](content: SourceContent)(f: SourceZip => A): A =
-    content match
+    content.physical match
       case SourceContent.OnDisk(path) =>
         usingOrThrow(Using.Manager { use =>
           val zip = use(new ZipFile(path.toFile))

@@ -2490,7 +2490,11 @@ EXAMPLES:
       context.content match
         case SourceContent.OnDisk(source) =>
           context.copy(content = SourceContent.OnDisk(source.toAbsolutePath))
-        case SourceContent.InMemory(_) => context
+        case SourceContent.Xlsb(SourceContent.OnDisk(source), binary) =>
+          context.copy(content =
+            SourceContent.Xlsb(SourceContent.OnDisk(source.toAbsolutePath), binary)
+          )
+        case _ => context
     })
 
   /**
