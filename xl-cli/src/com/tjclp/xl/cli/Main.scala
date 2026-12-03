@@ -1678,13 +1678,37 @@ USAGE:
       (sheetNameArg, newNameArg).mapN(CliCommand.CopySheet.apply)
     }
 
+  /** #952: Excel's merge rules, stated where `--help` users look for them. */
+  private[cli] val mergeHelp: String =
+    """Merge cells in a range, as Excel's Merge Cells.
+
+RULES (Excel's):
+  - The merge grows over every merged area the range touches and absorbs it.
+  - One value is kept, the upper-left cell's. If the upper-left cell is empty, the first
+    non-empty cell (row by row) is cut onto it: formulas that read that cell follow it, and
+    formulas that read the upper-left cell become #REF!. The summary names both.
+  - Every other value in the merged area is cleared.
+  - A range over a legacy (CSE) array formula or a data table is refused.
+  - A dynamic array whose spill range the merge covers shows #SPILL!.
+  - A single cell, or an area that is already merged, changes nothing.
+  - The batch merge op under --stream refuses a merge that would move a value or touch an
+    array, spill or linked cell."""
+
+  /** #952: what `unmerge` selects, as Excel's Unmerge Cells. */
+  private[cli] val unmergeHelp: String =
+    """Unmerge cells in a range, as Excel's Unmerge Cells.
+
+Every merged area the range touches is unmerged, whole; a single cell selects the merge it
+belongs to. The value stays in the upper-left cell and the other cells stay empty. A dynamic
+array the merge blocked (#SPILL!) spills again."""
+
   val mergeCmd: Opts[CliCommand] =
-    Opts.subcommand("merge", "Merge cells in range") {
+    Opts.subcommand("merge", mergeHelp) {
       rangeArg.map(CliCommand.Merge.apply)
     }
 
   val unmergeCmd: Opts[CliCommand] =
-    Opts.subcommand("unmerge", "Unmerge cells in range") {
+    Opts.subcommand("unmerge", unmergeHelp) {
       rangeArg.map(CliCommand.Unmerge.apply)
     }
 
@@ -2354,8 +2378,17 @@ EXAMPLES:
     mode: OutputMode,
     warn: Warning => IO[Unit]
   ): IO[Unit] =
+    announceIf(cmd.usesDefaultSheet)(only, sheetNameOpt, mode, warn)
+
+  /** [[announceAutoSelect]] for a verb whose own ops decide whether it applies (`batch`, #952). */
+  private def announceIf(applies: Boolean)(
+    only: Option[SheetName],
+    sheetNameOpt: Option[String],
+    mode: OutputMode,
+    warn: Warning => IO[Unit]
+  ): IO[Unit] =
     only match
-      case Some(name) if mode == OutputMode.Json && sheetNameOpt.isEmpty && cmd.usesDefaultSheet =>
+      case Some(name) if mode == OutputMode.Json && sheetNameOpt.isEmpty && applies =>
         warn(Resolve.autoSelected(name))
       case _ => IO.unit
 
@@ -2370,11 +2403,13 @@ EXAMPLES:
     sheetNameOpt: Option[String],
     cmd: CliCommand,
     mode: OutputMode,
-    warn: Warning => IO[Unit]
+    warn: Warning => IO[Unit],
+    applies: Option[Boolean] = None
   ): IO[Unit] =
-    if mode == OutputMode.Json && sheetNameOpt.isEmpty && cmd.usesDefaultSheet then
+    val announce = applies.getOrElse(cmd.usesDefaultSheet)
+    if mode == OutputMode.Json && sheetNameOpt.isEmpty && announce then
       excel.readMetadata(filePath).attempt.flatMap {
-        case Right(meta) => announceAutoSelect(Resolve.only(meta), sheetNameOpt, cmd, mode, warn)
+        case Right(meta) => announceIf(announce)(Resolve.only(meta), sheetNameOpt, mode, warn)
         case Left(_) => IO.unit
       }
     else IO.unit
@@ -3189,7 +3224,10 @@ EXAMPLES:
                     cmd,
                     io,
                     warn,
-                    readerConfig
+                    readerConfig,
+                    policy.noRecalc,
+                    // #952: a batch announces once its ops are known to use the default sheet
+                    streamAutoSelect(excel, filePath, sheetNameOpt, cmd, mode, warn, Some(true))
                   )
               ).map(Payload.text)
           case _ =>
@@ -3224,7 +3262,9 @@ EXAMPLES:
                         policy,
                         io,
                         warn,
-                        mode
+                        mode,
+                        // #952: a batch announces once its ops are known to use the default sheet
+                        announceIf(true)(sheet.map(_.name), sheetNameOpt, mode, warn)
                       ).map(Payload.text)
             yield payload
 
@@ -3334,7 +3374,9 @@ EXAMPLES:
     cmd: CliCommand,
     io: CliIO,
     warn: Warning => IO[Unit],
-    config: ReaderConfig
+    config: ReaderConfig,
+    noRecalc: Boolean = false,
+    announceSheet: IO[Unit] = IO.unit
   ): IO[String] = cmd match
     case CliCommand.Style(
           rangeStr,
@@ -3447,7 +3489,9 @@ EXAMPLES:
             source,
             io.stdin,
             warn,
-            config
+            config,
+            noRecalc,
+            announceSheet
           )
 
     case _ =>
@@ -3474,7 +3518,8 @@ EXAMPLES:
     policy: WritePolicy = WritePolicy.default,
     io: CliIO = CliIO.system,
     warn: Warning => IO[Unit] = Diagnostics.warn(_, CliIO.system),
-    mode: OutputMode = OutputMode.Text
+    mode: OutputMode = OutputMode.Text,
+    announceSheet: IO[Unit] = IO.unit
   ): IO[String] = cmd match
     // Workbook commands (these are now handled in execute() before reaching here)
     case CliCommand.Sheets(action) =>
@@ -3619,7 +3664,7 @@ EXAMPLES:
     // `--dry-run` never reaches here: `execute` answers it before any dispatch
     case CliCommand.Batch(source, _, _) =>
       requireOutput("batch", outputOpt, backendOpt, stream, policy)(
-        WriteCommands.batch(wb, sheetOpt, source, _, _, _, policy, io.stdin, warn)
+        WriteCommands.batch(wb, sheetOpt, source, _, _, _, policy, io.stdin, warn, announceSheet)
       )
 
     case recalc: CliCommand.Recalc =>
