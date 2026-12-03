@@ -14,7 +14,7 @@ import com.tjclp.xl.formula.{Clock, Arity, Rng}
 
 import com.tjclp.xl.{Anchor, CellRange, SheetName}
 import com.tjclp.xl.addressing.ARef
-import com.tjclp.xl.cells.{CellError, CellValue}
+import com.tjclp.xl.cells.{CellError, CellValue, DateSystem}
 import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.workbooks.Workbook
 
@@ -198,6 +198,9 @@ final case class EvalContext(
    */
   private[formula] operands: EvalContext.Operands = EvalContext.Operands.array
 ):
+
+  /** #970: the date system the workbook's serials are in ([[Evaluator.dateSystem]]). */
+  given dateSystem: DateSystem = Evaluator.dateSystem(workbook)
 
   /**
    * The pass's memo, or a fresh one for a context built outside the evaluator. GH-715: a fresh memo
@@ -561,6 +564,7 @@ object FunctionSpec:
       args: A0,
       ctx: EvalContext
     ): Option[Either[EvalError, Any]] =
+      import ctx.given
       // #725: an error the call computes instead of a reference (OFFSET off the grid, INDIRECT to
       // a missing sheet, INDEX picking an error element) is the error value, not a 1x1 array of
       // it: ROWS of it is the error, while ROWS of an array holding one keeps the array's shape
