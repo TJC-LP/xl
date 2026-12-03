@@ -3,7 +3,7 @@ package com.tjclp.xl.cli.commands
 import cats.effect.IO
 import com.tjclp.xl.{*, given}
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
-import com.tjclp.xl.cells.CellValue
+import com.tjclp.xl.cells.{CellValue, NumberText}
 import com.tjclp.xl.cli.{Depth, Direction}
 import com.tjclp.xl.cli.contract.{CliError, CliException, CliSignal, ErrorCode, OutputMode, Payload}
 import com.tjclp.xl.cli.helpers.{Resolve, SheetResolver}
@@ -512,8 +512,7 @@ object InspectCommands:
   /** The raw value as text: a formula's cached value, `(uncached)` when it has none. */
   private def valueText(value: CellValue): String = value match
     case CellValue.Text(s) => s"\"$s\""
-    case CellValue.Number(n) =>
-      if n.isWhole then n.toBigInt.toString else n.underlying.stripTrailingZeros.toPlainString
+    case CellValue.Number(n) => NumberText.canonical(n)
     case CellValue.Bool(b) => if b then "TRUE" else "FALSE"
     case CellValue.DateTime(dt) => dt.toString
     case CellValue.Error(err) => err.toExcel
