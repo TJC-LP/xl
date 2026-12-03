@@ -445,3 +445,48 @@ class XlsbAxisEditSpec extends FunSuite:
       assertEquals(settings(src).ignored, Vector.empty)
     }
   }
+
+  test("checked source edits keep the extent, tooltip and display of each native range hyperlink") {
+    import com.tjclp.xl.cells.Hyperlink
+    import com.tjclp.xl.sheets.{RangeHyperlink, RangeHyperlinks}
+    val tab = SheetName.unsafe("Linked")
+    val dest = Hyperlink("https://example.test/reports")
+    val ranges = Vector(
+      RangeHyperlink(CellRange(a(2, 7), a(2, 8)), dest, Some("First"), Some("First report")),
+      RangeHyperlink(CellRange(a(3, 7), a(3, 8)), dest, Some("Second"), Some("Second report"))
+    )
+    val sheet = Sheet(tab)
+      .copy(rangeHyperlinks = RangeHyperlinks.from(ranges))
+      .setHyperlink(CellRange(a(2, 6), a(2, 6)), dest)
+    temp { (base, _) =>
+      for ext <- Vector("xlsb", "xlsx") do
+        val source = base.resolveSibling(s"hyperlinks-source.$ext")
+        val edited = base.resolveSibling(s"hyperlinks-edited.$ext")
+        Excel.write(Workbook(Vector(sheet)), source.toString)
+        val original = Excel.read(source.toString)
+        assertEquals(original.sheets(0).rangeHyperlinks.toVector, ranges)
+        val moved = ok(StructuralEditor.insertRowsChecked(original, tab, 0, 3))
+        Excel.write(moved, edited.toString)
+        val back = Excel.read(edited.toString).sheets(0)
+        assertEquals(
+          back.rangeHyperlinks.toVector,
+          ranges.zipWithIndex.map((v, i) => v.copy(range = CellRange(a(2 + i, 10), a(2 + i, 11))))
+        )
+        assertEquals(back.hyperlinkAt(a(2, 9)), Some(dest))
+        assertEquals(back.hyperlinkAt(a(2, 8)), None)
+        if ext == "xlsb" then
+          def native(p: Path, delta: Int) = Using.resource(new ZipFile(p.toFile)) { z =>
+            val raw = Using.resource(z.getInputStream(z.getEntry("xl/worksheets/sheet1.bin")))(
+              _.readAllBytes()
+            )
+            ok(Biff12.foldFrames("sheet", raw, Vector.empty[(Int, Int, Int, Vector[Byte])]) {
+              (acc, r) =>
+                if r.kind != 494 then Right(acc)
+                else
+                  for a <- r.int(0); b <- r.int(4); col <- r.int(8)
+                  yield acc :+ ((a + delta, b + delta, col, r.payloadBytes.drop(16).toVector))
+            }).sortBy(t => (t._1, t._3))
+          }
+          assertEquals(native(edited, 0), native(source, 3))
+    }
+  }

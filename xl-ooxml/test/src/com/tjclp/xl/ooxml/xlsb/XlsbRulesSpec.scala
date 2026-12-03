@@ -128,6 +128,32 @@ class XlsbRulesSpec extends FunSuite:
     assertEquals(expect(XlsbValidations.read("sheet", sheet(bytes), decode)), vals)
   }
 
+  test("a single-bound comparison ignores Excel's stored zero second operand") {
+    // Native operator and PtgNum fields from Excel's conversion of Apache POI 39634.xls.
+    val zero = java.util.HexFormat.of().parseHex("090000001f000000000000000000000000")
+    val group = Biff12Out.encode { p =>
+      p.record(573, Biff12Out.encode(q => { q.short(0); q.int(0); q.int(0); q.int(0); q.int(1) }))
+      p.record(
+        64,
+        Biff12Out.encode { q =>
+          q.int(0x480302); q.int(1); q.int(12); q.int(51); q.int(6); q.int(6)
+          (0 until 4).foreach(_ => q.int(-1))
+          q.bytes(zero); q.bytes(zero)
+        }
+      )
+      p.record(574)
+    }
+    val result = expect(XlsbValidations.read("sheet", sheet(group), decode))
+    val rule =
+      result.collectFirst { case d: DataValidation.Rules => d }.getOrElse(fail("missing rule"))
+    assertEquals(
+      rule.kind,
+      DvKind.Bounded(DvBoundedType.Decimal, DvOperator.GreaterThan, "0", None)
+    )
+    val rewritten = expect(XlsbValidations.write(result, encode))
+    assertEquals(expect(XlsbValidations.read("sheet", sheet(rewritten), decode)), result)
+  }
+
   test("unmodeled differential styles keep the entire source CF block opaque") {
     val bytes = expect(
       XlsbConditionalFormats.write(

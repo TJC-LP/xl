@@ -38,9 +38,10 @@ private[xl] object XlsbAnnotationParts:
     access: XlsbObjectReader.Access,
     exists: String => Boolean,
     fonts: Vector[Font],
-    rawFontIds: Map[String, Int] = Map.empty
+    rawFontIds: Map[String, Int] = Map.empty,
+    axisSteps: Vector[com.tjclp.xl.context.XlsbAxisStep] = Vector.empty
   ): XLResult[Plan] =
-    XlsbHyperlinkOverlay.patch(path, bytes, before, after, rels).flatMap { links =>
+    XlsbHyperlinkOverlay.patch(path, bytes, before, after, rels, axisSteps).flatMap { links =>
       val initial =
         Plan(links.bytes, links.relationships, Map.empty, Set.empty, Map.empty, Map.empty)
       if before.comments == after.comments then Right(initial)

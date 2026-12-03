@@ -20,6 +20,10 @@ private[xl] final case class XlsbFormulaTables(
 ):
   import XlsbFormulaTables.*
 
+  private lazy val globalSelfNames = names.iterator.zipWithIndex.collect {
+    case (n, i) if n.scope < 0 => (i + 1) -> ("[0]!" + n.name)
+  }.toMap
+
   def record(r: Biff12.Record): XLResult[XlsbFormulaTables] = r.kind match
     case 357 => Right(copy(suppliers = suppliers :+ Supplier.Self))
     case 358 => Right(copy(suppliers = suppliers :+ Supplier.CurrentSheet))
@@ -91,7 +95,8 @@ private[xl] final case class XlsbFormulaTables(
       .map(_.name.toLowerCase(Locale.ROOT))
       .toSet
     val nameIndex = names.zipWithIndex.flatMap { (n, i) =>
-      if n.scope < 0 && shadowed(n.name.toLowerCase(Locale.ROOT)) then None
+      if n.scope < 0 && shadowed(n.name.toLowerCase(Locale.ROOT)) then
+        Some((i + 1) -> ("[0]!" + n.name))
       else if n.scope < 0 || n.scope == tabIndex then Some((i + 1) -> n.name)
       else
         localNames.lift(n.scope).map(s => (i + 1) -> (SheetName.quoteForFormula(s) + "!" + n.name))
@@ -101,17 +106,16 @@ private[xl] final case class XlsbFormulaTables(
           if suppliers.lift(x.supplier).contains(Supplier.Self) && x.first == -2 && x.last == -2 =>
         i
     }.toSet
-    // Excel uses PtgNameX via a self-workbook XTI to explicitly qualify local names. Keep the
-    // workbook's name directory shared across all equivalent XTIs.
+    // PtgNameX through the current workbook qualifies a local name by sheet and a global name
+    // by the OOXML workbook index [0]. Share the dictionary across equivalent self XTIs.
     val selfNames =
-      if selfGlobal.isEmpty then Map.empty[Int, String]
+      if selfGlobal.isEmpty then globalSelfNames
       else
-        names.zipWithIndex.flatMap { (n, j) =>
-          val spelling =
-            if n.scope < 0 then nameIndex.get(j + 1)
-            else localNames.lift(n.scope).map(s => SheetName.quoteForFormula(s) + "!" + n.name)
-          spelling.map(s => (j + 1) -> s)
-        }.toMap
+        globalSelfNames ++ names.iterator.zipWithIndex.flatMap { (n, j) =>
+          localNames
+            .lift(n.scope)
+            .map(s => (j + 1) -> (SheetName.quoteForFormula(s) + "!" + n.name))
+        }
     val externalNames = xtis.zipWithIndex.flatMap { (x, i) =>
       placeholders.getOrElse(x.supplier, Vector.empty).zipWithIndex.map((s, j) => (i, j + 1) -> s)
     }.toMap

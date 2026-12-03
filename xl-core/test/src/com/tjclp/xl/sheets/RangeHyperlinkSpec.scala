@@ -139,6 +139,51 @@ class RangeHyperlinkSpec extends ScalaCheckSuite:
     assertEquals(relinked.rangeHyperlinkAt(at("E2")).map(_.range), Some(rng("E2:F3")))
   }
 
-  test("#924 guard: structural edits leave range links where the file has them") {
-    assertEquals(sheet.insertRows(0, 2).rangeHyperlinks.toVector, Vector(d2e3))
+  test("an insertion before a source range hyperlink moves its coverage with the linked cells") {
+    assertEquals(
+      sheet.insertRows(0, 2).rangeHyperlinks.toVector,
+      Vector(d2e3.copy(range = rng("D4:E5")))
+    )
+  }
+
+  test("row and column edits translate range hyperlinks, holes and unchanged metadata") {
+    val link = RangeHyperlink(
+      CellRange(at("B3"), at("D6")),
+      Hyperlink("https://example.test/market"),
+      Some("Tip"),
+      Some("Market"),
+      Vector(CellRange(at("C4"), at("C5")))
+    )
+    val before = Sheet("Links").copy(rangeHyperlinks = RangeHyperlinks(link))
+    val shifted = before.insertRows(2, 2).insertColumns(1, 1)
+    assertEquals(
+      shifted.rangeHyperlinks.toVector,
+      Vector(
+        link.copy(
+          range = CellRange(at("C5"), at("E8")),
+          excluded = Vector(CellRange(at("D6"), at("D7")))
+        )
+      )
+    )
+    assertEquals(shifted.hyperlinkAt(at("C5")), Some(link.link))
+    assertEquals(shifted.hyperlinkAt(at("D6")), None)
+    assertEquals(before.insertRows(6, 2).rangeHyperlinks, before.rangeHyperlinks)
+    val stretched = before.insertRows(5, 1).rangeHyperlinks.toVector
+    assertEquals(stretched.map(_.range), Vector(CellRange(at("B3"), at("D7"))))
+    assertEquals(stretched.flatMap(_.excluded), link.excluded)
+    val smaller = before.deleteColumns(0, 2)
+    assertEquals(
+      smaller.rangeHyperlinks.toVector.map(_.range),
+      Vector(CellRange(at("A3"), at("B6")))
+    )
+    assertEquals(before.deleteRows(2, 4).rangeHyperlinks, RangeHyperlinks.empty)
+    val holeOnly = Sheet("Links").copy(rangeHyperlinks =
+      RangeHyperlinks(
+        link.copy(
+          range = CellRange(at("B3"), at("D3")),
+          excluded = Vector(CellRange(at("C3"), at("D3")))
+        )
+      )
+    )
+    assertEquals(holeOnly.deleteColumns(1, 1).rangeHyperlinks, RangeHyperlinks.empty)
   }

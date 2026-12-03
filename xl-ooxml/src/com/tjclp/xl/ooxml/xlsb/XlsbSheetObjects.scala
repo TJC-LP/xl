@@ -6,7 +6,7 @@ import com.tjclp.xl.cells.{CellValue, Comment, Hyperlink}
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.ooxml.{OoxmlComment, OoxmlComments, Relationships, XmlUtil, XlsxReader}
 import com.tjclp.xl.richtext.RichText
-import com.tjclp.xl.sheets.Sheet
+import com.tjclp.xl.sheets.{RangeHyperlink, Sheet}
 import com.tjclp.xl.styles.font.Font
 
 /**
@@ -33,13 +33,21 @@ private[xl] object XlsbSheetObjects:
         case 494 =>
           for
             target <- range(r, 0)
-            relationship <- r.string(16, 255)
-            next = 20 + relationship.length * 2
+            encoded <- XlsbRuleFields.nullable(r, 16, 255)
+            (relationship, next) = encoded
             loc <- r.string(next, 2083)
+            // Some native producers use the null RelID sentinel for a workbook-local link.
+            _ <- Either.cond(
+              relationship.isDefined || loc.nonEmpty,
+              (),
+              r.invalid("null hyperlink relationship without a local destination")
+            )
             tipAt = next + 4 + 2 * loc.length
             tip <- r.string(tipAt, 255)
             caption <- r.string(tipAt + 4 + 2 * tip.length, 32767)
-          yield state.copy(links = state.links :+ Link(target, relationship, loc, tip, caption))
+          yield state.copy(links =
+            state.links :+ Link(target, relationship.getOrElse(""), loc, tip, caption)
+          )
         case 550 =>
           for
             id <- r.string(0, 255)
@@ -72,7 +80,19 @@ private[xl] object XlsbSheetObjects:
               if link.location.isEmpty then r.target
               else r.target.takeWhile(_ != '#') + "#" + link.location
             )
-      target.map(t => s.setHyperlink(link.range, Hyperlink(t)))
+      target.map { t =>
+        val h = Hyperlink(t)
+        if link.range.start == link.range.end then s.setHyperlink(link.range, h)
+        else
+          val cleared = s.removeHyperlinks(link.range)
+          val ranged = RangeHyperlink(
+            link.range,
+            h,
+            Option.when(link.tooltip.nonEmpty)(link.tooltip),
+            Option.when(link.display.nonEmpty)(link.display)
+          )
+          cleared.copy(rangeHyperlinks = cleared.rangeHyperlinks :+ ranged)
+      }
     }
 
   private[xlsb] def range(r: Biff12.Record, offset: Int): XLResult[CellRange] = for

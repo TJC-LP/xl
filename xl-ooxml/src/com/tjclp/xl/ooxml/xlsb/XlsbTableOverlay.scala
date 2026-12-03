@@ -173,9 +173,15 @@ private[xl] object XlsbTableOverlay:
         tpe <- original.header.int(16)
         orderChanged = before.columns.map(_.id) != after.columns.map(_.id)
         shapeChanged = before.range != after.range || orderChanged
+        // XML-mapped columns own their XPath records. A checked source edit retains those blocks
+        // by column ID and creates unmapped fields for new columns. An external connection has
+        // its own schema, so a change to its bound columns still needs a connection-aware edit.
+        connection <- original.header.int(60)
         _ <- Either.cond(
           !shapeChanged || (tpe == 0 && (checked || !original.visible
-            .exists(_.kind == 530))) || (tpe == 3 && checked && queryPlanned),
+            .exists(
+              _.kind == 530
+            ))) || (tpe == 2 && checked && (!orderChanged || connection == 0)) || (tpe == 3 && checked && queryPlanned),
           (),
           XLError.UnsupportedCapability(
             "resize source table",

@@ -68,6 +68,11 @@ class XlsbFormulaSpec extends FunSuite:
     val raw = bytes("1500000043010000001940000159010001000000194000010400000000")
     assertEquals(text(raw, b10, ctx), "SHEETjs-Sheet1!SHEETjs")
     assertEquals(roundtrip("SHEETjs-Sheet1!SHEETjs", ctx), "SHEETjs-Sheet1!SHEETjs")
+    val localMinusGlobal = bytes("1500000043010000001940000159010002000000194000010400000000")
+    assertEquals(text(localMinusGlobal, b10, ctx), "SHEETjs-[0]!SheetJS")
+    val encodedGlobal = value(XlsbFormula.encode("[0]!SheetJS", b10, ctx))
+    assertEquals(encodedGlobal.toVector, bytes("070000005901000200000000000000").toVector)
+    assertEquals(text(bytes("05000000430200000000000000"), b10, ctx), "[0]!SheetJS")
     val names = Vector(
       com.tjclp.xl.workbooks.DefinedName("SHEETjs", "1", Some(0)),
       com.tjclp.xl.workbooks.DefinedName("SheetJS", "2")
@@ -79,6 +84,10 @@ class XlsbFormulaSpec extends FunSuite:
     val calc = new XlsbCalculation(w)
     val authored = value(XlsbFormula.encode("SHEETjs-Sheet1!SHEETjs", b10, calc.context(Some(0))))
     assertEquals(text(authored, b10, ctx), "SHEETjs-Sheet1!SHEETjs")
+    assertEquals(
+      value(XlsbFormula.encode("[0]!SheetJS", b10, calc.context(Some(0)))).toVector,
+      encodedGlobal.toVector
+    )
     val directory = value(
       Biff12.foldFrames("book", value(calc.workbookRecords), Vector.empty[XlsbFormulaTables.Xti]) {
         (entries, r) =>
