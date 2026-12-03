@@ -37,7 +37,7 @@ private[xl] object XlsbProtection:
   )
   private val bookFlags = Vector("lockStructure", "lockWindows", "lockRevision")
   private val chartFlags = Vector("content", "objects")
-  private val defaultOn = Set(
+  private[xlsb] val defaultOn = Set(
     "formatCells",
     "formatColumns",
     "formatRows",
@@ -54,14 +54,14 @@ private[xl] object XlsbProtection:
     case "1" | "true" => Right(true)
     case "0" | "false" => Right(false)
     case _ => Left(XLError.InvalidWorkbook(s"invalid protection flag '$s'"))
-  private def flags(o: Owner) = o match
+  private[xlsb] def flags(o: Owner) = o match
     case Owner.Book => bookFlags
     case Owner.Sheet => sheetFlags
     case Owner.Chart => chartFlags
-  private def inverted(o: Owner, i: Int) = o == Owner.Sheet && i > 0
-  private def field(prefix: String, name: String) =
+  private[xlsb] def inverted(o: Owner, i: Int) = o == Owner.Sheet && i > 0
+  private[xlsb] def field(prefix: String, name: String) =
     if prefix.isEmpty then name else prefix + name.capitalize
-  private def prefixes(o: Owner) =
+  private[xlsb] def prefixes(o: Owner) =
     if o == Owner.Book then Vector("workbook", "revisions") else Vector("")
   private def hashField(p: String) = field(p, "password")
   private def u16(r: Biff12.Record, at: Int) =
@@ -76,7 +76,7 @@ private[xl] object XlsbProtection:
       }
       .map(_.map(attrs => XmlUtil.elem(o.tag, attrs.toVector.sortBy(_._1)*)()))
 
-  private def read(r: Biff12.Record, o: Owner): XLResult[Map[String, String]] =
+  private[xlsb] def read(r: Biff12.Record, o: Owner): XLResult[Map[String, String]] =
     val strong = r.kind == o.iso
     val fs = flags(o)
     val start = if strong then 4 else 2
@@ -111,42 +111,33 @@ private[xl] object XlsbProtection:
           val payloadOffset = if o == Owner.Book then offset + 2 else offset + fs.size * 4
           ps.zipWithIndex
             .foldM((payloadOffset, Map.empty[String, String])) { case ((at, all), (p, i)) =>
-              def blob(off: Int) = r.int(off).flatMap { len =>
-                Either
-                  .cond(
-                    len >= 0 && len.toLong <= r.payloadSize - off - 4,
-                    (),
-                    r.invalid("invalid password verifier byte count")
-                  )
-                  .map { _ =>
-                    val start = off + 4
-                    val data = r.payloadBytes.slice(start, start + len)
-                    (start + len, Base64.getEncoder.encodeToString(data))
-                  }
-              }
               for
                 spin <- r.int(i * 4)
-                (next, h) <- blob(at)
-                (str, salt) <- blob(next)
-                length <- r.int(str)
-                alg <- if length == -1 then Right("") else r.string(str, 32767)
+                data <- XlsbIsoPassword.read(r, at)
               yield
+                val alg = data.algorithm.getOrElse("")
                 val values = Option
-                  .when(h.nonEmpty || salt.nonEmpty || alg.nonEmpty)(
+                  .when(data.hash.nonEmpty || data.salt.nonEmpty || alg.nonEmpty)(
                     Map(
-                      field(p, "spinCount") -> java.lang.Integer.toUnsignedString(spin),
-                      field(p, "hashValue") -> h,
-                      field(p, "saltValue") -> salt,
+                      field(p, "spinCount") -> Integer.toUnsignedString(spin),
+                      field(p, "hashValue") -> Base64.getEncoder.encodeToString(data.hash.toArray),
+                      field(p, "saltValue") -> Base64.getEncoder.encodeToString(data.salt.toArray),
                       field(p, "algorithmName") -> alg
                     )
                   )
                   .getOrElse(Map.empty)
-                (str + 4 + 2 * alg.length, all ++ values)
+                (data.end, all ++ values)
             }
             .map(_._2)
     yield f.map((k, v) => k -> (if v then "1" else "0")) ++ hash
 
-  def binary(e: Elem, o: Owner): XLResult[Array[Byte]] =
+  def binary(e: Elem, o: Owner): XLResult[Array[Byte]] = encode(e, o, false)
+
+  private[xlsb] def encode(
+    e: Elem,
+    o: Owner,
+    keepNoncanonicalVerifiers: Boolean
+  ): XLResult[Array[Byte]] =
     val a = e.attributes.asAttrMap
     val ps = prefixes(o)
     val fs = flags(o)
@@ -185,7 +176,9 @@ private[xl] object XlsbProtection:
           for
             spin <- part("spinCount")
               .flatMap(_.toLongOption)
-              .filter(i => i >= 0 && i <= 0xffffffffL)
+              .filter(i =>
+                i >= 0 && i <= (if keepNoncanonicalVerifiers then 0xffffffffL else 10000000L)
+              )
               .toRight(XLError.InvalidWorkbook("invalid protection spin count"))
             h <- blob("hashValue")
             salt <- blob("saltValue")
@@ -195,6 +188,13 @@ private[xl] object XlsbProtection:
             _ <- Either.cond(h.nonEmpty, (), XLError.InvalidWorkbook("empty protection verifier"))
           yield Some((spin.toInt, h, salt, alg))
       }
+      _ <- Either.cond(
+        keepNoncanonicalVerifiers || !strong.exists(_.nonEmpty) || !legacy.exists(_ != 0),
+        (),
+        XLError.InvalidWorkbook(
+          "XLSB requires zero legacy protection verifiers when an ISO verifier is present"
+        )
+      )
     yield Biff12Out.encode { out =>
       def writeFlags(p: Biff12Out) =
         if o == Owner.Book then

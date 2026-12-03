@@ -8,6 +8,7 @@ import com.tjclp.xl.ooxml.xlsb.Biff12
 private[io] object ConversionAudit:
   private val bookXml = Set(
     "fileVersion",
+    "fileSharing",
     "workbookPr",
     "workbookProtection",
     "smartTagPr",
@@ -39,7 +40,7 @@ private[io] object ConversionAudit:
     "legacyDrawing",
     "tableParts"
   )
-  private val bookProtection = Set(534, 677)
+  private val bookProtection = Set(534, 677, 548, 676)
   private val bookRecords = Set(128, 131, 132, 135, 136, 143, 144, 153, 155, 156, 157, 158, 353,
     354, 355, 357, 358, 362, 39)
   private val sheetRecords = (0 to 18).toSet ++ (461 to 471) ++ Set(49, 60, 62, 64, 129, 130, 133,
@@ -57,6 +58,19 @@ private[io] object ConversionAudit:
         root.child
           .collect {
             case e: scala.xml.Elem
+                if e.label == "fileSharing" &&
+                  (e.child.exists(_.isInstanceOf[scala.xml.Elem]) ||
+                    (e.attributes.asAttrMap.keySet -- Set(
+                      "readOnlyRecommended",
+                      "userName",
+                      "reservationPassword",
+                      "algorithmName",
+                      "hashValue",
+                      "saltValue",
+                      "spinCount"
+                    )).nonEmpty) =>
+              "unconverted fileSharing extension"
+            case e: scala.xml.Elem
                 if !known(
                   e.label
                 ) && !(e.label == "workbookProtection" && e.attributes.isEmpty && e.child.isEmpty) =>
@@ -73,14 +87,20 @@ private[io] object ConversionAudit:
         var depth = 0
         Biff12
           .foldFrames(path, bytes, ()) { (_, r) =>
-            r.kind match
-              case 35 | 37 => depth += 1
-              case 36 | 38 => depth -= 1
-              case 3072 if depth > 0 => () // optional revision UID
-              case k if depth > 0 => unknown += s"unconverted BIFF12 extension record $k"
-              case k if !known(k) => unknown += s"unconverted BIFF12 record $k"
-              case _ => ()
-            Right(())
+            if !sheet && depth == 0 && (r.kind == 548 || r.kind == 676) then
+              com.tjclp.xl.ooxml.xlsb.XlsbFileSharing.hasTrailingData(r).map { extra =>
+                if extra then unknown += "unconverted file-sharing record extension"
+                ()
+              }
+            else
+              r.kind match
+                case 35 | 37 => depth += 1
+                case 36 | 38 => depth -= 1
+                case 3072 if depth > 0 => () // optional revision UID
+                case k if depth > 0 => unknown += s"unconverted BIFF12 extension record $k"
+                case k if !known(k) => unknown += s"unconverted BIFF12 record $k"
+                case _ => ()
+              Right(())
           }
           .map(_ => unknown.toVector)
       }

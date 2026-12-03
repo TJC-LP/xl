@@ -262,6 +262,9 @@ private[xlsb] object XlsbStyleExtension:
               original(10) = encoded(10)
               original(11) = encoded(11)
               original(12) = ((original(12) & 0x80) | (encoded(12) & 127)).toByte
+            if old.exists(_.protection != style.protection) then
+              flags = if style.protection.nonEmpty then flags | 32 else flags & ~32
+              original(13) = ((original(13) & ~48) | (encoded(13) & 48)).toByte
             put16(original, 14, flags)
             original
           }

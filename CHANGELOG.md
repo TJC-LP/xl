@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Workbook and worksheet editing protection, cell locks and write reservations now round-trip in XLSB and XLSX. Saving a detached workbook retains its worksheet permissions and password verifier.
+
 - **`ColumnProperties.customWidth`, `ColumnProperties.withWidth` and `Sheet.baseColumnWidth`**
   (#869): OOXML's `customWidth` flag (true when a width was set on purpose; `withWidth` sets a
   width and marks it so) and `<sheetFormatPr baseColWidth>`. Both have defaults, so existing code

@@ -22,9 +22,17 @@ class XlsbNonGridSpec extends FunSuite:
     assertEquals((x.xml \ "headerFooter" \ "oddHeader").text, "Page &P")
   }
 
-  test("ISO and legacy protection verifiers preserve sheet restrictions in both directions") {
+  test("ISO protection records carry sheet restrictions and a required zero legacy verifier") {
     val e =
-      <sheetProtection sheet="1" objects="0" scenarios="1" selectLockedCells="1" formatRows="0" password="FEED" algorithmName="SHA-512" spinCount="100000" hashValue="AQID" saltValue="BAUG"/>
+      <sheetProtection sheet="1" objects="0" scenarios="1" selectLockedCells="1" formatRows="0" algorithmName="SHA-512" spinCount="100000" hashValue="AQID" saltValue="BAUG"/>
+    assert(
+      XlsbProtection
+        .binary(
+          e % new scala.xml.UnprefixedAttribute("password", "FEED", scala.xml.Null),
+          XlsbProtection.Owner.Sheet
+        )
+        .isLeft
+    )
     val payload = ok(XlsbProtection.binary(e, XlsbProtection.Owner.Sheet))
     val sheet = Biff12Out.encode { out => out.record(129); out.bytes(payload); out.record(130) }
     val read = ok(XlsbProtection.fromPart("ws", sheet, XlsbProtection.Owner.Sheet))

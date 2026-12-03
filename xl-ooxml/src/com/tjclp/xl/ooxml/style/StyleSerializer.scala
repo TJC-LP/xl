@@ -348,15 +348,22 @@ final case class OoxmlStyles(
   ): Elem =
     // Serialize alignment as child element if non-default
     val alignmentChild = alignmentToXml(style.align).toList
-    elem(
-      "xf",
+    val attrs = Vector(
       "applyAlignment" -> (if alignmentChild.nonEmpty then "1" else "0"),
       "borderId" -> borderMap.getOrElse(style.border, 0).toString,
       "fillId" -> fillMap.getOrElse(style.fill, 0).toString,
       "fontId" -> fontMap.getOrElse(style.font, 0).toString,
       "numFmtId" -> numFmtIdOf(style).toString,
       "xfId" -> xfIdToken(i)
-    )(alignmentChild*)
+    ) ++ style.protection.toList.map(_ => "applyProtection" -> "1")
+    elem("xf", attrs*)((alignmentChild ++ style.protection.map(protectionXml).toList)*)
+
+  private def protectionXml(p: com.tjclp.xl.protection.CellProtection): Elem =
+    elem(
+      "protection",
+      "hidden" -> (if p.hidden then "1" else "0"),
+      "locked" -> (if p.locked then "1" else "0")
+    )()
 
   /** SAX twin of [[cellXfToXml]]: same attributes, same order. */
   private def writeCellXfSax(
@@ -370,12 +377,14 @@ final case class OoxmlStyles(
     writer.startElement("xf")
     val alignmentChild = alignmentToSax(writer, style.align)
     writer.writeAttribute("applyAlignment", if alignmentChild.isDefined then "1" else "0")
+    style.protection.foreach(_ => writer.writeAttribute("applyProtection", "1"))
     writer.writeAttribute("borderId", borderMap.getOrElse(style.border, 0).toString)
     writer.writeAttribute("fillId", fillMap.getOrElse(style.fill, 0).toString)
     writer.writeAttribute("fontId", fontMap.getOrElse(style.font, 0).toString)
     writer.writeAttribute("numFmtId", numFmtIdOf(style).toString)
     writer.writeAttribute("xfId", xfIdToken(i))
     alignmentChild.foreach(_.apply())
+    style.protection.foreach(p => writer.writeElem(protectionXml(p)))
     writer.endElement()
 
   private def fontToXml(font: Font): Elem =

@@ -273,10 +273,7 @@ private[io] object XlsbPackageEdits:
             .flatMap(_.findAllByType(indexRel).toList.traverse { r =>
               for
                 p <- pkg.target(d.path, r); oldIndex <- pkg.part(p);
-                bytes <-
-                  if java.util.Arrays.equals(features.sheet, sheet.bytes) then
-                    sheet.index(p, oldIndex)
-                  else XlsbCellTable.index(d.path, features.sheet)
+                bytes <- sheet.indexAfterFeatures(d.path, p, oldIndex, features.sheet)
               yield p -> bytes
             })
     yield (
@@ -333,6 +330,8 @@ private[io] object XlsbPackageEdits:
     val original = binary.baseline
     if original.metadata.copy(
         sheetStates = workbook.metadata.sheetStates,
+        protection = workbook.metadata.protection,
+        fileSharing = workbook.metadata.fileSharing,
         definedNames = workbook.metadata.definedNames
       ) != workbook.metadata
     then Left(unsupported("workbook properties"))
@@ -466,6 +465,18 @@ private[io] object XlsbPackageEdits:
             if topology || deltas.exists(d => d.edits.nonEmpty || d.before.tables != d.after.tables)
             then XlsbRecordEdits.recalculate(binary.workbookPart, renamed)
             else Right(renamed)
+          editedProtection <- com.tjclp.xl.ooxml.xlsb.XlsbProtectionEdits.book(
+            binary.workbookPart,
+            recalc,
+            original.metadata.protection,
+            workbook.metadata.protection
+          )
+          protectedBook <- com.tjclp.xl.ooxml.xlsb.XlsbFileSharing.overlay(
+            binary.workbookPart,
+            editedProtection,
+            original.metadata.fileSharing,
+            workbook.metadata.fileSharing
+          )
           removedRefs <- directory.deleted.flatTraverse(
             _.path.toList.toVector.traverse(p =>
               pkg
@@ -542,7 +553,7 @@ private[io] object XlsbPackageEdits:
             .filterNot((p, _) =>
               graph.removed(p) || sheetBytes.contains(p) || annotated.exists(_.removed(p))
             ))
-            .updated(binary.workbookPart, recalc),
+            .updated(binary.workbookPart, protectedBook),
           graph.removed ++ annotated.flatMap(_.removed)
         )
       }

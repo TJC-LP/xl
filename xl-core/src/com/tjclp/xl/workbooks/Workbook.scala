@@ -545,6 +545,28 @@ final case class Workbook(
       sourceContext = sourceContext.map(_.markMetadataModified)
     )
 
+  def withFileSharing(value: com.tjclp.xl.protection.FileSharing): Workbook =
+    copy(
+      metadata = metadata.copy(fileSharing = Some(value)),
+      sourceContext = sourceContext.map(_.markMetadataModified)
+    )
+  def withoutFileSharing: Workbook =
+    copy(
+      metadata = metadata.copy(fileSharing = None),
+      sourceContext = sourceContext.map(_.markMetadataModified)
+    )
+
+  def withProtection(value: com.tjclp.xl.protection.WorkbookProtection): Workbook =
+    copy(
+      metadata = metadata.copy(protection = Some(value)),
+      sourceContext = sourceContext.map(_.markMetadataModified)
+    )
+  def withoutProtection: Workbook =
+    copy(
+      metadata = metadata.copy(protection = None),
+      sourceContext = sourceContext.map(_.markMetadataModified)
+    )
+
   /**
    * Clear the modeled calculation settings (GH-373): the three iterate attributes are stripped from
    * `<calcPr>` on write while every other attribute — the independent facts (calcMode,

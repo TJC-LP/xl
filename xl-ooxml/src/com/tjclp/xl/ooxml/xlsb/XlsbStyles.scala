@@ -202,7 +202,8 @@ private[xl] object XlsbStyles:
       rotation <- r.byte(10)
       indent <- r.byte(11)
       flags <- r.byte(12)
-      _ <- r.u16(14)
+      protectionFlags <- r.byte(13)
+      used <- r.u16(14)
       _ <- Either.cond(
         rotation <= 180 || rotation == 255,
         (),
@@ -215,7 +216,11 @@ private[xl] object XlsbStyles:
       border,
       numFmt,
       Some(fmt),
-      Align(horizontals(flags & 7), vertical, (flags & 64) != 0, indent, rotation)
+      Align(horizontals(flags & 7), vertical, (flags & 64) != 0, indent, rotation),
+      Option.when((used & 32) != 0 || (protectionFlags & 48) != 16)(
+        com.tjclp.xl.protection
+          .CellProtection((protectionFlags & 16) != 0, (protectionFlags & 32) != 0)
+      )
     )
 
   // The collection (rather than the record ID) distinguishes cell XFs from named-style XFs.

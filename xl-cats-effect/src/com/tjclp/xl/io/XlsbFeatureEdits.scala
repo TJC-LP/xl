@@ -61,9 +61,11 @@ private[io] object XlsbFeatureEdits:
       }
     for
       layout <- XlsbLayoutOverlay.patch(path, bytes, before, after, layoutIds)
+      protectedSheet <- com.tjclp.xl.ooxml.xlsb.XlsbProtectionEdits
+        .sheet(path, layout, before.protection, after.protection)
       rules <- XlsbRuleOverlay.patch(
         path,
-        layout,
+        protectedSheet,
         before,
         after,
         decode,

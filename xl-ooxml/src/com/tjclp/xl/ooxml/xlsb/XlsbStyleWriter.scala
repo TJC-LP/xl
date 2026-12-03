@@ -206,7 +206,7 @@ private[xlsb] object XlsbStyleWriter:
     yield
       val overrides = (if format != 0 then 1 else 0) | (if font != 0 then 2 else 0) |
         (if style.align != CellStyle.default.align then 4 else 0) | (if border != 0 then 8 else 0) |
-        (if fill != 0 then 16 else 0)
+        (if fill != 0 then 16 else 0) | (if style.protection.isDefined then 32 else 0)
       xf(0, format, font, fill, border, style, overrides)
 
   private def xf(
@@ -231,6 +231,7 @@ private[xlsb] object XlsbStyleWriter:
           style.align.vertical
         ) << 3) | (if style.align.wrapText then 64 else 0)
       )
-      p.byte(0x10) // locked cell (default protection)
+      val lock = style.effectiveProtection
+      p.byte((if lock.locked then 16 else 0) | (if lock.hidden then 32 else 0))
       p.short(overrides)
     }

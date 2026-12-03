@@ -23,6 +23,15 @@ private[xlsb] object XlsbLayoutReader:
       .fold(path, bytes, 129, 130, State(sheet)) { (state, r) =>
         val s = state.sheet
         r.kind match
+          case 535 | 678 =>
+            XlsbProtection.read(r, XlsbProtection.Owner.Sheet).flatMap { attrs =>
+              val merged = s.protection
+                .map(com.tjclp.xl.ooxml.ProtectionXml.attrs)
+                .getOrElse(Map.empty) ++ attrs
+              com.tjclp.xl.ooxml.ProtectionXml
+                .sheet(com.tjclp.xl.ooxml.XmlUtil.elem("sheetProtection", merged.toSeq*)())
+                .map(p => state.copy(sheet = s.copy(protection = Some(p))))
+            }
           case 147 =>
             for
               flags <- r.u16(0)

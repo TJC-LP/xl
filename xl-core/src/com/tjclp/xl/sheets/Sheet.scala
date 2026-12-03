@@ -99,8 +99,22 @@ final case class Sheet(
   dataValidations: Vector[DataValidation] = Vector.empty,
   autoFilter: Option[AutoFilterState] = None,
   rangeHyperlinks: RangeHyperlinks = RangeHyperlinks.empty,
+  protection: Option[com.tjclp.xl.protection.SheetProtection] = None,
   baseColumnWidth: Option[Int] = None
 ):
+
+  def withProtection(value: com.tjclp.xl.protection.SheetProtection): Sheet =
+    copy(protection = Some(value))
+  def withoutProtection: Sheet = copy(protection = None)
+
+  /** Resolve the protection XF at this cell, including row, column and default styles. */
+  def cellProtectionAt(ref: ARef): com.tjclp.xl.protection.CellProtection =
+    val style = cells
+      .styleAt(ref)
+      .orElse(rowProperties.get(ref.row).flatMap(_.styleId))
+      .orElse(columnProperties.get(ref.col).flatMap(_.styleId))
+      .getOrElse(StyleId(0))
+    styleRegistry.get(style).fold(com.tjclp.xl.protection.CellProtection())(_.effectiveProtection)
 
   /**
    * Get cell at reference (returns empty cell if not present). A cell with no hyperlink of its own

@@ -32,12 +32,17 @@ final case class CellStyle(
   border: Border = Border.none,
   numFmt: NumFmt = NumFmt.General,
   numFmtId: Option[Int] = None,
-  align: Align = Align.default
+  align: Align = Align.default,
+  protection: Option[com.tjclp.xl.protection.CellProtection] = None
 ):
   def withFont(f: Font): CellStyle = copy(font = f)
   def withFill(f: Fill): CellStyle = copy(fill = f)
   def withBorder(b: Border): CellStyle = copy(border = b)
   def withNumFmt(n: NumFmt): CellStyle = copy(numFmt = n, numFmtId = None)
+  def withProtection(p: com.tjclp.xl.protection.CellProtection): CellStyle =
+    copy(protection = Some(p))
+  def effectiveProtection: com.tjclp.xl.protection.CellProtection =
+    protection.getOrElse(com.tjclp.xl.protection.CellProtection())
   def withAlign(a: Align): CellStyle = copy(align = a)
 
   /**
@@ -64,7 +69,9 @@ final case class CellStyle(
     val numFmtKey = s"N:${numFmt}"
     val alignKey =
       s"A:${align.horizontal},${align.vertical},${align.wrapText},${align.indent},${align.textRotation}"
-    s"$fontKey|$fillKey|$borderKey|$numFmtKey|$alignKey"
+    s"$fontKey|$fillKey|$borderKey|$numFmtKey|$alignKey" + protection.fold("")(p =>
+      s"|P:${p.locked},${p.hidden}"
+    )
 
 object CellStyle:
   val default: CellStyle = CellStyle()
