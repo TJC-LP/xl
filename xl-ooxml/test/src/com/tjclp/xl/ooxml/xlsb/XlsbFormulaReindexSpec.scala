@@ -76,3 +76,15 @@ class XlsbFormulaReindexSpec extends FunSuite:
     )
     assertEquals(ok(XlsbFormulaReindex.rewrite(unknown, Map.empty)).toVector, unknown.toVector)
   }
+
+  test(
+    "scan resident PtgList identities and ordinals without evaluating the surrounding function"
+  ) {
+    val structured = hex("1819000012000100000000000100")
+    val all = hex("1819000000000200000000000000")
+    val b = frame(structured ++ all ++ hex("4202fe7e"))
+    assertEquals(ok(XlsbFormulaReindex.tableReferences(b)), Vector(1 -> Some(0 -> 1), 2 -> None))
+    val deleted = structured.clone(); deleted(5) = 0x10
+    assertEquals(ok(XlsbFormulaReindex.tableReferences(frame(deleted))), Vector.empty)
+    assert(XlsbFormulaReindex.tableReferences(frame(hex("18fe"))).isLeft)
+  }

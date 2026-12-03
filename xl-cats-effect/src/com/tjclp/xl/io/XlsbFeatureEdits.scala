@@ -10,6 +10,7 @@ import com.tjclp.xl.ooxml.xlsb.{
   XlsbFormula,
   XlsbLayoutOverlay,
   XlsbObjectReader,
+  XlsbObjectParts,
   XlsbRuleOverlay
 }
 import com.tjclp.xl.sheets.Sheet
@@ -23,6 +24,19 @@ private[io] object XlsbFeatureEdits:
     plan: XlsbAnnotationParts.Plan
   )
 
+  final case class Objects(catalog: XlsbObjectParts.Catalog, rawNames: Vector[Vector[Byte]])
+
+  def access(pkg: XlsbImport.Package): XlsbObjectReader.Access =
+    XlsbObjectReader.Access(
+      pkg.part,
+      p =>
+        if Option(pkg.zip.getEntry(XlsbImport.relsPath(p))).nonEmpty then
+          pkg.relationships(XlsbImport.relsPath(p))
+        else Right(Relationships.empty),
+      p => Option(pkg.zip.getEntry(XlsbImport.relsPath(p))).nonEmpty,
+      pkg.target
+    )
+
   def apply(
     pkg: XlsbImport.Package,
     path: String,
@@ -35,17 +49,11 @@ private[io] object XlsbFeatureEdits:
     context: XlsbFormula.Context,
     dxfs: Vector[Option[Dxf]],
     dxfIds: Map[Dxf, Int],
-    reserved: Set[String]
+    reserved: Set[String],
+    workbook: com.tjclp.xl.workbooks.Workbook,
+    objects: Option[Objects]
   ): XLResult[Result] =
-    val access = XlsbObjectReader.Access(
-      pkg.part,
-      p =>
-        if Option(pkg.zip.getEntry(XlsbImport.relsPath(p))).nonEmpty then
-          pkg.relationships(XlsbImport.relsPath(p))
-        else Right(Relationships.empty),
-      p => Option(pkg.zip.getEntry(XlsbImport.relsPath(p))).nonEmpty,
-      pkg.target
-    )
+    val packageAccess = access(pkg)
     def decode(raw: Array[Byte], at: ARef) =
       XlsbFormula.decode(raw, at, context, shared = true).map {
         case XlsbFormula.Decoded.Expression(t, _) => Some(t)
@@ -64,7 +72,7 @@ private[io] object XlsbFeatureEdits:
         dxfIds
       )
       filtered <- XlsbFilterOverlay.patch(path, rules, before.autoFilter, after.autoFilter, dxfIds)
-      rels <- access.relationships(path)
+      rels <- packageAccess.relationships(path)
       notes <- XlsbAnnotationParts.patch(
         path,
         filtered,
@@ -72,14 +80,40 @@ private[io] object XlsbFeatureEdits:
         after,
         index,
         rels,
-        access,
+        packageAccess,
         p => reserved(p) || Option(pkg.zip.getEntry(p)).isDefined,
         fonts
       )
+      changes <-
+        if before.tables == after.tables && before.drawings == after.drawings then Right(notes)
+        else
+          for
+            c <- objects.toRight(XLError.InvalidWorkbook("missing source object catalog"))
+            planned <- XlsbObjectParts.patch(
+              path,
+              notes.sheet,
+              before,
+              after,
+              workbook,
+              notes.relationships,
+              packageAccess,
+              c.catalog.copy(paths = c.catalog.paths ++ reserved).reserve(notes),
+              context,
+              (id, name) => XlsbTableGuard.removable(id, name, workbook, c.rawNames),
+              (id, before, after) => XlsbTableGuard.columns(id, before, after, workbook, c.rawNames)
+            )
+          yield
+            val parts = (notes.parts -- planned.removed) ++ planned.parts
+            planned.copy(
+              parts = parts,
+              removed = (notes.removed -- planned.parts.keySet) ++ planned.removed,
+              overrides = (notes.overrides -- planned.removed.map("/" + _)) ++ planned.overrides,
+              defaults = notes.defaults ++ planned.defaults
+            )
     yield
-      val relPart = Option.when(rels != notes.relationships)(
+      val relPart = Option.when(rels != changes.relationships)(
         XlsbImport.relsPath(path) -> XmlUtil
-          .compact(notes.relationships.toXml)
+          .compact(changes.relationships.toXml)
           .getBytes(StandardCharsets.UTF_8)
       )
-      Result(notes.sheet, notes.parts ++ relPart, notes)
+      Result(changes.sheet, changes.parts ++ relPart, changes)

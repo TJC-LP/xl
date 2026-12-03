@@ -17,6 +17,51 @@ private[xl] object XlsbFormulaReindex:
   /** Origin/field are relative to the containing token. Delta is the PtgAttrGoTo one-byte bias. */
   private final case class Jump(token: Int, field: Int, origin: Int, target: Int, delta: Int)
 
+  /**
+   * Resident table IDs and the selected zero-based column ordinals in a cell, name, shared or array
+   * formula. None selects all columns. Caller scans group definitions as well as PtgExp members. A
+   * foreign/invalid table operand has no dependency on a resident table.
+   */
+  def tableReferences(frame: Array[Byte]): XLResult[Vector[(Int, Option[(Int, Int)])]] = boundary:
+    def bad(at: Int, reason: String): Nothing =
+      break(Left(XLError.ParseError(s"binary formula byte $at", reason)))
+    def unsupported(at: Int, reason: String): Nothing = break(
+      Left(
+        XLError.UnsupportedCapability(
+          "inspect binary table references",
+          reason,
+          s"source token at byte $at"
+        )
+      )
+    )
+    if frame.length < 8 then bad(0, "truncated parsed formula")
+    val in = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN)
+    val n = in.getInt(0)
+    if n < 0 || n > XlsbFormula.maxTokens || n > frame.length - 8 || in.getInt(
+        4 + n
+      ) != frame.length - 8 - n
+    then bad(0, "invalid parsed formula lengths")
+    val last = 4 + n
+    def u8(at: Int): Int = if at < last then frame(at) & 255 else bad(at, "truncated token")
+    def u16(at: Int): Int =
+      if at <= last - 2 then in.getShort(at) & 65535 else bad(at, "truncated token")
+    val refs = Vector.newBuilder[(Int, Option[(Int, Int)])]
+    var pos = 4
+    while pos < last do
+      val t = XlsbTokenLayout.at(pos, last, u8, u16, bad, unsupported)
+      if t.kind == 0x18 && u8(pos + 1) == 0x19 then
+        val flags = u16(pos + 4)
+        if (flags & 0x3000) == 0 then
+          val first = u16(pos + 10)
+          val cols = flags & 3 match
+            case 0 => None
+            case 1 => Some(first -> first)
+            case 2 => Some(first -> u16(pos + 12))
+            case _ => bad(pos, "invalid table column selector")
+          refs += in.getInt(pos + 6) -> cols
+      pos = t.end
+    Right(refs.result())
+
   def rewrite(
     frame: Array[Byte],
     names: Map[Int, Option[Int]],
