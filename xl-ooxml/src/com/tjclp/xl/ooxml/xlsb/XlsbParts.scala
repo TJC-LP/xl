@@ -1,6 +1,6 @@
 package com.tjclp.xl.ooxml.xlsb
 
-import com.tjclp.xl.addressing.{ARef, Column, Row, SheetName}
+import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row, SheetName}
 import com.tjclp.xl.cells.{ArrayMode, Cell, CellError, CellValue}
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
@@ -191,6 +191,13 @@ private[xl] object XlsbParts:
       case 62 => rich(r) // BrtCellRString
       case _ => Left(r.invalid("unsupported cell record"))
 
+  /** BrtWsDim contains exactly one inclusive RfX rectangle (MS-XLSB §2.4.874). */
+  def checkDimensionSize(size: Int, invalid: String => XLError): XLResult[Unit] =
+    Either.cond(size == 16, (), invalid(s"BrtWsDim requires 16 payload bytes, found $size"))
+
+  def dimension(r: Biff12.Record): XLResult[CellRange] =
+    checkDimensionSize(r.payloadSize, r.invalid).flatMap(_ => XlsbSheetObjects.range(r, 0))
+
   def worksheet(
     path: String,
     bytes: Array[Byte],
@@ -257,6 +264,7 @@ private[xl] object XlsbParts:
     Biff12
       .fold(path, bytes, 129, 130, Rows()) { (state, r) =>
         r.kind match
+          case 148 => dimension(r).map(_ => state)
           case 145 if !state.inside && !state.finished => Right(state.copy(inside = true))
           case 146 if state.inside => Right(state.copy(inside = false, finished = true))
           case 145 | 146 => Left(r.invalid("unexpected sheetData boundary"))

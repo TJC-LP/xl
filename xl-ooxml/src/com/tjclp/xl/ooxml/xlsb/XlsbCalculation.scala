@@ -157,9 +157,21 @@ private[xl] final class XlsbCalculation(
     }
 
   private def nameRecord(n: DefinedName): XLResult[Array[Byte]] =
-    if n.name
-        .regionMatches(true, 0, "_xlfn.", 0, 6) || n.name.regionMatches(true, 0, "_xlpm.", 0, 6)
-    then Right(XlsbCalculation.symbolRecord(n.name))
+    val future = n.name.regionMatches(true, 0, "_xlfn.", 0, 6)
+    val parameter = n.name.regionMatches(true, 0, "_xlpm.", 0, 6)
+    if (future || parameter) && n == DefinedName(n.name, "#NAME?", hidden = true) then
+      Right(XlsbCalculation.symbolRecord(n.name))
+    else if future && FormulaStorage.FutureFunctions.contains(
+        FormulaStorage.bareFunctionName(n.name).toUpperCase(Locale.ROOT)
+      )
+    then
+      Left(
+        XLError.UnsupportedCapability(
+          "write XLSB",
+          s"reserved future-function name '${n.name}'",
+          "The BIFF12 declaration requires a hidden workbook-scoped #NAME? placeholder."
+        )
+      )
     else ordinaryNameRecord(n)
 
   private def ordinaryNameRecord(n: DefinedName): XLResult[Array[Byte]] =
@@ -229,6 +241,8 @@ private[xl] final class XlsbCalculation(
     }
 
 private[xl] object XlsbCalculation:
+  private[xlsb] val futureFlags = 0x2000b // fHidden, fFunc, fProc and fFutureFunction
+  private[xlsb] val futureError: Vector[Byte] = Vector[Byte](2, 0, 0, 0, 0x1c, 0x1d, 0, 0, 0, 0)
   def isAddin(name: String): Boolean = name.regionMatches(true, 0, "_xll.", 0, 5)
 
   def visitFeatureFormulas(sheet: com.tjclp.xl.sheets.Sheet)(scan: String => Unit): Unit =
@@ -283,11 +297,11 @@ private[xl] object XlsbCalculation:
     val function = name.regionMatches(true, 0, "_xlfn.", 0, 6)
     Biff12Out.encode { p =>
       val parameter = name.regionMatches(true, 0, "_xlpm.", 0, 6)
-      p.int(if function then 0x2000b else if parameter then 1 else 0)
+      p.int(if function then futureFlags else if parameter then 1 else 0)
       p.byte(0); p.int(-1); p.wideString(name)
-      if function || parameter then { p.int(2); p.byte(0x1c); p.byte(0x1d) }
-      else p.int(0) // Excel records a zero-length expression for unresolved/user-provided calls.
-      p.int(0); p.int(-1)
+      if function || parameter then p.bytes(futureError.toArray)
+      else { p.int(0); p.int(0) } // An unresolved user call has neither tokens nor ancillary bytes.
+      p.int(-1)
       if function then (0 until 4).foreach(_ => p.int(-1))
     }
 

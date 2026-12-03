@@ -146,6 +146,7 @@ private[xl] final case class XlsbFormulaTables(
       .traverse { n =>
         if n.scope < -1 || n.scope >= tabs.length then
           Left(XLError.InvalidWorkbook(s"invalid local sheet for name ${n.name}"))
+        else if n.futurePlaceholder then Right(Some(DefinedName(n.name, "#NAME?", hidden = true)))
         else
           val expression: XLResult[Option[String]] =
             if n.formula.isEmpty then Right(Some(""))
@@ -208,7 +209,8 @@ private[xl] object XlsbFormulaTables:
     flags: Int,
     key: Int,
     formula: Vector[Byte],
-    comment: Option[String]
+    comment: Option[String],
+    futurePlaceholder: Boolean = false
   )
 
   private def readName(r: Biff12.Record): XLResult[Name] =
@@ -236,5 +238,13 @@ private[xl] object XlsbFormulaTables:
       comment <- if commentSize == -1 then Right(None) else r.string(end, 255).map(Some(_))
       // Built-in names are stored without the XML spelling's _xlnm. prefix.
       canonical = if (flags & 32) != 0 && !name.startsWith("_xlnm.") then "_xlnm." + name else name
-      raw = if codeLength == 0 then Vector.empty else r.payloadBytes.slice(start, end).toVector
-    yield Name(canonical, scope, flags, key, raw, comment)
+      payload = r.payloadBytes
+      raw = if codeLength == 0 then Vector.empty else payload.slice(start, end).toVector
+      // BrtName uses procedure bits for registered future functions (§2.4.718). Excel-derived
+      // files also occur with fCalcExp set on this constant error expression. The reserved
+      // spelling, declaration bit, scope, token, and five null strings identify the placeholder.
+      future = name.regionMatches(true, 0, "_xlfn.", 0, 6) &&
+        (flags & 0x3ffff & ~0x10) == XlsbCalculation.futureFlags && scope == -1 && key == 0 &&
+        raw == XlsbCalculation.futureError && payload.length - end == 20 &&
+        payload.view.drop(end).forall(_ == -1)
+    yield Name(canonical, scope, flags, key, raw, comment, future)

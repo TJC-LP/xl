@@ -819,7 +819,12 @@ private[io] object XlsbPackageEdits:
         )
       }
       planned.map { (replacements, removed) =>
+        val renameHeaders = XlsbZipHeaderNames.reconcile(temp)
         Using.resource(FileSystems.newFileSystem(temp)) { fs =>
+          renameHeaders.filterNot(n => removed(n) || replacements.contains(n)).foreach { name =>
+            val entry = fs.getPath("/" + name)
+            Files.setLastModifiedTime(entry, Files.getLastModifiedTime(entry))
+          }
           removed.toVector.sorted.foreach(name => Files.deleteIfExists(fs.getPath("/" + name)))
           replacements.toVector.sortBy(_._1).foreach { (name, bytes) =>
             val path = fs.getPath("/" + name)

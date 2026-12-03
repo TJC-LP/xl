@@ -7,3 +7,15 @@ SHA-256 `490f0430a6bd44bdf697c7a41a898bce632ce2b775797c3b8c1517764c0900b3`
 `pandas-chartsheet.xlsb` is the unmodified pandas Excel I/O fixture. Its worksheet contains ordinary and shared BIFF12 formulas combining SIN and EXP, and the package includes a chart sheet. Distributed under the pandas BSD 3-Clause license. [Original workbook](https://github.com/pandas-dev/pandas/blob/fcbccefa710e19e0b948f571a524e03d7a553927/pandas/tests/io/data/excel/chartsheet.xlsb) · [License](https://github.com/pandas-dev/pandas/blob/fcbccefa710e19e0b948f571a524e03d7a553927/LICENSE)
 
 SHA-256 `ea6e3ffc29de51c54bf03347b2c2299138f430e1895e1e2ab05b1fb7bc252e5c`
+
+`calamine-formula-error-values.xlsb` is the unmodified tafia/calamine regression fixture for cached formula errors. It includes an independently authored SINGLE future-function placeholder. [Original workbook](https://github.com/tafia/calamine/blob/b256767cf7528313f386b1f468fdc9090941529f/tests/formula_error_values.xlsb) · [License](calamine-LICENSE.txt)
+
+SHA-256 `f1a5f7813e153f4723e37fa1ff20b21f4486c996bf6c3da89f215100a53efa0f`
+
+`exceldatareader-issue486.xlsb` is the unmodified ExcelDataReader/ExcelDataReader regression fixture for cached formula errors. It includes an independently authored SINGLE future-function placeholder. [Original workbook](https://github.com/ExcelDataReader/ExcelDataReader/blob/f66cb156dd483723127e3b701366c895c8d3951c/src/TestData/Issue486.xlsb) · [License](exceldatareader-LICENSE.txt)
+
+SHA-256 `6638c25a474a6274ab7836a19ad00cd6bd742da9f63e73cbe5f19a82a1a9f21d`
+
+`calamine-local-name-mismatch.xlsb` is the unmodified Calamine fixture for a ZIP local header with a different name from the central directory. The test treats the embedded VBA project as opaque bytes. [Original workbook](https://github.com/tafia/calamine/blob/b256767cf7528313f386b1f468fdc9090941529f/tests/zip_local_header_mismatch_vba.xlsb) · [License](calamine-LICENSE.txt)
+
+SHA-256 `8ded1fa7d5b503a93f4c992743966f0c5a281fc3fccc77b27023298b3963dc60`

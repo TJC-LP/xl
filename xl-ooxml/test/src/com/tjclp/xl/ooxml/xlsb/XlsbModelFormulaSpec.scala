@@ -247,3 +247,42 @@ class XlsbModelFormulaSpec extends FunSuite:
     assert(ok(XlsbParts.workbook("book", book(2))).tabs(0).isModuleSheet)
     assert(XlsbParts.workbook("book", book(0)).isLeft)
   }
+
+  test(
+    "an unavailable model cache requests recalculation while real empty returned strings survive both flag states"
+  ) {
+    val empty = Some(CellValue.Text(""))
+    val provisional: CellValue.Formula = CellValue.Formula("2+3", None)
+    val calculated: CellValue.Formula = CellValue.Formula("IF(FALSE,1,\"\")", empty)
+    val calculateAgain = calculated.copy(kind = FormulaKind.Normal(ca = true))
+    val encoded =
+      Vector[CellValue.Formula](provisional, calculated, calculateAgain).zipWithIndex.map {
+        (value, i) =>
+          ok(
+            XlsbCalculation.formulaRecord(
+              value,
+              ARef.from0(i, 0),
+              int(i) ++ int(0),
+              XlsbFormula.Context(),
+              date1904 = false
+            )
+          )
+      }
+    val body = row(0) ++ encoded.flatten
+    val flags = ok(Biff12.foldFrames("cells", body, Vector.empty[Int]) { (result, r) =>
+      if r.kind == 0 then Right(result)
+      else
+        assertEquals(r.kind, 8)
+        for cch <- r.int(8); flag <- r.byte(12) yield
+          assertEquals(cch, 0)
+          result :+ flag
+    })
+    assertEquals(flags, Vector(2, 0, 2))
+    val reopened = ok(model(body))
+    assertEquals(
+      reopened.cells.valueAt(origin),
+      provisional.copy(cachedValue = empty, kind = FormulaKind.Normal(ca = true))
+    )
+    assertEquals(reopened.cells.valueAt(ARef.from0(1, 0)), calculated)
+    assertEquals(reopened.cells.valueAt(ARef.from0(2, 0)), calculateAgain)
+  }

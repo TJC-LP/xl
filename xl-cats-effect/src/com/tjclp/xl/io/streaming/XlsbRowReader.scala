@@ -88,22 +88,20 @@ private[xl] object XlsbRowReader:
   private def requireRight[A, B](v: XLResult[A])(using boundary.Label[XLResult[B]]): A =
     v.fold(e => break(Left(e)), identity)
 
+  private def readDimension(
+    input: XlsbRecordInput,
+    h: XlsbRecordInput.Header
+  ): XLResult[CellRange] =
+    XlsbParts
+      .checkDimensionSize(h.size, reason => input.invalid(h.offset, reason))
+      .flatMap(_ => input.read(h).flatMap(XlsbParts.dimension))
+
   private def scanDimension(input: XlsbRecordInput): XLResult[Option[CellRange]] = boundary:
     while true do
       requireRight(input.next()) match
         case None => break(Left(input.invalid(0, "incomplete worksheet")))
         case Some(h) if h.kind == 145 || h.kind == 130 => break(Right(None))
-        case Some(h) if h.kind == 148 =>
-          val r = requireRight(input.prefix(h, 16))
-          val firstRow = requireRight(r.int(0))
-          val lastRow = requireRight(r.int(4))
-          val firstCol = requireRight(r.int(8))
-          val lastCol = requireRight(r.int(12))
-          if firstRow < 0 || firstRow > lastRow || lastRow > Row.MaxIndex0 || firstCol < 0 || firstCol > lastCol || lastCol > Column.MaxIndex0
-          then break(Left(r.invalid("invalid declared worksheet dimension")))
-          break(
-            Right(Some(CellRange(ARef.from0(firstCol, firstRow), ARef.from0(lastCol, lastRow))))
-          )
+        case Some(h) if h.kind == 148 => break(readDimension(input, h).map(Some(_)))
         case Some(h) => requireRight(input.discard(h))
     Right(None)
 
@@ -221,6 +219,7 @@ private[xl] object XlsbRowReader:
           case None => break(Left(input.invalid(0, "missing worksheet end record")))
           case Some(h) =>
             h.kind match
+              case 148 => requireRight(readDimension(input, h)); ()
               case 145 if !inside && !closedData =>
                 requireRight(input.discard(h)); inside = true
               case 146 if inside =>

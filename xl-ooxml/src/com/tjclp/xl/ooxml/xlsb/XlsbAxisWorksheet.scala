@@ -264,7 +264,7 @@ private[xl] object XlsbAxisWorksheet:
     })
     if local then
       dimension.foreach { r =>
-        val old = ok(XlsbSheetObjects.range(r, 0))
+        val old = ok(XlsbParts.dimension(r))
         val n = area(old).getOrElse(CellRange(ARef.from0(0, 0), ARef.from0(0, 0)))
         if n != old then patch(r, 148, Biff12Out.encode(p => XlsbWriter.writeRange(p, n)))
       }
