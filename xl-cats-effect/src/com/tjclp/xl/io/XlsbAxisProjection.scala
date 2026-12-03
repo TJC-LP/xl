@@ -248,7 +248,9 @@ private[io] object XlsbAxisProjection:
           )
         }
         decodedBook <- XlsbParts.workbook(c.main, names, model = true)
-        named <- decodedBook.tables.definitions(decodedBook.tabs, data.externalTabs)
+        named <- decodedBook.tables
+          .copy(linked = c.book.tables.linked)
+          .definitions(decodedBook.tabs, data.externalTabs)
         parsedNames = c.positions.namesToModel(named)
         sourceSheets = binary.baseline.sheets.map(s => s.name -> s).toMap
         projected <- c.tabs.filter(t => t.kind.isEmpty || t.kind.exists(_.isMacro)).flatTraverse {

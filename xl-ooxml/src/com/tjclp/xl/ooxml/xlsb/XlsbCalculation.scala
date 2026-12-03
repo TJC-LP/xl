@@ -16,7 +16,8 @@ private[xl] final class XlsbCalculation(
   wb: Workbook,
   streamHasFormulas: Boolean = false,
   streamedSymbols: Vector[String] = Vector.empty,
-  externalBooks: Vector[(String, Vector[String])] = Vector.empty
+  externalBooks: Vector[(String, Vector[String])] = Vector.empty,
+  externalDefinitions: Map[Int, XlsbExternalNames.Symbols] = Map.empty
 ):
   private val sheets = wb.sheets.zipWithIndex.map((s, i) => i -> s.name.value).toMap
   private val extXtis = externalBooks.zipWithIndex.flatMap { case ((_, tabs), book) =>
@@ -25,6 +26,17 @@ private[xl] final class XlsbCalculation(
   private val qualified = sheets ++ extXtis.zipWithIndex.map { (x, i) =>
     (wb.sheets.size + i) -> x._3
   }
+  // A workbook-scoped table can use an existing external sheet XTI. For a link with no
+  // tab-name cache allocate its own -2/-2 XTI without renumbering any preexisting sheet XTI.
+  private val booksWithoutTabs = externalBooks.zipWithIndex.collect {
+    case ((_, tabs), i)
+        if tabs.isEmpty || externalDefinitions.get(i + 1).exists(_.names.nonEmpty) =>
+      i + 1
+  }
+  private val tableBookXtis =
+    booksWithoutTabs.zipWithIndex.map((book, i) => (qualified.size + i) -> book).toMap
+  private val externalXtiBooks =
+    extXtis.zipWithIndex.map((e, i) => (wb.sheets.size + i) -> e._1).toMap ++ tableBookXtis
   private val tableSymbols =
     if !wb.sheets.exists(_.tables.nonEmpty) then Map.empty[Int, XlsbFormula.Table]
     else
@@ -92,9 +104,14 @@ private[xl] final class XlsbCalculation(
       resolved.valuesIterator.toMap ++ extras.filterNot((_, n) =>
         resolved.contains(n.toLowerCase(Locale.ROOT))
       ),
-      addinSymbols.zipWithIndex.map((n, i) => (qualified.size, i + 1) -> n).toMap,
+      addinSymbols.zipWithIndex
+        .map((n, i) => (qualified.size + tableBookXtis.size, i + 1) -> n)
+        .toMap,
       tables = tableSymbols,
-      currentSheet = scope.flatMap(sheets.get)
+      currentSheet = scope.flatMap(sheets.get),
+      externalBooks = externalXtiBooks,
+      externalDefinitions = externalDefinitions,
+      externalBookScopes = tableBookXtis.keySet
     )
 
   def workbookRecords: XLResult[Array[Byte]] =
@@ -117,13 +134,17 @@ private[xl] final class XlsbCalculation(
         out.record(
           362,
           Biff12Out.encode { p =>
-            p.int(sheets.size + extXtis.size + (if addinSymbols.nonEmpty then 1 else 0))
+            p.int(
+              sheets.size + extXtis.size + tableBookXtis.size + (if addinSymbols.nonEmpty then 1
+                                                                 else 0)
+            )
             wb.sheets.indices.foreach { i =>
               p.int(0) // BrtSupSelf is the first supporting book
               p.int(i)
               p.int(i)
             }
             extXtis.foreach((book, tab, _) => { p.int(book); p.int(tab); p.int(tab) })
+            booksWithoutTabs.foreach(book => { p.int(book); p.int(-2); p.int(-2) })
             if addinSymbols.nonEmpty then { p.int(1 + externalBooks.size); p.int(-2); p.int(-2) }
           }
         )

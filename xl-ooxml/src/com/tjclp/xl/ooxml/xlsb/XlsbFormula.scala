@@ -33,8 +33,74 @@ object XlsbFormula:
     names: Map[Int, String] = Map.empty,
     externalNames: Map[(Int, Int), String] = Map.empty,
     tables: Map[Int, Table] = Map.empty,
-    currentSheet: Option[String] = None
+    currentSheet: Option[String] = None,
+    externalBooks: Map[Int, Int] = Map.empty,
+    externalDefinitions: Map[Int, XlsbExternalNames.Symbols] = Map.empty,
+    externalBookScopes: Set[Int] = Set.empty
   ):
+    private[xlsb] lazy val bookXtis: Map[Int, Int] =
+      sheets.flatMap((i, s) =>
+        Option
+          .when(s.startsWith("["))(s.drop(1).takeWhile(_ != ']').toIntOption.filter(_ > 0))
+          .flatten
+          .map(i -> _)
+      ) ++ externalBooks
+
+    /**
+     * External name IDs are 1-based positions in the original supplier's name list. Resolve a
+     * requested (XTI, name ID) lazily rather than building a Cartesian product of tabs/names.
+     */
+    private lazy val externalSheetIndices =
+      sheets.toVector.groupMapReduce((_, s) => s.toUpperCase(java.util.Locale.ROOT))(_._1)(math.min)
+    private lazy val externalGlobalIndices = externalBookScopes.iterator
+      .flatMap(i => bookXtis.get(i).map(_ -> i))
+      .toVector
+      .groupMapReduce(_._1)(_._2)(math.min)
+    private[xlsb] def externalName(xti: Int, id: Int): Option[String] =
+      externalNames.get((xti, id)).orElse {
+        for
+          book <- bookXtis.get(xti)
+          symbols <- externalDefinitions.get(book)
+          n <- symbols.names.lift(id - 1)
+          linked = sheets.get(xti)
+          if externalBookScopes(xti) || linked.nonEmpty
+          tab = linked
+            .flatMap(s =>
+              symbols.byTab.get(s.stripPrefix(s"[$book]").toUpperCase(java.util.Locale.ROOT))
+            )
+            .getOrElse(-1)
+          key = n._1.toUpperCase(java.util.Locale.ROOT)
+          if symbols.byName.get(key -> n._2).contains(id)
+          qualifier <- n._2 match
+            case Some(local) =>
+              symbols.tabs
+                .lift(local)
+                .map(s => com.tjclp.xl.addressing.SheetName.quoteForFormula(s"[$book]$s"))
+            case None
+                if externalBookScopes(xti) || (tab >= 0 && symbols.byName.contains(
+                  key -> Some(tab)
+                )) =>
+              Some(s"[$book]")
+            case None => linked.map(com.tjclp.xl.addressing.SheetName.quoteForFormula)
+        yield qualifier + "!" + n._1
+      }
+    private[xlsb] def externalNameIndex(qualifier: String, name: String): Option[(Int, Int)] =
+      val end = qualifier.indexOf(']')
+      if !qualifier.startsWith("[") || end < 2 then None
+      else
+        for
+          book <- qualifier.slice(1, end).toIntOption.filter(_ > 0)
+          info <- externalDefinitions.get(book)
+          scope = qualifier.drop(end + 1)
+          tab = info.byTab.getOrElse(scope.toUpperCase(java.util.Locale.ROOT), -1)
+          xti <-
+            if scope.isEmpty then externalGlobalIndices.get(book)
+            else externalSheetIndices.get(qualifier.toUpperCase(java.util.Locale.ROOT))
+          key = name.toUpperCase(java.util.Locale.ROOT)
+          id <- (if tab < 0 then None else info.byName.get(key -> Some(tab)))
+            .orElse(info.byName.get(key -> None))
+        yield (xti, id)
+
     private[xlsb] lazy val tableByName: Map[String, (Int, Table)] =
       val aliases = tables.toVector.flatMap { (i, t) =>
         Vector(t.name, t.displayName)
@@ -234,7 +300,29 @@ object XlsbFormula:
             val a = tokens.u16()
             val b = tokens.u16()
             if (flags & 0x1000) != 0 then push(Expr("#REF!"))
-            else if (flags & 0x2000) != 0 then opaque(s"external table reference in XTI $ixti")
+            else if (flags & 0x2000) != 0 then
+              val book = context.bookXtis.getOrElse(
+                ixti,
+                opaque(s"unresolved external table workbook in XTI $ixti")
+              )
+              val hasColumns = extra.u8(); val rows = extra.u16() & 31; val table = extra.string()
+              if table.isEmpty || table.length > 255 then bad("invalid external table name")
+              val columns = hasColumns match
+                case 0 => Vector.empty
+                case 1 =>
+                  extra.u16(); val count = extra.u8()
+                  if count != 1 && count != 2 then bad("invalid external table column count")
+                  Vector.tabulate(count) { i =>
+                    val notLast = extra.u8(); val reserved = extra.u16()
+                    if notLast != (if i + 1 < count then 1 else 0) || reserved != 2 then
+                      bad("invalid external table column")
+                    val name = extra.string();
+                    if name.isEmpty then bad("empty external table column"); name
+                  }
+                case _ => bad("invalid external table column flag")
+              val reference =
+                XlsbStructuredReference.renderNames(table, rows, columns).fold(bad, identity)
+              push(Expr(s"[$book]!$reference"))
             else
               val table = context.tables.getOrElse(
                 id,
@@ -288,8 +376,9 @@ object XlsbFormula:
             val id = tokens.i32()
             push(
               Expr(
-                context.externalNames
-                  .getOrElse((ixti, id), opaque(s"unresolved external name $ixti/$id"))
+                context
+                  .externalName(ixti, id)
+                  .getOrElse(opaque(s"unresolved external name $ixti/$id"))
               )
             )
           case _ => opaque(f"unmodeled token 0x$tag%02x")

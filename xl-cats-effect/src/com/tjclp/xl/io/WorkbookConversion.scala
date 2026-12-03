@@ -584,6 +584,7 @@ object WorkbookConversion:
         plan.toOption.exists(xml => (xml \\ "parameter").exists(e => e.attribute("cell").isDefined))
       }
       val externalBooks = externals.map { (n, b, _) => s"rIdExternal$n" -> b.tabs }
+      val externalDefinitions = externals.map((n, b, _) => n -> b.symbols).toMap
       val raw =
         if binary then
           val rich = take(com.tjclp.xl.ooxml.xlsb.XlsbRunFonts.of(fresh, storedNotes))
@@ -594,7 +595,8 @@ object WorkbookConversion:
               externalBooks = externalBooks,
               packageHasFormulas = hasQueryFormulas,
               runFonts = Some(rich),
-              storedNotes = storedNotes
+              storedNotes = storedNotes,
+              externalDefinitions = externalDefinitions
             )
           )
         else ConversionPackage.unzip(take(XlsxWriter.writeToBytes(fresh, config)))
@@ -857,7 +859,11 @@ object WorkbookConversion:
           case Right(e) =>
             val ctx =
               if hasQueryFormulas then
-                new XlsbCalculation(fresh, externalBooks = externalBooks).context(None)
+                new XlsbCalculation(
+                  fresh,
+                  externalBooks = externalBooks,
+                  externalDefinitions = externalDefinitions
+                ).context(None)
               else XlsbFormula.Context()
             XlsbConnections.binary(path, e, ctx) match
               case Right(data) => Some(data)

@@ -11,7 +11,7 @@ import com.tjclp.xl.addressing.{ARef, Column, Row}
 import com.tjclp.xl.error.{XLError, XLResult}
 
 private[xlsb] object XlsbFormulaEncoder:
-  private val externalSheet = java.util.regex.Pattern.compile("""\[[0-9]+\][\p{L}\p{N}_.]+(?=!)""")
+  private val externalSheet = java.util.regex.Pattern.compile("""\[[0-9]+\][\p{L}\p{N}_.]*(?=!)""")
   import XlsbFormula.*
 
   private def le16(n: Int): Vector[Byte] = Vector(n.toByte, (n >>> 8).toByte)
@@ -233,6 +233,61 @@ private[xlsb] object XlsbFormulaEncoder:
             ) ++ le16(fields.last)
           Term(token(0x18, payload), referenceClassAt = Some(0))
         }
+      def qualifiedOperand(sheet: String): Term =
+        if text.regionMatches(true, i, "#REF!", 0, 5) then
+          i += 5
+          val xti = indexOf(context.sheets, sheet).getOrElse(
+            unsupported(s"unresolved sheet '$sheet' for deleted reference")
+          )
+          if xti < 0 || xti > 65535 then fail("sheet index outside BIFF12 bounds")
+          // The XML spelling of a deleted 3-D point or area is identical. The canonical
+          // RefErr3d retains the sheet and the error; a source-backed edit keeps original tokens.
+          Term(token(0x5c, le16(xti) ++ Vector.fill(6)(0.toByte)), referenceClassAt = Some(0))
+        else fullAxis(Some(sheet)).getOrElse(qualifiedTerm(sheet, word()))
+
+      def qualifiedTerm(sheet: String, id: String): Term =
+        if ch == '[' && sheet.startsWith("[") then
+          val end = sheet.indexOf(']')
+          val book = sheet
+            .slice(1, end)
+            .toIntOption
+            .filter(_ > 0)
+            .getOrElse(fail("invalid external workbook index"))
+          val exact = if end + 1 < sheet.length then indexOf(context.sheets, sheet) else None
+          val xti = exact
+            .orElse(context.bookXtis.iterator.collect { case (i, b) if b == book => i }.minOption)
+            .getOrElse(unsupported(s"unresolved external workbook [$book]"))
+          if xti < 0 || xti > 65535 || id.length > 255 then
+            fail("invalid external table identifier")
+          val next = XlsbStructuredReference
+            .end(text, i)
+            .getOrElse(fail("unterminated external table selector"))
+          val (rows, columns) =
+            XlsbStructuredReference.selector(text.slice(i, next)).fold(fail, identity)
+          i = next
+          val flags = 0x2400 | (rows << 2) | columns.size
+          val payload =
+            Vector(0x18.toByte, 0x19.toByte) ++ le16(xti) ++ le16(flags) ++ le32(-1) ++ le32(0)
+          val selectors =
+            if columns.isEmpty then Vector.empty
+            else
+              le16(0) ++ Vector(columns.size.toByte) ++ columns.zipWithIndex.flatMap((name, k) =>
+                Vector((if k + 1 < columns.size then 1 else 0).toByte) ++ le16(2) ++ wide(name)
+              )
+          val aux =
+            Vector((if columns.isEmpty then 0 else 1).toByte) ++ le16(rows) ++ wide(id) ++ selectors
+          Term(Wire(payload, aux), referenceClassAt = Some(0))
+        else
+          context.externalNameIndex(sheet, id) match
+            case Some((xti, index)) =>
+              Term(
+                token(0x59, le16(xti) ++ le32(index)),
+                referenceClassAt = Some(0),
+                callable = true
+              )
+            case None =>
+              address(id).fold(named(sheet + "!" + id))(a => refTerm(Ref(Some(sheet), a, None)))
+
       def named(s: String): Term =
         indexOf(context.names, s) match
           case Some(id) if id > 0 => Term(token(0x43, le32(id)), referenceClassAt = Some(0))
@@ -372,8 +427,7 @@ private[xlsb] object XlsbFormulaEncoder:
           case '[' if externalQualifier().nonEmpty =>
             val sheet = externalQualifier().getOrElse("")
             i += sheet.length + 1
-            val cell = word()
-            address(cell).fold(named(sheet + "!" + cell))(a => refTerm(Ref(Some(sheet), a, None)))
+            qualifiedOperand(sheet)
           case '[' =>
             tableTerm(None).getOrElse(unsupported("structured reference outside its owning table"))
           case c if c.isDigit || c == '.' =>
@@ -385,11 +439,7 @@ private[xlsb] object XlsbFormulaEncoder:
             )
           case _ =>
             val name = if ch == '\'' then quoted('\'') else word()
-            if accept('!') then
-              fullAxis(Some(name)).getOrElse {
-                val id = word()
-                address(id).fold(named(name + "!" + id))(a => refTerm(Ref(Some(name), a, None)))
-              }
+            if accept('!') then qualifiedOperand(name)
             else if accept('(') then emitCall(name, arguments(depth))
             else if ch == '[' || context.tableByName.contains(name.toUpperCase(Locale.ROOT)) then
               tableTerm(Some(name)).getOrElse(unsupported(s"unknown table '$name'"))

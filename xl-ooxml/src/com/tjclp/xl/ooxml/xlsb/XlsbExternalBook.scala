@@ -15,9 +15,13 @@ private[xl] final case class XlsbExternalBook(
   id: String,
   tabs: Vector[String],
   caches: Vector[XlsbExternalBook.Cache],
-  unknown: Vector[String]
+  unknown: Vector[String],
+  names: Vector[XlsbExternalNames.Name] = Vector.empty
 ):
   import XlsbExternalBook.*
+
+  def symbols: XlsbExternalNames.Symbols =
+    XlsbExternalNames.Symbols(tabs, names.map(n => n.spelling -> n.scope))
 
   def xml: Elem =
     val table =
@@ -46,7 +50,11 @@ private[xl] final case class XlsbExternalBook(
             }</sheetData>
           }
         }</sheetDataSet>)
-    val children = <sheetNames>{tabs.map(s => <sheetName val={s}/>)}</sheetNames> +: table
+    val definitions =
+      Option.when(names.nonEmpty)(<definedNames>{names.map(_.xml)}</definedNames>).toList
+    val children = <sheetNames>{
+      tabs.map(s => <sheetName val={s}/>)
+    }</sheetNames> +: (definitions ++ table)
     <externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><externalBook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id={
       id
     }>{children}</externalBook></externalLink>
@@ -55,6 +63,7 @@ private[xl] final case class XlsbExternalBook(
     Right(Biff12Out.encode { out =>
       out.record(360, Biff12Out.encode { p => p.short(0); p.wideString(id); p.int(-1) })
       out.record(359, Biff12Out.encode { p => p.int(tabs.size); tabs.foreach(p.wideString) })
+      names.foreach(_.write(out))
       caches.foreach { cache =>
         out.record(
           363,
@@ -103,7 +112,7 @@ private[xl] object XlsbExternalBook:
       .toRight(invalid("unsupported DDE or OLE external link"))
       .flatMap { b =>
         val unsupported = b.child.collect {
-          case e: Elem if !Set("sheetNames", "sheetDataSet")(e.label) => e.label
+          case e: Elem if !Set("sheetNames", "sheetDataSet", "definedNames")(e.label) => e.label
         }.toVector ++
           root.child.collect { case e: Elem if e.label != "externalBook" => e.label }
         val tabs = (b \ "sheetNames" \ "sheetName").map(attr(_, "val")).toVector
@@ -113,6 +122,10 @@ private[xl] object XlsbExternalBook:
             .map(_.text)
             .filter(_.nonEmpty)
             .toRight(invalid("missing externalBook relationship"))
+          definitions <- (b \ "definedNames" \ "definedName")
+            .collect { case n: Elem => n }
+            .toVector
+            .traverse(XlsbExternalNames.fromXml(_, tabs))
           caches <- (b \ "sheetDataSet" \ "sheetData").toVector.traverse { t =>
             for
               k <- attr(t, "sheetId").toIntOption
@@ -153,12 +166,19 @@ private[xl] object XlsbExternalBook:
               }
             yield Cache(k, Set("1", "true")(attr(t, "refreshError")), rows)
           }
-        yield XlsbExternalBook(id, tabs, caches, unsupported)
+        yield XlsbExternalBook(
+          id,
+          tabs,
+          caches,
+          unsupported ++ definitions.flatMap(_._2),
+          definitions.map(_._1)
+        )
       }
 
   def fromBinary(path: String, bytes: Array[Byte]): XLResult[XlsbExternalBook] =
     val tables = Vector.newBuilder[Cache]
     val other = mutable.LinkedHashSet.empty[String]
+    val names = new XlsbExternalNames.Reader(path)
     var id = ""
     var tabs = Vector.empty[String]
     var sheet = -1
@@ -189,6 +209,7 @@ private[xl] object XlsbExternalBook:
                   }
                   .map(v => tabs = v._2)
             }
+          case 577 | 585 | 586 | 587 => names.accept(r, tabs)
           case 363 =>
             for
               i <- r.int(0)
@@ -239,4 +260,7 @@ private[xl] object XlsbExternalBook:
           case 588 => Right(())
           case k => other += s"external workbook record $k"; Right(())
       }
-      .map(_ => XlsbExternalBook(id, tabs, tables.result(), other.toVector))
+      .flatMap(_ => names.finish())
+      .map(_ =>
+        XlsbExternalBook(id, tabs, tables.result(), other.toVector ++ names.unknown, names.records)
+      )
