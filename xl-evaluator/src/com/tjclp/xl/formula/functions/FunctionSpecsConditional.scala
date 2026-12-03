@@ -44,6 +44,7 @@ trait FunctionSpecsConditional extends FunctionSpecsBase:
    */
   val ifFn: FunctionSpec[Any] { type Args = IfArgs } =
     FunctionSpec.simple[Any, IfArgs]("IF", Arity.Range(2, 3), Selects) { (args, ctx) =>
+      import ctx.given
       val (condExpr, ifTrueExpr, ifFalseOpt) = args
       // GH-333: evaluate the condition array-aware. A range-shaped condition (the classic
       // MIN(IF(A1:A10>0,…)) CSE idiom) yields an ArrayResult that must broadcast elementwise —
@@ -84,6 +85,7 @@ trait FunctionSpecsConditional extends FunctionSpecsBase:
   /** IFS(cond1, val1, cond2, val2, ...) — first TRUE condition's value, else #N/A. */
   val ifs: FunctionSpec[Any] { type Args = List[TExpr[Any]] } =
     FunctionSpec.simple[Any, List[TExpr[Any]]]("IFS", Arity.AtLeast(2), Selects) { (args, ctx) =>
+      import ctx.given
       // GH-338: condition slots evaluate array-aware like IF (GH-333). A scalar condition keeps
       // the lazy pair walk; an array condition switches to CSE semantics — its value and the
       // remaining pairs all evaluate, chaining elementwise through broadcastIf with the no-match
@@ -131,6 +133,7 @@ trait FunctionSpecsConditional extends FunctionSpecsBase:
       args match
         case target :: rest =>
           evalAny(ctx, target).flatMap { targetVal =>
+            import ctx.given
             carried(targetVal) match
               case Some(err) => Left(EvalError.ErrorValue(err, Some("SWITCH")))
               case None =>
