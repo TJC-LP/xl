@@ -7,7 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Retain each worksheet’s Page Layout zoom when rebuilding or converting workbooks. Fresh XML output now includes the original `zoomScalePageLayoutView` percentage. XLSB reads retain a valid active zoom when an Excel export contains an out-of-range cached view percentage.
+
+- Preserve the source built-in number-format slot when writing or converting locale-sensitive cell styles. Detached workbooks keep native accounting formats and separately allocate genuine custom codes. The named-style fixture now emits its original built-in accounting ID 43 in both XML backends.
+
+- Add `xl -f source.xlsx -o target.xlsb convert` for workbook format conversion. Strict conversion protects the destination on unsupported features. `--allow-loss` publishes the converted workbook and reports each omitted feature.
+
+
 ### Added
+
+- Workbook and worksheet editing protection, cell locks and write reservations now round-trip in XLSB and XLSX. Saving a detached workbook retains its worksheet permissions and password verifier.
+  Protection attributes the model cannot represent (an empty `password`, a non-boolean flag, an incomplete ISO verifier) read as their defaults and ride through saves verbatim instead of failing the read.
 
 - **`ColumnProperties.customWidth`, `ColumnProperties.withWidth` and `Sheet.baseColumnWidth`**
   (#869): OOXML's `customWidth` flag (true when a width was set on purpose; `withWidth` sets a
@@ -25,6 +35,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Formula results follow Excel's double range** (#997). xl kept an arithmetic result as an exact
+  decimal, so `=A1*A2` over `1E-300` and `3E-300` cached `3E-600`, which Excel refuses to open,
+  and `=A3*A3` over `1E+200` cached `1E+400`. Every `+ - * / ^` result, and every formula's
+  numeric result, is now held to Excel's double: a magnitude above the largest double is `#NUM!`,
+  a nonzero one below the smallest normal double (2.2251E-308) is `0`, as in Excel. Results in
+  between keep their exact digits. Typed values (`put A1 1E-600`) are unchanged.
+- **`DATEDIF(start, end, "D")` counts serial days** (#983). Excel subtracts the serials, which
+  include the phantom 1900-02-29, so a span crossing 1900-03-01 is one day longer than the
+  calendar count: `DATEDIF(1,367,"D")` is 366, the same as `=367-1`. Later dates are unaffected.
+
+- **Number-to-text paths are bounded for extreme exponents** (#797). The `RowCodec` header text,
+  the CLI's JSON number lexemes (`view --format json`, `cell`), the implicit-intersection hint and
+  `inspect` wrote a cell number in full, so `1E+999999999` built a string of a billion characters
+  and `100E+2147483647` threw. They now share `NumberText.canonical` (xl-core, the #780 rule):
+  plain without trailing zeros within a scale of ±400, scientific (`1E+999999999`) past it.
+  Output for ordinary numbers is unchanged.
 - **Hidden and collapsed columns and rows saved by LibreOffice stay hidden** (#969). `<col>` and
   `<row>` flags are `xsd:boolean`, and LibreOffice Calc writes `hidden="true"`, not `"1"`. The
   in-memory reader took only `"1"` as true, so a LibreOffice-hidden column or row read as visible
@@ -3946,7 +3972,6 @@ ASCII-only, and `RenderUtils.toAwtFont` is removed.
   `BuildInfo` constant compiled into the binary, so every place `xl` prints a version prints the
   build version.
 
-
 ## [0.20.0] "Contract" - 2026-09-07
 
 The agent-first CLI and scripting contract (ADR-017, wave 1): one sheet rule, one error
@@ -5803,7 +5828,6 @@ CI, adversarial reviews, property seeds) surfaced and fixed eight pre-existing b
   (virtually all real files) — previously only sheets with `<pageSetup>`; modelable
   `_xlnm.Print_Area`/`_xlnm.Print_Titles` defined names are lifted into `pageSetup` instead of
   surfacing in `metadata.definedNames`.
-
 
 ### Added (scripting hardening, #252)
 

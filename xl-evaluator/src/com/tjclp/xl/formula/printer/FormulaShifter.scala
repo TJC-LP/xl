@@ -610,30 +610,10 @@ object FormulaShifter:
    * math so a pathological delta cannot overflow.
    */
   private def shiftPos(p: Int, at: Int, delta: Int, max: Int): Option[Int] =
-    if delta >= 0 then
-      val np = if p >= at then p.toLong + delta else p.toLong
-      Option.when(np <= max)(np.toInt)
-    else
-      val n = -delta
-      if p < at then Some(p)
-      else if p < at + n then None
-      else Some(p - n)
+    com.tjclp.xl.addressing.GridAxisShift.point(p, at, delta, max)
 
-  /**
-   * Map an inclusive [s,e] position range through a structural edit. None = fully deleted — or
-   * start pushed past the axis maximum by an insert (GH-428); an end past the maximum clamps to it
-   * (Excel's behavior for full-height/width ranges).
-   */
   private def shiftRangePos(s: Int, e: Int, at: Int, delta: Int, max: Int): Option[(Int, Int)] =
-    if delta >= 0 then
-      val ns = if s >= at then s.toLong + delta else s.toLong
-      val ne = if e >= at then e.toLong + delta else e.toLong
-      if ns > max then None else Some((ns.toInt, math.min(ne, max.toLong).toInt))
-    else
-      val n = -delta
-      val ns = if s < at then s else if s < at + n then at else s - n
-      val ne = if e < at then e else if e < at + n then at - 1 else e - n
-      if ns > ne then None else Some((ns, ne))
+    com.tjclp.xl.addressing.GridAxisShift.interval(s, e, at, delta, max)
 
   private def shiftARefStructural(
     cellRef: ARef,

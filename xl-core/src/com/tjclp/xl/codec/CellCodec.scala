@@ -49,6 +49,9 @@ object CellCodec:
       cell.value match
         case CellValue.Empty => Right(None)
         case CellValue.Text(s) => Right(Some(s))
+        case CellValue.RichText(t)
+            if t.phonetics.nonEmpty && t.runs.forall(r => r.font.isEmpty && r.rawRPrXml.isEmpty) =>
+          Right(Some(t.toPlainText))
         case CellValue.Number(n) => Right(Some(n.toString))
         case CellValue.Bool(b) => Right(Some(b.toString))
         case other => Left(CodecError.TypeMismatch("String", other)),

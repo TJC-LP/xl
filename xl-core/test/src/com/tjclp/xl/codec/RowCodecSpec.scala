@@ -520,6 +520,16 @@ class RowCodecSpec extends ScalaCheckSuite:
     assertEquals(sheet.columnHeaders(Row.from1(2)), Vector.empty)
   }
 
+  test("#797: a number header past a double's exponent is scientific, never a billion digits") {
+    val sheet = Sheet("H")
+      .put(ref"A1", CellValue.Number(BigDecimal("1E+999999999")))
+      .put(ref"B1", CellValue.Number(BigDecimal("2.50")))
+    assertEquals(
+      sheet.columnHeaders(row1),
+      Vector(Column.from0(0) -> "1E+999999999", Column.from0(1) -> "2.5")
+    )
+  }
+
   test("columnOf: exact match wins, then case/space/underscore-insensitive; leftmost on ties") {
     val sheet = Sheet("C")
       .put(ref"A1", "Order ID")
