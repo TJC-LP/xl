@@ -35,19 +35,46 @@ object ArrayArithmetic:
   /** Binary operation type */
   type BinaryOp = (BigDecimal, BigDecimal) => Either[EvalError, BigDecimal]
 
+  private val MaxDouble = BigDecimal(java.lang.Double.MAX_VALUE)
+  private val MinNormal = BigDecimal(java.lang.Double.MIN_NORMAL)
+
+  /**
+   * #997: an arithmetic result as Excel's double holds it. A magnitude above the largest double is
+   * `#NUM!`; a nonzero one below the smallest normal double (Excel's smallest number, 2.2251E-308)
+   * underflows to `0`. Everything in between passes through with its exact digits. Such a result is
+   * never cached: Excel will not open a book whose `<v>` is below about 1E-511.
+   *
+   * The decimal exponent is read from precision and scale first, so a result between 1E-307 and
+   * 1E+307 (every ordinary one) is passed without a comparison.
+   */
+  def inDoubleRange(r: BigDecimal): Either[EvalError, BigDecimal] =
+    val bd = r.bigDecimal
+    val exponent = bd.precision.toLong - 1L - bd.scale.toLong
+    if bd.signum == 0 || (exponent > -308L && exponent < 308L) then Right(r)
+    else
+      val magnitude = r.abs
+      if magnitude > MaxDouble then
+        Left(
+          EvalError.ErrorValue(CellError.Num, Some("result is larger than Excel's largest number"))
+        )
+      else if magnitude < MinNormal then Right(BigDecimal(0))
+      else Right(r)
+
   /** Safe division with zero check */
   def safeDivide(x: BigDecimal, y: BigDecimal): Either[EvalError, BigDecimal] =
     if y == BigDecimal(0) then Left(EvalError.DivByZero(x.toString, y.toString))
-    else Right(x / y)
+    else inDoubleRange(x / y)
 
-  /** Standard binary operations */
-  val add: BinaryOp = (x, y) => Right(x + y)
-  val sub: BinaryOp = (x, y) => Right(x - y)
-  val mul: BinaryOp = (x, y) => Right(x * y)
+  /** Standard binary operations, each result held to Excel's double range (#997) */
+  val add: BinaryOp = (x, y) => inDoubleRange(x + y)
+  val sub: BinaryOp = (x, y) => inDoubleRange(x - y)
+  val mul: BinaryOp = (x, y) => inDoubleRange(x * y)
   val div: BinaryOp = safeDivide
 
   /** Exponentiation with Excel conventions (0^0 = 1) */
-  val pow: BinaryOp = (x, y) =>
+  val pow: BinaryOp = (x, y) => rawPow(x, y).flatMap(inDoubleRange)
+
+  private def rawPow(x: BigDecimal, y: BigDecimal): Either[EvalError, BigDecimal] =
     try
       if y.isValidInt && y >= 0 then
         // Exact precision for non-negative integer exponents
