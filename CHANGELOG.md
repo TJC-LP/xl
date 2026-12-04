@@ -41,6 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   numeric result, is now held to Excel's double: a magnitude above the largest double is `#NUM!`,
   a nonzero one below the smallest normal double (2.2251E-308) is `0`, as in Excel. Results in
   between keep their exact digits. Typed values (`put A1 1E-600`) are unchanged.
+- **`DATEDIF(start, end, "D")` counts serial days** (#983). Excel subtracts the serials, which
+  include the phantom 1900-02-29, so a span crossing 1900-03-01 is one day longer than the
+  calendar count: `DATEDIF(1,367,"D")` is 366, the same as `=367-1`. Later dates are unaffected.
 
 - **Number-to-text paths are bounded for extreme exponents** (#797). The `RowCodec` header text,
   the CLI's JSON number lexemes (`view --format json`, `cell`), the implicit-intersection hint and
