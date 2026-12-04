@@ -23,6 +23,8 @@ private[xl] object ColorHelpers:
     case 7 => Some(ThemeSlot.Accent4)
     case 8 => Some(ThemeSlot.Accent5)
     case 9 => Some(ThemeSlot.Accent6)
+    case 10 => Some(ThemeSlot.Hyperlink)
+    case 11 => Some(ThemeSlot.FollowedHyperlink)
     case _ => None
 
   /** Convert ThemeSlot to OOXML theme index. Inverse of themeSlotFromIndex. */
@@ -37,6 +39,8 @@ private[xl] object ColorHelpers:
     case ThemeSlot.Accent4 => 7
     case ThemeSlot.Accent5 => 8
     case ThemeSlot.Accent6 => 9
+    case ThemeSlot.Hyperlink => 10
+    case ThemeSlot.FollowedHyperlink => 11
 
   // Standard Excel indexed color palette (0-63)
   // Based on ECMA-376 Part 1, 18.8.27 and legacy BIFF8 color table
@@ -112,4 +116,4 @@ private[xl] object ColorHelpers:
     if idx >= 0 && idx < indexedColors.length then
       // ARGB format with full opacity
       Some(Color.Rgb(0xff000000 | indexedColors(idx)))
-    else None // Indices 64+ are custom colors defined in workbook, not supported yet
+    else None // Excel reserves slots 64 and 65 for automatic foreground and background

@@ -2069,18 +2069,22 @@ EXAMPLES:
     io: CliIO,
     mode: OutputMode = OutputMode.Text
   ): IO[ExitCode] =
-    runResult(
-      filePath,
-      sheetNameOpt,
-      outputOpt,
-      displayOpt,
-      backendOpt,
-      maxSizeOpt,
-      stream,
-      cmd,
-      io = io,
-      mode = mode
-    ).flatMap(emit(_, mode, io))
+    WorkbookPasswords
+      .input(filePath, io, buildReaderConfig(maxSizeOpt)) { (actual, _) =>
+        runResult(
+          actual,
+          sheetNameOpt,
+          outputOpt,
+          displayOpt,
+          backendOpt,
+          maxSizeOpt,
+          stream,
+          cmd,
+          io = io,
+          mode = mode
+        ).flatMap(emit(_, mode, io))
+      }
+      .handleErrorWith(e => emit(Outcome.failed(cmd.verb, CliError.fromThrowable(e)), mode, io))
 
   /**
    * Execute a command into an [[contract.Outcome]] without printing, so in-place writes can commit
@@ -2490,7 +2494,11 @@ EXAMPLES:
       context.content match
         case SourceContent.OnDisk(source) =>
           context.copy(content = SourceContent.OnDisk(source.toAbsolutePath))
-        case SourceContent.InMemory(_) => context
+        case SourceContent.Xlsb(SourceContent.OnDisk(source), binary) =>
+          context.copy(content =
+            SourceContent.Xlsb(SourceContent.OnDisk(source.toAbsolutePath), binary)
+          )
+        case _ => context
     })
 
   /**
@@ -2933,7 +2941,9 @@ EXAMPLES:
     // pinned by the lint parity suite), so a million-row book lints in O(1) memory. GH-663: the
     // evaluator's parser is the `formula-unparseable` oracle (xl-ooxml carries none).
     val lint =
-      if stream then WorkbookLint.lintStream(file, LintCommands.formulaCheck)
+      if com.tjclp.xl.io.WorkbookFile.binary(file, ReaderConfig.default) then
+        com.tjclp.xl.io.XlsbPackageLint.lint(file)
+      else if stream then WorkbookLint.lintStream(file, LintCommands.formulaCheck)
       else WorkbookLint.lint(file, LintCommands.formulaCheck)
     IO.blocking(lint).flatMap {
       case Right(findings) =>
@@ -2997,7 +3007,18 @@ EXAMPLES:
         IO.fromEither(Resolve.validSheetName(n).left.map(CliException(_)))
       )
       wb = Workbook(names.map(Sheet(_)).toVector)
-      _ <- classifyWrite(outPath)(MemoryGuard.writer.writeWith(wb, outPath, config))
+      _ <- classifyWrite(outPath)(
+        if WorkbookPasswords.needsProtection(io) && outPath.getFileName.toString
+            .toLowerCase(java.util.Locale.ROOT)
+            .endsWith(".xlsb")
+        then
+          stagedOutput(outPath, ".xl-protect-").use { stage =>
+            MemoryGuard.writer.writeWith(wb, stage, config) *> WorkbookPasswords
+              .protect(stage, None, io) *>
+              replaceAtomically(stage, outPath)
+          }
+        else MemoryGuard.writer.writeWith(wb, outPath, config)
+      )
     yield
       val sheetList = names.map(_.value).mkString(", ")
       s"Created ${outPath.toAbsolutePath} with ${names.size} sheet(s): $sheetList"
@@ -3203,6 +3224,7 @@ EXAMPLES:
                     cmd,
                     io,
                     warn,
+                    readerConfig,
                     policy.noRecalc,
                     // #952: a batch announces once its ops are known to use the default sheet
                     streamAutoSelect(excel, filePath, sheetNameOpt, cmd, mode, warn, Some(true))
@@ -3351,7 +3373,8 @@ EXAMPLES:
     outputOpt: Option[Path],
     cmd: CliCommand,
     io: CliIO,
-    warn: Warning => IO[Unit] = Diagnostics.warn(_, CliIO.system),
+    warn: Warning => IO[Unit],
+    config: ReaderConfig,
     noRecalc: Boolean = false,
     announceSheet: IO[Unit] = IO.unit
   ): IO[String] = cmd match
@@ -3402,7 +3425,8 @@ EXAMPLES:
             borderBottom,
             borderLeft,
             borderColor,
-            replace
+            replace,
+            config
           )
 
     case CliCommand.Put(refStr, values, csvSplit, detect) =>
@@ -3424,7 +3448,8 @@ EXAMPLES:
               sheetNameOpt,
               refStr,
               values,
-              detect
+              detect,
+              config
             )
 
     case CliCommand.PutFormula(refStr, formulas, array) =>
@@ -3447,7 +3472,8 @@ EXAMPLES:
               sheetNameOpt,
               refStr,
               formulas,
-              warn
+              warn,
+              config
             )
 
     // `--dry-run` never reaches here: `execute` answers it before any dispatch
@@ -3463,6 +3489,7 @@ EXAMPLES:
             source,
             io.stdin,
             warn,
+            config,
             noRecalc,
             announceSheet
           )
@@ -4010,6 +4037,117 @@ EXAMPLES:
    *   - Neither: passes `None` through (for read-only subcommands that don't need output)
    *   - Both: a usage error ("mutually exclusive", exit 2, stderr); nothing is read or written
    */
+  private[cli] def runConversion(
+    source: Path,
+    destination: Option[Path],
+    inPlace: Boolean,
+    maxSize: Option[Long],
+    stream: Boolean,
+    allowLoss: Boolean,
+    io: CliIO,
+    mode: OutputMode
+  ): IO[ExitCode] =
+    import com.tjclp.xl.io.WorkbookConversion
+    val policy =
+      if allowLoss then WorkbookConversion.Policy.AllowLoss else WorkbookConversion.Policy.Strict
+    val config = buildReaderConfig(maxSize)
+    runWithOutput(destination, inPlace, source, io, mode, "convert") { (staged, display) =>
+      (staged, display) match
+        case (Some(out), Some(target)) =>
+          val name = target.getFileName.toString.toLowerCase(java.util.Locale.ROOT)
+          if !Vector(".xlsx", ".xlsm", ".xlsb").exists(name.endsWith) then
+            IO.pure(
+              Outcome
+                .failed("convert", CliError.usage("output must end in .xlsx, .xlsm or .xlsb", None))
+            )
+          else
+            WorkbookPasswords
+              .input(source, io, config) { (actual, secret) =>
+                Ref.of[IO, Vector[Warning]](Vector.empty).flatMap { collected =>
+                  val excel = readerCollecting(collected, MemoryGuard.heapFor(actual), config)
+                  for
+                    wb <- readWorkbook(excel, actual, config)
+                    report <- WorkbookConversion.write[IO](wb, out, policy).flatMap { result =>
+                      IO.fromEither(
+                        result.leftMap(e =>
+                          CliException(
+                            CliError.fromXLError(e, Some(Location.file(target.toString)))
+                          )
+                        )
+                      )
+                    }
+                    _ <- WorkbookPasswords.protect(out, secret, io)
+                    warnings <- collected.get
+                  yield
+                    val losses = report.losses.map(l => s"  ${l.part}: ${l.feature}")
+                    val text = (Vector(
+                      s"Converted $source to $target",
+                      s"Copied package parts: ${report.copiedParts.size}",
+                      s"Reported losses: ${losses.size}"
+                    ) ++ losses).mkString("\n")
+                    val facts = Vector(
+                      "copiedParts" -> ujson.Arr.from(report.copiedParts.map(ujson.Str(_))),
+                      "losses" -> ujson.Arr.from(
+                        report.losses.map(l => ujson.Obj("part" -> l.part, "feature" -> l.feature))
+                      )
+                    )
+                    val backend = Option
+                      .when(stream)(
+                        Warning(
+                          WarningCode.STREAM_BACKEND_ONLY,
+                          "conversion loads the workbook model before writing its destination"
+                        )
+                      )
+                      .toList
+                    Outcome.ok(
+                      "convert",
+                      Payload.Text(text, Some(target.toString), true, facts),
+                      warnings ++ backend
+                    )
+                }
+              }
+              .handleError(e => Outcome.failed("convert", CliError.fromThrowable(e)))
+        case _ =>
+          IO.pure(
+            Outcome.failed(
+              "convert",
+              CliError.usage("convert requires --output or --in-place", None)
+            )
+          )
+    }
+
+  private[cli] def runWorkbookCommand(
+    outOpt: Option[Path],
+    inPlace: Boolean,
+    file: Path,
+    sheet: Option[String],
+    backend: Option[XmlBackend],
+    maxSize: Option[Long],
+    stream: Boolean,
+    cmd: CliCommand,
+    policy: WritePolicy,
+    io: CliIO,
+    mode: OutputMode
+  ): IO[ExitCode] =
+    def staged(actual: Path, password: Option[Array[Char]]): IO[ExitCode] =
+      runWithOutput(outOpt, inPlace, file, io, mode, cmd.verb) { (out, display) =>
+        runResult(actual, sheet, out, display, backend, maxSize, stream, cmd, policy, io, mode)
+          .flatTap { result =>
+            if result.publishesOutput then out.traverse_(WorkbookPasswords.protect(_, password, io))
+            else IO.unit
+          }
+      }
+    // These modes validate their command line without opening the input workbook.
+    val noInput = (outOpt.nonEmpty && inPlace) || (cmd match
+      case CliCommand.Batch(_, dryRun, schema) => dryRun || schema
+      case _ => false)
+    val operation =
+      if noInput then staged(file, None)
+      else WorkbookPasswords.input(file, io, buildReaderConfig(maxSize))(staged)
+    operation.handleErrorWith(e =>
+      emit(Outcome.failed(cmd.verb, CliError.fromThrowable(e)), mode, io)
+    )
+
   private[cli] def runWithOutput(
     outOpt: Option[Path],
     inPlace: Boolean,
@@ -4148,7 +4286,7 @@ EXAMPLES:
       .copy(compactSharedStrings = policy.compactStrings)
 
   /** Build ReaderConfig from CLI maxSize option (in MB). 0 means unlimited. */
-  private def buildReaderConfig(maxSizeOpt: Option[Long]): ReaderConfig =
+  private[cli] def buildReaderConfig(maxSizeOpt: Option[Long]): ReaderConfig =
     maxSizeOpt match
       case Some(0) => ReaderConfig.permissive
       case Some(mb) => ReaderConfig.default.copy(maxUncompressedSize = mb * 1024 * 1024)

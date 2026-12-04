@@ -33,7 +33,9 @@ object ExcelLint:
 
     /** [[lint]] for a `java.nio.file.Path`. */
     def lint(path: Path): XLResult[Vector[Finding]] =
-      WorkbookLint.lint(path, UnparseableFormula.check)
+      if WorkbookFile.binary(path, com.tjclp.xl.ooxml.XlsxReader.ReaderConfig.default) then
+        XlsbPackageLint.lint(path)
+      else WorkbookLint.lint(path, UnparseableFormula.check)
 
     /**
      * `xl lint --stream`: sheet and table parts are SAX-scanned, so memory stays O(1) in the row
@@ -43,4 +45,6 @@ object ExcelLint:
 
     /** [[lintStream]] for a `java.nio.file.Path`. */
     def lintStream(path: Path): XLResult[Vector[Finding]] =
-      WorkbookLint.lintStream(path, UnparseableFormula.check)
+      if WorkbookFile.binary(path, com.tjclp.xl.ooxml.XlsxReader.ReaderConfig.default) then
+        XlsbPackageLint.lint(path)
+      else WorkbookLint.lintStream(path, UnparseableFormula.check)

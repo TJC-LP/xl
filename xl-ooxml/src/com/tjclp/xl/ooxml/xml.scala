@@ -590,6 +590,19 @@ object XmlUtil:
       elem.copy(scope = TopScope, child = cleanedChildren)
 
   /**
+   * A rich run inherits the SpreadsheetML namespace. Keep bindings for extension elements and
+   * qualified attributes when re-emitting retained rPr XML.
+   */
+  def richRunNamespaces(elem: Elem): Elem =
+    val qualified = elem.descendant_or_self.collect { case e: Elem => e }.exists { e =>
+      Option(e.prefix).nonEmpty || Option(e.namespace).exists(n =>
+        n.nonEmpty && n != nsSpreadsheetML && n != "http://purl.oclc.org/ooxml/spreadsheetml/main"
+      ) ||
+      e.attributes.asAttrMap.keysIterator.exists(_.contains(':'))
+    }
+    if qualified then elem else stripNamespaces(elem)
+
+  /**
    * Parse run properties (<rPr>) to Font.
    *
    * REQUIRES: rPrElem is <rPr> element from OOXML ENSURES:
@@ -613,10 +626,10 @@ object XmlUtil:
    */
   def parseRunProperties(rPrElem: Elem): com.tjclp.xl.styles.font.Font =
     import com.tjclp.xl.styles.font.{Font, Underline}
-    import com.tjclp.xl.styles.color.Color
 
-    val bold = (rPrElem \ "b").nonEmpty
-    val italic = (rPrElem \ "i").nonEmpty
+    def on(tag: String): Boolean = fontFlag(rPrElem, tag)
+    val bold = on("b")
+    val italic = on("i")
     // u@val per ST_UnderlineValues (GH-423): bare <u/> means single; unknown tokens read
     // lenient as Single (the pre-typed truthy behavior for any present <u>)
     val underline = (rPrElem \ "u").headOption match
@@ -626,13 +639,9 @@ object XmlUtil:
           .getOrElse(Underline.Single)
       case None => Underline.None
 
-    val color =
-      (rPrElem \ "color").headOption.collect { case elem: Elem => elem }.flatMap { colorElem =>
-        getAttrOpt(colorElem, "rgb").flatMap { rgb =>
-          // Add # prefix for Color.fromHex
-          Color.fromHex(s"#$rgb").toOption
-        }
-      }
+    val color = (rPrElem \ "color").headOption
+      .collect { case e: Elem => e }
+      .flatMap(style.WorkbookStyles.parseColor)
 
     // Font requires sizePt > 0 and a nonEmpty name; filter malformed values so
     // rich-text parsing stays total instead of throwing through require (GH-278)
@@ -659,9 +668,26 @@ object XmlUtil:
       sizePt = sizePt,
       bold = bold,
       italic = italic,
+      strike = on("strike"),
+      script = fontScript(rPrElem),
       underline = underline,
       color = color
     )
+
+  private[xl] def fontScript(e: Elem): com.tjclp.xl.styles.font.FontScript =
+    import com.tjclp.xl.styles.font.FontScript
+    (e \ "vertAlign").headOption
+      .flatMap(n => FontScript.fromToken(n \@ "val"))
+      .getOrElse(FontScript.Baseline)
+
+  /**
+   * CT_BooleanProperty defaults to true on an empty element and false when the element is absent.
+   */
+  private[xl] def fontFlag(properties: Elem, label: String): Boolean =
+    (properties \ label).headOption.exists { node =>
+      val value = (node \@ "val").trim
+      value != "0" && value != "false"
+    }
 
   /**
    * Parse text runs (<r> elements) to RichText.

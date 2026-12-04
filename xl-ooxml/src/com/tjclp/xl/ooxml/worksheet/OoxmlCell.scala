@@ -1,5 +1,7 @@
 package com.tjclp.xl.ooxml.worksheet
 
+import com.tjclp.xl.styles.font.FontScript
+
 import scala.xml.*
 
 import com.tjclp.xl.addressing.ARef
@@ -67,10 +69,10 @@ case class OoxmlCell(
           // dataTable record carries no formula text (self-closing <f/>).
           kind match
             case _: FormulaKind.DataTable =>
-              writer.emptyElement("f", FormulaKindCodec.toAttrs(kind))
+              writer.emptyElement("f", com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind))
             case _ =>
               writer.startElement("f")
-              FormulaKindCodec.toAttrs(kind).foreach { case (name, v) =>
+              com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind).foreach { case (name, v) =>
                 writer.writeAttribute(name, v)
               }
               // GH-456: <f> carries the expression, never the display form's leading '=';
@@ -130,7 +132,7 @@ case class OoxmlCell(
         XmlSecurity
           .parseSafe(xmlString, "worksheet richtext rPr")
           .toOption
-          .map(XmlUtil.stripNamespaces)
+          .map(XmlUtil.richRunNamespaces)
       }
 
       preservedRpr match
@@ -148,6 +150,7 @@ case class OoxmlCell(
       writer.endElement() // r
     }
 
+    com.tjclp.xl.ooxml.PhoneticXml.elements(richText).foreach(writer.writeElem)
     writer.endElement() // is
 
   private def writeFontRPrSax(writer: SaxWriter, font: com.tjclp.xl.styles.Font): Unit =
@@ -157,6 +160,13 @@ case class OoxmlCell(
       writer.endElement()
     if font.italic then
       writer.startElement("i")
+      writer.endElement()
+    if font.strike then
+      writer.startElement("strike")
+      writer.endElement()
+    if font.script != FontScript.Baseline then
+      writer.startElement("vertAlign")
+      writer.writeAttribute("val", font.script.token)
       writer.endElement()
     if font.underline != Underline.None then
       writer.startElement("u")
@@ -171,7 +181,10 @@ case class OoxmlCell(
         writer.endElement()
       case Color.Theme(slot, tint) =>
         writer.startElement("color")
-        writer.writeAttribute("theme", slot.ordinal.toString)
+        writer.writeAttribute(
+          "theme",
+          com.tjclp.xl.ooxml.style.ColorHelpers.themeSlotToIndex(slot).toString
+        )
         writer.writeAttribute("tint", tint.toString)
         writer.endElement()
     }
@@ -227,7 +240,7 @@ case class OoxmlCell(
             // Parse preserved XML string back to Elem with XXE protection
             XmlSecurity.parseSafe(xmlString, "worksheet richtext rPr").toOption.map { elem =>
               // Strip redundant xmlns recursively from entire tree (namespace already on parent)
-              XmlUtil.stripNamespaces(elem)
+              XmlUtil.richRunNamespaces(elem)
             }
           }.toList match
             case preserved if preserved.nonEmpty => preserved
@@ -239,6 +252,9 @@ case class OoxmlCell(
                 // Font style properties (order matters for OOXML)
                 if f.bold then fontProps += elem("b")()
                 if f.italic then fontProps += elem("i")()
+                if f.strike then fontProps += elem("strike")()
+                if f.script != FontScript.Baseline then
+                  fontProps += elem("vertAlign", "val" -> f.script.token)()
                 f.underline match
                   case Underline.None => ()
                   case Underline.Single => fontProps += elem("u")()
@@ -251,7 +267,9 @@ case class OoxmlCell(
                   case Color.Theme(slot, tint) =>
                     fontProps += elem(
                       "color",
-                      "theme" -> slot.ordinal.toString,
+                      "theme" -> com.tjclp.xl.ooxml.style.ColorHelpers
+                        .themeSlotToIndex(slot)
+                        .toString,
                       "tint" -> tint.toString
                     )()
                 }
@@ -284,7 +302,7 @@ case class OoxmlCell(
           )
         }
 
-        Seq(elem("is")(runElems*))
+        Seq(elem("is")((runElems ++ com.tjclp.xl.ooxml.PhoneticXml.elements(richText))*))
       case CellValue.Number(num) =>
         Seq(elem("v")(Text(XmlUtil.plainNumber(num))))
       case CellValue.Bool(b) =>
@@ -292,7 +310,7 @@ case class OoxmlCell(
       case CellValue.Formula(expr, cachedValue, kind) =>
         // Write formula element. GH-430: record attrs via the shared codec in schema order
         // (elemOrdered keeps the given order); dataTable records carry no text.
-        val recordAttrs = FormulaKindCodec.toAttrs(kind)
+        val recordAttrs = com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind)
         // GH-456: <f> carries the expression, never the display form's leading '=';
         // GH-556: post-2007 functions carry Excel's _xlfn. storage prefix
         val formulaElem = kind match

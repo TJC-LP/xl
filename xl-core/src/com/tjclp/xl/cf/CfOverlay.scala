@@ -7,8 +7,7 @@ import com.tjclp.xl.styles.color.Color
 /**
  * What conditional formatting paints on one cell (GH-497): the differential format its true rules
  * compose to (see [[Dxf.orElse]]; a colour scale contributes a solid fill already resolved to RGB)
- * plus at most one data bar. The renderers lay `dxf` over the cell's own style ([[Dxf.applyTo]])
- * and draw strike, which `Font` cannot carry, from `dxf.font`.
+ * plus at most one data bar. The renderers lay `dxf` over the cell's own style ([[Dxf.applyTo]]).
  */
 final case class CfPaint(dxf: Dxf, bar: Option[CfBar]) derives CanEqual
 

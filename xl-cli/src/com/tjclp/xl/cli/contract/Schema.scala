@@ -216,6 +216,15 @@ object Schema:
       "0.20.0"
     ),
     info("new", "Create a blank xlsx file (--sheet <name> repeatable)", "0.1.0"),
+    write(
+      "convert",
+      "Convert XLSX, XLSM and XLSB; --allow-loss reports omitted features",
+      sheet = false,
+      None,
+      "unreleased",
+      streaming = false,
+      plain
+    ),
     read(
       "diff",
       "Compare two workbooks (-g <file2>) and report cell, style and structure differences",

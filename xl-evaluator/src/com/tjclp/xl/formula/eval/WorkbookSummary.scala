@@ -3,7 +3,7 @@ package com.tjclp.xl.formula.eval
 import com.tjclp.xl.addressing.{CellRange, SheetName}
 import com.tjclp.xl.cells.CellValue
 import com.tjclp.xl.drawings.Drawing
-import com.tjclp.xl.sheets.{AutoFilterState, FreezePane, Sheet}
+import com.tjclp.xl.sheets.{FreezePane, Sheet}
 import com.tjclp.xl.styles.color.Color
 import com.tjclp.xl.workbooks.{CalcPr, DefinedName, Workbook}
 
@@ -91,7 +91,7 @@ object WorkbookSummary:
       hyperlinks = sheet.cells.iterator.count(_.hyperlink.isDefined) + sheet.rangeHyperlinks.size,
       freeze = sheet.freezePane,
       tabColor = sheet.tabColor,
-      autoFilter = sheet.autoFilter.collect { case AutoFilterState.Ranged(range) => range },
+      autoFilter = sheet.autoFilter.flatMap(_.rangeOption),
       tables = sheet.tables.keys.toVector.sorted,
       charts = sheet.drawings.count {
         case _: Drawing.ChartFrame => true

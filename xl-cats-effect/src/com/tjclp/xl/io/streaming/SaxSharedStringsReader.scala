@@ -43,7 +43,7 @@ object SaxSharedStringsReader:
 
     private var inSi = false
     private var inRun = false
-    private var inPhoneticRun = false
+    private val ruby = new SaxPhonetics
     private var inPlainText = false
     private var inRunText = false
     private var runPropsDepth = 0
@@ -80,7 +80,8 @@ object SaxSharedStringsReader:
     ): Unit =
       val name = elementName(localName, qName)
 
-      if runPropsDepth > 0 then
+      if inSi && ruby.start(name, attributes) then ()
+      else if runPropsDepth > 0 then
         runPropsDepth += 1
         appendStartTag(currentRunRPrXml, name, attributes)
       else
@@ -92,10 +93,7 @@ object SaxSharedStringsReader:
             resetEntry()
             inSi = true
 
-          case "rPh" if inSi =>
-            inPhoneticRun = true
-
-          case "r" if inSi && !inPhoneticRun =>
+          case "r" if inSi =>
             inRun = true
             currentRunText.clear()
             currentRunTextSeen = false
@@ -111,13 +109,14 @@ object SaxSharedStringsReader:
             inRunText = true
             textBuffer.clear()
 
-          case "t" if inSi && !inPhoneticRun =>
+          case "t" if inSi =>
             inPlainText = true
             textBuffer.clear()
 
           case _ => ()
 
     override def characters(ch: Array[Char], start: Int, length: Int): Unit =
+      ruby.chars(ch, start, length)
       if runPropsDepth > 0 then
         currentRunRPrXml.append(Utility.escape(String.valueOf(ch, start, length)))
 
@@ -126,7 +125,8 @@ object SaxSharedStringsReader:
     override def endElement(uri: String, localName: String, qName: String): Unit =
       val name = elementName(localName, qName)
 
-      if runPropsDepth > 0 then
+      if ruby.end(name) then ()
+      else if runPropsDepth > 0 then
         appendEndTag(currentRunRPrXml, name)
         runPropsDepth -= 1
         if runPropsDepth == 0 then currentRunRawRPr = Some(currentRunRPrXml.toString)
@@ -151,11 +151,13 @@ object SaxSharedStringsReader:
             currentRuns += TextRun(currentRunText.toString, font, rawRPrXml)
             inRun = false
 
-          case "rPh" if inPhoneticRun =>
-            inPhoneticRun = false
-
           case "si" if inSi =>
-            entries += buildEntry()
+            import com.tjclp.xl.cells.CellValue
+            val value = buildEntry().fold(CellValue.Text.apply, CellValue.RichText.apply)
+            ruby.annotate(value) match
+              case CellValue.RichText(t) => entries += Right(t)
+              case CellValue.Text(t) => entries += Left(t)
+              case _ => fail("invalid shared-string value")
             inSi = false
 
           case _ => ()
@@ -168,8 +170,8 @@ object SaxSharedStringsReader:
       else fail("SharedString <si> missing <t> element and has no <r> runs")
 
     private def resetEntry(): Unit =
+      ruby.reset()
       inRun = false
-      inPhoneticRun = false
       inPlainText = false
       inRunText = false
       runPropsDepth = 0
