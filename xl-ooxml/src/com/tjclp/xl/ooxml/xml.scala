@@ -338,6 +338,14 @@ object XmlUtil:
     elem.attribute(name).map(_.text)
 
   /**
+   * An `xsd:boolean` attribute value is true: `"1"` or `"true"` (GH-969). Excel writes `"1"`, but
+   * LibreOffice Calc writes `"true"`/`"false"`, and both are valid OOXML. A missing attribute is
+   * false.
+   */
+  def isXsdTrue(value: Option[String]): Boolean =
+    value.exists(v => v == "1" || v.equalsIgnoreCase("true"))
+
+  /**
    * Get optional namespaced attribute value.
    *
    * Handles attributes with namespace prefixes (e.g., "x14ac:dyDescent"). Scala XML stores
