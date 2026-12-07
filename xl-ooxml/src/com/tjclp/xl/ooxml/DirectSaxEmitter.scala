@@ -1,5 +1,7 @@
 package com.tjclp.xl.ooxml
 
+import com.tjclp.xl.styles.font.FontScript
+
 import com.tjclp.xl.api.{Sheet, Cell}
 import com.tjclp.xl.cells.{ArrayMode, CellValue, FormulaKind}
 import com.tjclp.xl.addressing.ARef
@@ -138,6 +140,7 @@ object DirectSaxEmitter:
       tablePartsXml.foreach(writer.writeElem)
     }
 
+    SparklineXml.overlay(None, sheet.sparklineGroups).foreach(writer.writeElem)
     writer.endElement() // worksheet
     writer.endDocument()
     writer.flush()
@@ -445,10 +448,10 @@ object DirectSaxEmitter:
         // GH-430: record attrs via the shared codec; dataTable records carry no formula text.
         kind match
           case _: FormulaKind.DataTable =>
-            writer.emptyElement("f", FormulaKindCodec.toAttrs(kind))
+            writer.emptyElement("f", com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind))
           case _ =>
             writer.startElement("f")
-            FormulaKindCodec.toAttrs(kind).foreach { case (name, v) =>
+            com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind).foreach { case (name, v) =>
               writer.writeAttribute(name, v)
             }
             // GH-456: <f> carries the expression, never the display form's leading '=';
@@ -513,7 +516,7 @@ object DirectSaxEmitter:
         XmlSecurity
           .parseSafe(xmlString, "worksheet richtext rPr")
           .toOption
-          .map(XmlUtil.stripNamespaces)
+          .map(XmlUtil.richRunNamespaces)
       }
 
       preservedRpr match
@@ -531,6 +534,7 @@ object DirectSaxEmitter:
       writer.endElement() // r
     }
 
+    com.tjclp.xl.ooxml.PhoneticXml.elements(richText).foreach(writer.writeElem)
     writer.endElement() // is
 
   /**
@@ -545,6 +549,13 @@ object DirectSaxEmitter:
 
     if font.italic then
       writer.startElement("i")
+      writer.endElement()
+    if font.strike then
+      writer.startElement("strike")
+      writer.endElement()
+    if font.script != FontScript.Baseline then
+      writer.startElement("vertAlign")
+      writer.writeAttribute("val", font.script.token)
       writer.endElement()
 
     if font.underline != Underline.None then

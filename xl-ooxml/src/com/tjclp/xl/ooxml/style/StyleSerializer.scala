@@ -1,5 +1,7 @@
 package com.tjclp.xl.ooxml.style
 
+import com.tjclp.xl.styles.font.FontScript
+
 import scala.xml.*
 
 import com.tjclp.xl.api.Workbook
@@ -34,9 +36,59 @@ final case class OoxmlStyles(
   rootAttributes: Option[MetaData] = None,
   rootScope: NamespaceBinding = defaultStylesScope,
   preservedDxfs: Option[Elem] = None, // Differential formats for conditional formatting
-  preserved: PreservedStyleParts = PreservedStyleParts.empty
+  preserved: PreservedStyleParts = PreservedStyleParts.empty,
+  @scala.annotation.experimental @scala.annotation.unroll phoneticFonts: Map[Int, Elem] = Map.empty
 ) extends XmlWritable,
       SaxSerializable:
+
+  private lazy val palette = IndexedPalette.fromColors(preserved.colors)
+  private lazy val sourceFonts =
+    preserved.indexedComponents
+      .get("fonts")
+      .map(e => getChildren(e, "font").toVector)
+      .getOrElse(Vector.empty)
+  private lazy val sourceFills =
+    preserved.indexedComponents
+      .get("fills")
+      .map(e => getChildren(e, "fill").toVector)
+      .getOrElse(Vector.empty)
+
+  private def retainedFont(i: Int, f: Font): Option[Elem] =
+    phoneticFonts
+      .get(i)
+      .orElse(
+        sourceFonts
+          .lift(i)
+          .filter(e =>
+            e.descendant
+              .exists(_.attribute("indexed").isDefined) && WorkbookStyles.parseFont(e, palette) == f
+          )
+      )
+
+  // Equal-looking fills at different source slots can depend on different palette entries.
+  // Reserve the two mandatory leaders while retaining each such slot and its original selector.
+  private val leaders = Vector(Fill.None, OoxmlStyles.defaultGray125)
+  private lazy val fillSlots: Vector[(Fill, Option[Int])] =
+    if sourceFills.isEmpty then (leaders ++ index.fills).distinct.map(_ -> None)
+    else
+      val leading =
+        leaders.zipWithIndex.map((f, i) => f -> Option.when(index.fills.lift(i).contains(f))(i))
+      leading ++ index.fills.zipWithIndex.collect {
+        case (f, i) if !leaders.lift(i).contains(f) => f -> Some(i)
+      }
+  private lazy val allFills = fillSlots.map(_._1)
+  private lazy val sourceFillIds =
+    fillSlots.zipWithIndex.flatMap((slot, i) => slot._2.map(_ -> i)).toMap
+
+  private def retainedFill(i: Int, f: Fill): Option[Elem] =
+    fillSlots
+      .lift(i)
+      .flatMap(_._2)
+      .flatMap(sourceFills.lift)
+      .filter(e =>
+        e.descendant
+          .exists(_.attribute("indexed").isDefined) && WorkbookStyles.parseFill(e, palette) == f
+      )
 
   /** Named-style masters riding through; 0 when the single Normal pair is written instead. */
   private val masterCount: Int = preserved.masterCount
@@ -74,7 +126,8 @@ final case class OoxmlStyles(
     Map(
       "fontId" -> OoxmlStyles
         .followTable(index.fonts, index.fonts, OoxmlStyles.firstIndex(index.fonts)),
-      "fillId" -> OoxmlStyles.followTable(index.fills, allFills, fillMap),
+      "fillId" -> (if sourceFills.nonEmpty then (i => sourceFillIds.getOrElse(i, i))
+                   else OoxmlStyles.followTable(index.fills, allFills, fillMap)),
       "borderId" -> OoxmlStyles
         .followTable(index.borders, index.borders, OoxmlStyles.firstIndex(index.borders))
     )
@@ -107,35 +160,11 @@ final case class OoxmlStyles(
 
     // Fonts
     val fontsElem = elem("fonts", "count" -> index.fonts.size.toString)(
-      index.fonts.map(fontToXml)*
+      index.fonts.zipWithIndex.map((f, i) => retainedFont(i, f).getOrElse(fontToXml(f)))*
     )
 
-    /**
-     * Default fills required by OOXML spec (ECMA-376 Part 1, section 18.8.21)
-     *
-     * REQUIRES: None ENSURES:
-     *   - Vector contains exactly 2 fills
-     *   - Index 0: Fill.None (patternType="none")
-     *   - Index 1: the bare gray125 placeholder, Fill.Pattern(None, None, Gray125) — both colours
-     *     automatic, exactly as Excel writes it; a source table's own bare gray125 parses to the
-     *     same value and deduplicates against it (GH-566)
-     * DETERMINISTIC: Yes (immutable constant) ERROR CASES: None (compile-time constant)
-     */
-    val defaultFills = Vector(Fill.None, OoxmlStyles.defaultGray125)
-    // Deterministic deduplication preserving first occurrence order
-    // Manual tracking ensures determinism while avoiding duplicate defaults
-    val allFills = {
-      val builder = Vector.newBuilder[Fill]
-      val seen = scala.collection.mutable.Set.empty[Fill]
-
-      for fill <- defaultFills ++ index.fills do
-        if !seen.contains(fill) then
-          seen += fill
-          builder += fill
-      builder.result()
-    }
     val fillsElem = elem("fills", "count" -> allFills.size.toString)(
-      allFills.map(fillToXml)*
+      allFills.zipWithIndex.map((f, i) => retainedFill(i, f).getOrElse(fillToXml(f)))*
     )
 
     // Borders
@@ -241,24 +270,17 @@ final case class OoxmlStyles(
       // Fonts
       writer.startElement("fonts")
       writer.writeAttribute("count", index.fonts.size.toString)
-      index.fonts.foreach(writeFontSax(writer, _))
+      index.fonts.zipWithIndex.foreach((f, i) =>
+        retainedFont(i, f).fold(writeFontSax(writer, f))(writer.writeElem)
+      )
       writer.endElement()
 
       // Fills (include defaults)
-      val defaultFills = Vector(Fill.None, OoxmlStyles.defaultGray125)
-      val allFills = {
-        val builder = Vector.newBuilder[Fill]
-        val seen = scala.collection.mutable.Set.empty[Fill]
-        for fill <- defaultFills ++ index.fills do
-          if !seen.contains(fill) then
-            seen += fill
-            builder += fill
-        builder.result()
-      }
-
       writer.startElement("fills")
       writer.writeAttribute("count", allFills.size.toString)
-      allFills.foreach(writeFillSax(writer, _))
+      allFills.zipWithIndex.foreach((f, i) =>
+        retainedFill(i, f).fold(writeFillSax(writer, f))(writer.writeElem)
+      )
       writer.endElement()
 
       // Borders
@@ -348,15 +370,22 @@ final case class OoxmlStyles(
   ): Elem =
     // Serialize alignment as child element if non-default
     val alignmentChild = alignmentToXml(style.align).toList
-    elem(
-      "xf",
+    val attrs = Vector(
       "applyAlignment" -> (if alignmentChild.nonEmpty then "1" else "0"),
       "borderId" -> borderMap.getOrElse(style.border, 0).toString,
       "fillId" -> fillMap.getOrElse(style.fill, 0).toString,
       "fontId" -> fontMap.getOrElse(style.font, 0).toString,
       "numFmtId" -> numFmtIdOf(style).toString,
       "xfId" -> xfIdToken(i)
-    )(alignmentChild*)
+    ) ++ style.protection.toList.map(_ => "applyProtection" -> "1")
+    elem("xf", attrs*)((alignmentChild ++ style.protection.map(protectionXml).toList)*)
+
+  private def protectionXml(p: com.tjclp.xl.protection.CellProtection): Elem =
+    elem(
+      "protection",
+      "hidden" -> (if p.hidden then "1" else "0"),
+      "locked" -> (if p.locked then "1" else "0")
+    )()
 
   /** SAX twin of [[cellXfToXml]]: same attributes, same order. */
   private def writeCellXfSax(
@@ -370,12 +399,14 @@ final case class OoxmlStyles(
     writer.startElement("xf")
     val alignmentChild = alignmentToSax(writer, style.align)
     writer.writeAttribute("applyAlignment", if alignmentChild.isDefined then "1" else "0")
+    style.protection.foreach(_ => writer.writeAttribute("applyProtection", "1"))
     writer.writeAttribute("borderId", borderMap.getOrElse(style.border, 0).toString)
     writer.writeAttribute("fillId", fillMap.getOrElse(style.fill, 0).toString)
     writer.writeAttribute("fontId", fontMap.getOrElse(style.font, 0).toString)
     writer.writeAttribute("numFmtId", numFmtIdOf(style).toString)
     writer.writeAttribute("xfId", xfIdToken(i))
     alignmentChild.foreach(_.apply())
+    style.protection.foreach(p => writer.writeElem(protectionXml(p)))
     writer.endElement()
 
   private def fontToXml(font: Font): Elem =
@@ -384,6 +415,10 @@ final case class OoxmlStyles(
       Some(elem("sz", "val" -> OoxmlStyles.fontSizeToken(font.sizePt))()),
       if font.bold then Some(elem("b")()) else None,
       if font.italic then Some(elem("i")()) else None,
+      if font.strike then Some(elem("strike")()) else None,
+      if font.script != FontScript.Baseline then
+        Some(elem("vertAlign", "val" -> font.script.token)())
+      else None,
       underlineToXml(font.underline),
       font.color.map(colorToXml)
     ).flatten
@@ -419,21 +454,7 @@ final case class OoxmlStyles(
           )
         )
 
-  private def borderToXml(border: Border): Elem =
-    elem("border")(
-      borderSideToXml("left", border.left),
-      borderSideToXml("right", border.right),
-      borderSideToXml("top", border.top),
-      borderSideToXml("bottom", border.bottom)
-    )
-
-  private def borderSideToXml(side: String, borderSide: BorderSide): Elem =
-    if borderSide.style == BorderStyle.None then elem(side)()
-    else
-      val children = borderSide.color.map { color =>
-        colorToXml(color) // Use colorToXml to preserve theme colors in borders
-      }.toList
-      elem(side, "style" -> OoxmlStyles.borderStyleToken(borderSide.style))(children*)
+  private def borderToXml(border: Border): Elem = BorderXml.write(border, palette)
 
   private def colorToXml(color: Color): Elem =
     color match
@@ -550,6 +571,13 @@ final case class OoxmlStyles(
     if font.italic then
       writer.startElement("i")
       writer.endElement()
+    if font.strike then
+      writer.startElement("strike")
+      writer.endElement()
+    if font.script != FontScript.Baseline then
+      writer.startElement("vertAlign")
+      writer.writeAttribute("val", font.script.token)
+      writer.endElement()
     if font.underline != Underline.None then
       writer.startElement("u")
       if font.underline != Underline.Single then
@@ -597,26 +625,7 @@ final case class OoxmlStyles(
     writer.endElement()
 
   private def writeBorderSax(writer: SaxWriter, border: Border): Unit =
-    writer.startElement("border")
-    writeBorderSideSax(writer, "left", border.left)
-    writeBorderSideSax(writer, "right", border.right)
-    writeBorderSideSax(writer, "top", border.top)
-    writeBorderSideSax(writer, "bottom", border.bottom)
-    writer.endElement()
-
-  private def writeBorderSideSax(writer: SaxWriter, side: String, borderSide: BorderSide): Unit =
-    if borderSide.style == BorderStyle.None then
-      writer.startElement(side)
-      writer.endElement()
-    else
-      writer.startElement(side)
-      writer.writeAttribute("style", OoxmlStyles.borderStyleToken(borderSide.style))
-      borderSide.color.foreach { color =>
-        writer.startElement("color")
-        writeColorAttributes(writer, color)
-        writer.endElement()
-      }
-      writer.endElement()
+    writer.writeElem(BorderXml.write(border, palette))
 
   private def writeColorAttributes(writer: SaxWriter, color: Color): Unit =
     color match

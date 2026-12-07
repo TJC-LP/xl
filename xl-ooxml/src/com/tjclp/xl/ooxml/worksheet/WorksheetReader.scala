@@ -11,6 +11,7 @@ import com.tjclp.xl.ooxml.XmlUtil.{
   getChild,
   getChildren,
   getTextPreservingWhitespace,
+  isXsdTrue,
   parseTextRuns
 }
 import com.tjclp.xl.ooxml.{
@@ -180,13 +181,13 @@ object WorksheetReader extends XmlReadable[OoxmlWorksheet]:
         spans = attrs.get("spans")
         style = attrs.get("s").flatMap(_.toIntOption)
         height = attrs.get("ht").flatMap(_.toDoubleOption)
-        customHeight = attrs.get("customHeight").contains("1")
-        customFormat = attrs.get("customFormat").contains("1")
-        hidden = attrs.get("hidden").contains("1")
+        customHeight = isXsdTrue(attrs.get("customHeight"))
+        customFormat = isXsdTrue(attrs.get("customFormat"))
+        hidden = isXsdTrue(attrs.get("hidden"))
         outlineLevel = attrs.get("outlineLevel").flatMap(_.toIntOption)
-        collapsed = attrs.get("collapsed").contains("1")
-        thickBot = attrs.get("thickBot").contains("1")
-        thickTop = attrs.get("thickTop").contains("1")
+        collapsed = isXsdTrue(attrs.get("collapsed"))
+        thickBot = isXsdTrue(attrs.get("thickBot"))
+        thickTop = isXsdTrue(attrs.get("thickTop"))
         dyDescent = attrs.get("x14ac:dyDescent").flatMap(_.toDoubleOption)
 
         cellElems = getChildren(e, "c")
@@ -374,19 +375,21 @@ object WorksheetReader extends XmlReadable[OoxmlWorksheet]:
           case Some(isElem: Elem) =>
             val rElems = getChildren(isElem, "r")
 
-            if rElems.nonEmpty then
-              // Rich text: parse runs with formatting
-              parseTextRuns(rElems).map(CellValue.RichText.apply)
-            else
-              // Simple text: extract from <t> (preserving whitespace, decoding _xHHHH_ — GH-288).
-              // GH-460: an <is/> with neither <t> nor <r> is an inline string that is present but
-              // empty — the empty string, exactly like <is><t></t></is> and like the streaming
-              // reader reads it; only the childless cell above is blank.
-              (isElem \ "t").headOption
-                .collect { case e: Elem => e }
-                .map(e => decodeXstring(getTextPreservingWhitespace(e))) match
-                case Some(text) => Right(CellValue.Text(text))
-                case None => Right(CellValue.Text(""))
+            val base: Either[String, CellValue] =
+              if rElems.nonEmpty then
+                // Rich text: parse runs with formatting
+                parseTextRuns(rElems).map(CellValue.RichText.apply)
+              else
+                // Simple text: extract from <t> (preserving whitespace, decoding _xHHHH_ — GH-288).
+                // GH-460: an <is/> with neither <t> nor <r> is an inline string that is present but
+                // empty — the empty string, exactly like <is><t></t></is> and like the streaming
+                // reader reads it; only the childless cell above is blank.
+                (isElem \ "t").headOption
+                  .collect { case e: Elem => e }
+                  .map(e => decodeXstring(getTextPreservingWhitespace(e))) match
+                  case Some(text) => Right(CellValue.Text(text))
+                  case None => Right(CellValue.Text(""))
+            base.map(com.tjclp.xl.ooxml.PhoneticXml.attach(isElem, _))
           case _ => Left(s"$cellType <is> is not an Elem")
 
       case "s" =>

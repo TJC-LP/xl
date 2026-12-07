@@ -173,13 +173,22 @@ class DxfCodecSpec extends ScalaCheckSuite:
     assertEquals(DxfCodec.parse(xml("<dxf/>")), Some(Dxf()))
   }
 
-  test("border outside the modeled subset (diagonal) degrades to None") {
+  test("a differential diagonal line and its direction survive XML encoding") {
+    val expected = Dxf(border =
+      Some(
+        Border.none.withDiagonal(
+          com.tjclp.xl.styles.border.DiagonalBorder.up(BorderSide(BorderStyle.Thin))
+        )
+      )
+    )
     assertEquals(
       DxfCodec.parse(
         xml("""<dxf><border diagonalUp="1"><diagonal style="thin"/></border></dxf>""")
       ),
-      None
+      Some(expected)
     )
+    assertEquals(DxfCodec.parse(DxfCodec.toXml(expected)), Some(expected))
+    assertEquals(DxfCodec.parse(xml("""<dxf><border diagonalUp="0"/></dxf>""")), None)
   }
 
   test("numFmt round-trips by format code") {

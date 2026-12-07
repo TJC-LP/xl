@@ -1,5 +1,7 @@
 package com.tjclp.xl.ooxml
 
+import com.tjclp.xl.styles.font.FontScript
+
 import scala.xml.*
 import XmlUtil.*
 import SaxSupport.*
@@ -152,14 +154,18 @@ object OoxmlComments extends XmlReadable[OoxmlComments]:
       textElem <- getChild(elem, "text")
       text <- parseCommentText(textElem)
     yield
-      val known = Set("ref", "authorId", "shapeId")
-      val attrs = elem.attributes.asAttrMap.filterNot { case (k, _) => known.contains(k) }
+      val known = Set("ref", "authorId", "shapeId", "guid")
+      val revision = "http://schemas.microsoft.com/office/spreadsheetml/2014/revision"
+      val attrs = elem.attributes.asAttrMap.filterNot { case (k, _) =>
+        known.contains(k) || (k.endsWith(":uid") && Option(elem.scope.getURI(k.dropRight(4)))
+          .contains(revision))
+      }
       val others = elem.child.collect {
         case el: Elem if el.label != "text" => el
       }.toVector
 
       // Parse xr:uid (namespaced attribute) - try both xr:uid and plain guid for backwards compat
-      val guid = getNamespacedAttrOpt(elem, "xr:uid").orElse(getAttrOpt(elem, "guid"))
+      val guid = elem.attribute(revision, "uid").map(_.text).orElse(getAttrOpt(elem, "guid"))
 
       OoxmlComment(
         ref = ref,
@@ -188,14 +194,17 @@ object OoxmlComments extends XmlReadable[OoxmlComments]:
   private def parseCommentText(textElem: Elem): Either[String, RichText] =
     val runElems = textElem.child.collect { case e: Elem if e.label == "r" => e }
 
-    if runElems.isEmpty then
-      // Plain text comment (no rich formatting) - create single run
-      val text = decodeXstring(textElem.text.trim)
-      if text.isEmpty then Left("Comment <text> element is empty")
-      else Right(RichText.plain(text))
-    else
-      // Rich text comment - parse runs
-      parseTextRuns(runElems)
+    val base: Either[String, RichText] =
+      if runElems.isEmpty then
+        // Plain text comment (no rich formatting) - create single run
+        val text = decodeXstring((textElem \ "t").headOption.fold(textElem.text.trim)(_.text))
+        if text.isEmpty then Left("Comment <text> element is empty")
+        else Right(RichText.plain(text))
+      else
+        // Rich text comment - parse runs
+        parseTextRuns(runElems)
+
+    base.map(rt => PhoneticXml.read(textElem, rt.toPlainText).fold(rt)(rt.withPhonetics))
 
   /**
    * Write comments to XML.
@@ -307,6 +316,9 @@ object OoxmlComments extends XmlReadable[OoxmlComments]:
 
         if f.bold then props += elem("b")()
         if f.italic then props += elem("i")()
+        if f.strike then props += elem("strike")()
+        if f.script != FontScript.Baseline then
+          props += elem("vertAlign", "val" -> f.script.token)()
         f.underline match
           case Underline.None => ()
           case Underline.Single => props += elem("u")()
@@ -347,4 +359,4 @@ object OoxmlComments extends XmlReadable[OoxmlComments]:
       elem("r")(rPrElem.toList :+ textElem*)
     }
 
-    elem("text")(runElems*)
+    elem("text")((runElems ++ PhoneticXml.elements(text))*)

@@ -35,8 +35,9 @@ object `package` extends build.XLModule {
   object perf extends ScalaTests with build.XLTestModule {
     override def moduleDir = super.moduleDir / os.up / "test-perf"
 
-    // Excel.write for the `mode=checked` harness run (what Excel.writeChecked does)
-    override def moduleDeps = super.moduleDeps ++ Seq(build.xl)
+    // The harness calls io.Excel.write directly. Keeping this dependency narrow also keeps
+    // the separately pinned POI baseline in xl-benchmarks independent of Office encryption.
+    override def moduleDeps = super.moduleDeps ++ Seq(build.`xl-cats-effect`)
 
     override def forkArgs = Task {
       val heap = Task.env.getOrElse("XL_PERF_HEAP", "2g")

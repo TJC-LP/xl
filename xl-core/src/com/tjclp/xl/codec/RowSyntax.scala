@@ -3,7 +3,7 @@ package com.tjclp.xl.codec
 import scala.annotation.tailrec
 
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
-import com.tjclp.xl.cells.{Cell, CellValue}
+import com.tjclp.xl.cells.{Cell, CellValue, NumberText}
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.sheets.{CellStore, Sheet}
 import com.tjclp.xl.styles.{CellStyle, StyleRegistry}
@@ -200,7 +200,7 @@ object rowSyntax:
     case CellValue.RichText(rt) =>
       val plain = rt.toPlainText
       Option.when(plain.trim.nonEmpty)(plain)
-    case CellValue.Number(n) => Some(n.bigDecimal.stripTrailingZeros.toPlainString)
+    case CellValue.Number(n) => Some(NumberText.canonical(n))
     case CellValue.Bool(b) => Some(b.toString)
     case CellValue.DateTime(dt) => Some(dt.toString)
     case _ => None

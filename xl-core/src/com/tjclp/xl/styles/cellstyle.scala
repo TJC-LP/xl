@@ -1,5 +1,7 @@
 package com.tjclp.xl.styles
 
+import scala.annotation.{experimental, unroll}
+
 import com.tjclp.xl.styles.alignment.Align
 import com.tjclp.xl.styles.border.Border
 import com.tjclp.xl.styles.fill.Fill
@@ -32,12 +34,17 @@ final case class CellStyle(
   border: Border = Border.none,
   numFmt: NumFmt = NumFmt.General,
   numFmtId: Option[Int] = None,
-  align: Align = Align.default
+  align: Align = Align.default,
+  @experimental @unroll protection: Option[com.tjclp.xl.protection.CellProtection] = None
 ):
   def withFont(f: Font): CellStyle = copy(font = f)
   def withFill(f: Fill): CellStyle = copy(fill = f)
   def withBorder(b: Border): CellStyle = copy(border = b)
   def withNumFmt(n: NumFmt): CellStyle = copy(numFmt = n, numFmtId = None)
+  def withProtection(p: com.tjclp.xl.protection.CellProtection): CellStyle =
+    copy(protection = Some(p))
+  def effectiveProtection: com.tjclp.xl.protection.CellProtection =
+    protection.getOrElse(com.tjclp.xl.protection.CellProtection())
   def withAlign(a: Align): CellStyle = copy(align = a)
 
   /**
@@ -56,15 +63,32 @@ final case class CellStyle(
    * in styles.xml. Computed once and cached for performance.
    */
   lazy val canonicalKey: String =
+    val decoration = if font.strike then ",strike" else ""
+    val position =
+      if font.script == com.tjclp.xl.styles.font.FontScript.Baseline then ""
+      else "," + font.script.token
     val fontKey =
-      s"F:${font.name},${font.sizePt},${font.bold},${font.italic},${font.underline},${font.color}"
+      s"F:${font.name},${font.sizePt},${font.bold},${font.italic},${font.underline},${font.color}$decoration$position"
     val fillKey = s"FL:${fill}"
     val borderKey =
-      s"B:${border.left},${border.right},${border.top},${border.bottom}"
-    val numFmtKey = s"N:${numFmt}"
+      s"B:${border.left},${border.right},${border.top},${border.bottom}" +
+        Option
+          .when(border.diagonal != com.tjclp.xl.styles.border.DiagonalBorder.none)(
+            s"|D:${border.diagonal}"
+          )
+          .getOrElse("") +
+        border.sourceXml.fold("")(x => s"|BX${x.length}:$x")
+    // A built-in slot is formatting data: for example IDs 5–8 all project to Currency but
+    // have distinct locale-sensitive presentations. Custom declaration IDs remain interchangeable.
+    val builtIn = numFmtId.filter(i =>
+      i >= 0 && i < NumFmt.FirstCustomId && !NumFmt.builtInId(numFmt).contains(i)
+    )
+    val numFmtKey = s"N:${numFmt}" + builtIn.fold("")(i => s"@builtin$i")
     val alignKey =
       s"A:${align.horizontal},${align.vertical},${align.wrapText},${align.indent},${align.textRotation}"
-    s"$fontKey|$fillKey|$borderKey|$numFmtKey|$alignKey"
+    s"$fontKey|$fillKey|$borderKey|$numFmtKey|$alignKey" + protection.fold("")(p =>
+      s"|P:${p.locked},${p.hidden}"
+    )
 
 object CellStyle:
   val default: CellStyle = CellStyle()

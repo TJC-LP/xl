@@ -545,6 +545,28 @@ final case class Workbook(
       sourceContext = sourceContext.map(_.markMetadataModified)
     )
 
+  def withFileSharing(value: com.tjclp.xl.protection.FileSharing): Workbook =
+    copy(
+      metadata = metadata.copy(fileSharing = Some(value)),
+      sourceContext = sourceContext.map(_.markMetadataModified)
+    )
+  def withoutFileSharing: Workbook =
+    copy(
+      metadata = metadata.copy(fileSharing = None),
+      sourceContext = sourceContext.map(_.markMetadataModified)
+    )
+
+  def withProtection(value: com.tjclp.xl.protection.WorkbookProtection): Workbook =
+    copy(
+      metadata = metadata.copy(protection = Some(value)),
+      sourceContext = sourceContext.map(_.markMetadataModified)
+    )
+  def withoutProtection: Workbook =
+    copy(
+      metadata = metadata.copy(protection = None),
+      sourceContext = sourceContext.map(_.markMetadataModified)
+    )
+
   /**
    * Clear the modeled calculation settings (GH-373): the three iterate attributes are stripped from
    * `<calcPr>` on write while every other attribute — the independent facts (calcMode,
@@ -678,11 +700,13 @@ object Workbook:
    * case-insensitive (Excel sheet-reference semantics, the FormulaShifter convention).
    */
   private def remapChartSheetName(sheet: Sheet, oldName: SheetName, newName: SheetName): Sheet =
+    remapChartSheetNames(sheet, Map(oldName.folded -> newName))
+
+  private[xl] def remapChartSheetNames(sheet: Sheet, renamed: Map[String, SheetName]): Sheet =
     import com.tjclp.xl.charts.{DataRef, SeriesName}
     import com.tjclp.xl.drawings.Drawing
-    def matches(s: SheetName): Boolean = s.value.equalsIgnoreCase(oldName.value)
     def remapRef(ref: DataRef): DataRef =
-      if matches(ref.sheet) then ref.copy(sheet = newName) else ref
+      renamed.get(ref.sheet.folded).fold(ref)(n => ref.copy(sheet = n))
     val newDrawings = sheet.drawings.map {
       case Drawing.ChartFrame(anchor, chart, n) =>
         val remappedSeries = chart.series.map { series =>
@@ -690,7 +714,8 @@ object Workbook:
             values = remapRef(series.values),
             categories = series.categories.map(remapRef),
             name = series.name.map {
-              case SeriesName.FromCell(s, ref) if matches(s) => SeriesName.FromCell(newName, ref)
+              case c @ SeriesName.FromCell(s, ref) =>
+                renamed.get(s.folded).fold(c)(SeriesName.FromCell(_, ref))
               case other => other
             }
           )
@@ -698,7 +723,9 @@ object Workbook:
         Drawing.ChartFrame(anchor, chart.copy(series = remappedSeries), n)
       case other => other
     }
-    if newDrawings == sheet.drawings then sheet else sheet.copy(drawings = newDrawings)
+    val sparklines = com.tjclp.xl.charts.SparklineGroup.rename(sheet.sparklineGroups, renamed)
+    if newDrawings == sheet.drawings && sparklines == sheet.sparklineGroups then sheet
+    else sheet.copy(drawings = newDrawings, sparklineGroups = sparklines)
 
   /**
    * Create workbook from a single sheet.
