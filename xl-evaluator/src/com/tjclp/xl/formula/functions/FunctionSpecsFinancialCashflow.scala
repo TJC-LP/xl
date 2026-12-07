@@ -68,9 +68,10 @@ private[functions] object RateSolver:
     fDouble: Double => Double,
     f: BigDecimal => BigDecimal,
     df: BigDecimal => BigDecimal,
-    tolerance: BigDecimal
+    tolerance: BigDecimal,
+    stopAtNaN: Boolean = false
   ): Option[BigDecimal] =
-    brackets(guess.toDouble, fDouble)
+    brackets(guess.toDouble, fDouble, stopAtNaN)
       .flatMap { case (lo, hi) => refine(BigDecimal(lo), BigDecimal(hi), f, df, tolerance) }
       .nextOption()
 
@@ -83,7 +84,11 @@ private[functions] object RateSolver:
    * point is still bracketed by the signed samples either side of it. An overflowed sample keeps
    * its sign (with 1 + rate > 0 the dominant term decides it), so ±Infinity counts.
    */
-  def brackets(guess: Double, f: Double => Double): Iterator[(Double, Double)] =
+  def brackets(
+    guess: Double,
+    f: Double => Double,
+    stopAtNaN: Boolean = false
+  ): Iterator[(Double, Double)] =
     val center = math.log1p(guess)
     if guess <= -1.0 || !center.isFinite then Iterator.empty
     else
@@ -96,18 +101,23 @@ private[functions] object RateSolver:
 
       val fCenter = f(rateAt(0))
       val start = keep(None, 0, fCenter)
+      // #1007: with `stopAtNaN`, a NaN sample (two overflowed terms of opposite sign) ends the
+      // scan: the NPV cannot be evaluated there, and desktop Excel answers #NUM! rather than
+      // reading past it to a rate far from the guess
       // State: next step k, and the last signed sample above and below the guess. Each step
       // evaluates one point on each side and yields the crossings it closes.
       Iterator
         .unfold((1, start, start)) { case (k, above, below) =>
-          if k > MaxSteps then None
+          if k > MaxSteps || (stopAtNaN && fCenter.isNaN) then None
           else
             val fUp = f(rateAt(k))
             val fDown = f(rateAt(-k))
-            val up = changes(above, fUp).map(j => (rateAt(j), rateAt(k)))
-            // `below` stores its grid index as -k (j ≤ 0), so its sample is rateAt(j)
-            val down = changes(below, fDown).map(j => (rateAt(-k), rateAt(j)))
-            Some((up.toList ++ down.toList, (k + 1, keep(above, k, fUp), keep(below, -k, fDown))))
+            if stopAtNaN && (fUp.isNaN || fDown.isNaN) then None
+            else
+              val up = changes(above, fUp).map(j => (rateAt(j), rateAt(k)))
+              // `below` stores its grid index as -k (j ≤ 0), so its sample is rateAt(j)
+              val down = changes(below, fDown).map(j => (rateAt(-k), rateAt(j)))
+              Some((up.toList ++ down.toList, (k + 1, keep(above, k, fUp), keep(below, -k, fDown))))
         }
         .flatten
 
@@ -446,23 +456,40 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
   val npv: FunctionSpec[BigDecimal] { type Args = NpvArgs } =
     FunctionSpec.simple[BigDecimal, NpvArgs](
       "NPV",
-      Arity.two,
+      Arity.Range(2, 255),
       flags = FunctionFlags(returnsNumeric = true, lift = ArrayLift.all)
     ) { (args, ctx) =>
-      val (rateExpr, range) = args
+      val (rateExpr, first, rest) = args
+      val usage = "NPV(rate, value1, [value2], ...)"
       ctx.evalExpr(rateExpr).flatMap { rate =>
         val onePlusR = BigDecimal(1) + rate
-        if onePlusR == BigDecimal(0) then
-          // #670(h): #NUM!, a cached error value (LibreOffice: NPV(-1,…) is #NUM!)
-          Left(numError("NPV: rate = -1 would require division by zero", "NPV(rate, values)"))
-        else
-          NumericGuard.contained("NPV", "NPV(rate, values)") {
-            numericValues("NPV", range, ctx).map { cashFlows =>
-              cashFlows.zipWithIndex.foldLeft(BigDecimal(0)) { case (acc, (cf, idx)) =>
-                val period = idx + 1
-                acc + cf / onePlusR.pow(period)
-              }
+        // #972: every value argument, in order, is one series: a reference or array contributes
+        // its numbers, a value written directly is one period (#1094 below)
+        (first :: rest)
+          .foldLeft[Either[EvalError, Vector[BigDecimal]]](Right(Vector.empty)) { (result, value) =>
+            result.flatMap { cashFlows =>
+              value match
+                case ArgSpec.NpvValue.Flows(values) =>
+                  numericValues("NPV", values, ctx).map(cashFlows ++ _)
+                case ArgSpec.NpvValue.Direct(expr) =>
+                  ctx.evalExpr(expr).map(cashFlows :+ _)
             }
+          }
+          .flatMap { cashFlows =>
+            if onePlusR == BigDecimal(0) then
+              // #1094: Excel divides by (1 + rate)^i, so a rate of -1 is #DIV/0!
+              Left(
+                EvalError.ErrorValue(
+                  CellError.Div0,
+                  Some(s"NPV: rate = -1 would require division by zero: $usage")
+                )
+              )
+            else
+              NumericGuard.contained("NPV", usage) {
+                Right(cashFlows.zipWithIndex.foldLeft(BigDecimal(0)) { case (acc, (cf, idx)) =>
+                  acc + cf / onePlusR.pow(idx + 1)
+                })
+              }
           }
       }
     }
@@ -711,7 +738,14 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
                     newtonError =>
                       NumericGuard.contained("XIRR", usage)(
                         RateSolver
-                          .fallback(guess0, xnpvDouble, xnpvAt, dXnpvAt, tolerance)
+                          .fallback(
+                            guess0,
+                            xnpvDouble,
+                            xnpvAt,
+                            dXnpvAt,
+                            tolerance,
+                            stopAtNaN = true
+                          )
                           .toRight(newtonError)
                       )
                   }

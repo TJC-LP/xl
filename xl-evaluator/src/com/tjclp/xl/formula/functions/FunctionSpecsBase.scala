@@ -137,7 +137,7 @@ trait FunctionSpecsBase:
   // GH-394: cashflow/date ranges are RangeLocations — `=XIRR(S!A1:B1, S!A2:B2)` and named
   // ranges resolve at evaluation; the CellRange-taking public builders wrap RangeLocation.Local.
   // #964: each cash-flow slot also takes an array constant (ArgSpec.ValuesArg)
-  type NpvArgs = (TExpr[BigDecimal], ArgSpec.ValuesArg)
+  type NpvArgs = (TExpr[BigDecimal], ArgSpec.NpvValue, List[ArgSpec.NpvValue])
   type IrrArgs = (ArgSpec.ValuesArg, Option[TExpr[BigDecimal]])
   type VlookupArgs = (TExpr[CellValue], TExpr.RangeLocation, TExpr[Int], Option[TExpr[Boolean]])
   // GH-197: Changed to accept both ranges AND array expressions

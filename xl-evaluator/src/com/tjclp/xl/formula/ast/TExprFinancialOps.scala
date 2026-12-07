@@ -3,6 +3,7 @@ package com.tjclp.xl.formula.ast
 import com.tjclp.xl.formula.functions.FunctionSpecs
 import com.tjclp.xl.formula.eval.EvalError
 import com.tjclp.xl.formula.functions.EvalContext
+import com.tjclp.xl.formula.functions.ArgSpec
 import com.tjclp.xl.formula.functions.ArgSpec.ValuesArg
 
 import com.tjclp.xl.CellRange
@@ -15,7 +16,10 @@ trait TExprFinancialOps:
    * Example: TExpr.npv(TExpr.Lit(BigDecimal("0.1")), CellRange("A2:A6"))
    */
   def npv(rate: TExpr[BigDecimal], values: CellRange): TExpr[BigDecimal] =
-    Call(FunctionSpecs.npv, (rate, ValuesArg.Range(RangeLocation.Local(values))))
+    Call(
+      FunctionSpecs.npv,
+      (rate, ArgSpec.NpvValue.Flows(ValuesArg.Range(RangeLocation.Local(values))), Nil)
+    )
 
   /**
    * Smart constructor for IRR with optional guess.
