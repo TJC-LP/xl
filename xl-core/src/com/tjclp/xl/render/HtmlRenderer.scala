@@ -275,7 +275,12 @@ object HtmlRenderer:
                       }
                   // Excel's #### marker: a clipped numeral reads as a different, plausible
                   // number (GH-459). Must agree with SvgRenderer.
-                  val text = hashOverflowText(resolved.content, cellStyle, cellWidthPx)
+                  val text = hashOverflowText(
+                    resolved.content,
+                    cellStyle,
+                    cellWidthPx,
+                    numberOf(resolved.cell.value)
+                  )
                     .getOrElse(cellValueToHtml(resolved, theme, includeStyles))
                   // A merge's single line is anchored in a box as wide as the merge, as
                   // SvgRenderer anchors it: a td's own line box overflows only at its end

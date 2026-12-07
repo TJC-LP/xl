@@ -1616,7 +1616,7 @@ class SvgRendererSpec extends FunSuite:
     )
   }
 
-  test("toSvg: left-aligned number that would cross its clip hashes (GH-459)") {
+  test("toSvg: left-aligned General number shrinks to its clip, never shears (GH-459, GH-989)") {
     // The text box for a left-aligned value starts CellPaddingX inside the clip, so a number
     // measuring in (clipWidth - CellPaddingX, clipWidth] runs off the RIGHT edge and loses its
     // trailing digits — the same plausible-wrong-number defect as the leading-digit shear.
@@ -1634,15 +1634,16 @@ class SvgRendererSpec extends FunSuite:
     val (clipX, clipWidth) = svgClipRect(svg, "A1").getOrElse(fail(s"No clipPath for A1: $svg"))
 
     assertEquals(anchor, "start")
-    assert(text.nonEmpty && text.forall(_ == '#'), s"Expected a # run, got '$text': $svg")
-    assert(!svg.contains("1234567"), s"No digits of the overflowing number may render: $svg")
+    // GH-989: Excel rounds a General number to the column (1234568) before it hashes
+    assertEquals(text, "1234568", s"General shrinks to fit, as Excel shows it: $svg")
+    assert(!svg.contains("1234567"), s"No sheared digits of the number may render: $svg")
     assert(
       textX + RenderUtils.measureTextWidth(text, Some(leftStyle.font)) <= clipX + clipWidth,
       s"The marker itself must fit inside the clip, got x=$textX: $svg"
     )
   }
 
-  test("toSvg: indented number that would cross its clip hashes (GH-459)") {
+  test("toSvg: indented General number shrinks to its clip, never shears (GH-459, GH-989)") {
     // Indent eats the text box from the left: at indent 2 (42px) a 76px number has only 53px
     // of a 101px column left, and used to render with ~2.5 digits cut off the right.
     val indentStyle =
@@ -1659,8 +1660,9 @@ class SvgRendererSpec extends FunSuite:
     )
     val (clipX, clipWidth) = svgClipRect(svg, "A1").getOrElse(fail(s"No clipPath for A1: $svg"))
 
-    assert(text.nonEmpty && text.forall(_ == '#'), s"Expected a # run, got '$text': $svg")
-    assert(!svg.contains("1234567"), s"No digits of the indented number may render: $svg")
+    // GH-989: Excel rounds the General number to what the text box holds before hashing
+    assertEquals(text, "1E+06", s"Expected the shrunk General number: $svg")
+    assert(!svg.contains("1234567"), s"No sheared digits of the indented number may render: $svg")
     assert(
       textX + RenderUtils.measureTextWidth(text, Some(indentStyle.font)) <= clipX + clipWidth,
       s"The marker must fit inside the clip, got x=$textX: $svg"

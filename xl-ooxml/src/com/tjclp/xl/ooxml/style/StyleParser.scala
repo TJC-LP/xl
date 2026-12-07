@@ -291,10 +291,21 @@ object WorkbookStyles:
       fill = fill,
       border = border,
       numFmt = numFmt,
-      numFmtId = numFmtIdOpt,
+      numFmtId = numFmtIdOpt.filterNot(declaresBareCode(_, numFmts)),
       protection = com.tjclp.xl.ooxml.ProtectionXml.cell(xfElem, masters),
       align = align
     )
+
+  /**
+   * GH-995: `id` is a locale-dependent built-in (`$` currency 5-8 and 41-44, short dates 14 and 22)
+   * that the file declares with exactly the code a bare id now reads as (`"$"#,##0_);...` under 5).
+   * The declaration pins `"$"` in every locale, but the model could not tell it from a bare id, so
+   * the style carries no id and the writer declares the code again at 164+. A declaration that
+   * differs from the bare reading keeps its slot (StyleIndex declares it there); a bare id stays
+   * bare.
+   */
+  private def declaresBareCode(id: Int, numFmts: Map[Int, NumFmt]): Boolean =
+    NumFmt.isLocaleDependentId(id) && numFmts.get(id).exists(d => NumFmt.fromId(id).contains(d))
 
   private def parseAlignment(xfElem: Elem): Option[Align] =
     (xfElem \ "alignment").headOption match
