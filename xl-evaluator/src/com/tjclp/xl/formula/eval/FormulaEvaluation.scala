@@ -619,13 +619,6 @@ private[formula] object FormulaEvaluation:
     (uncached, UncacheTrace(checks, parsed.size))
 
   /**
-   * The sheet names `text` qualifies a reference with, each folded by [[foldSheet]]: `Data` for
-   * `Data!B1`, `my sheet's` for `'My Sheet''s'!B1`. A prefilter for [[uncacheReaders]]: it may list
-   * a name that qualifies nothing (text inside a string literal, `[1]Data!` of an external book),
-   * never miss one the parser reads. An unquoted name runs back from its `!` to a character no
-   * unquoted sheet name holds; a quoted one is matched whole, `''` an escaped quote.
-   */
-  /**
    * #729: whether a formula on a sheet other than `home` could read `home`, judged from its text
    * alone (no parse): it qualifies a reference with `home`'s name, the book has defined names (one
    * may name a cell of `home`), or it computes a reference at run time (INDIRECT, OFFSET). False
@@ -648,6 +641,13 @@ private[formula] object FormulaEvaluation:
   /** A call whose reference is computed at run time, as its formula text spells it. */
   private val RunTimeReference = """(?i)\b(?:INDIRECT|OFFSET)\s*\(""".r
 
+  /**
+   * The sheet names `text` qualifies a reference with, each folded by [[foldSheet]]: `Data` for
+   * `Data!B1`, `my sheet's` for `'My Sheet''s'!B1`. A prefilter for [[uncacheReaders]]: it may list
+   * a name that qualifies nothing (text inside a string literal, `[1]Data!` of an external book),
+   * never miss one the parser reads. An unquoted name runs back from its `!` to a character no
+   * unquoted sheet name holds; a quoted one is matched whole, `''` an escaped quote.
+   */
   private[formula] def qualifiedSheets(text: String): Set[String] =
     if text.indexOf('!') < 0 then Set.empty
     else
