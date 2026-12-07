@@ -261,3 +261,31 @@ class NewCellAxisStyleSpec extends FunSuite:
       Files.deleteIfExists(src)
       Files.deleteIfExists(out)
   }
+
+  test("GH-1002: --stream batch keeps a style an earlier op gave a new cell, XML and XLSB") {
+    // style C7 bold, then write it: in memory C7 is created bold and keeps it; the column's
+    // currency must not replace it, and a formatted write must clone onto a file xf (XLSB)
+    for ext <- List(".xlsx", ".xlsb") do
+      val src = Files.createTempFile("axis-style-src", ext)
+      val out = Files.createTempFile("axis-style-out", ext)
+      try
+        ExcelIO.instance[IO].write(Workbook(sheet), src).unsafeRunSync()
+        val plain =
+          """[{"op":"style","range":"C7","bold":true},{"op":"put","ref":"C7","value":100}]"""
+        StreamingWriteCommands.batch(src, out, Some("Data"), "-", IO.pure(plain)).unsafeRunSync()
+        val c7 = styleAt(out, ref"C7")
+        assert(c7.exists(_.font.bold), s"$ext: plain put dropped the bold: $c7")
+        assertEquals(c7.map(_.numFmt), Some(NumFmt.General), s"$ext: plain put took the axis xf")
+        val formatted =
+          """[{"op":"style","range":"C8","bold":true},""" +
+            """{"op":"put","ref":"C8","value":0.5,"format":"percent"}]"""
+        StreamingWriteCommands
+          .batch(src, out, Some("Data"), "-", IO.pure(formatted))
+          .unsafeRunSync()
+        val c8 = styleAt(out, ref"C8")
+        assert(c8.exists(_.font.bold), s"$ext: formatted put dropped the bold: $c8")
+        assertEquals(c8.map(_.numFmt), Some(NumFmt.Percent), ext)
+      finally
+        Files.deleteIfExists(src)
+        Files.deleteIfExists(out)
+  }
