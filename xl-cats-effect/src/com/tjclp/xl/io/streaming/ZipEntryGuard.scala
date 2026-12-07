@@ -31,7 +31,11 @@ object ZipEntryGuard:
    * [[LimitExceeded]].
    */
   def open(zipFile: ZipFile, entry: ZipEntry, config: ReaderConfig): InputStream =
-    new Bounded(zipFile.getInputStream(entry), entry, config)
+    wrap(zipFile.getInputStream(entry), entry, config)
+
+  /** Bound a selected entry of a sequential ZIP input stream under the same limits. */
+  private[io] def wrap(stream: InputStream, entry: ZipEntry, config: ReaderConfig): InputStream =
+    new Bounded(stream, entry, config)
 
   private final class Bounded(in: InputStream, entry: ZipEntry, config: ReaderConfig)
       extends FilterInputStream(in):

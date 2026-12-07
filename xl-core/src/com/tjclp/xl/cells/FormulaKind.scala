@@ -53,6 +53,13 @@ enum FormulaKind derives CanEqual:
     ca: Boolean = false
   )
 
+  /**
+   * A BIFF12 formula retained for lossless XLSB preservation. The expression field carries the
+   * Excel error literal #NAME? for consumers that require text. The cached result and original
+   * CellParsedFormula bytes remain available separately.
+   */
+  case OpaqueBinary(reason: String, tokens: Vector[Byte], anchor: Option[ARef] = None)
+
 object FormulaKind:
   /** An Excel 365 dynamic-array anchor whose spill fills `extent` (anchor = `extent.start`). */
   def dynamicArray(extent: CellRange): FormulaKind.ArrayFormula =

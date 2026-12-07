@@ -7,7 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Retain each worksheet’s Page Layout zoom when rebuilding or converting workbooks. Fresh XML output now includes the original `zoomScalePageLayoutView` percentage. XLSB reads retain a valid active zoom when an Excel export contains an out-of-range cached view percentage.
+
+- Preserve the source built-in number-format slot when writing or converting locale-sensitive cell styles. Detached workbooks keep native accounting formats and separately allocate genuine custom codes. The named-style fixture now emits its original built-in accounting ID 43 in both XML backends.
+
+- Add `xl -f source.xlsx -o target.xlsb convert` for workbook format conversion. Strict conversion protects the destination on unsupported features. `--allow-loss` publishes the converted workbook and reports each omitted feature.
+
+
 ### Added
+
+- Workbook and worksheet editing protection, cell locks and write reservations now round-trip in XLSB and XLSX. Saving a detached workbook retains its worksheet permissions and password verifier.
+  Protection attributes the model cannot represent (an empty `password`, a non-boolean flag, an incomplete ISO verifier) read as their defaults and ride through saves verbatim instead of failing the read.
 
 - **`ColumnProperties.customWidth`, `ColumnProperties.withWidth` and `Sheet.baseColumnWidth`**
   (#869): OOXML's `customWidth` flag (true when a width was set on purpose; `withWidth` sets a
@@ -25,26 +35,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Renders and `cell` show a row's or column's style at an empty position** (#1003). Excel draws
-  an empty cell in a formatted row or column with that row's format (else the column's), but the
-  HTML, SVG, PNG and PDF renders and `cell` read styles only from cell records, so a yellow row
-  rendered white. A position with no cell record now takes the row style, else the column style;
-  a record keeps its own style, even none. New `Sheet.effectiveStyleId(ref)` answers the same
-  question for library code. `cell --stream` still reports only the record's own style.
-- **A new cell takes its row's or column's style** (#1002). Typing into a cell of a styled row
-  or column gives it that row's style (or else the column's) in Excel, but `Sheet.put` and the
-  `put`/`putf`/`batch` verbs (in memory and under `--stream`) wrote the new record with no style,
-  so it showed General in a currency column. A new cell now inherits the row style, else the
-  column style; an explicit style or detected format merges over it, and existing cells keep their
-  own. To write an unstyled record into a styled row or column, put a `Cell` with `styleId = None`.
-  Merging a number format into a style read from a file also stops writing it as General.
-- **A styled column with no width no longer opens hidden in Excel** (#1004). A `<col>` that had a
-  style, an outline level or a hidden flag but no width was written without `width`, and Excel
-  reads a missing width as 0, so the column opened hidden (and Excel saved it back as
-  `width="0" hidden="1"`). Every `<col>` now carries a width: an unsized column gets the width it
-  already shows (the sheet's `defaultColWidth`, else the column Excel draws for `baseColWidth`,
-  `9.140625` by default, the value Excel writes), without `customWidth`. Applies to both in-memory
-  writers and the `--stream` `<cols>` rewrite.
+- **The xl-scripting skill's scala-cli install is pinned and verified on every platform**: the
+  install page told macOS to run `brew install Virtuslab/scala-cli/scala-cli` and Windows to run
+  `winget install virtuslab.scalacli`, which install whatever version those sources serve, with
+  no digest. macOS now uses the verified script Linux already used, and Windows a PowerShell
+  block; each downloads the v1.9.1 release asset and checks its SHA-256 before installing it.
+
+- **Formula results follow Excel's double range** (#997). xl kept an arithmetic result as an exact
+  decimal, so `=A1*A2` over `1E-300` and `3E-300` cached `3E-600`, which Excel refuses to open,
+  and `=A3*A3` over `1E+200` cached `1E+400`. Every `+ - * / ^` result, and every formula's
+  numeric result, is now held to Excel's double: a magnitude above the largest double is `#NUM!`,
+  a nonzero one below the smallest normal double (2.2251E-308) is `0`, as in Excel. Results in
+  between keep their exact digits. Typed values (`put A1 1E-600`) are unchanged.
+- **`DATEDIF(start, end, "D")` counts serial days** (#983). Excel subtracts the serials, which
+  include the phantom 1900-02-29, so a span crossing 1900-03-01 is one day longer than the
+  calendar count: `DATEDIF(1,367,"D")` is 366, the same as `=367-1`. Later dates are unaffected.
+
+- **Number-to-text paths are bounded for extreme exponents** (#797). The `RowCodec` header text,
+  the CLI's JSON number lexemes (`view --format json`, `cell`), the implicit-intersection hint and
+  `inspect` wrote a cell number in full, so `1E+999999999` built a string of a billion characters
+  and `100E+2147483647` threw. They now share `NumberText.canonical` (xl-core, the #780 rule):
+  plain without trailing zeros within a scale of ±400, scientific (`1E+999999999`) past it.
+  Output for ordinary numbers is unchanged.
+- **Hidden and collapsed columns and rows saved by LibreOffice stay hidden** (#969). `<col>` and
+  `<row>` flags are `xsd:boolean`, and LibreOffice Calc writes `hidden="true"`, not `"1"`. The
+  in-memory reader took only `"1"` as true, so a LibreOffice-hidden column or row read as visible
+  and the next write unhid it. `hidden`, `collapsed`, `customWidth`, `customHeight`,
+  `customFormat`, `thickTop` and `thickBot` now accept both spellings (`XmlUtil.isXsdTrue`).
 
 - **Formulas in 1904-date-system workbooks work in the book's own system** (#970). In a book with
   `<workbookPr date1904="1"/>` the evaluator read the file's stored serials as 1900 serials while
@@ -154,15 +171,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for exponents no double holds (`1E+999999999` is 12 characters, not a billion digits; the
   writer's site of #797). **Behaviour change:** `<v>` text for numbers below `1E-20` or at or
   above `1E+21` in magnitude, in cells, cached formula results and chart caches.
-- **`style` on a whole row or column sets a row or column style** (#1000): `style C:C` sets
-  the column's `<col style>` and `style 5:5` the row's `<row s customFormat="1">`, the way Excel
-  formats a whole column or row, and restyles only the cells already there. **Behaviour change:**
-  `style C:C --bold` on an empty sheet wrote 1,048,576 empty bold cells (a 5 MB file whose used
-  range was C1:C1048576) and `style 5:5` 16,384; both now write none. An empty cell where a styled
-  row crosses the column (or a styled column crosses a newly styled row) is written with both
-  formats, since a row style would otherwise hide the column's. `style A:XFD` (the whole sheet)
-  sets every column's style and restyles existing row styles instead of building 17 billion cells.
-  The batch `style` op and `--stream style` still refuse whole-column and whole-row ranges.
 
 - **`XIRR` and `XNPV` refuse a first date that is not the earliest, and count days as Excel
   serials** (#963): a date that precedes the first date in the dates range makes `XIRR` and
@@ -3970,7 +3978,6 @@ ASCII-only, and `RenderUtils.toAwtFont` is removed.
   `BuildInfo` constant compiled into the binary, so every place `xl` prints a version prints the
   build version.
 
-
 ## [0.20.0] "Contract" - 2026-09-07
 
 The agent-first CLI and scripting contract (ADR-017, wave 1): one sheet rule, one error
@@ -5827,7 +5834,6 @@ CI, adversarial reviews, property seeds) surfaced and fixed eight pre-existing b
   (virtually all real files) — previously only sheets with `<pageSetup>`; modelable
   `_xlnm.Print_Area`/`_xlnm.Print_Titles` defined names are lifted into `pageSetup` instead of
   surfacing in `metadata.definedNames`.
-
 
 ### Added (scripting hardening, #252)
 

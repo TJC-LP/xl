@@ -64,6 +64,8 @@ object ThemePalette:
       case ThemeSlot.Accent4 => palette.accent4
       case ThemeSlot.Accent5 => palette.accent5
       case ThemeSlot.Accent6 => palette.accent6
+      case ThemeSlot.Hyperlink => palette.hyperlink
+      case ThemeSlot.FollowedHyperlink => palette.followedHyperlink
     applyTint(baseColor, tint)
 
   /**

@@ -46,6 +46,7 @@ object scripting:
   // Sync read/write/modify facade + streaming IO escape hatch
   export com.tjclp.xl.io.Excel
   export com.tjclp.xl.io.ExcelIO
+  export com.tjclp.xl.io.OfficeCrypto
   export com.tjclp.xl.io.RowData // streaming row type (readStream/writeStream)
 
   // Recalculating writes (GH-360 writeRecalculated, GH-589 writeChecked): recalculate (all, or

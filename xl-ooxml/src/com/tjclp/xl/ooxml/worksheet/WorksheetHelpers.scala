@@ -803,7 +803,12 @@ private def applyViewAttrs(sheetView: Elem, view: SheetView): Elem =
     "zoomScaleSheetLayoutView",
     view.zoomScaleSheetLayoutView.map(_.toString)
   )
-  val withTopLeft = setOrRemove(withZoomLayout, "topLeftCell", view.topLeftCell.map(_.toA1))
+  val withPageLayout = setOrRemove(
+    withZoomLayout,
+    "zoomScalePageLayoutView",
+    view.zoomScalePageLayoutView.map(_.toString)
+  )
+  val withTopLeft = setOrRemove(withPageLayout, "topLeftCell", view.topLeftCell.map(_.toA1))
   view.tabSelected match
     case Some(selected) =>
       withTopLeft % new UnprefixedAttribute("tabSelected", if selected then "1" else "0", Null)
@@ -901,6 +906,7 @@ private[ooxml] def mergeAutoFilterElem(
   state match
     case None => existing
     case Some(AutoFilterState.Remove) => None
+    case Some(f: AutoFilterState.Filtered) => Some(AutoFilterCodec.merge(existing, f))
     case Some(AutoFilterState.Ranged(range)) =>
       existing match
         case Some(e) if parseAutoFilterRef(e).contains(range) => Some(e)
