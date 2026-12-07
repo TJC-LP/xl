@@ -30,7 +30,7 @@ import com.tjclp.xl.ooxml.style.{StyleIndex, WorkbookStyles}
 import com.tjclp.xl.ooxml.xlsb.{XlsbFutureSymbols, XlsbParts, XlsbRecordEdits, XlsbStyles, XlsbTabs}
 import com.tjclp.xl.sheets.{Sheet, ColumnProperties, RowProperties}
 import com.tjclp.xl.ooxml.xlsb.{Biff12, XlsbFormula}
-import com.tjclp.xl.styles.CellStyle
+import com.tjclp.xl.styles.{CellStyle, StyleRegistry}
 import com.tjclp.xl.styles.font.Font
 import com.tjclp.xl.styles.units.StyleId
 
@@ -192,7 +192,8 @@ private[xl] object XlsbStreamEdits:
   ): XLResult[Layout] = guard {
     Using.resource(new ZipFile(source.toFile)) { z =>
       val pkg = ok(XlsbImport.forStream(z, config))
-      val (info, path) = tab(ok(pkg.catalog(model = false)), sheet)
+      val catalog = ok(pkg.catalog(model = false))
+      val (info, path) = tab(catalog, sheet)
       var merges = Set.empty[CellRange]
       var expanded = mergeWindows
       var reconsider = false
@@ -234,7 +235,15 @@ private[xl] object XlsbStreamEdits:
         }
         buffered.record(130)
       }
-      val s = ok(com.tjclp.xl.ooxml.xlsb.XlsbSheetLayout.read(path, small, Sheet(info.name)))
+      // A row or column header names a cell XF, which the layout reader checks against the
+      // sheet's style table: give it the file's, so a styled row or column reads (GH-1002)
+      val xfs =
+        if columns || rows.nonEmpty then ok(pkg.styles(catalog)).cellStyles
+        else Vector.empty
+      val shell = Sheet(info.name).copy(styleRegistry =
+        StyleRegistry(styles = if xfs.isEmpty then Vector(CellStyle.default) else xfs)
+      )
+      val s = ok(com.tjclp.xl.ooxml.xlsb.XlsbSheetLayout.read(path, small, shell))
       while reconsider do
         reconsider = false
         Using.resource(ok(pkg.openPart(path))) { in =>
