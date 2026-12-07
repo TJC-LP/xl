@@ -1096,7 +1096,23 @@ object StreamingWriteCommands:
                   inherited
                 ) =>
               id
-            case _ => registerStyle(existingStyle.withNumFmt(numFmt), existingId)
+            // The clone source must be an xf the file holds: an id this batch appended is not
+            // one yet (XLSB's addStyle refuses it), so the base is the file's or the axis's xf
+            case _ => registerStyle(existingStyle.withNumFmt(numFmt), existingStyleOf(ref)._1)
+
+        /**
+         * An unformatted write: the cell keeps the xf it has at this point of the batch. When an
+         * earlier op of this batch styled it, that xf rides along, as `Sheet.put` keeps an
+         * existing cell's style in memory; otherwise the file's xf (or, for a new cell, its row's
+         * or column's, GH-1002) applies when the patch is written.
+         */
+        def plainValuePatch(ref: ARef, value: CellValue): StreamingTransform.CellPatch =
+          cellPatches.get(ref) match
+            case Some(StreamingTransform.CellPatch.SetStyle(id)) =>
+              StreamingTransform.CellPatch.SetStyleAndValue(id, value)
+            case Some(StreamingTransform.CellPatch.SetStyleAndValue(id, _)) =>
+              StreamingTransform.CellPatch.SetStyleAndValue(id, value)
+            case _ => StreamingTransform.CellPatch.SetValue(value, preserveStyle = true)
 
         def applyOp(scoped: ScopedOp): Unit =
           val hint = scoped.hint
@@ -1112,7 +1128,7 @@ object StreamingWriteCommands:
                     StreamingTransform.CellPatch.SetStyleAndValue(styleId, cellValue)
                 case None =>
                   cellPatches(ref) =
-                    StreamingTransform.CellPatch.SetValue(cellValue, preserveStyle = true)
+                    plainValuePatch(ref, cellValue)
               summaryLines += s"  PUT $refStr = $cellValue"
 
             case BatchParser.BatchOp.PutFormula(refStr, formula, formatOpt, _) =>
@@ -1129,7 +1145,7 @@ object StreamingWriteCommands:
                     StreamingTransform.CellPatch.SetStyleAndValue(styleId, formulaValue)
                 case None =>
                   cellPatches(ref) =
-                    StreamingTransform.CellPatch.SetValue(formulaValue, preserveStyle = true)
+                    plainValuePatch(ref, formulaValue)
               summaryLines += s"  PUTF $refStr = $formula"
 
             case BatchParser.BatchOp.PutFormulaDragging(rangeStr, formula, fromRef, formatOpt) =>
@@ -1161,7 +1177,7 @@ object StreamingWriteCommands:
                     val styleId = formattedStyleId(targetRef, numFmt, FormatHint.Explicit)
                     StreamingTransform.CellPatch.SetStyleAndValue(styleId, formulaValue)
                   case None =>
-                    StreamingTransform.CellPatch.SetValue(formulaValue, preserveStyle = true)
+                    plainValuePatch(targetRef, formulaValue)
               }
               summaryLines += s"  PUTF $rangeStr = $formula (from $fromRef, ${range.cells.size} formulas)"
 
@@ -1183,7 +1199,7 @@ object StreamingWriteCommands:
                     val styleId = formattedStyleId(ref, numFmt, FormatHint.Explicit)
                     StreamingTransform.CellPatch.SetStyleAndValue(styleId, formulaValue)
                   case None =>
-                    StreamingTransform.CellPatch.SetValue(formulaValue, preserveStyle = true)
+                    plainValuePatch(ref, formulaValue)
               }
               summaryLines += s"  PUTF $rangeStr = [${formulas.length} formulas]"
 
@@ -1206,7 +1222,7 @@ object StreamingWriteCommands:
                       StreamingTransform.CellPatch.SetStyleAndValue(styleId, pv.cellValue)
                   case None =>
                     cellPatches(ref) =
-                      StreamingTransform.CellPatch.SetValue(pv.cellValue, preserveStyle = true)
+                      plainValuePatch(ref, pv.cellValue)
               }
               summaryLines += s"  PUT $rangeStr = [${values.length} values]"
 
