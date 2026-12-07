@@ -72,6 +72,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is 2.98E-09, and over `-1000, blank, 0, 1100` on dates `43831, 43000, 43831, 44197` was `#NUM!`
   and is 0.0997136.
 
+- **Renders and `cell` show a row's or column's style at an empty position** (#1003). Excel draws
+  an empty cell in a formatted row or column with that row's format (else the column's), but the
+  HTML, SVG, PNG and PDF renders and `cell` read styles only from cell records, so a yellow row
+  rendered white. A position with no cell record now takes the row style, else the column style;
+  a record keeps its own style, even none. New `Sheet.effectiveStyleId(ref)` answers the same
+  question for library code. `cell --stream` still reports only the record's own style.
+- **A new cell takes its row's or column's style** (#1002). Typing into a cell of a styled row
+  or column gives it that row's style (or else the column's) in Excel, but `Sheet.put` and the
+  `put`/`putf`/`batch` verbs (in memory and under `--stream`) wrote the new record with no style,
+  so it showed General in a currency column. A new cell now inherits the row style, else the
+  column style; an explicit style or detected format merges over it, and existing cells keep their
+  own. To write an unstyled record into a styled row or column, put a `Cell` with `styleId = None`.
+  Merging a number format into a style read from a file also stops writing it as General.
+- **A styled column with no width no longer opens hidden in Excel** (#1004). A `<col>` that had a
+  style, an outline level or a hidden flag but no width was written without `width`, and Excel
+  reads a missing width as 0, so the column opened hidden (and Excel saved it back as
+  `width="0" hidden="1"`). Every `<col>` now carries a width: an unsized column gets the width it
+  already shows (the sheet's `defaultColWidth`, else the column Excel draws for `baseColWidth`,
+  `9.140625` by default, the value Excel writes), without `customWidth`. Applies to both in-memory
+  writers and the `--stream` `<cols>` rewrite.
+
+- **`style` on a whole row or column sets a row or column style** (#1000): `style C:C` sets
+  the column's `<col style>` and `style 5:5` the row's `<row s customFormat="1">`, the way Excel
+  formats a whole column or row, and restyles only the cells already there. **Behaviour change:**
+  `style C:C --bold` on an empty sheet wrote 1,048,576 empty bold cells (a 5 MB file whose used
+  range was C1:C1048576) and `style 5:5` 16,384; both now write none. An empty cell where a styled
+  row crosses the column (or a styled column crosses a newly styled row) is written with both
+  formats, since a row style would otherwise hide the column's. `style A:XFD` (the whole sheet)
+  sets every column's style and restyles existing row styles instead of building 17 billion cells.
+  The batch `style` op and `--stream style` still refuse whole-column and whole-row ranges.
+
 - **The xl-scripting skill's scala-cli install is pinned and verified on every platform**: the
   install page told macOS to run `brew install Virtuslab/scala-cli/scala-cli` and Windows to run
   `winget install virtuslab.scalacli`, which install whatever version those sources serve, with
