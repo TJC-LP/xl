@@ -174,9 +174,9 @@ class PutWidensColumnSpec extends FunSuite:
       case CellValue.Formula(_, cached, _) => cached
       case other => fail(s"$a1 is not a formula: $other")
 
-  // #1001: the widening runs after the write's dependent refresh, so a CELL("width") reading the
-  // widened column keeps the width it had before. Expected to fail until #1001 refreshes it.
-  test("put: a CELL(\"width\") reading the widened column is refreshed (#1001)".fail) {
+  // #1001: the widening runs after the write's dependent refresh, so the CELL("width") readers of
+  // the widened column are refreshed once more afterwards
+  test("put: a CELL(\"width\") reading the widened column is refreshed (#1001)") {
     withOut { out =>
       val sheet = Sheet("Data")
         .put(ARef.from0(2, 0), CellValue.Formula("CELL(\"width\",B1)", Some(CellValue.Number(8))))
@@ -203,7 +203,7 @@ class PutWidensColumnSpec extends FunSuite:
     }
   }
 
-  test("batch: a CELL(\"width\") reading the widened column is refreshed (#1001)".fail) {
+  test("batch: a CELL(\"width\") reading the widened column is refreshed (#1001)") {
     withOut { out =>
       val ops =
         """[{"op":"put","ref":"B1","value":"$1,234,567.89"},

@@ -44,6 +44,41 @@ private[xl] object TextMeasure:
       case None =>
         RenderUtils.estimateTextWidth(text, font)
 
+  private val digitWidths = new java.util.concurrent.ConcurrentHashMap[Font, Option[Int]]()
+
+  /**
+   * #975: the widest digit `0`-`9` of `font`, in pixels at 96 DPI, the unit Excel counts a column's
+   * width in when that font is the workbook's Normal font. Excel's own Calibri 11 is 7 by
+   * definition. Any other font is measured only when the host really has it installed (AWT answers
+   * an unknown family with its logical `Dialog` font, whose digits say nothing about the workbook),
+   * so a host without the font and a host without AWT agree: `None`, and the caller keeps Calibri
+   * 11's 7. A measurement approximates Excel's, which rasterises the digits itself.
+   */
+  def maxDigitWidthPx(font: Font): Option[Int] =
+    if font == Font.default then Some(CalibriDigitPx)
+    else
+      digitWidths.computeIfAbsent(
+        font,
+        f =>
+          graphics match
+            case Some(g) if !awtFailed.get =>
+              try
+                val awt = toAwtFont(Some(f))
+                if !awt.getFamily.equalsIgnoreCase(f.name) then None
+                else
+                  g.setFont(awt)
+                  val metrics = g.getFontMetrics
+                  Some(('0' to '9').map(metrics.charWidth).max).filter(_ > 0)
+              catch
+                case _: (InternalError | LinkageError | Exception) =>
+                  awtFailed.set(true)
+                  None
+            case _ => None
+      )
+
+  /** Max digit width of Calibri 11 at 96 DPI (the OOXML/POI column-width convention). */
+  val CalibriDigitPx: Int = 7
+
   /**
    * `awt`, or the [[RenderUtils.estimateTextWidth]] heuristic when it fails or has failed before
    * (`failed`). A graphics context can exist on a host whose fonts cannot load (a slim JRE with no

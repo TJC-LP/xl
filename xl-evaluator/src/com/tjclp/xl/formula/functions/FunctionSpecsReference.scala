@@ -322,47 +322,8 @@ trait FunctionSpecsReference extends FunctionSpecsBase:
       case SourceContent.OnDisk(path) => path.normalize.toString
     }
 
-  /**
-   * #959: CELL("width") — a column's width as Excel reports it, in whole characters of the default
-   * font's widest digit. A stored width (`<col width>`, `<sheetFormatPr defaultColWidth>`) carries
-   * 5px of cell padding; ECMA-376 §18.3.1.13 turns it into pixels and back into characters, at the
-   * 7px digit of Excel's default Calibri 11, and Excel rounds to the nearest whole character (8.43
-   * → 8, 10.71 → 11; observed in Excel for Mac, where 9.33 → 9 and 9.5 → 10). A width in characters
-   * is a multiple of 1/7 here, so it never falls exactly on a half. A hidden column is 0 wide. An
-   * unsized column takes the sheet's default width, else Excel's stock 8.43 characters.
-   */
-  private def cellWidth(sheet: Sheet, at: ARef): Int =
-    val props = sheet.getColumnProperties(at.col)
-    if props.hidden then 0
-    else
-      props.width.orElse(sheet.defaultColumnWidth) match
-        case None => StockColumnCharacters
-        case Some(stored) =>
-          val pixels = math.floor((256 * stored + math.floor(128.0 / DigitPx)) / 256 * DigitPx)
-          math.max(0, math.floor((pixels - PaddingPx) / DigitPx + 0.5)).toInt
-
   // unreachable: topLeft reports positional's error first when there is no cell
   private val noCell = EvalError.EvalFailed("CELL: no cell to read", None)
-
-  private val DigitPx = 7.0
-  private val PaddingPx = 5.0
-  private val StockColumnCharacters = 8
-
-  /**
-   * #982: the number format of a cell, as CELL("format"), "color" and "parentheses" read it. A
-   * position with no cell record shows its row's format, else its column's, as Excel displays it; a
-   * record with no style of its own is General whatever its row or column carries (a `<c>` without
-   * `s` is xf 0, which is why SheetEdits keeps such a record when a styled row's cell is cleared).
-   */
-  private def formatInfo(sheet: Sheet, at: ARef): CellFormatInfo.Info =
-    val styleId = sheet.cells.get(at) match
-      case Some(cell) => cell.styleId
-      case None =>
-        sheet
-          .getRowProperties(at.row)
-          .styleId
-          .orElse(sheet.getColumnProperties(at.col).styleId)
-    CellFormatInfo.of(styleId.flatMap(sheet.styleRegistry.get).getOrElse(CellStyle.default))
 
   private def flag(on: Boolean): CellValue = CellValue.Number(BigDecimal(if on then 1 else 0))
 
@@ -403,10 +364,15 @@ trait FunctionSpecsReference extends FunctionSpecsBase:
               case Some(aref) =>
                 Right((Some(aref), extractSheetName(expr).getOrElse(ctx.sheet.name)))
               case None =>
+                // #978: Excel shows #VALUE! in the cell for a second argument that is not a
+                // reference (an empty argument, an expression), as for an unsupported info_type
                 Left(
-                  EvalError.EvalFailed(
-                    "CELL requires a cell reference",
-                    Some(s"CELL($infoType, ${FormulaPrinter.print(expr, includeEquals = false)})")
+                  EvalError.ErrorValue(
+                    CellError.Value,
+                    Some(
+                      s"CELL requires a cell reference: CELL($infoType, " +
+                        s"${FormulaPrinter.print(expr, includeEquals = false)})"
+                    )
                   )
                 )
           case None => Right((ctx.currentCell, ctx.sheet.name))
@@ -476,13 +442,16 @@ trait FunctionSpecsReference extends FunctionSpecsBase:
           case "row" => positional(aref => CellValue.Number(BigDecimal(aref.row.index0 + 1)))
           case "col" => positional(aref => CellValue.Number(BigDecimal(aref.col.index0 + 1)))
           case "width" =>
-            located.map((aref, sheet) => CellValue.Number(BigDecimal(cellWidth(sheet, aref))))
+            located.map((aref, sheet) =>
+              CellValue.Number(BigDecimal(CellMetadata.width(sheet, ctx.workbook, aref)))
+            )
           case "format" =>
-            located.map((aref, sheet) => CellValue.Text(formatInfo(sheet, aref).formatText))
+            located
+              .map((aref, sheet) => CellValue.Text(CellMetadata.formatInfo(sheet, aref).formatText))
           case "color" =>
-            located.map((aref, sheet) => flag(formatInfo(sheet, aref).colored))
+            located.map((aref, sheet) => flag(CellMetadata.formatInfo(sheet, aref).colored))
           case "parentheses" =>
-            located.map((aref, sheet) => flag(formatInfo(sheet, aref).parenthesized))
+            located.map((aref, sheet) => flag(CellMetadata.formatInfo(sheet, aref).parenthesized))
           case "contents" =>
             readingArm("contents").flatMap(_ => topLeftValue.map(toCellValue))
           case "type" =>

@@ -51,7 +51,7 @@ import com.tjclp.xl.formula.eval.{
   StructuralCachePolicy,
   StructuralEditor
 }
-import com.tjclp.xl.formula.graph.NameChanges
+import com.tjclp.xl.formula.graph.{MetadataChanges, NameChanges}
 import com.tjclp.xl.formula.printer.FormulaOps
 import com.tjclp.xl.formatted.Formatted
 import com.tjclp.xl.styles.numfmt.NumFmt
@@ -211,7 +211,16 @@ object WriteCommands:
       // entry does — measured after the refresh, so a formula counts by the value it displays
       val (finalWb, widened) =
         val recalculated = result.fold(wb0)(_.workbook)
-        if widen then ColumnAutoFit.widenForWrites(recalculated, modifiedRefs0.map(sheetName -> _))
+        if widen then
+          val (widenedWb, columns) =
+            ColumnAutoFit.widenForWrites(recalculated, modifiedRefs0.map(sheetName -> _))
+          // #1001: a CELL("width") reading a widened column was cached before it was widened
+          (
+            if columns.nonEmpty && !policy.noRecalc then
+              refreshMetadataReaders(recalculated, widenedWb, clock.getOrElse(Clock.system))
+            else widenedWb,
+            columns
+          )
         else (recalculated, Vector.empty)
       val widenedLine = ColumnAutoFit.widenedNote(widened)
       writeWorkbook(finalWb, outputPath, config, stream).flatMap { report =>
@@ -235,6 +244,14 @@ object WriteCommands:
           }
       }
     }
+
+  /**
+   * #1001: `edited` with the CELL formulas that read what it changed against `before` recalculated
+   * (cone caches only), for the widening a write applies after its own refresh.
+   */
+  private def refreshMetadataReaders(before: Workbook, edited: Workbook, clock: Clock): Workbook =
+    if MetadataChanges.readers(before, edited).isEmpty then edited
+    else scopedRecalc(before, edited, clock)._1
 
   /** Note appended to a write's message when `--no-recalc` suppressed its dependent refresh. */
   private def noRecalcSuffix(policy: WritePolicy): String =
@@ -1109,7 +1126,8 @@ object WriteCommands:
     replace: Boolean,
     outputPath: Path,
     config: WriterConfig,
-    stream: Boolean = false
+    stream: Boolean = false,
+    policy: WritePolicy = WritePolicy.default
   ): IO[String] =
     for
       resolved <- SheetResolver.resolveRef(wb, sheetOpt, rangeStr, "style")
@@ -1142,7 +1160,7 @@ object WriteCommands:
       // Replace or merge into each cell; a whole row or column sets its default style (GH-1000)
       updatedSheet = StyleBuilder.styleRange(targetSheet, range, newStyle, replace)
       updatedWb = wb.put(updatedSheet)
-      _ <- writeWorkbook(updatedWb, outputPath, config, stream)
+      refreshLine <- writeAfterMetadataEdit(wb, updatedWb, outputPath, config, stream, policy)
       appliedList = StyleBuilder.buildStyleDescription(
         bold,
         italic,
@@ -1158,7 +1176,7 @@ object WriteCommands:
         border
       )
       modeLabel = if replace then " (replace)" else " (additive)"
-    yield s"Styled: ${range.toA1}$modeLabel\nApplied: ${appliedList.mkString(", ")}\n${Format.saveSuffix(outputPath, stream)}"
+    yield s"Styled: ${range.toA1}$modeLabel\nApplied: ${appliedList.mkString(", ")}\n$refreshLine${Format.saveSuffix(outputPath, stream)}"
 
   /**
    * Set row properties (height, hide/show).
@@ -1175,7 +1193,8 @@ object WriteCommands:
     show: Boolean,
     outputPath: Path,
     config: WriterConfig,
-    stream: Boolean = false
+    stream: Boolean = false,
+    policy: WritePolicy = WritePolicy.default
   ): IO[String] =
     SheetResolver.requireSheet(wb, sheetOpt, "row").flatMap { sheet =>
       val rowRef = Row.from1(rowNum)
@@ -1189,13 +1208,13 @@ object WriteCommands:
         )
         val updatedSheet = sheet.setRowProperties(rowRef, newProps)
         val updatedWb = wb.put(updatedSheet)
-        writeWorkbook(updatedWb, outputPath, config, stream).map { _ =>
+        writeAfterMetadataEdit(wb, updatedWb, outputPath, config, stream, policy).map { refresh =>
           val changes = List(
             height.map(h => s"height=$h"),
             if hide then Some("hidden=true") else None,
             if show then Some("hidden=false") else None
           ).flatten
-          s"Row $rowNum: ${changes.mkString(", ")}\n${Format.saveSuffix(outputPath, stream)}"
+          s"Row $rowNum: ${changes.mkString(", ")}\n$refresh${Format.saveSuffix(outputPath, stream)}"
         }
       }
     }
@@ -1217,7 +1236,8 @@ object WriteCommands:
     autoFit: Boolean,
     outputPath: Path,
     config: WriterConfig,
-    stream: Boolean = false
+    stream: Boolean = false,
+    policy: WritePolicy = WritePolicy.default
   ): IO[String] =
     SheetResolver.requireSheet(wb, sheetOpt, "col").flatMap { sheet =>
       // GH-617: the same guard Edit.validate applies — a width Excel repairs is refused typed
@@ -1250,11 +1270,12 @@ object WriteCommands:
               (newSheet, msgs :+ msg)
           }
           val updatedWb = wb.put(updatedSheet)
-          writeWorkbook(updatedWb, outputPath, config, stream).map { _ =>
+          writeAfterMetadataEdit(wb, updatedWb, outputPath, config, stream, policy).map { refresh =>
             results match
-              case single :: Nil => s"Column $single\n${Format.saveSuffix(outputPath, stream)}"
+              case single :: Nil =>
+                s"Column $single\n$refresh${Format.saveSuffix(outputPath, stream)}"
               case multiple =>
-                s"Columns:\n${multiple.map("  " + _).mkString("\n")}\n${Format.saveSuffix(outputPath, stream)}"
+                s"Columns:\n${multiple.map("  " + _).mkString("\n")}\n$refresh${Format.saveSuffix(outputPath, stream)}"
           }
     }
 
@@ -1332,7 +1353,8 @@ object WriteCommands:
     columnsOpt: Option[String],
     outputPath: Path,
     config: WriterConfig,
-    stream: Boolean = false
+    stream: Boolean = false,
+    policy: WritePolicy = WritePolicy.default
   ): IO[String] =
     SheetResolver.requireSheet(wb, sheetOpt, "autofit").flatMap { sheet =>
       // Determine columns to auto-fit
@@ -1361,9 +1383,9 @@ object WriteCommands:
               (s.setColumnProperties(colRef, newProps), ws :+ (colRef, w))
           }
           val updatedWb = wb.put(updatedSheet)
-          writeWorkbook(updatedWb, outputPath, config, stream).map { _ =>
+          writeAfterMetadataEdit(wb, updatedWb, outputPath, config, stream, policy).map { refresh =>
             val summary = widths.map { case (c, w) => f"${c.toLetter}: $w%.2f" }.mkString(", ")
-            s"Auto-fit ${columns.size} column(s): $summary\n${Format.saveSuffix(outputPath, stream)}"
+            s"Auto-fit ${columns.size} column(s): $summary\n$refresh${Format.saveSuffix(outputPath, stream)}"
           }
     }
 
@@ -1701,7 +1723,10 @@ object WriteCommands:
     val changed = changedRefs(before, edited)
     // A name's binding can change while every cell retains its text and cache. Seed its readers
     // explicitly before closing the cell graph, including readers of removed names and aliases.
-    val nameReaders = NameChanges.readers(before, edited).groupMap(_.sheet)(_.ref)
+    // #1001: so do the CELL formulas whose style or width an edit changed under their feet
+    val nameReaders =
+      (NameChanges.readers(before, edited) ++ MetadataChanges.readers(before, edited))
+        .groupMap(_.sheet)(_.ref)
     val seeds = (changed.keySet ++ nameReaders.keySet).iterator.map { sheet =>
       sheet -> (changed.getOrElse(sheet, Set.empty) ++ nameReaders.getOrElse(sheet, Set.empty))
     }.toMap
@@ -1738,6 +1763,30 @@ object WriteCommands:
         (written, result) => (written, Some(result), Some(formatRecalcSummary(result)))
       }
     else IO.pure((edited, None, Option.when(mutating)(noRecalcNote)))
+
+  /**
+   * #1001: the write tail of a verb that changes only styles or column properties: the CELL
+   * formulas reading what it changed ([[MetadataChanges]]) are recalculated with their dependents,
+   * as `batch` does, so the file's cached values agree with what `--eval` computes. Returns the
+   * summary line of that refresh (with its newline), empty when no formula reads the change.
+   */
+  private def writeAfterMetadataEdit(
+    before: Workbook,
+    edited: Workbook,
+    outputPath: Path,
+    config: WriterConfig,
+    stream: Boolean,
+    policy: WritePolicy
+  ): IO[String] =
+    refreshDependents(
+      before,
+      edited,
+      MetadataChanges.readers(before, edited).nonEmpty,
+      outputPath,
+      policy
+    ).flatMap { (written, _, line) =>
+      writeWorkbook(written, outputPath, config, stream).as(line.fold("")(_ + "\n"))
+    }
 
   /**
    * GH-462 / #659 review: the write tail of `name add` and `name rm`, the same as the batch
@@ -1911,15 +1960,22 @@ object WriteCommands:
                 updatedWb(before.name).toOption
                   .exists(after => !before.mergedRanges.subsetOf(after.mergedRanges))
               }
+              // #1001: a style or width op changes no value, yet CELL formulas may read it
               val mutating =
-                result.scoped.map(_.op).exists(isCellMutating) || nameEdit || unmerged
+                result.scoped.map(_.op).exists(isCellMutating) || nameEdit || unmerged ||
+                  MetadataChanges.readers(wb, updatedWb).nonEmpty
               refreshDependents(wb, updatedWb, mutating, outputPath, policy, clock).flatMap {
                 (refreshedWb, recalcOpt, refreshLine) =>
                   // GH-869: widen the never-sized columns a put/putf number would overflow
                   val written0 = BatchParser
                     .putTargets(refreshedWb, sheetOpt, result.scoped)
                     .flatMap((name, r) => r.cells.map(name -> _))
-                  val (finalWb, widened) = ColumnAutoFit.widenForWrites(refreshedWb, written0)
+                  val (widenedWb, widened) = ColumnAutoFit.widenForWrites(refreshedWb, written0)
+                  // #1001: a CELL("width") reading a widened column was cached before the widening
+                  val finalWb =
+                    if widened.nonEmpty && !policy.noRecalc then
+                      refreshMetadataReaders(refreshedWb, widenedWb, clock)
+                    else widenedWb
                   val widenedLine = ColumnAutoFit.widenedNote(widened)
                   writeWorkbook(finalWb, outputPath, config, stream).flatMap { written =>
                     val ops = result.ops

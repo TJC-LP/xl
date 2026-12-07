@@ -126,7 +126,10 @@ object XlsxReader:
 
     /** The [[SourceContent]] this handle resolves to (what the SourceContext carries). */
     def toContent: SourceContent = this match
-      case OnDisk(path, _, _) => SourceContent.OnDisk(path)
+      // #976: absolute, as Excel shows a workbook's full path in CELL("filename") (a relative
+      // path read by a library caller would give `[book.xlsx]Sheet1`). The file is still opened
+      // by the path as given.
+      case OnDisk(path, _, _) => SourceContent.OnDisk(path.toAbsolutePath.normalize)
       case InMemory(bytes) => SourceContent.InMemory(bytes)
 
   /**

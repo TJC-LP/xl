@@ -3626,18 +3626,19 @@ EXAMPLES:
             replace,
             outputPath,
             config,
-            streamWrite
+            streamWrite,
+            policy
           )
       }
 
     case CliCommand.RowOp(rowNum, height, hide, show) =>
       requireOutput("row", outputOpt, backendOpt, stream, policy)(
-        WriteCommands.row(wb, sheetOpt, rowNum, height, hide, show, _, _, _)
+        WriteCommands.row(wb, sheetOpt, rowNum, height, hide, show, _, _, _, policy)
       )
 
     case CliCommand.ColOp(colStr, width, hide, show, autoFit) =>
       requireOutput("col", outputOpt, backendOpt, stream, policy)(
-        WriteCommands.col(wb, sheetOpt, colStr, width, hide, show, autoFit, _, _, _)
+        WriteCommands.col(wb, sheetOpt, colStr, width, hide, show, autoFit, _, _, _, policy)
       )
 
     // Row/column outline grouping (GH-421)
@@ -3779,7 +3780,7 @@ EXAMPLES:
 
     case CliCommand.AutoFit(columnsOpt) =>
       requireOutput("autofit", outputOpt, backendOpt, stream, policy)(
-        WriteCommands.autoFit(wb, sheetOpt, columnsOpt, _, _, _)
+        WriteCommands.autoFit(wb, sheetOpt, columnsOpt, _, _, _, policy)
       )
 
     case CliCommand.Sort(rangeStr, sortKeys, hasHeader) =>
