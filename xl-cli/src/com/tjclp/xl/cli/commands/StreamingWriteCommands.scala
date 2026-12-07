@@ -412,11 +412,15 @@ object StreamingWriteCommands:
       _ <- OffGridHit
         .warning(offGrid.map(OffGridHit(sheetName, _)), OffGridHit.streamingHint)
         .traverse_(warn)
-      // GH-1002: a formula written where no cell was takes its row's or column's style (XML
-      // sources; an XLSB source keeps the cell unstyled, as before)
+      // GH-1002: a formula written where no cell was takes its row's or column's style
       patches <- IO.blocking {
-        val plain = valueMap.map((ref, value) => ref -> StreamingTransform.CellPatch.SetValue(value))
-        if binary then plain else withInheritedAxisStyles(sourcePath, worksheetPath, plain)
+        withInheritedAxisStyles(
+          sourcePath,
+          worksheetPath,
+          valueMap.map((ref, value) => ref -> StreamingTransform.CellPatch.SetValue(value)),
+          binary,
+          config
+        )
       }
       result <- transform(
         sourcePath,
@@ -932,10 +936,8 @@ object StreamingWriteCommands:
               )
             else scanExistingStyles(sourcePath, worksheetPath, formattedRefs)
           else Map.empty[ARef, Int]
-        // GH-1002: a formatted write onto a position with no cell starts from its row's or column's
-        // default xf, as the in-memory put does. Only a value write creates a cell that takes it; a
-        // style op on an empty position starts from the default, as the in-memory batch does. XML
-        // sources only: an XLSB source keeps the default, as before
+        // GH-1002: only a value write creates a cell that takes its row's or column's style; a
+        // style op on an empty position starts from the default, as the in-memory batch does
         val valueWriteRefs = plainOps
           .filter {
             case _: BatchParser.BatchOp.Style => false
@@ -944,8 +946,13 @@ object StreamingWriteCommands:
           .flatMap(formattedTargets)
           .toSet
         val inheritedStyles =
-          if isBinary then Map.empty[ARef, Int]
-          else inheritedAxisStyles(sourcePath, worksheetPath, valueWriteRefs -- existingStyles.keySet)
+          inheritedAxisStyles(
+            sourcePath,
+            worksheetPath,
+            valueWriteRefs -- existingStyles.keySet,
+            isBinary,
+            config
+          )
         // GH-935: the cells holding content inside each merged range, read once: a merge whose
         // upper-left cell is empty moves the first of them there and rewrites its readers, which a
         // stream cannot do, so that case is refused rather than diverging from the in-memory merge
@@ -1413,8 +1420,7 @@ object StreamingWriteCommands:
         val updatedStylesXml = if stylesModified then Some(currentStylesXml) else None
 
         (
-          if isBinary then cellPatches.toMap
-          else withInheritedAxisStyles(sourcePath, worksheetPath, cellPatches.toMap),
+          withInheritedAxisStyles(sourcePath, worksheetPath, cellPatches.toMap, isBinary, config),
           if isBinary then StyleChanges.Binary(appended.toVector)
           else StyleChanges.Xml(updatedStylesXml),
           worksheetMetadata,
@@ -1782,25 +1788,34 @@ object StreamingWriteCommands:
   /**
    * GH-1002: the default xf of the row (else the column) of each of `refs`, which the caller has
    * found hold no cell: the style a cell newly written there takes, as `Sheet.put` gives it in
-   * memory. Positions in an unstyled row and column are left out. Reads the `<cols>` and the target
-   * rows' `<row>` attributes in one pass.
+   * memory. Positions in an unstyled row and column are left out. Reads the column table and the
+   * target rows' headers in one pass, from the XML worksheet or the XLSB row stream.
    */
   private def inheritedAxisStyles(
     sourcePath: Path,
     worksheetPath: String,
-    refs: Set[ARef]
+    refs: Set[ARef],
+    binary: Boolean,
+    config: ReaderConfig
   ): Map[ARef, Int] =
     if refs.isEmpty then Map.empty
     else
-      val normalizedPath =
-        val trimmed = worksheetPath.stripPrefix("/")
-        if trimmed.startsWith("xl/") then trimmed else s"xl/$trimmed"
-      val meta = readExistingWorksheetMetadata(
-        sourcePath,
-        normalizedPath,
-        needsColumns = true,
-        targetRows = refs.map(_.row)
-      )
+      val meta =
+        if binary then
+          val layout = readResult(
+            XlsbStreamEdits.scanLayout(sourcePath, worksheetPath, true, refs.map(_.row), config = config)
+          )
+          ExistingWorksheetMetadata(layout.columns, layout.rows)
+        else
+          val normalizedPath =
+            val trimmed = worksheetPath.stripPrefix("/")
+            if trimmed.startsWith("xl/") then trimmed else s"xl/$trimmed"
+          readExistingWorksheetMetadata(
+            sourcePath,
+            normalizedPath,
+            needsColumns = true,
+            targetRows = refs.map(_.row)
+          )
       refs.iterator.flatMap { ref =>
         meta.rowProps
           .get(ref.row)
@@ -1820,15 +1835,21 @@ object StreamingWriteCommands:
   private def withInheritedAxisStyles(
     sourcePath: Path,
     worksheetPath: String,
-    patches: Map[ARef, StreamingTransform.CellPatch]
+    patches: Map[ARef, StreamingTransform.CellPatch],
+    binary: Boolean,
+    config: ReaderConfig
   ): Map[ARef, StreamingTransform.CellPatch] =
     val candidates = patches.collect {
       case (ref, StreamingTransform.CellPatch.SetValue(v, _)) if v != CellValue.Empty => ref
     }.toSet
     if candidates.isEmpty then patches
     else
-      val present = scanExistingStyles(sourcePath, worksheetPath, candidates).keySet
-      val inherited = inheritedAxisStyles(sourcePath, worksheetPath, candidates -- present)
+      val present =
+        if binary then
+          readResult(XlsbStreamEdits.scanStyles(sourcePath, worksheetPath, candidates, config)).keySet
+        else scanExistingStyles(sourcePath, worksheetPath, candidates).keySet
+      val inherited =
+        inheritedAxisStyles(sourcePath, worksheetPath, candidates -- present, binary, config)
       if inherited.isEmpty then patches
       else
         patches.map {
