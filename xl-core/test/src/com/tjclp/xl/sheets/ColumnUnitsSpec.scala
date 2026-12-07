@@ -39,13 +39,9 @@ class ColumnUnitsSpec extends FunSuite:
     assertEquals(ColumnUnits.characters(0.5, 7), 0)
   }
 
-  test("an unsized column is the column Excel draws for baseColWidth: 8 at 7 px is 64 px, 8") {
-    assertEquals(ColumnUnits.unsizedCharacters(None, 7), 8)
-    assertEquals(ColumnUnits.unsizedCharacters(Some(8), 7), 8)
-    // 10 characters: 75 px up to 80 px, which is 10.71 characters → 11 (as in the #869 review)
-    assertEquals(ColumnUnits.unsizedCharacters(Some(10), 7), 11)
-    // a 9 px digit: 8 characters are 77 px, drawn at 80 px = 75/9 = 8.3 → 8
-    assertEquals(ColumnUnits.unsizedCharacters(None, 9), 8)
-    // a 6 px digit: 53 px up to 56 px = 51/6 = 8.5 → 9
-    assertEquals(ColumnUnits.unsizedCharacters(None, 6), 9)
+  test("an unsized column is baseColWidth characters, 8 when the sheet states none") {
+    assertEquals(ColumnUnits.unsizedCharacters(None), 8)
+    assertEquals(ColumnUnits.unsizedCharacters(Some(8)), 8)
+    // observed in Excel for Mac: baseColWidth 10 reports 10
+    assertEquals(ColumnUnits.unsizedCharacters(Some(10)), 10)
   }

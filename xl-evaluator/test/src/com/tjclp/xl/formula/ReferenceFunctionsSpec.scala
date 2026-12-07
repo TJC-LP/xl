@@ -623,7 +623,8 @@ class ReferenceFunctionsSpec extends FunSuite:
 
   test("#975 CELL: an unsized column follows baseColWidth (#966)") {
     val sheet = emptySheet.copy(baseColumnWidth = Some(10))
-    assertEquals(sheet.evaluateFormula("=CELL(\"width\",E1)"), Right(CellValue.Number(11)))
+    // Excel for Mac (baseColWidth 10) reports 10 for an untouched column
+    assertEquals(sheet.evaluateFormula("=CELL(\"width\",E1)"), Right(CellValue.Number(10)))
     assertEquals(emptySheet.evaluateFormula("=CELL(\"width\",E1)"), Right(CellValue.Number(8)))
   }
 

@@ -33,10 +33,9 @@ private[xl] object ColumnUnits:
 
   /**
    * What CELL("width") reports for a column with no stored width and no `defaultColWidth`: the
-   * column Excel draws for `baseColWidth` characters (8 when the sheet states none), whose pixel
-   * width rounds up to a multiple of 8 (64 px for 8 characters of Calibri 11, i.e. 8.43 → 8).
+   * sheet's `baseColWidth` characters, 8 when it states none. Observed in Excel for Mac, whose
+   * default sheets carry `baseColWidth="10"`: an untouched column reports 10, not the 11 its 80 px
+   * would round to; on Windows (8) the same rule gives the familiar 8.
    */
-  def unsizedCharacters(baseColWidth: Option[Int], digitPx: Int): Int =
-    val dw = digitPx.toDouble
-    val px = math.ceil((baseColWidth.getOrElse(StockBaseColWidth) * dw + PaddingPx) / 8.0) * 8.0
-    math.max(0, math.floor((px - PaddingPx) / dw + 0.5)).toInt
+  def unsizedCharacters(baseColWidth: Option[Int]): Int =
+    baseColWidth.getOrElse(StockBaseColWidth)

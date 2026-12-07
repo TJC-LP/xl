@@ -20,7 +20,7 @@ private[xl] object CellMetadata:
    * font's widest digit (#975: the workbook's own Normal font, Calibri 11's 7 px digit when the
    * workbook has none or the host cannot measure it; see [[ColumnUnits]]). A hidden column is 0
    * wide. An unsized column takes the sheet's `defaultColWidth`, else the column Excel draws for
-   * its `baseColWidth` (8 characters when absent).
+   * its `baseColWidth` characters (8 when absent).
    */
   def width(sheet: Sheet, workbook: Option[Workbook], at: ARef): Int =
     val props = sheet.getColumnProperties(at.col)
@@ -29,7 +29,7 @@ private[xl] object CellMetadata:
       val digitPx =
         ColumnUnits.digitPx(workbook.map(_.metadata.defaultFont.getOrElse(Font.default)))
       props.width.orElse(sheet.defaultColumnWidth) match
-        case None => ColumnUnits.unsizedCharacters(sheet.baseColumnWidth, digitPx)
+        case None => ColumnUnits.unsizedCharacters(sheet.baseColumnWidth)
         case Some(stored) => ColumnUnits.characters(stored, digitPx)
 
   /**
