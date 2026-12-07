@@ -27,3 +27,11 @@ enum AutoFilterState derives CanEqual:
 
   /** Actively strip the sheet's autoFilter on write (the range collapsed into a deletion). */
   case Remove
+
+  /** A programmatic filter with one criterion per zero-based column of the range. */
+  case Filtered(ref: CellRange, columns: Vector[FilterColumn])
+
+  def rangeOption: Option[CellRange] = this match
+    case Ranged(r) => Some(r)
+    case Filtered(r, _) => Some(r)
+    case Remove => None

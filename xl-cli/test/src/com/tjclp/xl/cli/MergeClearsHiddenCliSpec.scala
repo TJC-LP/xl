@@ -216,6 +216,43 @@ class MergeClearsHiddenCliSpec extends FunSuite:
     }
   }
 
+  test("GH-948: an XLSB source takes the same stale-cache refusal; a safe merge still streams") {
+    withDir { dir =>
+      val in = dir.resolve("in.xlsb")
+      val out = dir.resolve("out.xlsb")
+      val safeIn = dir.resolve("safe.xlsb")
+      val safeOut = dir.resolve("safe-out.xlsb")
+      def writeBinary(wb: Workbook, path: Path): Unit =
+        ExcelIO
+          .instance[IO]
+          .writeXlsb(wb, path)
+          .unsafeRunSync()
+          .fold(e => fail(e.message), identity)
+      def merge(from: Path, to: Path): CliRun =
+        runIn(
+          """[{"op":"merge","range":"A1:B2"}]""",
+          "-f",
+          from.toString,
+          "-o",
+          to.toString,
+          "--stream",
+          "batch",
+          "-"
+        )
+      writeBinary(repro, in)
+      val r = merge(in, out)
+      assertNotEquals(r.exit, 0, r.stdout)
+      assert(r.stderr.contains("BATCH_OP_FAILED"), r.stderr)
+      assert(r.stderr.contains("Sheet1!D1 reads B1, which the merge clears"), r.stderr)
+      assert(r.stderr.contains("drop --stream"), r.stderr)
+      assert(!Files.exists(out))
+      writeBinary(withoutReader(repro, ARef.from1(4, 1)), safeIn)
+      val safe = merge(safeIn, safeOut)
+      assertEquals(safe.exit, 0, safe.stderr)
+      assertMerged(read(safeOut))
+    }
+  }
+
   test("GH-935: reading and rewriting a file whose merge already hides values keeps them") {
     withDir { dir =>
       val in = dir.resolve("in.xlsx")

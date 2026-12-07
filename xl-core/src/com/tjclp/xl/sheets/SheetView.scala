@@ -30,6 +30,8 @@ import com.tjclp.xl.addressing.ARef
  *   applies to whatever [[view]] is current)
  * @param zoomScaleSheetLayoutView
  *   Zoom percentage (10-400) remembered for page-break preview
+ * @param zoomScalePageLayoutView
+ *   Zoom percentage (10–400) remembered for Page Layout view
  * @param topLeftCell
  *   Top-left visible cell of the view — the sheet's scroll position (GH-446). Distinct from the
  *   freeze pane's scroll target ([[Sheet.freezeAt]]'s `scrolledTo`), which lives on `<pane>`.
@@ -41,19 +43,25 @@ final case class SheetView(
   view: Option[String] = None,
   zoomScaleNormal: Option[Int] = None,
   zoomScaleSheetLayoutView: Option[Int] = None,
-  topLeftCell: Option[ARef] = None
+  topLeftCell: Option[ARef] = None,
+  @scala.annotation.experimental @scala.annotation.unroll zoomScalePageLayoutView: Option[Int] =
+    None
 ):
   require(
-    zoomScale.forall(z => z >= 10 && z <= 400),
+    zoomScale.forall(SheetView.validZoom),
     s"Zoom scale must be 10-400, got: ${zoomScale.fold("None")(_.toString)}"
   )
   require(
-    zoomScaleNormal.forall(z => z >= 10 && z <= 400),
+    zoomScaleNormal.forall(SheetView.validZoom),
     s"zoomScaleNormal must be 10-400, got: ${zoomScaleNormal.fold("None")(_.toString)}"
   )
   require(
-    zoomScaleSheetLayoutView.forall(z => z >= 10 && z <= 400),
+    zoomScaleSheetLayoutView.forall(SheetView.validZoom),
     s"zoomScaleSheetLayoutView must be 10-400, got: ${zoomScaleSheetLayoutView.fold("None")(_.toString)}"
+  )
+  require(
+    zoomScalePageLayoutView.forall(SheetView.validZoom),
+    s"zoomScalePageLayoutView must be 10-400, got $zoomScalePageLayoutView"
   )
   require(
     view.forall(SheetView.validViews.contains),
@@ -61,6 +69,7 @@ final case class SheetView(
   )
 
 object SheetView:
+  private[xl] def validZoom(z: Int): Boolean = z >= 10 && z <= 400
   val default: SheetView = SheetView()
 
   /** Legal values of the `sheetView/@view` attribute (ECMA-376 ST_SheetViewType). */

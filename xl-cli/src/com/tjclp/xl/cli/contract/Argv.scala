@@ -126,6 +126,7 @@ object Argv:
    * `-s` makes decline refuse the verb).
    */
   val sheetlessVerbs: Map[String, String] = Map(
+    "convert" -> "conversion selects a format for the entire workbook",
     "names" -> "names lists every defined name in the workbook, each with its scope",
     "sheets" ->
       ("sheets works on the whole workbook; hide and show take the sheet as their argument " +
@@ -177,6 +178,7 @@ object Argv:
   lazy val verbGlobals: Map[String, Set[String]] =
     val noWorkbook = Set("--json")
     val explicit: Map[String, Set[String]] = Map(
+      "convert" -> Set("--file", "--output", "--in-place", "--max-size", "--stream", "--json"),
       "rasterizers" -> noWorkbook,
       "functions" -> noWorkbook,
       "schema" -> noWorkbook,
@@ -497,6 +499,7 @@ object Argv:
     "functions",
     "schema",
     "new",
+    "convert",
     "diff",
     "lint",
     "eval",

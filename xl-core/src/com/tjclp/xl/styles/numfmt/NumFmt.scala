@@ -102,6 +102,21 @@ object NumFmt:
   val FirstCustomId: Int = 164
 
   /**
+   * A source format ID is reusable only when its declaration (or implicit built-in meaning) matches
+   * the actual requested format. Unrecognized reserved IDs retain their General projection.
+   */
+  private[xl] def existingId(
+    requested: Option[Int],
+    fmt: NumFmt,
+    declarations: Map[Int, NumFmt]
+  ): Option[Int] =
+    requested.filter(i =>
+      declarations
+        .get(i)
+        .fold(i >= 0 && i < FirstCustomId && fromId(i).getOrElse(General) == fmt)(_ == fmt)
+    )
+
+  /**
    * The canonical format-code string for a format — a TOTAL inverse of [[parse]] (GH-404).
    *
    * `parse(formatCode(fmt)) == fmt` for every case except Currency, whose code "$#,##0.00" parses

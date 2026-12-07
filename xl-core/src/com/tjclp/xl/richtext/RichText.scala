@@ -18,18 +18,41 @@ import com.tjclp.xl.styles.color.Color
  * @param runs
  *   Vector of text runs with individual formatting
  */
-final case class RichText(runs: Vector[TextRun]):
+final case class RichText(
+  runs: Vector[TextRun],
+  @scala.annotation.experimental @scala.annotation.unroll phonetics: Option[PhoneticText] = None
+):
+  def withPhonetics(value: PhoneticText): RichText = copy(phonetics = Some(value))
+  def withoutPhonetics: RichText = copy(phonetics = None)
+
+  private[xl] def fontSources: Iterator[(Option[com.tjclp.xl.styles.font.Font], Option[String])] =
+    runs.iterator.map(r => r.font -> r.rawRPrXml) ++ phonetics.iterator.flatMap(
+      _.styles.iterator.map(s => s.font -> s.rawFontProperties)
+    )
+
   /** Append another RichText (concatenate runs) */
   def +(other: RichText): RichText =
-    RichText(runs ++ other.runs)
+    if other.runs.isEmpty && other.phonetics.isEmpty then this
+    else if runs.isEmpty && phonetics.isEmpty then other
+    else
+      val leftSize =
+        if phonetics.nonEmpty || other.phonetics.nonEmpty then toPlainText.length else 0
+      RichText(
+        runs ++ other.runs,
+        PhoneticText.append(
+          phonetics.map(_.explicit(leftSize)),
+          other.phonetics.map(_.explicit(other.toPlainText.length)),
+          leftSize
+        )
+      )
 
   /** Append a single TextRun */
   def +(run: TextRun): RichText =
-    RichText(runs :+ run)
+    copy(runs = runs :+ run, phonetics = phonetics.map(_.explicit(toPlainText.length)))
 
   /** Append a String (creates plain TextRun) */
   def +(s: String): RichText =
-    RichText(runs :+ TextRun(s))
+    this + TextRun(s)
 
   /** Convert to plain text (strips all formatting) */
   def toPlainText: String =
@@ -37,13 +60,14 @@ final case class RichText(runs: Vector[TextRun]):
 
   /** Check if this is effectively plain text (all runs have no formatting) */
   def isPlainText: Boolean =
-    runs.forall(_.font.isEmpty)
+    phonetics.isEmpty && runs.forall(r => r.font.isEmpty && r.rawRPrXml.isEmpty)
 
-object RichText:
+private[richtext] trait RichTextFactory:
   /** Create RichText from multiple runs */
   def apply(runs: TextRun*): RichText =
     RichText(runs.toVector)
 
+object RichText extends RichTextFactory:
   /** Create RichText from a single text run */
   def single(run: TextRun): RichText =
     RichText(Vector(run))

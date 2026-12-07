@@ -5,7 +5,7 @@ import mill.scalalib._
 import mill.javalib.NativeImageModule
 
 object `package` extends build.XLInternalModule with NativeImageModule {
-  override def moduleDeps = Seq(build.`xl-cats-effect`, build.`xl-evaluator`)
+  override def moduleDeps = Seq(build.`xl-office-crypto`, build.`xl-evaluator`)
 
   override def mvnDeps = Seq(
     mvn"com.monovore::decline-effect:2.6.2",
