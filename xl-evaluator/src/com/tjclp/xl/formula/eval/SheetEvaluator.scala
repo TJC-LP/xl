@@ -588,8 +588,34 @@ object SheetEvaluator:
             .filter(q => q.sheet == sheet.name && closure(q))
             .map(_.ref)
             .toVector
-            .sortBy(rowMajor)
+            .sortBy(rowMajor),
+          unconvergedAtCaches
         )
+      // #950: the pinned cycles of an iterating book show the values the file holds; when those
+      // values do not converge (a book saved mid-divergence), the window says so as `audit` and
+      // `recalc` would, iterating each cycle the range reaches from its caches
+      // ([[WorkbookEvaluator.convergenceAtCaches]]: the members' rounds, not a recalculation). A
+      // dynamic reader in the closure may reach any cycle, so then every cycle is asked, as in
+      // the iterated path below. Nothing runs unless the range reaches a pinned cycle.
+      def unconvergedAtCaches: Vector[SccReport] =
+        if pinned.isEmpty then Vector.empty
+        else
+          val anyCycle = (closure & dynamic).nonEmpty
+          val reached =
+            graph.components.filter(scc => scc.cyclic && (anyCycle || scc.members.exists(closure)))
+          book.metadata.calcPr.filter(_ => reached.nonEmpty) match
+            case None => Vector.empty
+            case Some(calcPr) =>
+              WorkbookEvaluator
+                .convergenceAtCaches(
+                  book,
+                  clock,
+                  IterativeCalc.fromCalcPr(calcPr),
+                  reached.map(_.members),
+                  graph,
+                  counters
+                )
+                .filterNot(_.converged)
       def iterated(calc: IterativeCalc): RangeEvalResult =
         val full = WorkbookEvaluator.recalculate(book)(clock, calc)
         val errored = full.errors.iterator.map(e => QualifiedRef(e.sheet, e.ref)).toSet
