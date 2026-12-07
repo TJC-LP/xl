@@ -238,3 +238,26 @@ class NewCellAxisStyleSpec extends FunSuite:
       finally Files.deleteIfExists(ops)
     }
   }
+
+  test("GH-1002: --stream put and putf on an XLSB source give new cells their axis style") {
+    val src = Files.createTempFile("axis-style-src", ".xlsb")
+    val out = Files.createTempFile("axis-style-out", ".xlsb")
+    try
+      ExcelIO.instance[IO].write(Workbook(sheet), src).unsafeRunSync()
+      StreamingWriteCommands.put(src, out, Some("Data"), "C7", List("5")).unsafeRunSync()
+      assertEquals(styleAt(out, ref"C7"), Some(currency), "put takes column C's currency")
+      StreamingWriteCommands.put(src, out, Some("Data"), "C8", List("2026-03-15")).unsafeRunSync()
+      assert(
+        styleAt(out, ref"C8").exists(s =>
+          s.numFmt != NumFmt.Currency && s.numFmt != NumFmt.General
+        ),
+        s"a typed date takes its own kind: ${styleAt(out, ref"C8")}"
+      )
+      StreamingWriteCommands
+        .putFormula(src, out, Some("Data"), "A5", List("=1+1"), _ => IO.unit)
+        .unsafeRunSync()
+      assertEquals(styleAt(out, ref"A5"), Some(bold), "putf takes row 5's bold")
+    finally
+      Files.deleteIfExists(src)
+      Files.deleteIfExists(out)
+  }
