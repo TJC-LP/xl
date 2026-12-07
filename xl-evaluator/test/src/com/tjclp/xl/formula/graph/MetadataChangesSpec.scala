@@ -91,6 +91,15 @@ class MetadataChangesSpec extends FunSuite:
     assertEquals(readers(before, edit(before)(wide(_, "C"))), Set(ref"A1"))
   }
 
+  test("a run-time info_type is a reader only when some metadata changed") {
+    val before = book(ref"A1" -> "CELL(INDEX({\"width\"},1),B2)", ref"A2" -> "CELL(")
+    assertEquals(readers(before, before), Set.empty[ARef])
+    assertEquals(
+      readers(before, edit(before)(_.put(ref"C3", CellValue.Number(BigDecimal(1))))),
+      Set.empty[ARef]
+    )
+  }
+
   test("nothing changed, nothing seeded") {
     val before = book(ref"A1" -> "CELL(\"width\",B2)", ref"A2" -> "CELL(\"format\",B2)")
     assertEquals(readers(before, before), Set.empty[ARef])

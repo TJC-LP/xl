@@ -49,6 +49,22 @@ private[xl] object MetadataChanges:
                 case _ => was.formatText != now.formatText
         case _ => true
 
+    // What a formula that may read any arm (a run-time info_type, text the parser rejects) depends
+    // on: whether any style, column, row or Normal font differs between the two books at all
+    lazy val anyMetadataChange: Boolean =
+      before.metadata.defaultFont != after.metadata.defaultFont ||
+        before.sheets.size != after.sheets.size ||
+        after.sheets.exists { fresh =>
+          sheetOf(before, fresh.name).forall { old =>
+            old.styleRegistry != fresh.styleRegistry ||
+            old.columnProperties != fresh.columnProperties ||
+            old.rowProperties != fresh.rowProperties ||
+            old.defaultColumnWidth != fresh.defaultColumnWidth ||
+            old.baseColumnWidth != fresh.baseColumnWidth ||
+            old.cells.refs.exists(r => old.cells.styleAt(r) != fresh.cells.styleAt(r))
+          }
+        }
+
     def reference(expr: TExpr[?]): Option[(Option[SheetName], ARef)] = expr match
       case TExpr.PolyRef(ref, _) => Some((None, ref))
       case TExpr.Ref(ref, _, _) => Some((None, ref))
@@ -67,7 +83,7 @@ private[xl] object MetadataChanges:
         case _ => None
       arm match
         case Some(known) if !CellMetadata.InfoTypes.contains(known) => false
-        case None => true // an info_type computed at run time may name any arm
+        case None => anyMetadataChange // an info_type computed at run time may name any arm
         case Some(known) =>
           args.lift(1) match
             case None => differs(known, home, at) // no reference: the formula's own cell
@@ -108,7 +124,7 @@ private[xl] object MetadataChanges:
                 SheetEvaluator.pinnedSourceCache(cell.value).isEmpty &&
                 (parsed.getOrElseUpdate(text, FormulaParser.parse(text).toOption) match
                     case Some(expr) => exists(expr)(affected(_, sheet.name, ref))
-                    case None => true // text the parser rejects certifies nothing
+                    case None => anyMetadataChange // text the parser rejects certifies nothing
                 )
               case _ => false
             ) =>

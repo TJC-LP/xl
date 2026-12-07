@@ -201,3 +201,41 @@ class CellMetadataRefreshSpec extends FunSuite:
       assert(!message.contains("Recalculated"), message)
     finally Files.deleteIfExists(out)
   }
+
+  test("col --strict gates on the evaluation errors the width refresh leaves (#1001 review)") {
+    val strictBook = Workbook(
+      Sheet("Data")
+        .put(ARef.from0(0, 0), formula("CELL(\"width\",B1)", num(8)))
+        .put(ARef.from0(0, 1), formula("A1+CELL(\"row\",INDEX(A1:A3,1))", num(9)))
+    )
+    val out = Files.createTempFile("cell-metadata-strict", ".xlsx")
+    try
+      val attempt = WriteCommands
+        .col(
+          strictBook,
+          strictBook.sheets.headOption,
+          "B",
+          Some(30.0),
+          false,
+          false,
+          false,
+          out,
+          config,
+          policy = WritePolicy(strict = true)
+        )
+        .attempt
+        .unsafeRunSync()
+      assert(attempt.isLeft, "a refresh that leaves an evaluation error must fail under --strict")
+    finally Files.deleteIfExists(out)
+  }
+
+  test(
+    "group-cols --collapsed hides columns: a CELL(\"width\") reading them is refreshed (#1001 review)"
+  ) {
+    withBook { (wb, out) =>
+      WriteCommands
+        .groupCols(wb, wb.sheets.headOption, "B:C", 1, true, out, config)
+        .unsafeRunSync()
+      assertEquals(cached(out, "Data", "A1"), Some(num(0)))
+    }
+  }

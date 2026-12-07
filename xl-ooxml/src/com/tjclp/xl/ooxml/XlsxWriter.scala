@@ -354,11 +354,14 @@ object XlsxWriter:
   private def copyVerbatim(ctx: SourceContext, target: OutputTarget): Unit =
     ctx.content.physical match
       case SourceContent.OnDisk(source) =>
-        // #976: the source is recorded by its absolute path; a target spelled relative to the
-        // working directory is the same file, which must not be copied onto itself
-        val sameFile = target.asPathOption.exists(t =>
-          t.toAbsolutePath.normalize == source.toAbsolutePath.normalize
-        )
+        // #976: the source is recorded by its absolute path, so a target spelled relative to the
+        // working directory must still be recognised as it. Decided on the real file when the
+        // target exists (a symlink, a case variant or a hard link to the source is the source: the
+        // copy would truncate it), else on the normalized absolute paths
+        val sameFile = target.asPathOption.exists { t =>
+          if Files.exists(t) then Files.isSameFile(t, source)
+          else t.toAbsolutePath.normalize == source.toAbsolutePath.normalize
+        }
         if !sameFile then
           val fingerprint = ctx.fingerprint
           val currentSize = Files.size(source)

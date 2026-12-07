@@ -55,7 +55,9 @@ private[xl] object TextMeasure:
    * 11's 7. A measurement approximates Excel's, which rasterises the digits itself.
    */
   def maxDigitWidthPx(font: Font): Option[Int] =
-    if font == Font.default then Some(CalibriDigitPx)
+    // Excel's own Normal font, whatever its colour or underline: a fixed answer, no AWT
+    if font.name.equalsIgnoreCase("Calibri") && font.sizePt == 11.0 && !font.bold && !font.italic
+    then Some(CalibriDigitPx)
     else
       digitWidths.computeIfAbsent(
         font,

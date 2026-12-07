@@ -745,6 +745,17 @@ class ReferenceFunctionsSpec extends FunSuite:
       )
   }
 
+  // review of #1097: a reference-returning argument is valid Excel xl does not resolve here; it
+  // stays an evaluation error rather than a confident cached #VALUE!
+  test("CELL: a name or a reference-returning function is not reported as #VALUE! (#978)") {
+    for formula <- List(
+        "=CELL(\"row\", INDEX(A1:A10, 3))",
+        "=CELL(\"row\", OFFSET(A1, 1, 0))",
+        "=CELL(\"row\", SomeName)"
+      )
+    do assert(emptySheet.evaluateFormula(formula).isLeft, formula)
+  }
+
   test("CELL: parses and round-trips through print") {
     List("=CELL(\"Filename\", $B$2)", "=CELL(\"row\", B5)", "=CELL(\"address\")").foreach { f =>
       FormulaParser.parse(f) match
