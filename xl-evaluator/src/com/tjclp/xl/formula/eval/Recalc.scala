@@ -128,15 +128,15 @@ enum IterationScheme derives CanEqual:
  *
  * Professional models are routinely circular by design (interest on average debt balances) and ship
  * with `<calcPr iterate="1">`. Passing an `IterativeCalc` to `recalculate` fixpoints each cyclic
- * component: members seed from their cached numbers (0 when uncached), every round re-evaluates the
- * members, and the loop stops when every member's |Δ| < `maxChange`, after `maxIter` rounds, or
- * (GH-537) as soon as a round consumes no randomness and replays the previous one exactly while a
- * member still fails to evaluate. Non-convergence keeps the last values with NO error — Excel's
- * semantics, and the deliberate inversion of the default path's circular-reference errors. Within a
- * component the members read each other per [[IterationScheme]] — Gauss–Seidel by default (GH-482:
- * Excel's iterative calculation is a sequential sweep using the latest values, NOT a Jacobi round
- * as 0.13.0–0.22.x assumed); between components the condensation walk is Gauss–Seidel by
- * construction (GH-492).
+ * component: members seed from their cached values, errors excepted (0 when uncached; #910), every
+ * round re-evaluates the members, and the loop stops when every member's |Δ| < `maxChange`, after
+ * `maxIter` rounds, or (GH-537) as soon as a round consumes no randomness and replays the previous
+ * one exactly while a member still fails to evaluate. Non-convergence keeps the last values with NO
+ * error — Excel's semantics, and the deliberate inversion of the default path's circular-reference
+ * errors. Within a component the members read each other per [[IterationScheme]] — Gauss–Seidel by
+ * default (GH-482: Excel's iterative calculation is a sequential sweep using the latest values, NOT
+ * a Jacobi round as 0.13.0–0.22.x assumed); between components the condensation walk is
+ * Gauss–Seidel by construction (GH-492).
  *
  * Deliberately NOT auto-derived from `wb.metadata.calcPr` — iteration is opt-in so the default
  * `recalculate()` stays byte-identical. Bridge explicitly when honoring a file's settings:
