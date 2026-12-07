@@ -175,6 +175,13 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
       case other => fail(s"Expected #VALUE!, got $other")
   }
 
+  test("#972: an array-valued expression typed directly is an error, never a wrong number") {
+    // a range operation (not an array constant) is not a value argument; Excel reads it as an
+    // array. Out of scope here (#940, per-parameter array typing): xl reports it, as before.
+    val s = column("50", "60", "70")
+    assert(FormulaParser.parse("=NPV(0.1,A1:A3*2)").flatMap(evaluator.eval(_, s)).isLeft)
+  }
+
   test("#972: NPV needs a rate and at least one value") {
     assert(FormulaParser.parse("=NPV(0.1)").isLeft)
     assert(FormulaParser.parse("=NPV()").isLeft)

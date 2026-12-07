@@ -101,13 +101,13 @@ private[functions] object RateSolver:
 
       val fCenter = f(rateAt(0))
       val start = keep(None, 0, fCenter)
-      // #1007: with `stopAtNaN`, a NaN sample (two overflowed terms of opposite sign) ends the
-      // scan: the NPV cannot be evaluated there, and desktop Excel answers #NUM! rather than
-      // reading past it to a rate far from the guess
       // State: next step k, and the last signed sample above and below the guess. Each step
       // evaluates one point on each side and yields the crossings it closes.
       Iterator
         .unfold((1, start, start)) { case (k, above, below) =>
+          // #1007: with `stopAtNaN`, a NaN sample (two overflowed terms of opposite sign) ends the
+          // scan: the NPV cannot be evaluated there, and desktop Excel answers #NUM! rather than
+          // reading past it to a rate far from the guess
           if k > MaxSteps || (stopAtNaN && fCenter.isNaN) then None
           else
             val fUp = f(rateAt(k))
