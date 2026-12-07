@@ -35,6 +35,74 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`batch` keeps short date and time format codes such as `m/d`, `d` and `h`** (#999). The
+  put/putf `format` hint took a string as a format code only when it had a doubled date letter
+  (`yy`, `mm`, …) or a structural character, so `m/d`, `d`, `h` and `m/yy`, all in Excel's Format
+  Cells list, were dropped with `FORMAT_HINT_IGNORED` and the value written as General, while
+  `style --format m/d` applied the same code with a warning. A string made only of date/time
+  letters, `AM/PM` and date separators now counts as a code on both paths; words such as
+  `medium` or `curency` still do not.
+
+- **Excel's built-in date, time and currency formats display as Excel shows them** (#995). A
+  style naming built-in number format id 15-20 by id alone displayed folded to `m/d/yy` or
+  `h:mm:ss`, and ids 5, 6 and 8 to plain Currency (no whole-dollar rounding, no red or
+  parenthesized negatives); id 13 lost its two-digit fraction. Those ids now read as their en-US
+  Excel code (`d-mmm-yy`, `h:mm AM/PM`, `"$"#,##0_);[Red]\("$"#,##0\)`, …) and are written back
+  under the same built-in id with no `<numFmt>` declaration. The ids xl writes for its named
+  formats (7, 14, 21, 22) read as before. `NumFmt.excelBuiltInCodes` and `NumFmt.isBuiltInCode`
+  expose the table.
+
+- **Renders show a General number rounded to fit its column, not `#####`** (#989). A General
+  number with more digits than its column could show (`0.10756634324829006` in a default column)
+  rendered as `#` marks in SVG, PNG and PDF. Excel rounds the decimals away instead
+  (`0.10756634`), then switches to E form with fewer digits; renders now do the same and show `#`
+  marks only when not even one digit fits, or when the format is explicit (`0.00`, currency, date).
+  `NumFmtFormatter.formatGeneralWithin(n, width)` is the General display rule for a given width.
+
+- **`XNPV` refuses date text, and `XIRR` and `XNPV` read blank and zero-amount rows as desktop
+  Excel does** (#985, #991). Checked against Excel 16.115 on a Mac (Windows Excel not yet checked).
+  `XNPV` is `#VALUE!` when a date is text (the empty text `=""` counts as 0), when the first date is
+  blank in a range that has other dates, and `#NUM!` for a blank amount or date later in the
+  range; `XIRR` still reads date text, skips a row whose amount is 0 or blank whatever its date
+  (a blank date included), and returns Excel's 2.98E-09 when the first amount is 0 or blank, a quirk
+  copied as observed (also with a guess of 0.2 or 0.05). **Behaviour change:**
+  `=XNPV(0.1,{-1000;1100},{"2/27/1900";"3/2/1900"})` was 98.8517 and is `#VALUE!`; XNPV over
+  amounts `-1000, blank, blank, 1100` on dates `43831, blank, blank, 44197` was -0.26109 and is
+  `#NUM!`; `XIRR` over `0, -1000, 0, 1100` on dates `43000, 43831, 43831, 44197` was 0.0997136 and
+  is 2.98E-09, and over `-1000, blank, 0, 1100` on dates `43831, 43000, 43831, 44197` was `#NUM!`
+  and is 0.0997136.
+
+- **Renders and `cell` show a row's or column's style at an empty position** (#1003). Excel draws
+  an empty cell in a formatted row or column with that row's format (else the column's), but the
+  HTML, SVG, PNG and PDF renders and `cell` read styles only from cell records, so a yellow row
+  rendered white. A position with no cell record now takes the row style, else the column style;
+  a record keeps its own style, even none. New `Sheet.effectiveStyleId(ref)` answers the same
+  question for library code. `cell --stream` still reports only the record's own style.
+- **A new cell takes its row's or column's style** (#1002). Typing into a cell of a styled row
+  or column gives it that row's style (or else the column's) in Excel, but `Sheet.put` and the
+  `put`/`putf`/`batch` verbs (in memory and under `--stream`) wrote the new record with no style,
+  so it showed General in a currency column. A new cell now inherits the row style, else the
+  column style; an explicit style or detected format merges over it, and existing cells keep their
+  own. To write an unstyled record into a styled row or column, put a `Cell` with `styleId = None`.
+  Merging a number format into a style read from a file also stops writing it as General.
+- **A styled column with no width no longer opens hidden in Excel** (#1004). A `<col>` that had a
+  style, an outline level or a hidden flag but no width was written without `width`, and Excel
+  reads a missing width as 0, so the column opened hidden (and Excel saved it back as
+  `width="0" hidden="1"`). Every `<col>` now carries a width: an unsized column gets the width it
+  already shows (the sheet's `defaultColWidth`, else the column Excel draws for `baseColWidth`,
+  `9.140625` by default, the value Excel writes), without `customWidth`. Applies to both in-memory
+  writers and the `--stream` `<cols>` rewrite.
+
+- **`style` on a whole row or column sets a row or column style** (#1000): `style C:C` sets
+  the column's `<col style>` and `style 5:5` the row's `<row s customFormat="1">`, the way Excel
+  formats a whole column or row, and restyles only the cells already there. **Behaviour change:**
+  `style C:C --bold` on an empty sheet wrote 1,048,576 empty bold cells (a 5 MB file whose used
+  range was C1:C1048576) and `style 5:5` 16,384; both now write none. An empty cell where a styled
+  row crosses the column (or a styled column crosses a newly styled row) is written with both
+  formats, since a row style would otherwise hide the column's. `style A:XFD` (the whole sheet)
+  sets every column's style and restyles existing row styles instead of building 17 billion cells.
+  The batch `style` op and `--stream style` still refuse whole-column and whole-row ranges.
+
 - **The xl-scripting skill's scala-cli install is pinned and verified on every platform**: the
   install page told macOS to run `brew install Virtuslab/scala-cli/scala-cli` and Windows to run
   `winget install virtuslab.scalacli`, which install whatever version those sources serve, with
