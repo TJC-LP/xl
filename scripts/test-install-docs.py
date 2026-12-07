@@ -16,24 +16,32 @@ import unittest
 import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 SCALA_CLI_ASSETS = {('Linux','x86_64'):'scala-cli-x86_64-pc-linux.gz', ('Linux','aarch64'):'scala-cli-aarch64-pc-linux.gz',
-                    ('Darwin','x86_64'):'scala-cli-x86_64-apple-darwin.gz', ('Darwin','arm64'):'scala-cli-aarch64-apple-darwin.gz'}
+                    ('Darwin','x86_64'):'scala-cli-x86_64-apple-darwin.gz', ('Darwin','arm64'):'scala-cli-aarch64-apple-darwin.gz',
+                    ('MINGW64_NT-10.0-19045','x86_64'):'scala-cli-x86_64-pc-win32.zip'}
 # Runs the documented PowerShell block against a synthetic archive. The function
-# shadows the cmdlet, so nothing is downloaded; it records the URL and whether
-# TLS 1.2 (3072) was enabled when the download was asked for.
+# shadows the cmdlet, so nothing is downloaded; it records the URL, whether
+# TLS 1.2 (3072) was enabled and the progress preference when the download was
+# asked for.
 POWERSHELL_HARNESS = '''\
 $before = [Net.ServicePointManager]::SecurityProtocol
 function Invoke-WebRequest {
   param([switch]$UseBasicParsing, [Parameter(Position = 0)][string]$Uri, [string]$OutFile)
   $tls12 = ([int][Net.ServicePointManager]::SecurityProtocol -band 3072) -eq 3072
-  Add-Content -Path (Join-Path $env:FIXTURE 'urls') -Value "$Uri tls12=$tls12"
+  Add-Content -Path (Join-Path $env:FIXTURE 'urls') -Value "$Uri tls12=$tls12 progress=$ProgressPreference"
   if ($env:FAIL_DOWNLOAD) { throw 'synthetic download failure' }
   Copy-Item (Join-Path $env:FIXTURE 'payload.zip') $OutFile
 }
 try {
 BLOCK
 } catch { "blocked: $_" }
-"after: eap=$ErrorActionPreference tls-restored=$([Net.ServicePointManager]::SecurityProtocol -eq $before)"
+"after: eap=$ErrorActionPreference progress=$ProgressPreference tls-restored=$([Net.ServicePointManager]::SecurityProtocol -eq $before)"
 '''
+
+def zipped(name, content):
+    archive=io.BytesIO()
+    with zipfile.ZipFile(archive,'w') as z:z.writestr(name,content)
+    return archive.getvalue()
+
 
 def next_release(version):
     major, minor, patch = map(int, version.split('.'))
@@ -53,9 +61,10 @@ class InstallDocsTest(unittest.TestCase):
         self.assertTrue(script.startswith('(\n'));self.assertTrue(script.rstrip().endswith(')'))
         with tempfile.TemporaryDirectory() as td:
             t=Path(td);tools=t/'tools';tools.mkdir();target=t/'target';target.mkdir()
-            name='xl' if skill=='xl-cli' else 'scala-cli'
+            name='xl' if skill=='xl-cli' else 'scala-cli.exe' if system.startswith('MINGW') else 'scala-cli'
             (target/name).write_text('old')
-            content=b'synthetic binary';payload=content if name=='xl' else gzip.compress(content)
+            content=b'synthetic binary'
+            payload=content if name=='xl' else zipped(name,content) if name.endswith('.exe') else gzip.compress(content)
             (t/'payload').write_bytes(payload)
             version = None
             if name == 'xl':
@@ -64,7 +73,7 @@ class InstallDocsTest(unittest.TestCase):
                     version = next_release(version)
                     script = set_installer_version(script, version)
             digest=hashlib.sha256(payload).hexdigest()
-            platforms = {('Linux','x86_64'):'linux-amd64', ('Linux','aarch64'):'linux-arm64',
+            platforms = {('MINGW64_NT-10.0-19045','x86_64'):'windows-amd64.exe', ('Linux','x86_64'):'linux-amd64', ('Linux','aarch64'):'linux-arm64',
                          ('Darwin','x86_64'):'darwin-amd64', ('Darwin','arm64'):'darwin-arm64',
                          ('MINGW64_NT','x86_64'):'windows-amd64.exe'}
             asset=f'xl-{version}-{platforms[(system,arch)]}'
@@ -86,7 +95,7 @@ class InstallDocsTest(unittest.TestCase):
             self.assertIn('caller-trap',p.stdout)
             self.assertEqual(b'old' if bad else content,(target/name).read_bytes())
             self.assertEqual([name],[x.name for x in target.iterdir()])
-            if name == 'scala-cli':
+            if skill == 'xl-scripting':
                 # Each platform asks for its own release asset and nothing else.
                 urls=(t/'urls').read_text().split()
                 self.assertEqual(1,len(urls));self.assertTrue(urls[0].endswith('/'+SCALA_CLI_ASSETS[(system,arch)]),urls)
@@ -117,9 +126,15 @@ class InstallDocsTest(unittest.TestCase):
         # closing brace, so no line can run after an earlier one failed.
         self.assertEqual('& {',lines[0]);self.assertEqual('}',lines[-1])
         self.assertTrue(all(line.startswith('  ') for line in lines[1:-1]))
-        steps=["$ErrorActionPreference = 'Stop'",'Tls12','Invoke-WebRequest','Get-FileHash','throw','Expand-Archive','Installed verified']
+        steps=["$ErrorActionPreference = 'Stop'","$ProgressPreference = 'SilentlyContinue'",'Tls12','Invoke-WebRequest','Get-FileHash','throw','Expand-Archive','Installed verified']
         order=[next(i for i,line in enumerate(lines) if step in line) for step in steps]
         self.assertEqual(sorted(order),order)
+
+    def test_windows_digest_is_the_same_in_both_blocks(self):
+        doc=(ROOT/'plugin/skills/xl-scripting/reference/INSTALL.md').read_text()
+        bash=re.findall(r'ASSET=scala-cli-x86_64-pc-win32\.zip; EXPECTED=([0-9a-f]{64})',doc)
+        powershell=re.findall(r"\$expected = '([0-9a-f]{64})'",doc)
+        self.assertEqual(1,len(bash));self.assertEqual(bash,powershell)
 
     def run_windows_block(self, bad=False, fail_download=False):
         pwsh=shutil.which('pwsh')
@@ -129,10 +144,9 @@ class InstallDocsTest(unittest.TestCase):
             self.skipTest('pwsh is not installed')
         with tempfile.TemporaryDirectory() as td:
             t=Path(td);local=t/'local';temp=t/'temp';local.mkdir();temp.mkdir()
-            archive=io.BytesIO()
-            with zipfile.ZipFile(archive,'w') as z:z.writestr('scala-cli.exe',b'synthetic binary')
-            (t/'payload.zip').write_bytes(archive.getvalue())
-            digest='0'*64 if bad else hashlib.sha256(archive.getvalue()).hexdigest()
+            payload=zipped('scala-cli.exe',b'synthetic binary')
+            (t/'payload.zip').write_bytes(payload)
+            digest='0'*64 if bad else hashlib.sha256(payload).hexdigest()
             block,count=re.subn(r"\$expected = '[0-9a-f]{64}'",lambda _: "$expected = '"+digest+"'",self.powershell_block())
             self.assertEqual(1,count)
             (t/'run.ps1').write_text(POWERSHELL_HARNESS.replace('BLOCK',block))
@@ -144,14 +158,14 @@ class InstallDocsTest(unittest.TestCase):
             return p,installed,list(temp.iterdir()),(t/'urls').read_text().split('\n')
 
     def test_windows_scala_cli_installs_only_matching_bytes(self):
-        url='https://github.com/VirtusLab/scala-cli/releases/download/v1.9.1/scala-cli-x86_64-pc-win32.zip tls12=True'
+        url='https://github.com/VirtusLab/scala-cli/releases/download/v1.9.1/scala-cli-x86_64-pc-win32.zip tls12=True progress=SilentlyContinue'
         for bad,fail_download in [(False,False),(True,False),(False,True)]:
             with self.subTest(bad=bad,fail_download=fail_download):
                 p,installed,left,urls=self.run_windows_block(bad,fail_download)
                 self.assertEqual(0,p.returncode,p.stdout+p.stderr)
                 self.assertEqual([url,''],urls)
-                # The session keeps its own error preference and TLS setting either way.
-                self.assertIn('after: eap=Continue tls-restored=True',p.stdout)
+                # The session keeps its own preferences and TLS setting either way.
+                self.assertIn('after: eap=Continue progress=Continue tls-restored=True',p.stdout)
                 self.assertEqual([],left)
                 if bad or fail_download:
                     self.assertIn('blocked: '+('synthetic download failure' if fail_download else 'Scala CLI checksum mismatch'),p.stdout)
