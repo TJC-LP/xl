@@ -1,0 +1,1 @@
+`52348.xlsx` is the unmodified [Apache POI regression workbook](https://github.com/apache/poi/blob/cfb713df29a3f57a2f132780ec4b173e86436d47/test-data/spreadsheet/52348.xlsx) (Apache-2.0). SHA-256 is `0021fa21968bb6083b7f58506269cac214faecaf81d79c3091f36d0fca9cae76`. Cell C2 explicitly enables bold and disables italic. Cell C4 disables both.

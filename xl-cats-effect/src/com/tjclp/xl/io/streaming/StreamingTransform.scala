@@ -1,5 +1,7 @@
 package com.tjclp.xl.io.streaming
 
+import com.tjclp.xl.styles.font.FontScript
+
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream, InputStream, OutputStream}
 import org.xml.sax.{Attributes, InputSource}
 import org.xml.sax.helpers.DefaultHandler
@@ -177,10 +179,10 @@ object StreamingTransform:
         // GH-430: record attrs via the shared codec; dataTable records carry no formula text.
         kind match
           case _: FormulaKind.DataTable =>
-            writer.emptyElement("f", FormulaKindCodec.toAttrs(kind))
+            writer.emptyElement("f", com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind))
           case _ =>
             writer.startElement("f")
-            FormulaKindCodec.toAttrs(kind).foreach { case (name, v) =>
+            com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind).foreach { case (name, v) =>
               writer.writeAttribute(name, v)
             }
             // GH-456: <f> carries the expression, never the display form's leading '=';
@@ -214,6 +216,13 @@ object StreamingTransform:
             if font.italic then
               writer.startElement("i")
               writer.endElement()
+            if font.strike then
+              writer.startElement("strike")
+              writer.endElement()
+            if font.script != FontScript.Baseline then
+              writer.startElement("vertAlign")
+              writer.writeAttribute("val", font.script.token)
+              writer.endElement()
             if font.underline != Underline.None then
               writer.startElement("u")
               if font.underline != Underline.Single then
@@ -225,7 +234,10 @@ object StreamingTransform:
                 case com.tjclp.xl.styles.Color.Rgb(argb) =>
                   writer.writeAttribute("rgb", f"$argb%08X")
                 case com.tjclp.xl.styles.Color.Theme(slot, tint) =>
-                  writer.writeAttribute("theme", slot.ordinal.toString)
+                  writer.writeAttribute(
+                    "theme",
+                    com.tjclp.xl.ooxml.style.ColorHelpers.themeSlotToIndex(slot).toString
+                  )
                   writer.writeAttribute("tint", tint.toString)
               writer.endElement()
             }

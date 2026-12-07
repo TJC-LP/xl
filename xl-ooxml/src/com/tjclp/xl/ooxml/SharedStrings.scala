@@ -1,5 +1,7 @@
 package com.tjclp.xl.ooxml
 
+import com.tjclp.xl.styles.font.FontScript
+
 import com.tjclp.xl.api.{Sheet, Workbook}
 import com.tjclp.xl.cells.{Cell, CellValue}
 import com.tjclp.xl.richtext.RichText
@@ -111,7 +113,7 @@ final case class SharedStrings(
             // Parse preserved XML string back to Elem with XXE protection
             XmlSecurity.parseSafe(xmlString, "SST richtext rPr").toOption.map { elem =>
               // Strip redundant xmlns recursively from entire tree (namespace already on parent <sst>)
-              XmlUtil.stripNamespaces(elem)
+              XmlUtil.richRunNamespaces(elem)
             }
           }.toList match
             case preserved if preserved.nonEmpty => preserved
@@ -123,6 +125,9 @@ final case class SharedStrings(
 
                 if f.bold then fontProps += elem("b")()
                 if f.italic then fontProps += elem("i")()
+                if f.strike then fontProps += elem("strike")()
+                if f.script != FontScript.Baseline then
+                  fontProps += elem("vertAlign", "val" -> f.script.token)()
                 f.underline match
                   case Underline.None => ()
                   case Underline.Single => fontProps += elem("u")()
@@ -134,7 +139,9 @@ final case class SharedStrings(
                   case Color.Theme(slot, tint) =>
                     fontProps += elem(
                       "color",
-                      "theme" -> slot.ordinal.toString,
+                      "theme" -> com.tjclp.xl.ooxml.style.ColorHelpers
+                        .themeSlotToIndex(slot)
+                        .toString,
                       "tint" -> tint.toString
                     )()
                 }
@@ -164,7 +171,7 @@ final case class SharedStrings(
           elem("r")(rPrElems ++ Seq(textElem)*)
         }
 
-        elem("si")(runElems*)
+        elem("si")((runElems ++ PhoneticXml.elements(richText))*)
     }
 
     elem(
@@ -202,7 +209,7 @@ final case class SharedStrings(
               XmlSecurity
                 .parseSafe(xmlString, "SST richtext rPr")
                 .toOption
-                .map(XmlUtil.stripNamespaces)
+                .map(XmlUtil.richRunNamespaces)
             }
 
             preservedRpr match
@@ -217,6 +224,7 @@ final case class SharedStrings(
 
             writer.endElement() // r
           }
+          PhoneticXml.elements(richText).foreach(writer.writeElem)
           writer.endElement() // si
       }
     }
@@ -232,6 +240,13 @@ final case class SharedStrings(
     if font.italic then
       writer.startElement("i")
       writer.endElement()
+    if font.strike then
+      writer.startElement("strike")
+      writer.endElement()
+    if font.script != FontScript.Baseline then
+      writer.startElement("vertAlign")
+      writer.writeAttribute("val", font.script.token)
+      writer.endElement()
     if font.underline != Underline.None then
       writer.startElement("u")
       if font.underline != Underline.Single then
@@ -245,7 +260,10 @@ final case class SharedStrings(
         writer.endElement()
       case Color.Theme(slot, tint) =>
         writer.startElement("color")
-        writer.writeAttribute("theme", slot.ordinal.toString)
+        writer.writeAttribute(
+          "theme",
+          com.tjclp.xl.ooxml.style.ColorHelpers.themeSlotToIndex(slot).toString
+        )
         writer.writeAttribute("tint", tint.toString)
         writer.endElement()
     }
@@ -447,17 +465,19 @@ object SharedStrings extends XmlReadable[SharedStrings]:
     val entries = siElems.map { si =>
       val rElems = getChildren(si, "r")
 
-      if rElems.nonEmpty then
-        // RichText: parse runs with formatting
-        parseTextRuns(rElems).map(rt => Right(rt): SSTEntry)
-      else
-        // Simple text: extract from <t> (preserving whitespace, NO normalization for storage,
-        // decoding _xHHHH_ escapes — GH-288)
-        (si \ "t").headOption
-          .collect { case elem: Elem => elem }
-          .map(e => decodeXstring(getTextPreservingWhitespace(e))) match
-          case Some(text) => Right(Left(text): SSTEntry)
-          case None => Left("SharedString <si> missing <t> element and has no <r> runs")
+      val base: Either[String, CellValue] =
+        if rElems.nonEmpty then parseTextRuns(rElems).map(CellValue.RichText.apply)
+        else
+          (si \ "t").headOption
+            .collect { case e: Elem =>
+              CellValue.Text(decodeXstring(getTextPreservingWhitespace(e)))
+            }
+            .toRight("SharedString <si> missing <t> element and has no <r> runs")
+      base.map(PhoneticXml.attach(si, _)).flatMap {
+        case CellValue.Text(text) => Right(Left(text): SSTEntry)
+        case CellValue.RichText(t) => Right(Right(t): SSTEntry)
+        case _ => Left("invalid shared string value")
+      }
     }
 
     val errors = entries.collect { case Left(err) => err }

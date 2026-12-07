@@ -27,6 +27,7 @@ private[xl] object Meta:
   final val FormulaCached = 7
   final val FormulaDataTable = 8
   final val Error = 9
+  final val FormulaOpaqueBinary = 10
 
   /** The tag of a value. A data-table formula is tagged as one whether or not it holds a cache. */
   def tagOf(value: CellValue): Int = value match
@@ -36,6 +37,7 @@ private[xl] object Meta:
     case _: CellValue.Number => Number
     case _: CellValue.Bool => Bool
     case _: CellValue.DateTime => DateTime
+    case CellValue.Formula(_, _, _: FormulaKind.OpaqueBinary) => FormulaOpaqueBinary
     case CellValue.Formula(_, _, _: FormulaKind.DataTable) => FormulaDataTable
     case CellValue.Formula(_, None, _) => FormulaUncached
     case _: CellValue.Formula => FormulaCached

@@ -16,6 +16,7 @@ object `package` extends build.XLModule {
     build.`xl-core`,
     build.`xl-ooxml`,
     build.`xl-cats-effect`,
+    build.`xl-office-crypto`,
     build.`xl-evaluator`
   )
 
