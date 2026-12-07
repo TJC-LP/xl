@@ -70,7 +70,7 @@ object NumFmtFormatter:
     if unscaled.signum == 0 then "0"
     else
       rule match
-        case GeneralRule.CellDisplay => generalDisplayUnsigned(unscaled, scale)
+        case GeneralRule.CellDisplay => generalDisplayUnsigned(unscaled, scale, GeneralDisplayWidth)
         case GeneralRule.Text => generalTextUnsigned(unscaled, scale)
 
   /**
@@ -313,30 +313,46 @@ object NumFmtFormatter:
    *
    * Pure BigDecimal/BigInteger arithmetic with Long exponents: no Double, no Locale, and bounded
    * output for any stored exponent (`1E+2147483647` renders as itself). The column-width shrinking
-   * Excel applies to narrow columns is not modelled.
+   * Excel applies to narrow columns is [[formatGeneralWithin]].
    */
-  private def formatGeneral(n: BigDecimal): String =
+  private def formatGeneral(n: BigDecimal): String = formatGeneralWithin(n, GeneralDisplayWidth)
+
+  /**
+   * GH-989: [[formatGeneral]]'s rule with `width` characters (the sign uncounted) in place of 11:
+   * what a General cell shows when its column has room for only `width` characters. Excel rounds
+   * the decimals away first (`0.10756634324829006` → `0.10756634` in 10), then switches to E form
+   * with as many mantissa digits as fit (`123456789` → `1.2E+08` in 7). The E form keeps at least
+   * one digit, so a result can still be wider than `width`: the renderer then shows `#` marks.
+   */
+  def formatGeneralWithin(n: BigDecimal, width: Int): String =
+    // General never shows more than 11 characters, and keeps at least one digit
+    val w = math.max(1, math.min(width, GeneralDisplayWidth))
     if n.signum == 0 then "0"
     else
-      val body = generalDisplayUnsigned(n.bigDecimal.unscaledValue.abs, n.scale.toLong)
+      val body = generalDisplayUnsigned(n.bigDecimal.unscaledValue.abs, n.scale.toLong, w)
       if n.signum < 0 then "-" + body else body
 
   /** [[formatGeneral]] of the positive magnitude `digits × 10^-scale`. */
-  private def generalDisplayUnsigned(digits: java.math.BigInteger, scale: Long): String =
+  private def generalDisplayUnsigned(
+    digits: java.math.BigInteger,
+    scale: Long,
+    width: Int
+  ): String =
     val precision = digitCount(digits)
     // adjusted exponent in Long: a scale near either end of the Int range overflows Int
     val exp: Long = precision.toLong - scale - 1L
     val plain =
       // exp in [-4, 10] puts the scale within the value's own digit count (+3), an Int
       if exp >= -4L && exp <= 10L && scale.isValidInt then
-        val decimals = if exp >= 0L then math.max(0, 9 - exp.toInt) else GeneralDisplayWidth - 2
+        val decimals = if exp >= 0L then math.max(0, width - 2 - exp.toInt) else width - 2
         val text = new java.math.BigDecimal(digits, scale.toInt)
           .setScale(decimals, java.math.RoundingMode.HALF_UP)
           .stripTrailingZeros
           .toPlainString
-        Option.when(text.length <= GeneralDisplayWidth)(text)
+        // a value rounded all the way to 0 shows nothing of itself: E form instead
+        Option.when(text.length <= width && text != "0")(text)
       else None
-    plain.getOrElse(generalDisplayScientific(digits, precision, exp))
+    plain.getOrElse(generalDisplayScientific(digits, precision, exp, width))
 
   /**
    * The E form of [[formatGeneral]]. Rounds the unscaled digits as a BigInteger rather than the
@@ -345,11 +361,15 @@ object NumFmtFormatter:
   private def generalDisplayScientific(
     digits: java.math.BigInteger,
     precision: Int,
-    exp: Long
+    exp: Long,
+    width: Int
   ): String =
     def exponentDigits(e: Long): Int = math.max(2, math.abs(e).toString.length)
-    // mantissa `d.dddd` + `E±` + exponent within the width; one digit (no point) at the least
-    def significantFor(e: Long): Int = math.max(1, GeneralDisplayWidth - 3 - exponentDigits(e))
+    // mantissa `d.dddd` + `E±` + exponent within the width; one digit (no point) at the least.
+    // A point needs a digit after it, so a width with room for `d.` alone keeps one digit.
+    def significantFor(e: Long): Int =
+      val room = width - 2 - exponentDigits(e) // characters for the mantissa
+      if room >= 3 then room - 1 else 1
     def roundTo(sig: Int): (java.math.BigInteger, Long) =
       if precision <= sig then (digits, exp)
       else
@@ -363,18 +383,24 @@ object NumFmtFormatter:
       if significantFor(first._2) < significantFor(exp) then roundTo(significantFor(first._2))
       else first
     val sig = mantissa.toString.reverse.dropWhile(_ == '0').reverse
-    if e >= -4L && e <= 10L then
-      // a carry back into the plain range (0.0000999999999999 → 0.0001); e is small here
-      new java.math.BigDecimal(
-        new java.math.BigInteger(sig),
-        sig.length - 1 - e.toInt
-      ).toPlainString
-    else
+    // a carry back into the plain range (0.0000999999999999 → 0.0001), when it fits the width
+    // (a narrow column's 123456789 rounds to 1.2E+08, never a 9-character 120000000); e is small
+    val carriedBack =
+      Option
+        .when(e >= -4L && e <= 10L)(
+          new java.math.BigDecimal(
+            new java.math.BigInteger(sig),
+            sig.length - 1 - e.toInt
+          ).toPlainString
+        )
+        .filter(_.length <= width)
+    carriedBack.getOrElse {
       val mantissaText =
         if sig.length == 1 then sig else s"${sig.substring(0, 1)}.${sig.substring(1)}"
       val absExp = math.abs(e)
       val expText = if absExp < 10L then s"0$absExp" else absExp.toString
       s"${mantissaText}E${if e < 0L then "-" else "+"}$expText"
+    }
 
   /**
    * Format a date/time value.

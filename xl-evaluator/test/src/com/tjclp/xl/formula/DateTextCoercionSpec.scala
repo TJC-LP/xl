@@ -211,15 +211,18 @@ class DateTextCoercionSpec extends FunSuite:
   )
 
   dateTextCells.foreach { case (label, cell) =>
-    test(s"#956: XIRR and XNPV read date text in the dates range ($label)") {
+    test(s"#956/#985: XIRR reads date text in the dates range, XNPV refuses it ($label)") {
       val withText = flows(cell)
       val withDate = flows(CellValue.DateTime(LocalDate.of(2028, 12, 31).atStartOfDay()))
       val rate = numberOf(withText, "=XIRR(A1:A2,B1:B2)")
       assertEqualsDouble(rate.toDouble, 0.1, 1e-9)
       assertEquals(rate, numberOf(withDate, "=XIRR(A1:A2,B1:B2)"))
-      val npv = numberOf(withText, "=XNPV(0.1,A1:A2,B1:B2)")
-      assertEqualsDouble(npv.toDouble, 0.0, 1e-9)
-      assertEquals(npv, numberOf(withDate, "=XNPV(0.1,A1:A2,B1:B2)"))
+      // #985: XNPV does not read date text (desktop Excel 16.115, Mac: #VALUE!)
+      assertEquals(
+        withText.evaluateFormula("=XNPV(0.1,A1:A2,B1:B2)"),
+        Right(CellValue.Error(CellError.Value))
+      )
+      assertEqualsDouble(numberOf(withDate, "=XNPV(0.1,A1:A2,B1:B2)").toDouble, 0.0, 1e-9)
     }
   }
 
@@ -235,7 +238,7 @@ class DateTextCoercionSpec extends FunSuite:
     val wb = Workbook(sheet).copy(metadata = WorkbookMetadata(date1904 = true))
     sheet.evaluateFormula(formula, workbook = Some(wb))
 
-  test("#970: in a 1904 workbook, date text in the dates range is the date it spells") {
+  test("#970: in a 1904 workbook, XIRR date text is the date it spells; XNPV refuses it") {
     val jan1 = CellValue.DateTime(LocalDate.of(2028, 1, 1).atStartOfDay())
     List(
       CellValue.Text("12/31/2028"),
@@ -244,9 +247,11 @@ class DateTextCoercionSpec extends FunSuite:
       in1904(jan1, text, "=XIRR(A1:A2,B1:B2)") match
         case Right(CellValue.Number(n)) => assertEqualsDouble(n.toDouble, 0.1, 1e-9)
         case other => fail(s"expected 0.1, got $other")
-      in1904(jan1, text, "=XNPV(0.1,A1:A2,B1:B2)") match
-        case Right(CellValue.Number(n)) => assertEqualsDouble(n.toDouble, 0.0, 1e-9)
-        case other => fail(s"expected 0, got $other")
+      // #985: XNPV refuses date text in every file, as desktop Excel does
+      assertEquals(
+        in1904(jan1, text, "=XNPV(0.1,A1:A2,B1:B2)"),
+        Right(CellValue.Error(CellError.Value))
+      )
     }
   }
 

@@ -337,3 +337,27 @@ class FormulaFormattingSpec extends FunSuite:
         assertEquals(numFmtOf(updated, ref"B5"), Some(NumFmt.Currency))
       case Left(err) => fail(s"putFormulaInheriting on LET failed: $err")
   }
+
+  test("GH-995: putFormulaInheriting keeps a bare locale currency id, not a fixed \"$\"") {
+    // Non-US Excel writes numFmtId 5 with no <numFmt>; it shows the reader's currency. It reads as
+    // the en-US "$" code, so the inherited style must carry id 5 to keep that behaviour.
+    val code5 = NumFmt.excelBuiltInCodes.getOrElse(5, fail("no code for id 5"))
+    val bare5 = CellStyle.default.withNumFmtId(5, NumFmt.Custom(code5))
+    val sheet = base.put(ref"A1", 100, bare5)
+    sheet.putFormulaInheriting(ref"B1", "=A1*2") match
+      case Right(updated) =>
+        val inherited = styleOf(updated, ref"B1").getOrElse(fail("B1 has no style"))
+        assertEquals(inherited.numFmt, NumFmt.Custom(code5))
+        assertEquals(inherited.numFmtId, Some(5))
+      case Left(err) => fail(s"putFormulaInheriting failed: $err")
+  }
+
+  test("GH-995: a declared \"$\" code is inherited without a built-in id") {
+    val code5 = NumFmt.excelBuiltInCodes.getOrElse(5, fail("no code for id 5"))
+    val declared = CellStyle.default.withNumFmt(NumFmt.Custom(code5))
+    val sheet = base.put(ref"A1", 100, declared)
+    sheet.putFormulaInheriting(ref"B1", "=A1*2") match
+      case Right(updated) =>
+        assertEquals(styleOf(updated, ref"B1").flatMap(_.numFmtId), None)
+      case Left(err) => fail(s"putFormulaInheriting failed: $err")
+  }

@@ -6,7 +6,7 @@ import com.tjclp.xl.api.{Sheet, Cell}
 import com.tjclp.xl.cells.{ArrayMode, CellValue, FormulaKind}
 import com.tjclp.xl.addressing.ARef
 import com.tjclp.xl.richtext.RichText
-import com.tjclp.xl.sheets.RowProperties
+import com.tjclp.xl.sheets.{RowProperties, SheetEdits}
 import com.tjclp.xl.styles.Color
 import com.tjclp.xl.styles.font.Underline
 import com.tjclp.xl.ooxml.SaxSupport.writeElem
@@ -180,6 +180,7 @@ object DirectSaxEmitter:
     if colProps.nonEmpty then
       writer.startElement("cols")
       val sortedCols = colProps.toSeq.sortBy(_._1.index0)
+      val unsizedWidth = SheetEdits.unsizedColumnFileWidth(sheet)
 
       var spanStart = sortedCols.head._1
       var spanEnd = spanStart
@@ -190,7 +191,8 @@ object DirectSaxEmitter:
         writer.writeAttribute("min", spanStart.index1.toString)
         writer.writeAttribute("max", spanEnd.index1.toString)
         // Attribute order matches Excel's own writer: width, style, customWidth (GH-445)
-        spanProps.width.foreach(w => writer.writeAttribute("width", w.toString))
+        // GH-1004: Excel opens a <col> without width at width 0 (hidden)
+        writer.writeAttribute("width", spanProps.width.getOrElse(unsizedWidth).toString)
         remappedStyleAttr(spanProps.styleId, styleRemapping)
           .foreach(s => writer.writeAttribute("style", s))
         // #869 review: an entry-widened width is not custom, so a later entry may widen it again

@@ -899,6 +899,27 @@ private[xl] object SheetEdits:
       .getOrElse(UnsizedColumnFitWidth)
 
   /**
+   * GH-1004: the `width` to write on a `<col>` the model gives no width (a column that has only a
+   * style, an outline level or a hidden flag). Excel reads a `<col>` without `width` as width 0,
+   * which hides the column, so every `<col>` gets the width an unsized column already has: the
+   * sheet's `defaultColWidth` as given, else the column Excel draws for `baseColWidth` (64 px when
+   * absent), truncated to 1/256 of a character the way Excel stores widths (64 px is `9.140625`,
+   * the value Excel itself writes). It is written without `customWidth`, as Excel does.
+   */
+  def unsizedColumnFileWidth(
+    defaultColumnWidth: Option[Double],
+    baseColumnWidth: Option[Int]
+  ): Double =
+    defaultColumnWidth.getOrElse {
+      val px = baseColumnWidth.map(baseColumnPx).getOrElse(64.0)
+      math.floor(px / MaxDigitWidthPx * 256) / 256
+    }
+
+  /** [[unsizedColumnFileWidth]] for `sheet`'s own `<sheetFormatPr>` defaults. */
+  def unsizedColumnFileWidth(sheet: Sheet): Double =
+    unsizedColumnFileWidth(sheet.defaultColumnWidth, sheet.baseColumnWidth)
+
+  /**
    * The pixel width Excel draws an unsized column at for `<sheetFormatPr baseColWidth=b>`: `b`
    * digits plus the 5 px of padding, rounded up to a multiple of 8 px. So 8 (the default, which
    * openpyxl writes explicitly) is the same 64 px as no attribute at all, and 10 (Excel for Mac) is

@@ -164,8 +164,14 @@ class RenderLayoutSpec extends FunSuite:
       .merge(merge)
 
     val svg = sheet.toSvg(ref"A1:D3")
-    assertEquals(clipRect(svg, "A1").map(_._2), Some(72), s"a number hashes in place: $svg")
-    assert(textUnder(svg, "A1").exists(_._3.forall(_ == '#')), s"#### for the number: $svg")
+    assertEquals(clipRect(svg, "A1").map(_._2), Some(72), s"a number stays in place: $svg")
+    // GH-989: a General number shrinks to E form in place (hashes only when even that is too wide)
+    assert(
+      textUnder(svg, "A1").exists(t =>
+        t._3.forall(_ == '#') || t._3.matches("""\d(\.\d+)?E\+12""")
+      ),
+      s"#### or a shrunk E form for the number: $svg"
+    )
     assertEquals(clipRect(svg, "A2").map(_._2), Some(72), s"wrapped text wraps: $svg")
     assertEquals(clipRect(svg, "A3").map(_._2), Some(144), s"a merge clips to itself: $svg")
   }
