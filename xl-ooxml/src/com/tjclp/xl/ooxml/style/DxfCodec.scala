@@ -166,8 +166,11 @@ object DxfCodec:
 
   private def parseBorder(e: Elem): Option[Border] =
     childElems(e).toOption.flatMap { children =>
-      val allowed = Set("left", "right", "top", "bottom")
-      if attrKeys(e).nonEmpty then None
+      val allowed = Set("left", "right", "top", "bottom", "diagonal")
+      // A false DXF direction is an explicit clear (different from an omitted property).
+      // Retain such differential styles through the existing opaque DXF representation.
+      if attrKeys(e).exists(k => !Set("diagonalUp", "diagonalDown")(k) || !Set("1", "true")(e \@ k))
+      then None
       else if children.exists(c => !allowed.contains(c.label)) then None
       else if children.map(_.label).distinct.sizeIs != children.size then None
       else
@@ -180,7 +183,18 @@ object DxfCodec:
           right <- side("right")
           top <- side("top")
           bottom <- side("bottom")
-        yield Border(left, right, top, bottom)
+          diag <- side("diagonal")
+        yield Border(
+          left,
+          right,
+          top,
+          bottom,
+          com.tjclp.xl.styles.border.DiagonalBorder(
+            diag,
+            e.attribute("diagonalUp").isDefined,
+            e.attribute("diagonalDown").isDefined
+          )
+        )
     }
 
   private def parseBorderSide(e: Elem): Option[BorderSide] =
@@ -265,19 +279,7 @@ object DxfCodec:
         )
       )
 
-  private def borderToXml(border: Border): Elem =
-    def sideToXml(label: String, side: BorderSide): Elem =
-      if side.style == BorderStyle.None then elem(label)()
-      else
-        elem(label, "style" -> OoxmlStyles.borderStyleToken(side.style))(
-          side.color.map(colorToXml).toList*
-        )
-    elem("border")(
-      sideToXml("left", border.left),
-      sideToXml("right", border.right),
-      sideToXml("top", border.top),
-      sideToXml("bottom", border.bottom)
-    )
+  private def borderToXml(border: Border): Elem = BorderXml.write(border)
 
   /**
    * Dxf numFmts are self-contained (id + code inline, not a numFmts-table reference). Custom codes

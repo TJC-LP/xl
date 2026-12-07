@@ -546,3 +546,25 @@ class ArrayArithmeticSpec extends FunSuite:
     assert(result.isRight, s"Expected Right, got $result")
     assertEquals(result.toOption.get, CellValue.Number(42))
   }
+
+  // Japanese-locale shared strings carry <phoneticPr>, which reads as RichText. Ruby is display
+  // data: Excel coerces the cell's text exactly as it would a plain string.
+  private val phoneticSheet =
+    import com.tjclp.xl.richtext.{PhoneticStyle, PhoneticText, RichText}
+    val ruby =
+      RichText.plain("100").withPhonetics(PhoneticText("", Vector.empty, Some(PhoneticStyle(1))))
+    Sheet("Test")
+      .put(ref"A1", CellValue.RichText(ruby))
+      .put(ref"A2", CellValue.Number(5))
+
+  test("phonetic numeric text coerces in array arithmetic like plain text") {
+    val result = phoneticSheet.evaluateArrayFormula("=SUM(A1:A2*2)", ref"D1")
+    assert(result.isRight, s"Expected Right, got $result")
+    assertEquals(result.toOption.get._1(ref"D1").value, CellValue.Number(210))
+  }
+
+  test("phonetic numeric text coerces in scalar and LET-bound arithmetic") {
+    assertEquals(phoneticSheet.evaluateFormula("=A1*2"), Right(CellValue.Number(200)))
+    assertEquals(phoneticSheet.evaluateFormula("=LET(x,A1,x*2)"), Right(CellValue.Number(200)))
+    assertEquals(phoneticSheet.evaluateFormula("=LET(x,A1,x&\"!\")"), Right(CellValue.Text("100!")))
+  }

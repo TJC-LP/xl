@@ -1,7 +1,7 @@
 package com.tjclp.xl.cli.read
 
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
-import com.tjclp.xl.cells.{Cell, CellValue, DateSystem, FormulaKind}
+import com.tjclp.xl.cells.{Cell, CellValue, DateSystem, FormulaKind, NumberText}
 import com.tjclp.xl.cli.output.{Escape, RendererCommon}
 import com.tjclp.xl.display.NumFmtFormatter
 import com.tjclp.xl.styles.CellStyle
@@ -71,6 +71,7 @@ final case class FormulaInfo(expression: String, kind: FormulaKind, cached: Bool
     case k if k.isDynamicArray => Some("dynamicArray")
     case _: FormulaKind.ArrayFormula => Some("array")
     case _: FormulaKind.DataTable => Some("dataTable")
+    case _: FormulaKind.OpaqueBinary => Some("opaqueBinary")
 
 /**
  * One cell as every read verb sees it (W2.4): the single projection from which `view`, `cell`,
@@ -286,10 +287,11 @@ object CellRecord:
     case CellValue.Formula(_, cached, _) => cached.fold("null")(rawJson)
     case other => Escape.json(raw(other))
 
-  /** A number with every digit: integers without a point, decimals without trailing zeros. */
-  def numberLexeme(n: BigDecimal): String =
-    if n.isWhole then n.toBigInt.toString
-    else n.underlying.stripTrailingZeros.toPlainString
+  /**
+   * A number with every digit: integers without a point, decimals without trailing zeros; past a
+   * scale of ±400 in scientific notation (`1E+999999999`), never a billion-digit string (#797).
+   */
+  def numberLexeme(n: BigDecimal): String = NumberText.canonical(n)
 
   /**
    * A cell style as a JSON object, as text: `{"font", "fill", "numFmt", "align", "border"}` — the

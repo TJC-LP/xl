@@ -120,6 +120,7 @@ object SaxSingleCellReader:
     var inValue = false
     var inFormula = false
     var inInlineStr = false
+    private val ruby = new SaxPhonetics
     var inTextElement = false
     var cachedValue: Option[String] = None
     var formulaText: Option[String] = None
@@ -144,6 +145,7 @@ object SaxSingleCellReader:
       attributes: Attributes
     ): Unit =
       localName match
+        case _ if inInlineStr && inTargetCell && ruby.start(localName, attributes) => ()
         case "row" =>
           currentRowIndex = Option(attributes.getValue("r"))
             .flatMap(_.toIntOption)
@@ -187,6 +189,7 @@ object SaxSingleCellReader:
           valueText.clear()
 
         case "is" if inTargetCell =>
+          ruby.reset()
           inInlineStr = true
 
         case "t" if inTargetCell && inInlineStr =>
@@ -197,11 +200,16 @@ object SaxSingleCellReader:
 
     override def characters(ch: Array[Char], start: Int, length: Int): Unit =
       // Every formula is observed so a shared master before or after the target can be retained.
-      if inFormula || (inTargetCell && (inValue || inTextElement)) then
-        valueText.appendAll(ch, start, length)
+      if !ruby.chars(
+          ch,
+          start,
+          length
+        ) && (inFormula || (inTargetCell && (inValue || inTextElement)))
+      then valueText.appendAll(ch, start, length)
 
     override def endElement(uri: String, localName: String, qName: String): Unit =
       localName match
+        case _ if ruby.end(localName) => ()
         case "v" if inValue && inTargetCell =>
           cachedValue = Some(valueText.toString)
           inValue = false
@@ -350,7 +358,7 @@ object SaxSingleCellReader:
           CellValue.Formula(FormulaStorage.fromStored(formula), cachedOpt, kind)
         case (Some(formula), None) =>
           CellValue.Formula(FormulaStorage.fromStored(formula), None, kind)
-        case (None, Some(value)) => interpretCellValue(value, cellType, sst)
+        case (None, Some(value)) => ruby.annotate(interpretCellValue(value, cellType, sst))
         case (None, None) => CellValue.Empty
 
       CellResult(cellValue, styleId, expandedFormula)
@@ -369,6 +377,7 @@ object SaxSingleCellReader:
       inValue = false
       inFormula = false
       inInlineStr = false
+      ruby.reset()
       inTextElement = false
       valueText.clear()
 

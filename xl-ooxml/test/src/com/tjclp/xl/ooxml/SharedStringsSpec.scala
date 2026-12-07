@@ -181,3 +181,74 @@ class SharedStringsSpec extends FunSuite:
         )
       case other => fail(s"expected rich text entry, got: $other")
   }
+
+  // Stale ruby (base text edited without regenerating its readings) is display data. It must not
+  // refuse the workbook: origin/main ignored <rPh> entirely and opened these files.
+  private val staleRuby = Vector(
+    """<si><t>AB</t><rPh sb="2" eb="3"><t>エー</t></rPh></si>""",
+    """<si><t>AB</t><rPh sb="0" eb="1"><t>エー</t></rPh><rPh sb="0" eb="2"><t>ビー</t></rPh></si>""",
+    """<si><t>AB</t><rPh sb="0" eb="1"></rPh><phoneticPr fontId="0"/></si>"""
+  )
+
+  test("stale or out-of-range rPh spans degrade instead of failing the shared-string table") {
+    staleRuby.foreach { si =>
+      val xml = scala.xml.XML.loadString(
+        s"""<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">$si</sst>"""
+      )
+      val sst = SharedStrings.fromXml(xml).fold(e => fail(s"$si: $e"), identity)
+      assertEquals(sst.strings.map(_.fold(identity, _.toPlainText)).toVector, Vector("AB"), si)
+      sst.strings.foreach(_.foreach(t => assert(t.phonetics.forall(_.runs.isEmpty), si)))
+    }
+  }
+
+  test("a workbook with a stale rPh span reads and writes again") {
+    import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
+    import java.nio.charset.StandardCharsets.UTF_8
+    import java.util.zip.{ZipEntry, ZipInputStream, ZipOutputStream}
+    def rewrite(bytes: Array[Byte], name: String, f: String => String): Array[Byte] =
+      val in = new ZipInputStream(new ByteArrayInputStream(bytes))
+      val buffer = new ByteArrayOutputStream(); val out = new ZipOutputStream(buffer)
+      Iterator.continually(in.getNextEntry).takeWhile(_ != null).foreach { e =>
+        val content = in.readAllBytes()
+        out.putNextEntry(new ZipEntry(e.getName))
+        out.write(
+          if e.getName == name then f(new String(content, UTF_8)).getBytes(UTF_8) else content
+        )
+        out.closeEntry()
+      }
+      out.close(); buffer.toByteArray
+    val source = XlsxWriter
+      .writeToBytes(
+        // Repeated text so the writer chooses a shared-string table over inline strings.
+        Workbook(
+          Vector(
+            (1 to 12).foldLeft(Sheet("S"))((s, r) =>
+              s.put(com.tjclp.xl.addressing.ARef.from1(1, r), CellValue.Text("AB"))
+            )
+          )
+        )
+      )
+      .fold(e => fail(e.message), identity)
+    staleRuby.foreach { si =>
+      val bytes = rewrite(
+        source,
+        "xl/sharedStrings.xml",
+        x => {
+          assert(x.contains(">AB</t>"), "fixture shared string not found")
+          x.replaceFirst("<si>.*?</si>", java.util.regex.Matcher.quoteReplacement(si))
+        }
+      )
+      val wb = XlsxReader.readFromBytes(bytes).fold(e => fail(s"$si: ${e.message}"), identity)
+      val sheet = wb.sheets.headOption.getOrElse(fail("no sheet"))
+      assertEquals(
+        sheet(ref"A1").value match
+          case CellValue.RichText(t) => t.toPlainText
+          case CellValue.Text(t) => t
+          case other => fail(s"unexpected $other")
+        ,
+        "AB"
+      )
+      val edited = wb.updateAt(0, _.put(ref"B1", CellValue.Number(1)))
+      assert(XlsxWriter.writeToBytes(edited.fold(e => fail(e.message), identity)).isRight, si)
+    }
+  }

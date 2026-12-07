@@ -89,6 +89,7 @@ private[xl] object FormulaKindCodec:
    */
   def toAttrs(kind: FormulaKind): List[(String, String)] =
     kind match
+      case _: FormulaKind.OpaqueBinary => Nil // No XML representation. Writers reject this kind.
       case FormulaKind.Normal(aca, ca) =>
         (if aca then List("aca" -> "1") else Nil) ++ (if ca then List("ca" -> "1") else Nil)
       case FormulaKind.ArrayFormula(ref, aca, ca, mode) =>

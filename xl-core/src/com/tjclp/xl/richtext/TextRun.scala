@@ -33,7 +33,7 @@ final case class TextRun(
 
   /** Append RichText to create combined RichText */
   def +(other: RichText): RichText =
-    RichText(Vector(this) ++ other.runs)
+    RichText.single(this) + other
 
   /** Create a new run with bold formatting */
   def bold: TextRun =
