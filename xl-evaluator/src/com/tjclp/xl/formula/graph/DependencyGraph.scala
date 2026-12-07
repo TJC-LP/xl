@@ -1147,6 +1147,19 @@ object DependencyGraph:
     (sheet, range) => range.cells.map(ref => QualifiedRef(sheet, ref)).toSet
 
   /**
+   * #1006: a plain-reference LET binding in scope: its reads as a value and for its address alone,
+   * each walked once, at its definition, however many uses read it (bindings chained through
+   * `IF(c, a, a)` would otherwise re-walk one another exponentially).
+   */
+  private final class LetBound(read: Boolean => Set[QualifiedRef]):
+    lazy val asValue: Set[QualifiedRef] = read(false)
+    lazy val asAddress: Set[QualifiedRef] = read(true)
+    def apply(referenceOnly: Boolean): Set[QualifiedRef] =
+      if referenceOnly then asAddress else asValue
+  private type LetScope = Map[String, LetBound]
+  private val NoBindings: LetScope = Map.empty
+
+  /**
    * GH-522: set union that iterates the smaller side into the larger — `Set(oneRef) ++ rangeSet`
    * walks all 5,000 range elements today, once per operator node above a range reference. Union is
    * commutative, and any result with more than 4 elements is a CHAMP HashSet whose iteration order
@@ -1155,11 +1168,6 @@ object DependencyGraph:
    * has 4 or fewer elements the left-to-right build is kept: small sets are insertion-ordered and
    * Kahn's emitted order feeds off their iteration.
    */
-  /** #1006: a plain-reference LET binding in scope, with the scope it was defined in. */
-  private final case class LetBound(expr: TExpr[?], env: LetScope)
-  private type LetScope = Map[String, LetBound]
-  private val NoBindings: LetScope = Map.empty
-
   private def union(a: Set[QualifiedRef], b: Set[QualifiedRef]): Set[QualifiedRef] =
     if a.size < b.size && b.size > 4 then b ++ a else a ++ b
 
@@ -1370,7 +1378,7 @@ object DependencyGraph:
         // GH-710: a LET name — its binding's value expression contributes the edges, read where
         // the binding is defined unless it is a plain reference (#1006), read here instead
         case TExpr.RangeLocation.Binding(name) =>
-          env.get(name).fold(Set.empty[QualifiedRef])(b => walk(reader, false, b.env)(b.expr))
+          env.get(name).fold(Set.empty[QualifiedRef])(_(false))
         case TExpr.RangeLocation.Computed(expr) => walk(reader, false, env)(expr)
 
     def fixedIndex(expr: TExpr[?]): Option[Int] =
@@ -1475,7 +1483,7 @@ object DependencyGraph:
     ): Set[QualifiedRef] =
       def go(child: TExpr[?]): Set[QualifiedRef] = walk(at, false, env)(child)
       def bound(name: String): Set[QualifiedRef] =
-        env.get(name).fold(Set.empty[QualifiedRef])(b => walk(at, referenceOnly, b.env)(b.expr))
+        env.get(name).fold(Set.empty[QualifiedRef])(_(referenceOnly))
       def point(sheet: SheetName, ref: ARef): Set[QualifiedRef] =
         if referenceOnly then Set.empty else Set(QualifiedRef(sheet, ref))
       def area(sheet: SheetName, range: CellRange): Set[QualifiedRef] =
@@ -1584,10 +1592,8 @@ object DependencyGraph:
             case ((scope, acc), (name, value)) =>
               if preciseLookups && ValueDependencies.referenceDefinition(value) then
                 // the reference's own selectors (OFFSET's base and offsets) are still read
-                (
-                  scope.updated(name, LetBound(value, scope)),
-                  union(acc, walk(at, true, scope)(value))
-                )
+                val binding = LetBound(walk(at, _, scope)(value))
+                (scope.updated(name, binding), union(acc, binding.asAddress))
               else (scope - name, union(acc, walk(at, false, scope)(value)))
           }
           union(reads, walk(at, referenceOnly, scoped)(body))

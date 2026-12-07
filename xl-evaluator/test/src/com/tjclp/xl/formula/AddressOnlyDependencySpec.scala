@@ -177,6 +177,15 @@ class AddressOnlyDependencySpec extends FunSuite:
     assertEquals(cached(result, "A3"), number(30))
   }
 
+  test("#1006: bindings chained through IF(c, a, a) are walked once each, not exponentially") {
+    val depth = sys.props.get("xl.test.letChainDepth").flatMap(_.toIntOption).getOrElse(40)
+    val chain = (1 until depth).map(i => s"v_$i,IF(C1,v_${i - 1},v_${i - 1})").mkString(",")
+    val wb = book("A1" -> s"LET(v_0,B1:B3,$chain,ROWS(v_${depth - 1}))", "C1" -> "TRUE")
+    val result = recalc(wb)
+    assertEquals(result.errors, Vector.empty)
+    assertEquals(cached(result, "A1"), number(3))
+  }
+
   test("#941: the dependency index (deps, structural edits) still records the address read") {
     val wb = book("A1" -> "ROW(B5)", "C1" -> "ROWS(D1:D3)")
     val index = DependencyGraph.fromWorkbookDependencyIndex(wb)
