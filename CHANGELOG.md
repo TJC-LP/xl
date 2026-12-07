@@ -35,6 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The xl-scripting skill's scala-cli install is pinned and verified on every platform**: the
+  install page told macOS to run `brew install Virtuslab/scala-cli/scala-cli` and Windows to run
+  `winget install virtuslab.scalacli`, which install whatever version those sources serve, with
+  no digest. macOS now uses the verified script Linux already used, and Windows a PowerShell
+  block; each downloads the v1.9.1 release asset and checks its SHA-256 before installing it.
+
 - **Formula results follow Excel's double range** (#997). xl kept an arithmetic result as an exact
   decimal, so `=A1*A2` over `1E-300` and `3E-300` cached `3E-600`, which Excel refuses to open,
   and `=A3*A3` over `1E+200` cached `1E+400`. Every `+ - * / ^` result, and every formula's
