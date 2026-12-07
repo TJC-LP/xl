@@ -18,6 +18,17 @@ package com.tjclp.xl
  * }}}
  */
 object api:
+  export com.tjclp.xl.charts.{
+    Sparkline,
+    SparklineGroup,
+    SparklineColor,
+    SparklineColorRole,
+    SparklineInk,
+    SparklineOption,
+    SparklineType,
+    SparklineLimit,
+    SparklineEmptyCells
+  }
   // Error types
   export error.{XLError, XLResult}
 
@@ -47,7 +58,15 @@ object api:
   val Hyperlink: cells.Hyperlink.type = cells.Hyperlink
 
   // Rich text types
-  export richtext.{TextRun, RichText}
+  export richtext.{
+    TextRun,
+    RichText,
+    PhoneticText,
+    PhoneticRun,
+    PhoneticStyle,
+    PhoneticType,
+    PhoneticAlignment
+  }
 
   // A sheet's cell store (#891): a plain final class, exported as an explicit type + val pair so
   // `CellStore.of`/`CellStore.empty`/`CellStore.newBuilder` resolve outside the package.
@@ -156,12 +175,22 @@ object api:
 
   // Style types - core (Dxf/DxfFont: differential formats for conditional formatting, GH-136)
   export styles.{CellStyle, StyleRegistry, Dxf, DxfFont}
+  export protection.{
+    CellProtection,
+    FileSharing,
+    LegacyProtectionHash,
+    ProtectionHash,
+    ProtectionPassword,
+    SheetAction,
+    SheetProtection,
+    WorkbookProtection
+  }
 
   // Style types - alignment
   export styles.alignment.{HAlign, VAlign, Align}
 
   // Style types - border
-  export styles.border.{BorderStyle, BorderSide, Border}
+  export styles.border.{BorderStyle, BorderSide, Border, DiagonalBorder}
 
   // Style types - color
   export styles.color.{ThemeSlot, Color, ThemePalette}
@@ -170,7 +199,7 @@ object api:
   export styles.fill.{PatternType, Fill}
 
   // Style types - font
-  export styles.font.{Font, Underline}
+  export styles.font.{Font, FontScript, Underline}
 
   // Style types - numfmt
   export styles.numfmt.NumFmt

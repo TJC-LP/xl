@@ -1,0 +1,15 @@
+package build.`xl-office-crypto`
+
+import mill._
+import mill.scalalib._
+
+object `package` extends build.XLModule {
+  override def artifactDescription = "XL password-protected Office package I/O"
+  override def moduleDeps = Seq(build.`xl-cats-effect`)
+  // Only the OLE container and Office encryption implementation. Workbook codecs live in XL.
+  override def mvnDeps = Seq(mvn"org.apache.poi:poi:6.0.0")
+
+  object test extends ScalaTests with build.XLTestModule {
+    override def mvnDeps = Seq(mvn"org.typelevel::munit-cats-effect:2.2.1")
+  }
+}

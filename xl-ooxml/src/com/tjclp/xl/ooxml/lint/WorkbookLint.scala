@@ -32,6 +32,8 @@ import com.tjclp.xl.ooxml.worksheet.worksheetCanonicalOrder
  * these reads as "corrupt file" to the recipient even though library round-trips look fine.
  */
 enum LintCategory derives CanEqual:
+  case BinaryStructure, WorksheetIndex
+
   /** A part's child-element sequence violates its CT schema order (ECMA-376 Part 1). */
   case ChildOrder
 
@@ -167,6 +169,8 @@ enum LintCategory derives CanEqual:
   /** Stable kebab-case identifier used in CLI text and JSON output. */
   def slug: String = this match
     case LintCategory.MacroSheet => "macro-sheet"
+    case LintCategory.BinaryStructure => "binary-structure"
+    case LintCategory.WorksheetIndex => "worksheet-index"
     case LintCategory.ChildOrder => "child-order"
     case LintCategory.UnresolvedRelId => "unresolved-rel-id"
     case LintCategory.WrongRelType => "wrong-rel-type"

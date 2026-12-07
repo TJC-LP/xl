@@ -534,7 +534,9 @@ class StyleSpec extends ScalaCheckSuite:
 
   // ========== NumFmt ID Preservation Tests (Regression Prevention) ==========
 
-  test("canonicalKey ignores numFmtId (ensures deduplication works)") {
+  test(
+    "canonicalKey deduplicates equivalent custom slots and preserves distinct built-in identities"
+  ) {
     // Critical: styles with same visual properties but different numFmtId must deduplicate
     val style1 = CellStyle(
       numFmt = NumFmt.General,
@@ -555,8 +557,13 @@ class StyleSpec extends ScalaCheckSuite:
       "Styles with same numFmt but different numFmtId must have same canonicalKey"
     )
 
-    // Note: style3 would have different key because numFmt would be different
-    // (ID 39 maps to accounting format via builtInById)
+    assertNotEquals(style3.canonicalKey, style1.canonicalKey)
+    val a = CellStyle.default.withNumFmtId(164, NumFmt.Custom("0.00000"))
+    assertEquals(a.canonicalKey, a.copy(numFmtId = Some(191)).canonicalKey)
+    assertNotEquals(
+      CellStyle.default.withNumFmtId(5, NumFmt.Currency).canonicalKey,
+      CellStyle.default.withNumFmtId(7, NumFmt.Currency).canonicalKey
+    )
   }
 
   test("NumFmt.fromId recognizes all critical built-in format IDs") {

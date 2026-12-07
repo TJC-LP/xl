@@ -318,7 +318,7 @@ trait FunctionSpecsReference extends FunctionSpecsBase:
    * recorded path keeps its spelling for IO.
    */
   private def sourcePath(ctx: EvalContext): Option[String] =
-    ctx.workbook.flatMap(_.sourceContext).map(_.content).collect {
+    ctx.workbook.flatMap(_.sourceContext).map(_.content.physical).collect {
       case SourceContent.OnDisk(path) => path.normalize.toString
     }
 

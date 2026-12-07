@@ -112,6 +112,28 @@ object XlsxWriter:
     target: OutputTarget,
     config: WriterConfig
   ): XLResult[WriteReport] =
+    if workbook.sourceContext.exists(_.xlsb.nonEmpty) then
+      Left(
+        XLError.UnsupportedCapability(
+          "write XLSX",
+          "conversion from XLSB",
+          "Use the binary writer to preserve the package or readXlsbValues for a values-only export"
+        )
+      )
+    else if workbook.sheets.exists(_.cells.hasOpaqueBinaryFormulas) then
+      Left(XmlFormulaOutput.unsupported)
+    else
+      workbook.sheets
+        .foldLeft[XLResult[Unit]](Right(())) { (result, sheet) =>
+          result.flatMap(_ => com.tjclp.xl.charts.SparklineGroup.validate(sheet.sparklineGroups))
+        }
+        .flatMap(_ => writeXmlWorkbook(workbook, target, config))
+
+  private def writeXmlWorkbook(
+    workbook: Workbook,
+    target: OutputTarget,
+    config: WriterConfig
+  ): XLResult[WriteReport] =
     try
       val escapeFormulas = formulaEscapingRequested(config)
       // GH-243: serialize DateTime cells with the workbook's date system before any write path.
@@ -134,7 +156,7 @@ object XlsxWriter:
 
         case Some(ctx) =>
           // GH-785: refused before any byte is written
-          keptSheetNameClash(normalized, ctx).map { _ =>
+          PhoneticXml.check(normalized).flatMap(_ => keptSheetNameClash(normalized, ctx)).map { _ =>
             // Surgical mode with source: use atomic temp file to prevent corruption
             target match
               case OutputPath(destPath) =>
@@ -145,9 +167,11 @@ object XlsxWriter:
 
         case None =>
           // No source context: safe to write directly (no surgical preservation)
-          Right(unifiedWrite(normalized, None, target, config))
+          PhoneticXml.check(normalized).map(_ => unifiedWrite(normalized, None, target, config))
 
-    catch case e: Exception => Left(XLError.IOError(s"Failed to write XLSX: ${e.getMessage}"))
+    catch
+      case e: com.tjclp.xl.error.XLException => Left(e.error)
+      case e: Exception => Left(XLError.IOError(s"Failed to write XLSX: ${e.getMessage}"))
 
   /**
    * GH-785: sheet names are unique across `<sheets>`, compared case-insensitively (ECMA-376 Part 1,
@@ -328,7 +352,7 @@ object XlsxWriter:
    * bytes and the failure is the caller's signal to discard them.
    */
   private def copyVerbatim(ctx: SourceContext, target: OutputTarget): Unit =
-    ctx.content match
+    ctx.content.physical match
       case SourceContent.OnDisk(source) =>
         if !target.asPathOption.contains(source) then
           val fingerprint = ctx.fingerprint
@@ -405,7 +429,7 @@ object XlsxWriter:
    * Part paths are assigned separately — identity-mapped or freshly allocated above every
    * source-claimed number (GH-315) — never derived from the sheet index.
    */
-  private def buildCommentsData(workbook: Workbook): Map[Int, OoxmlComments] =
+  private[ooxml] def buildCommentsData(workbook: Workbook): Map[Int, OoxmlComments] =
     workbook.sheets.zipWithIndex.flatMap { case (sheet, idx) =>
       if sheet.comments.isEmpty then None
       else
@@ -461,7 +485,11 @@ object XlsxWriter:
                       com.tjclp.xl.richtext.TextRun("\n")
                     )
                   )
-              textWithNewline
+              textWithNewline.copy(phonetics =
+                comment.text.phonetics.map(
+                  _.explicit(comment.text.toPlainText.length).shifted(authorRun.text.length + 1)
+                )
+              )
             case _ =>
               // Unauthored, or the text already leads with its own author-prefix run
               // (file-authored comment) — never synthesize a second prefix (GH-433).
@@ -496,7 +524,7 @@ object XlsxWriter:
    *   - Seq[Long]: every part number this write emits, ascending (content types registration)
    *   - Map[String, Long]: table name → part number
    */
-  private def buildTablesData(
+  private[ooxml] def buildTablesData(
     workbook: Workbook,
     sourcePartNumbers: Map[String, Long]
   ): (Map[Int, Seq[(TableSpec, Long)]], Seq[Long], Map[String, Long]) =
@@ -1111,7 +1139,7 @@ object XlsxWriter:
    * rels, new media, source paths superseded by regeneration, first-drawing worksheet wiring, and
    * the ContentTypes raw material. Pure value computed once per write.
    */
-  private final case class DrawingWritePlan(
+  private[ooxml] final case class DrawingWritePlan(
     parts: Vector[(String, OoxmlDrawing)],
     rels: Vector[(String, Relationships)],
     media: Vector[(String, ArraySeq[Byte])],
@@ -1181,7 +1209,7 @@ object XlsxWriter:
    * because of index instability is gone.
    */
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
-  private def planDrawingWrites(
+  private[ooxml] def planDrawingWrites(
     workbook: Workbook,
     sourceContext: Option[SourceContext],
     sheetsToRegenerate: Set[Int]
@@ -1497,7 +1525,7 @@ object XlsxWriter:
 
   /** Open the source archive with automatic resource management. */
   private def withSourceZip[A](content: SourceContent)(f: SourceZip => A): A =
-    content match
+    content.physical match
       case SourceContent.OnDisk(path) =>
         usingOrThrow(Using.Manager { use =>
           val zip = use(new ZipFile(path.toFile))
@@ -1774,7 +1802,8 @@ object XlsxWriter:
    */
   private final case class CfWritePlan(
     condFmtBySheet: Map[Int, Seq[Elem]],
-    mergedDxfs: Option[Elem]
+    mergedDxfs: Option[Elem],
+    dxfIds: Map[com.tjclp.xl.styles.Dxf, Int]
   )
 
   /**
@@ -1822,7 +1851,9 @@ object XlsxWriter:
     val neededDxfs: Vector[com.tjclp.xl.styles.Dxf] =
       decisions.collect { case (_, Right(sheet)) =>
         CfCodec.collectDxfs(sheet.conditionalFormats)
-      }.flatten
+      }.flatten ++ sheetsToRegenerate.toVector.sorted.flatMap(i =>
+        com.tjclp.xl.ooxml.worksheet.AutoFilterCodec.dxfs(workbook.sheets(i).autoFilter)
+      )
     val dxfPlan = DxfTable.plan(preservedDxfs, neededDxfs)
     // GH-471: on a FRESH write (no source styles part) the dxfs table preserved rules' dxfId
     // refs were baked against is gone — the rebuilt table would hold only the modeled dxfs and
@@ -1867,7 +1898,7 @@ object XlsxWriter:
       case (idx, Right(sheet)) =>
         idx -> CfCodec.toElems(sheet.conditionalFormats, dxfPlan.dxfIds, preservedDxfIds)
     }.toMap
-    CfWritePlan(condFmt, mergedDxfs)
+    CfWritePlan(condFmt, mergedDxfs, dxfPlan.dxfIds)
 
   /**
    * Pre-pass for the data-validation slot (GH-375, the planCfWrites contract): per regenerated
@@ -2318,7 +2349,7 @@ object XlsxWriter:
       if plan.extraRegenerated.isEmpty then (plan, regen)
       else settleSharedStrings(regen ++ plan.extraRegenerated)
     val (sstPlan, sheetsToRegenerate) = settleSharedStrings(baseRegeneratedSheets)
-    val sst = sstPlan.sst
+    val unboundSst = sstPlan.sst
     val regenerateSharedStrings = sstPlan.regenerate
 
     // xl/calcChain.xml lists every formula cell by sheet id, and Excel checks it on open: an entry
@@ -2336,17 +2367,49 @@ object XlsxWriter:
       else Set.empty
     val livePreservableParts = preservableParts -- removalOrphans -- droppedCalcChain
 
+    val movedConversations = sourceContext
+      .filter(_.xmlGridEdits.nonEmpty)
+      .map { ctx =>
+        withSourceZip(ctx.content) { archive =>
+          ctx.xmlGridEdits.iterator.flatMap { (owner, edits) =>
+            val rels = parseOptionalEntry(archive, partRelsPathOf(owner))(Relationships.fromXml)
+            rels.toList
+              .flatMap(_.findAllByType(ThreadedCommentsXml.threadRel))
+              .filter(_.targetMode.forall(_ == "Internal"))
+              .flatMap(r => resolveRelTarget(owner, r.target))
+              .filter(livePreservableParts)
+              .flatMap { part =>
+                archive
+                  .withEntry(part) { (_, in) =>
+                    val root = scala.xml.XML
+                      .withSAXParser(XmlSecurity.secureSaxParserFactory().newSAXParser())
+                      .load(in)
+                    val updated = ThreadedCommentsXml
+                      .move(part, root, com.tjclp.xl.context.WorksheetGridEdit.anchor(edits, _))
+                      .fold(e => throw com.tjclp.xl.error.XLException(e), identity)
+                    Option.unless(updated eq root)(part -> updated)
+                  }
+                  .flatten
+              }
+          }.toMap
+        }
+      }
+      .getOrElse(Map.empty[String, Elem])
+
     val sharedStringsInOutput = sourceHasSharedStrings || regenerateSharedStrings
     // Regenerated sheets ALWAYS encode against whatever SST ships in the output — preserved,
     // combined, or freshly generated. The old `if regenerateSharedStrings then sst else None`
     // orphaned a verbatim-copied SST: modified sheets re-inlined every string while
     // sharedStrings.xml still shipped (GH-277).
-    val sstForSheets = sst
 
     // Build style index (automatic optimization based on sourceContext). Any sheet regenerated
     // from a source-backed workbook needs a local-to-workbook style remapping.
-    val (styleIndex, sheetRemappings) =
+    val (baseStyleIndex, sheetRemappings) =
       StyleIndex.fromWorkbook(workbook, sheetsRequiringRemapping = sheetsToRegenerate)
+    val phonetic = PhoneticXml.bind(workbook, baseStyleIndex)
+    val styleIndex = phonetic.index
+    val sst = unboundSst.map(phonetic.sst)
+    val sstForSheets = sst
 
     // Parse preserved styles metadata (namespaces, dxfs, named styles, palette) if source available
     val (preservedStylesAttrs, preservedStylesScope, preservedDxfs, preservedStyleParts) =
@@ -2371,6 +2434,17 @@ object XlsxWriter:
             .toMap
         case None => Map.empty
 
+    // Validate source-dependent edits before emitting any ZIP member.
+    preservedWorksheets.foreach { (index, prior) =>
+      for
+        original <- prior.toOption.flatten
+        sheet <- workbook.sheets.lift(index)
+      do
+        SparklineXml
+          .checkSourceEdit(original.extLst, sheet.sparklineGroups, sheet.name.value)
+          .fold(e => throw com.tjclp.xl.error.XLException(e), identity)
+    }
+
     // GH-136: plan conditional-formatting emission + dxf-table merge BEFORE writeStyles —
     // styles.xml is written before the sheet loop, so dxf indices must be assigned up front.
     val cfPlan = planCfWrites(workbook, sheetsToRegenerate, preservedWorksheets, preservedDxfs)
@@ -2384,7 +2458,8 @@ object XlsxWriter:
       preservedStylesAttrs,
       preservedStylesScope,
       cfPlan.mergedDxfs,
-      preservedStyleParts
+      preservedStyleParts,
+      phonetic.raw
     )
 
     // GH-387: a scratch write (no source theme to copy) whose emitted artifacts reference theme
@@ -2402,7 +2477,8 @@ object XlsxWriter:
           case Fill.Pattern(fg, bg, _) => fg.exists(isThemeColor) || bg.exists(isThemeColor)
           case Fill.None => false
         def borderHasTheme(b: Border): Boolean =
-          Seq(b.left, b.right, b.top, b.bottom).exists(_.color.exists(isThemeColor))
+          Seq(b.left, b.right, b.top, b.bottom, b.diagonal.side)
+            .exists(_.color.exists(isThemeColor))
         styleIndex.fonts.exists(_.color.exists(isThemeColor)) ||
         styleIndex.fills.exists(fillHasTheme) ||
         styleIndex.borders.exists(borderHasTheme) ||
@@ -2414,7 +2490,12 @@ object XlsxWriter:
       }
 
     // Build comments data and VML drawings
-    val commentsBySheet = buildCommentsData(workbook)
+    val commentsBySheet = buildCommentsData(workbook).view
+      .mapValues(c =>
+        if phonetic.ids.isEmpty then c
+        else c.copy(comments = c.comments.map(n => n.copy(text = phonetic.text(n.text))))
+      )
+      .toMap
     val vmlDrawings = commentsBySheet.map { case (idx, comments) =>
       idx -> VmlDrawing.generateForComments(comments, idx)
     }
@@ -2868,7 +2949,9 @@ object XlsxWriter:
         sourceContext.foreach(ctx => copyPreservedPart(ctx.content, sharedStringsPath, zip))
 
       // Write sheets: regenerate modified, copy unmodified (if source available)
-      workbook.sheets.zipWithIndex.foreach { case (sheet, idx) =>
+      workbook.sheets.zipWithIndex.foreach { case (originalSheet, idx) =>
+        val sheet =
+          if sheetsToRegenerate.contains(idx) then phonetic.sheet(originalSheet) else originalSheet
         if sheetsToRegenerate.contains(idx) then
           // Regenerate modified sheet with preserved metadata (if available, via the GH-136
           // pre-pass cache — parsed once, consumed by both the cf plan and this loop).
@@ -3011,7 +3094,7 @@ object XlsxWriter:
           // GH-375: same for data validations.
           (config.backend, preservedMetadata) match
             case (XmlBackend.SaxStax, None)
-                if reservedIds.isEmpty && sheet.drawings.isEmpty && sheet.conditionalFormats.isEmpty &&
+                if reservedIds.isEmpty && sheet.drawings.isEmpty && sheet.conditionalFormats.isEmpty && sheet.protection.isEmpty &&
                   sheet.dataValidations.isEmpty =>
               writeWorksheetDirect(
                 zip,
@@ -3032,7 +3115,10 @@ object XlsxWriter:
                 case _ => keptHyperlinks.orElse(modeled)
               val ooxmlSheet =
                 OoxmlWorksheet.fromDomainWithPlannedHyperlinks(
-                  sheet,
+                  sheet.copy(autoFilter =
+                    com.tjclp.xl.ooxml.worksheet.AutoFilterCodec
+                      .remap(sheet.autoFilter, cfPlan.dxfIds)
+                  ),
                   sstForSheets,
                   remapping,
                   preservedMetadata,
@@ -3118,7 +3204,10 @@ object XlsxWriter:
             vmlPathsToSkip.contains(path) || drawingPlan.skipPaths.contains(path) ||
               appendedMetadataPath.contains(path)
 
-          if !shouldSkip then copyPreservedPart(ctx.content, path, zip)
+          if !shouldSkip then
+            movedConversations.get(path) match
+              case Some(updated) => writePart(zip, path, updated, config)
+              case None => copyPreservedPart(ctx.content, path, zip)
         }
       }
 
