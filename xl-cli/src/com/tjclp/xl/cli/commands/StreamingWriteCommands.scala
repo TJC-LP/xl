@@ -412,11 +412,21 @@ object StreamingWriteCommands:
       _ <- OffGridHit
         .warning(offGrid.map(OffGridHit(sheetName, _)), OffGridHit.streamingHint)
         .traverse_(warn)
+      // GH-1002: a formula written where no cell was takes its row's or column's style
+      patches <- IO.blocking {
+        withInheritedAxisStyles(
+          sourcePath,
+          worksheetPath,
+          valueMap.map((ref, value) => ref -> StreamingTransform.CellPatch.SetValue(value)),
+          binary,
+          config
+        )
+      }
       result <- transform(
         sourcePath,
         outputPath,
         worksheetPath,
-        valueMap.map((ref, value) => ref -> StreamingTransform.CellPatch.SetValue(value)),
+        patches,
         StreamingTransform.WorksheetMetadata(clearContents = cleared.map(_.extent)),
         if binary then StyleChanges.Binary(Vector.empty) else StyleChanges.Xml(None),
         config
@@ -926,6 +936,23 @@ object StreamingWriteCommands:
               )
             else scanExistingStyles(sourcePath, worksheetPath, formattedRefs)
           else Map.empty[ARef, Int]
+        // GH-1002: only a value write creates a cell that takes its row's or column's style; a
+        // style op on an empty position starts from the default, as the in-memory batch does
+        val valueWriteRefs = plainOps
+          .filter {
+            case _: BatchParser.BatchOp.Style => false
+            case _ => true
+          }
+          .flatMap(formattedTargets)
+          .toSet
+        val inheritedStyles =
+          inheritedAxisStyles(
+            sourcePath,
+            worksheetPath,
+            valueWriteRefs -- existingStyles.keySet,
+            isBinary,
+            config
+          )
         // GH-935: the cells holding content inside each merged range, read once: a merge whose
         // upper-left cell is empty moves the first of them there and rewrites its readers, which a
         // stream cannot do, so that case is refused rather than diverging from the in-memory merge
@@ -1007,7 +1034,7 @@ object StreamingWriteCommands:
           )
 
         def existingStyleOf(ref: ARef): (Option[Int], CellStyle) =
-          val styleIdOpt = existingStyles.get(ref)
+          val styleIdOpt = existingStyles.get(ref).orElse(inheritedStyles.get(ref))
           (styleIdOpt, styleIdOpt.map(fileStyleById).getOrElse(CellStyle.default))
 
         /**
@@ -1015,12 +1042,15 @@ object StreamingWriteCommands:
          * it, else its xf in the file — which is what the in-memory arms see when they read
          * `getCellStyle` after the ops before them have applied.
          */
-        def currentStyleOf(ref: ARef): CellStyle =
+        def currentStyleOf(ref: ARef): CellStyle = currentStyleIdOf(ref)._2
+
+        /** [[currentStyleOf]] with the xf id it came from, if any. */
+        def currentStyleIdOf(ref: ARef): (Option[Int], CellStyle) =
           def byId(id: Int): CellStyle = addedStyles.getOrElse(id, fileStyleById(id))
           cellPatches.get(ref) match
-            case Some(StreamingTransform.CellPatch.SetStyle(id)) => byId(id)
-            case Some(StreamingTransform.CellPatch.SetStyleAndValue(id, _)) => byId(id)
-            case _ => existingStyleOf(ref)._2
+            case Some(StreamingTransform.CellPatch.SetStyle(id)) => (Some(id), byId(id))
+            case Some(StreamingTransform.CellPatch.SetStyleAndValue(id, _)) => (Some(id), byId(id))
+            case _ => existingStyleOf(ref)
 
         def registerStyle(cellStyle: CellStyle, base: Option[Int]): Int =
           addedStyleIds.getOrElseUpdate(
@@ -1051,10 +1081,38 @@ object StreamingWriteCommands:
          * General cell and otherwise leaves the cell's xf as it is (`Sheet.put`'s merge rule).
          */
         def formattedStyleId(ref: ARef, numFmt: NumFmt, hint: FormatHint): Int =
-          val (existingId, existingStyle) = existingStyleOf(ref)
+          val (existingId, existingStyle) = currentStyleIdOf(ref)
+          // GH-1002: a new cell's row/column style yields to a typed date, percent or currency. A
+          // cell an earlier op of this batch wrote already exists, with the style that op gave it,
+          // as it does in memory.
+          val inherited =
+            !existingStyles.contains(ref) && !cellPatches.contains(ref) &&
+              inheritedStyles.contains(ref)
           (hint, existingId) match
-            case (FormatHint.Inferred, Some(id)) if existingStyle.numFmt != NumFmt.General => id
-            case _ => registerStyle(existingStyle.withNumFmt(numFmt), existingId)
+            case (FormatHint.Inferred, Some(id))
+                if !com.tjclp.xl.ops.FormatHint.inferredApplies(
+                  existingStyle.numFmt,
+                  numFmt,
+                  inherited
+                ) =>
+              id
+            // The clone source must be an xf the file holds: an id this batch appended is not
+            // one yet (XLSB's addStyle refuses it), so the base is the file's or the axis's xf
+            case _ => registerStyle(existingStyle.withNumFmt(numFmt), existingStyleOf(ref)._1)
+
+        /**
+         * An unformatted write: the cell keeps the xf it has at this point of the batch. When an
+         * earlier op of this batch styled it, that xf rides along, as `Sheet.put` keeps an
+         * existing cell's style in memory; otherwise the file's xf (or, for a new cell, its row's
+         * or column's, GH-1002) applies when the patch is written.
+         */
+        def plainValuePatch(ref: ARef, value: CellValue): StreamingTransform.CellPatch =
+          cellPatches.get(ref) match
+            case Some(StreamingTransform.CellPatch.SetStyle(id)) =>
+              StreamingTransform.CellPatch.SetStyleAndValue(id, value)
+            case Some(StreamingTransform.CellPatch.SetStyleAndValue(id, _)) =>
+              StreamingTransform.CellPatch.SetStyleAndValue(id, value)
+            case _ => StreamingTransform.CellPatch.SetValue(value, preserveStyle = true)
 
         def applyOp(scoped: ScopedOp): Unit =
           val hint = scoped.hint
@@ -1070,7 +1128,7 @@ object StreamingWriteCommands:
                     StreamingTransform.CellPatch.SetStyleAndValue(styleId, cellValue)
                 case None =>
                   cellPatches(ref) =
-                    StreamingTransform.CellPatch.SetValue(cellValue, preserveStyle = true)
+                    plainValuePatch(ref, cellValue)
               summaryLines += s"  PUT $refStr = $cellValue"
 
             case BatchParser.BatchOp.PutFormula(refStr, formula, formatOpt, _) =>
@@ -1087,7 +1145,7 @@ object StreamingWriteCommands:
                     StreamingTransform.CellPatch.SetStyleAndValue(styleId, formulaValue)
                 case None =>
                   cellPatches(ref) =
-                    StreamingTransform.CellPatch.SetValue(formulaValue, preserveStyle = true)
+                    plainValuePatch(ref, formulaValue)
               summaryLines += s"  PUTF $refStr = $formula"
 
             case BatchParser.BatchOp.PutFormulaDragging(rangeStr, formula, fromRef, formatOpt) =>
@@ -1119,7 +1177,7 @@ object StreamingWriteCommands:
                     val styleId = formattedStyleId(targetRef, numFmt, FormatHint.Explicit)
                     StreamingTransform.CellPatch.SetStyleAndValue(styleId, formulaValue)
                   case None =>
-                    StreamingTransform.CellPatch.SetValue(formulaValue, preserveStyle = true)
+                    plainValuePatch(targetRef, formulaValue)
               }
               summaryLines += s"  PUTF $rangeStr = $formula (from $fromRef, ${range.cells.size} formulas)"
 
@@ -1141,7 +1199,7 @@ object StreamingWriteCommands:
                     val styleId = formattedStyleId(ref, numFmt, FormatHint.Explicit)
                     StreamingTransform.CellPatch.SetStyleAndValue(styleId, formulaValue)
                   case None =>
-                    StreamingTransform.CellPatch.SetValue(formulaValue, preserveStyle = true)
+                    plainValuePatch(ref, formulaValue)
               }
               summaryLines += s"  PUTF $rangeStr = [${formulas.length} formulas]"
 
@@ -1164,7 +1222,7 @@ object StreamingWriteCommands:
                       StreamingTransform.CellPatch.SetStyleAndValue(styleId, pv.cellValue)
                   case None =>
                     cellPatches(ref) =
-                      StreamingTransform.CellPatch.SetValue(pv.cellValue, preserveStyle = true)
+                      plainValuePatch(ref, pv.cellValue)
               }
               summaryLines += s"  PUT $rangeStr = [${values.length} values]"
 
@@ -1378,7 +1436,7 @@ object StreamingWriteCommands:
         val updatedStylesXml = if stylesModified then Some(currentStylesXml) else None
 
         (
-          cellPatches.toMap,
+          withInheritedAxisStyles(sourcePath, worksheetPath, cellPatches.toMap, isBinary, config),
           if isBinary then StyleChanges.Binary(appended.toVector)
           else StyleChanges.Xml(updatedStylesXml),
           worksheetMetadata,
@@ -1743,6 +1801,79 @@ object StreamingWriteCommands:
         case None => throw new Exception(s"Worksheet not found: $normalizedPath")
     finally zipFile.close()
 
+  /**
+   * GH-1002: the default xf of the row (else the column) of each of `refs`, which the caller has
+   * found hold no cell: the style a cell newly written there takes, as `Sheet.put` gives it in
+   * memory. Positions in an unstyled row and column are left out. Reads the column table and the
+   * target rows' headers in one pass, from the XML worksheet or the XLSB row stream.
+   */
+  private def inheritedAxisStyles(
+    sourcePath: Path,
+    worksheetPath: String,
+    refs: Set[ARef],
+    binary: Boolean,
+    config: ReaderConfig
+  ): Map[ARef, Int] =
+    if refs.isEmpty then Map.empty
+    else
+      val meta =
+        if binary then
+          val layout = readResult(
+            XlsbStreamEdits.scanLayout(sourcePath, worksheetPath, true, refs.map(_.row), config = config)
+          )
+          ExistingWorksheetMetadata(layout.columns, layout.rows)
+        else
+          val normalizedPath =
+            val trimmed = worksheetPath.stripPrefix("/")
+            if trimmed.startsWith("xl/") then trimmed else s"xl/$trimmed"
+          readExistingWorksheetMetadata(
+            sourcePath,
+            normalizedPath,
+            needsColumns = true,
+            targetRows = refs.map(_.row)
+          )
+      refs.iterator.flatMap { ref =>
+        meta.rowProps
+          .get(ref.row)
+          .flatMap(_.styleId)
+          .orElse(meta.columns.get(ref.col).flatMap(_.styleId))
+          .map(_.value)
+          .filter(_ > 0)
+          .map(ref -> _)
+      }.toMap
+
+  /**
+   * GH-1002: `patches` with each plain value write onto a position that holds no cell given its
+   * row's or column's default xf, so a value streamed into a formatted row or column shows that
+   * format, as it does in memory and in Excel. A write onto an existing cell keeps that cell's own
+   * xf, and an empty value (a clear) creates nothing.
+   */
+  private def withInheritedAxisStyles(
+    sourcePath: Path,
+    worksheetPath: String,
+    patches: Map[ARef, StreamingTransform.CellPatch],
+    binary: Boolean,
+    config: ReaderConfig
+  ): Map[ARef, StreamingTransform.CellPatch] =
+    val candidates = patches.collect {
+      case (ref, StreamingTransform.CellPatch.SetValue(v, _)) if v != CellValue.Empty => ref
+    }.toSet
+    if candidates.isEmpty then patches
+    else
+      val present =
+        if binary then
+          readResult(XlsbStreamEdits.scanStyles(sourcePath, worksheetPath, candidates, config)).keySet
+        else scanExistingStyles(sourcePath, worksheetPath, candidates).keySet
+      val inherited =
+        inheritedAxisStyles(sourcePath, worksheetPath, candidates -- present, binary, config)
+      if inherited.isEmpty then patches
+      else
+        patches.map {
+          case (ref, StreamingTransform.CellPatch.SetValue(v, _)) if inherited.contains(ref) =>
+            ref -> StreamingTransform.CellPatch.SetStyleAndValue(inherited(ref), v)
+          case other => other
+        }
+
   /** Read style IDs for selected cells without materializing the worksheet. */
   private def scanExistingStyles(
     sourcePath: Path,
@@ -1779,6 +1910,10 @@ object StreamingWriteCommands:
       val parsedColumns = mutable.Map.empty[Column, ColumnProperties]
       val parsedRows = mutable.Map.empty[Row, RowProperties]
       val pendingRows = mutable.Set.empty[Int] ++ targetRows.map(_.index1)
+      // Rows ascend in worksheet XML, so once a row passes the highest target no target is left.
+      // Computed once: folding the pending set per row is O(file rows x target rows), which
+      // stalls appends of many new rows below a large sheet.
+      val maxTargetRow = pendingRows.maxOption.getOrElse(Int.MinValue)
 
       val zipFile = new ZipFile(sourcePath.toFile)
       try
@@ -1817,14 +1952,7 @@ object StreamingWriteCommands:
                       parsedRows(Row.from1(rowIndex)) = parseRowPropertiesFromAttributes(attributes)
                       pendingRows -= rowIndex
                       if pendingRows.isEmpty then throw new StopWorksheetScan
-                    else
-                      val maxPendingRow =
-                        pendingRows.foldLeft(Int.MinValue)((currentMax, nextRow) =>
-                          math.max(currentMax, nextRow)
-                        )
-                      if rowIndex > maxPendingRow then
-                        // Row indices are ascending in worksheet XML, so remaining targets won't appear.
-                        throw new StopWorksheetScan
+                    else if rowIndex > maxTargetRow then throw new StopWorksheetScan
                 }
 
               if name == "sheetData" && needsColumns && pendingRows.isEmpty then

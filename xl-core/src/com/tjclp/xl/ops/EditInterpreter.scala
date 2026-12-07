@@ -482,7 +482,7 @@ private[xl] object EditInterpreter:
     val withValue = sheet.put(ref, value)
     hint.fold(withValue) { h =>
       val existing = withValue.getCellStyle(ref).getOrElse(CellStyle.default)
-      withValue.withCellStyle(ref, h.resolve(existing))
+      withValue.withCellStyle(ref, h.resolve(existing, inherited = !sheet.cells.contains(ref)))
     }
 
   /** The style a cell ends with under an overlay: onto its own style, or onto the default. */
@@ -635,8 +635,10 @@ private[xl] object EditInterpreter:
             .flatMap { c =>
               val restore = c.styleId match
                 case Some(id) => Vector(Patch.SetStyle(c.ref, id))
+                // Put then ClearStyle: the Put's new record takes its row's or column's style
+                // (GH-1002), which ClearStyle drops; both desugar back to edits (toEdits)
                 case None if SheetEdits.keepsRecordWhenCleared(existing, c) =>
-                  Vector(Patch.Put(c.ref, CellValue.Empty))
+                  Vector(Patch.Put(c.ref, CellValue.Empty), Patch.ClearStyle(c.ref))
                 case None => Vector.empty
               Patch.Remove(c.ref) +: restore
             }
@@ -738,8 +740,17 @@ private[xl] object EditInterpreter:
     hint match
       case None => Patch.Put(ref, value)
       case Some(h) =>
-        val style = existing.getCellStyle(ref).getOrElse(CellStyle.default)
-        Patch.Batch(Vector(Patch.Put(ref, value), Patch.SetCellStyle(ref, h.resolve(style))))
+        // the style the written cell has: its own, or for a new cell its row's or column's
+        // (GH-1002), so the lowered patch matches the run path (putHinted)
+        val style = existing
+          .cellWithValue(ref, value)
+          .styleId
+          .flatMap(existing.styleRegistry.get)
+          .getOrElse(CellStyle.default)
+        val inherited = !existing.cells.contains(ref)
+        Patch.Batch(
+          Vector(Patch.Put(ref, value), Patch.SetCellStyle(ref, h.resolve(style, inherited)))
+        )
 
   private def columnPatch(existing: Sheet, cols: ColSpan)(
     f: com.tjclp.xl.sheets.ColumnProperties => com.tjclp.xl.sheets.ColumnProperties

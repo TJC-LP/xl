@@ -262,6 +262,38 @@ abstract class EditLawsSuite(support: FormulaSupport, label: String) extends Sca
     assertEquals(viaEdit.flatMap(_.cells.get(b2)), Some(com.tjclp.xl.cells.Cell(b2)))
   }
 
+  test("GH-1002: a hinted put on a new cell in a styled column lowers exactly") {
+    import com.tjclp.xl.sheets.syntax.*
+    val currency = com.tjclp.xl.styles.CellStyle.default
+      .withNumFmt(com.tjclp.xl.styles.numfmt.NumFmt.Currency)
+    val col = com.tjclp.xl.addressing.Column.from0(7)
+    val sheet = baseData.withColumnStyle(col, currency)
+    val h9 = com.tjclp.xl.addressing.ARef.from0(7, 8)
+    val e = Edit.Put(
+      Loc(None, h9),
+      com.tjclp.xl.cells.CellValue.Number(BigDecimal(5)),
+      Some(FormatHint.Inferred(com.tjclp.xl.styles.numfmt.NumFmt.Percent))
+    )
+    val viaPatch = Edit.lower(e, sheet).map(Patch.applyPatch(sheet, _))
+    val viaEdit = sheetOf(run(Workbook(sheet), Vector(e), Scope.of(data)), data).toOption
+    assert(viaPatch.isDefined, "a hinted put lowers")
+    assertEquals(viaPatch, viaEdit)
+  }
+
+  test("GH-1002: a contents clear in a styled row lowers to a patch that desugars back") {
+    val styleId = baseData(com.tjclp.xl.addressing.ARef.from0(0, 0)).styleId
+    val row = com.tjclp.xl.addressing.Row.from1(2)
+    val banded =
+      baseData.setRowProperties(row, com.tjclp.xl.sheets.RowProperties(styleId = styleId))
+    val range = CellRange.parse("A2:D2").fold(e => fail(e), identity)
+    val e = Edit.Clear(Area(None, range), ClearWhat.contents)
+    val lowered = Edit.lower(e, banded).getOrElse(fail("a contents clear lowers"))
+    val viaEdits = Patch
+      .toEdits(lowered, banded)
+      .map(es => sheetOf(run(Workbook(banded), es, Scope.of(data)), data))
+    assertEquals(viaEdits, Some(Right(Patch.applyPatch(banded, lowered))))
+  }
+
   test("#869: hiding an entry-widened column keeps its width not custom on both paths") {
     val col = com.tjclp.xl.addressing.Column.from0(1)
     val entry = com.tjclp.xl.sheets.ColumnProperties(width = Some(15.29), customWidth = false)

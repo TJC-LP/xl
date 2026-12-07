@@ -264,7 +264,13 @@ private[xl] object SheetEdits:
               Right((cachedOpt.getOrElse(CellValue.Empty), Vector.empty))
             case other => shifted(other, tgtRef, colDelta, rowDelta, copiedSource)
           copied.map { (v, voided) =>
-            val withValue = s.put(tgtRef, v)
+            // GH-1002: a full copy carries the source's format, so an unstyled source lands
+            // unstyled even in a styled row or column (Excel's Paste All); a values-only copy
+            // makes a new cell that takes the row's or column's style (Paste Values)
+            val withValue =
+              if !valuesOnly && srcCell.styleId.isEmpty && !s.contains(tgtRef) then
+                s.put(Cell(tgtRef, v))
+              else s.put(tgtRef, v)
             val styled = srcCell.styleId.flatMap(sourceSheet.styleRegistry.get) match
               case Some(style) => withValue.withCellStyle(tgtRef, style)
               case None => withValue

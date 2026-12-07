@@ -7,6 +7,7 @@ import com.tjclp.xl.cells.{Cell, CellValue, NumberText}
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.sheets.{CellStore, Sheet}
 import com.tjclp.xl.styles.{CellStyle, StyleRegistry}
+import com.tjclp.xl.styles.units.StyleId
 import com.tjclp.xl.tables.{TableAutoFilter, TableSpec}
 
 /**
@@ -238,10 +239,12 @@ object rowSyntax:
     val headerRows = if header then 1 else 0
     checkBounds(at, width, headerRows + count).flatMap { _ =>
       val start: WriteState = (sheet.cells, sheet.styleRegistry)
+      // GH-1002: a new cell takes its row's or column's style
+      val inherit: ARef => Option[StyleId] = sheet.inheritedStyleId
       val afterHeader =
         if header then
           codec.headers.zipWithIndex.foldLeft(start) { case (state, (text, j)) =>
-            writeCell(state, ARef(at.col + j, at.row), CellValue.Text(text), None)
+            writeCell(state, ARef(at.col + j, at.row), CellValue.Text(text), None, inherit)
           }
         else start
       val records = rows.iterator
@@ -251,7 +254,7 @@ object rowSyntax:
           val payloads = codec.write(records.next())
           if payloads.size != width then
             Left(XLError.ValueCountMismatch(width, payloads.size, s"RowCodec.write, record $i"))
-          else loop(i + 1, writeRecord(state, at.col, at.row + headerRows + i, payloads))
+          else loop(i + 1, writeRecord(state, at.col, at.row + headerRows + i, payloads, inherit))
       loop(0, afterHeader).map { (cells, registry) =>
         val lastCol = at.col + width - 1
         RowsPlaced(
@@ -273,13 +276,14 @@ object rowSyntax:
     state: WriteState,
     firstCol: Column,
     row: Row,
-    payloads: Vector[(CellValue, Option[CellStyle])]
+    payloads: Vector[(CellValue, Option[CellStyle])],
+    inherit: ARef => Option[StyleId]
   ): WriteState =
     @tailrec def loop(j: Int, acc: WriteState): WriteState =
       if j == payloads.size then acc
       else
         val (value, hint) = payloads(j)
-        loop(j + 1, writeCell(acc, ARef(firstCol + j, row), value, hint))
+        loop(j + 1, writeCell(acc, ARef(firstCol + j, row), value, hint, inherit))
     loop(0, state)
 
   // The single-cell `put` semantics, fused over a block (GH-297): the value replaces the
@@ -290,19 +294,21 @@ object rowSyntax:
     state: WriteState,
     ref: ARef,
     value: CellValue,
-    hint: Option[CellStyle]
+    hint: Option[CellStyle],
+    inherit: ARef => Option[StyleId]
   ): WriteState =
     val (cells, registry) = state
     val existing = cells.get(ref)
     (existing, value, hint) match
       case (None, CellValue.Empty, None) => state
       case _ =>
-        val cell = existing.fold(Cell(ref, value))(_.withValue(value))
+        val cell = existing.fold(Cell(ref, value, inherit(ref)))(_.withValue(value))
         hint match
           case None => (cells.updated(cell), registry)
           case Some(codecStyle) =>
-            val merged = existing.flatMap(_.styleId).flatMap(registry.get) match
-              case Some(current) => Sheet.mergeStyles(current, codecStyle)
+            val merged = cell.styleId.flatMap(registry.get) match
+              case Some(current) =>
+                Sheet.mergeStyles(current, codecStyle, inherited = existing.isEmpty)
               case None => codecStyle
             val (nextRegistry, styleId) = registry.register(merged)
             (cells.updated(cell.withStyle(styleId)), nextRegistry)
