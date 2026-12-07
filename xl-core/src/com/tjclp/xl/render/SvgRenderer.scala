@@ -505,7 +505,9 @@ object SvgRenderer:
 
           // Excel's #### marker: a clipped numeral reads as a different, plausible
           // number (GH-459)
-          val text = hashOverflowText(resolved.content, style, box.width).getOrElse(formatted)
+          val text =
+            hashOverflowText(resolved.content, style, box.width, numberOf(resolved.cell.value))
+              .getOrElse(formatted)
 
           if shouldWrap then
             val availableWidth = box.width - CellPaddingX * 2
