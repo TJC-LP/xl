@@ -37,7 +37,7 @@ class XlsxReaderPassthroughSpec extends FunSuite:
     assert(wb.sourceContext.isDefined, "Reading from file should create SourceContext")
 
     val ctx = wb.sourceContext.get
-    assertEquals(ctx.content, SourceContent.OnDisk(path.toAbsolutePath.normalize))
+    assertEquals(ctx.content, SourceContent.OnDisk(path.toAbsolutePath))
     assert(ctx.isClean, "Freshly read workbook should have clean tracker")
 
     // PartManifest should contain both known and unknown parts
@@ -63,7 +63,7 @@ class XlsxReaderPassthroughSpec extends FunSuite:
       val wb = XlsxReader.read(relative).fold(err => fail(s"read failed: $err"), identity)
       assertEquals(
         wb.sourceContext.map(_.content),
-        Some(SourceContent.OnDisk(absolute.normalize))
+        Some(SourceContent.OnDisk(absolute))
       )
       val before = Files.readAllBytes(absolute).toSeq
 

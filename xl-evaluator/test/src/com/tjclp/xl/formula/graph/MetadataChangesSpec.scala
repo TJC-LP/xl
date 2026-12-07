@@ -81,6 +81,11 @@ class MetadataChangesSpec extends FunSuite:
     assertEquals(readers(before, edit(before)(wide(_, "B"))), Set(ref"A1"))
   }
 
+  test("a CELL inside a computed range argument is found") {
+    val before = book(ref"A1" -> "SUM(OFFSET(B2,0,CELL(\"width\",B2)-8))")
+    assertEquals(readers(before, edit(before)(wide(_, "B"))), Set(ref"A1"))
+  }
+
   test("an info_type known only at run time is a reader of any edit") {
     val before = book(ref"A1" -> "CELL(INDEX({\"width\"},1),B2)", ref"A2" -> "SUM(B2,1)")
     assertEquals(readers(before, edit(before)(wide(_, "C"))), Set(ref"A1"))

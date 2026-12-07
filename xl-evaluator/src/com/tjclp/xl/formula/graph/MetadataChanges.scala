@@ -81,6 +81,8 @@ private[xl] object MetadataChanges:
           (call.spec.name == "CELL" && p(call)) ||
           call.spec.argSpec.toValues(call.args).exists {
             case ArgValue.Expr(e) => exists(e)(p)
+            // SUM(OFFSET(A1, CELL("width", B2), 0)): a range slot computed from a CELL call
+            case ArgValue.Range(TExpr.RangeLocation.Computed(e)) => exists(e)(p)
             case _ => false
           }
         case chain @ (_: TExpr.Add | _: TExpr.Sub | _: TExpr.Mul | _: TExpr.Div | _: TExpr.Pow |
