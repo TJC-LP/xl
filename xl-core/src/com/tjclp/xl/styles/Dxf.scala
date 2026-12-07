@@ -11,9 +11,9 @@ import com.tjclp.xl.styles.numfmt.NumFmt
  * absent fields inherit. Used by conditional formatting (GH-136) — a matching rule applies its dxf
  * on top of the cell's existing style.
  *
- * Modeled subset: font deltas, solid fills, the four plain border sides, and number formats.
- * Alignment, protection, and gradient fills are deliberately out of scope; a dxf using them rides
- * through as a Preserved rule on the OOXML layer.
+ * Modeled subset: font deltas, solid fills, the edge and diagonal border properties, and number
+ * formats. Alignment, protection, and gradient fills are deliberately out of scope; a dxf using
+ * them rides through as a Preserved rule on the OOXML layer.
  */
 final case class Dxf(
   font: Option[DxfFont] = None,
@@ -45,7 +45,7 @@ final case class Dxf(
    * Lay this delta over `base` (GH-497): a set property replaces the base's, an absent one keeps
    * it. `Some(false)` and `Some(Underline.None)` force the attribute off; the font's name and size
    * always come from the base (a dxf cannot express them); a number format clears the base's
-   * `numFmtId`. Strike has no `Font` field, so renderers read it from the dxf itself.
+   * `numFmtId`.
    *
    * Law: a homomorphism from [[orElse]] — `(hi orElse lo).applyTo(s) == hi.applyTo(lo.applyTo(s))`
    * and `Dxf().applyTo(s) == s`.
@@ -56,6 +56,7 @@ final case class Dxf(
         base.font.copy(
           bold = f.bold.getOrElse(base.font.bold),
           italic = f.italic.getOrElse(base.font.italic),
+          strike = f.strike.getOrElse(base.font.strike),
           underline = f.underline.getOrElse(base.font.underline),
           color = f.color.orElse(base.font.color)
         )
@@ -90,12 +91,17 @@ object Dxf:
       left = side(hi.left, lo.left),
       right = side(hi.right, lo.right),
       top = side(hi.top, lo.top),
-      bottom = side(hi.bottom, lo.bottom)
+      bottom = side(hi.bottom, lo.bottom),
+      diagonal = com.tjclp.xl.styles.border.DiagonalBorder(
+        side(hi.diagonal.side, lo.diagonal.side),
+        hi.diagonal.up || lo.diagonal.up,
+        hi.diagonal.down || lo.diagonal.down
+      ),
+      sourceXml = hi.sourceXml.orElse(lo.sourceXml)
     )
 
 /**
- * Differential font. The core [[com.tjclp.xl.styles.font.Font]] REQUIRES name/sizePt and has no
- * strike field, so it cannot express "bold only, inherit the rest" — hence all-Option by design.
+ * Differential font. Each optional property overlays a single attribute of the cell font.
  * `Some(false)` is force-off (`<b val="0"/>`), `None` inherits from the base style. For underline,
  * `Some(Underline.None)` is force-off (`<u val="none"/>`) and `None` inherits.
  */

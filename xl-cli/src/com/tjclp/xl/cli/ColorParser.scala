@@ -43,18 +43,8 @@ object ColorParser:
   )
 
   /** Theme slot names for the `theme:<slot>[:<tint>]` syntax (GH-358). */
-  private val themeSlots: Map[String, ThemeSlot] = Map(
-    "dark1" -> ThemeSlot.Dark1,
-    "light1" -> ThemeSlot.Light1,
-    "dark2" -> ThemeSlot.Dark2,
-    "light2" -> ThemeSlot.Light2,
-    "accent1" -> ThemeSlot.Accent1,
-    "accent2" -> ThemeSlot.Accent2,
-    "accent3" -> ThemeSlot.Accent3,
-    "accent4" -> ThemeSlot.Accent4,
-    "accent5" -> ThemeSlot.Accent5,
-    "accent6" -> ThemeSlot.Accent6
-  )
+  private val themeSlots: Map[String, ThemeSlot] =
+    ThemeSlot.values.iterator.map(s => s.toString.toLowerCase(java.util.Locale.ROOT) -> s).toMap
 
   private val rgbPattern = """rgb\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)""".r
   private val shortHexPattern = """#([0-9A-Fa-f]{3})""".r
@@ -88,7 +78,7 @@ object ColorParser:
    *   Either error message or parsed Color
    */
   def parse(s: String): Either[String, Color] =
-    val input = s.trim.toLowerCase
+    val input = s.trim.toLowerCase(java.util.Locale.ROOT)
     namedColors.get(input) match
       case Some(color) => Right(color)
       case None =>

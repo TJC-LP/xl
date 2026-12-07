@@ -1,5 +1,6 @@
 package com.tjclp.xl.formula.eval
 
+import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.addressing.{ARef, CellRange}
 import com.tjclp.xl.cells.{CellError, CellValue}
 import com.tjclp.xl.sheets.Sheet
@@ -34,19 +35,46 @@ object ArrayArithmetic:
   /** Binary operation type */
   type BinaryOp = (BigDecimal, BigDecimal) => Either[EvalError, BigDecimal]
 
+  private val MaxDouble = BigDecimal(java.lang.Double.MAX_VALUE)
+  private val MinNormal = BigDecimal(java.lang.Double.MIN_NORMAL)
+
+  /**
+   * #997: an arithmetic result as Excel's double holds it. A magnitude above the largest double is
+   * `#NUM!`; a nonzero one below the smallest normal double (Excel's smallest number, 2.2251E-308)
+   * underflows to `0`. Everything in between passes through with its exact digits. Such a result is
+   * never cached: Excel will not open a book whose `<v>` is below about 1E-511.
+   *
+   * The decimal exponent is read from precision and scale first, so a result between 1E-307 and
+   * 1E+307 (every ordinary one) is passed without a comparison.
+   */
+  def inDoubleRange(r: BigDecimal): Either[EvalError, BigDecimal] =
+    val bd = r.bigDecimal
+    val exponent = bd.precision.toLong - 1L - bd.scale.toLong
+    if bd.signum == 0 || (exponent > -308L && exponent < 308L) then Right(r)
+    else
+      val magnitude = r.abs
+      if magnitude > MaxDouble then
+        Left(
+          EvalError.ErrorValue(CellError.Num, Some("result is larger than Excel's largest number"))
+        )
+      else if magnitude < MinNormal then Right(BigDecimal(0))
+      else Right(r)
+
   /** Safe division with zero check */
   def safeDivide(x: BigDecimal, y: BigDecimal): Either[EvalError, BigDecimal] =
     if y == BigDecimal(0) then Left(EvalError.DivByZero(x.toString, y.toString))
-    else Right(x / y)
+    else inDoubleRange(x / y)
 
-  /** Standard binary operations */
-  val add: BinaryOp = (x, y) => Right(x + y)
-  val sub: BinaryOp = (x, y) => Right(x - y)
-  val mul: BinaryOp = (x, y) => Right(x * y)
+  /** Standard binary operations, each result held to Excel's double range (#997) */
+  val add: BinaryOp = (x, y) => inDoubleRange(x + y)
+  val sub: BinaryOp = (x, y) => inDoubleRange(x - y)
+  val mul: BinaryOp = (x, y) => inDoubleRange(x * y)
   val div: BinaryOp = safeDivide
 
   /** Exponentiation with Excel conventions (0^0 = 1) */
-  val pow: BinaryOp = (x, y) =>
+  val pow: BinaryOp = (x, y) => rawPow(x, y).flatMap(inDoubleRange)
+
+  private def rawPow(x: BigDecimal, y: BigDecimal): Either[EvalError, BigDecimal] =
     try
       if y.isValidInt && y >= 0 then
         // Exact precision for non-negative integer exponents
@@ -78,18 +106,24 @@ object ArrayArithmetic:
    *     [[normalizeForCompare]] convention extended to the broadcast operand path so `=A1:A3-B1`
    *     over date cells agrees with the scalar `=A1-B1`)
    *   - Text containing a number or a date -> its value (a date's serial, #953)
+   *   - RichText -> as its plain text (phonetic guides and run fonts do not change the value)
    *   - Other -> error
    */
-  def cellValueToNumeric(cv: CellValue): Either[EvalError, BigDecimal] = cv match
+  def cellValueToNumeric(cv: CellValue)(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): Either[EvalError, BigDecimal] = cv match
     case CellValue.Number(n) => Right(n)
     case CellValue.Empty => Right(BigDecimal(0))
     case CellValue.Bool(b) => Right(boolToNumeric(b))
-    case CellValue.DateTime(dt) => Right(BigDecimal(CellValue.dateTimeToExcelSerial(dt)))
+    case CellValue.DateTime(dt) => Right(summon[DateSystem].serialNumber(dt))
     case CellValue.Formula(_, Some(cached), _) => cellValueToNumeric(cached)
     case CellValue.Text(s) =>
       ScalarCoercion.parseValueText(s) match
         case Some(n) => Right(n)
         case None => Left(EvalError.TypeMismatch("arithmetic", "number", s"text: $s"))
+    // Run formatting and phonetic guides are display data: Excel coerces the visible text
+    // (the same flattening normalizeForCompare and conditionTruthy apply).
+    case CellValue.RichText(rt) => cellValueToNumeric(CellValue.Text(rt.toPlainText))
     case other =>
       Left(EvalError.TypeMismatch("arithmetic", "number", other.toString))
 
@@ -263,7 +297,9 @@ object ArrayArithmetic:
   /**
    * Convert ArrayResult to numeric matrix (every cell: refused past [[ArrayResult.MaxCells]]).
    */
-  def arrayToNumeric(arr: ArrayResult): Either[EvalError, Vector[Vector[BigDecimal]]] =
+  def arrayToNumeric(arr: ArrayResult)(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): Either[EvalError, Vector[Vector[BigDecimal]]] =
     arr.toDense("arrayToNumeric").flatMap(traverseVV(_)(cellValueToNumeric))
 
   /**
@@ -286,6 +322,8 @@ object ArrayArithmetic:
     left: ArrayOperand,
     right: ArrayOperand,
     op: BinaryOp
+  )(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
   ): Either[EvalError, ArrayOperand.Scalar | ArrayOperand.Array] =
     broadcastWithFill(left, right, op, pureFill = false)
 
@@ -294,7 +332,7 @@ object ArrayArithmetic:
     left: ArrayOperand,
     right: ArrayOperand,
     op: BinaryOp
-  ): Either[EvalError, ArrayOperand.Scalar | ArrayOperand.Array] =
+  )(using DateSystem): Either[EvalError, ArrayOperand.Scalar | ArrayOperand.Array] =
     broadcastWithFill(left, right, op, pureFill = true)
 
   private def broadcastWithFill(
@@ -302,7 +340,7 @@ object ArrayArithmetic:
     right: ArrayOperand,
     op: BinaryOp,
     pureFill: Boolean
-  ): Either[EvalError, ArrayOperand.Scalar | ArrayOperand.Array] =
+  )(using DateSystem): Either[EvalError, ArrayOperand.Scalar | ArrayOperand.Array] =
     (left, right) match
       // scalar * scalar -> scalar (fast path)
       case (ArrayOperand.Scalar(l), ArrayOperand.Scalar(r)) =>
@@ -339,7 +377,9 @@ object ArrayArithmetic:
    * @return
    *   the comparison sign (negative, zero, positive), or Left for incomparable values
    */
-  def compareCellValues(a: CellValue, b: CellValue): Either[EvalError, Int] =
+  def compareCellValues(a: CellValue, b: CellValue)(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): Either[EvalError, Int] =
     compareWith(a, b, _.compare(_))
 
   /**
@@ -348,11 +388,15 @@ object ArrayArithmetic:
    * matches its cases the same way. The lookups keep the exact [[compareCellValues]]: Excel's exact
    * MATCH/VLOOKUP/XLOOKUP do not round (in Excel 16.115, 1.0000000000000044 does not find a 1).
    */
-  def compareOperands(a: CellValue, b: CellValue): Either[EvalError, Int] =
+  def compareOperands(a: CellValue, b: CellValue)(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): Either[EvalError, Int] =
     compareWith(a, b, compareOperatorNumbers)
 
   /** #960: equality as the `=` and `<>` operators see it; see [[compareOperands]]. */
-  def operandsEqual(a: CellValue, b: CellValue): Boolean =
+  def operandsEqual(a: CellValue, b: CellValue)(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): Boolean =
     compareOperands(a, b).fold(_ => false, _ == 0)
 
   /**
@@ -397,7 +441,7 @@ object ArrayArithmetic:
     a: CellValue,
     b: CellValue,
     numbers: (BigDecimal, BigDecimal) => Int
-  ): Either[EvalError, Int] =
+  )(using DateSystem): Either[EvalError, Int] =
     (normalizeForCompare(a), normalizeForCompare(b)) match
       // GH-344: an error OPERAND propagates as that error VALUE, left operand first (matching
       // equalityElement). The whole-formula refusal became Excel's absorption: `=1<#REF!` is
@@ -435,10 +479,10 @@ object ArrayArithmetic:
    * Normalize a CellValue for comparison: cached formula values extract, dates become their Excel
    * serial number, rich text flattens to its plain text.
    */
-  private def normalizeForCompare(cv: CellValue): CellValue = cv match
+  private def normalizeForCompare(cv: CellValue)(using DateSystem): CellValue = cv match
     case CellValue.Formula(_, Some(cached), _) => normalizeForCompare(cached)
     case CellValue.DateTime(dt) =>
-      CellValue.Number(BigDecimal(CellValue.dateTimeToExcelSerial(dt)))
+      CellValue.Number(summon[DateSystem].serialNumber(dt))
     case CellValue.RichText(rt) => CellValue.Text(rt.toPlainText)
     case other => other
 
@@ -460,14 +504,14 @@ object ArrayArithmetic:
     left: ArrayResult,
     right: ArrayResult,
     op: Int => Boolean
-  ): Either[EvalError, ArrayResult] =
+  )(using xlDateSystem: DateSystem = DateSystem.Excel1900): Either[EvalError, ArrayResult] =
     orderedCompareWithFill(left, right, op, pureFill = false)
 
   private[formula] def broadcastOrderedComparePure(
     left: ArrayResult,
     right: ArrayResult,
     op: Int => Boolean
-  ): Either[EvalError, ArrayResult] =
+  )(using DateSystem): Either[EvalError, ArrayResult] =
     orderedCompareWithFill(left, right, op, pureFill = true)
 
   private def orderedCompareWithFill(
@@ -475,7 +519,7 @@ object ArrayArithmetic:
     right: ArrayResult,
     op: Int => Boolean,
     pureFill: Boolean
-  ): Either[EvalError, ArrayResult] =
+  )(using DateSystem): Either[EvalError, ArrayResult] =
     broadcastN(Vector(left, right), pureFill = pureFill) { elements =>
       val l = elements.headOption.getOrElse(CellValue.Empty)
       val r = elements.lift(1).getOrElse(CellValue.Empty)
@@ -501,7 +545,7 @@ object ArrayArithmetic:
     left: ArrayResult,
     right: Either[ArrayResult, Any],
     negate: Boolean
-  ): Either[EvalError, ArrayResult] =
+  )(using xlDateSystem: DateSystem = DateSystem.Excel1900): Either[EvalError, ArrayResult] =
     right match
       case Right(scalar) =>
         // Array vs scalar - compare each element to the scalar
@@ -520,7 +564,9 @@ object ArrayArithmetic:
         }
 
   /** GH-337: one equality output element — carried errors win (left first), then Bool equality. */
-  private def equalityElement(l: CellValue, r: CellValue, negate: Boolean): CellValue =
+  private def equalityElement(l: CellValue, r: CellValue, negate: Boolean)(using
+    DateSystem
+  ): CellValue =
     carriedError(l).orElse(carriedError(r)) match
       case Some(err) => CellValue.Error(err)
       case None =>
@@ -570,7 +616,7 @@ object ArrayArithmetic:
     l: CellValue,
     r: CellValue,
     op: BinaryOp
-  ): Either[EvalError, CellValue] =
+  )(using DateSystem): Either[EvalError, CellValue] =
     carriedError(l).orElse(carriedError(r)) match
       case Some(err) => Right(CellValue.Error(err))
       case None =>
@@ -624,11 +670,13 @@ object ArrayArithmetic:
    * broadcastIf and broadcastNot pre-check errors with [[carriedError]] and demote their residual
    * refusals to #VALUE! elements, so their condition failures stay positional.
    */
-  def conditionTruthy(label: String, cv: CellValue): Either[EvalError, Boolean] = cv match
+  def conditionTruthy(label: String, cv: CellValue)(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): Either[EvalError, Boolean] = cv match
     case CellValue.Bool(b) => Right(b)
     case CellValue.Number(n) => Right(n.signum != 0)
     // GH-564: dates are numbers in Excel's value model — their serial is zero/non-zero
-    case CellValue.DateTime(dt) => Right(CellValue.dateTimeToExcelSerial(dt) != 0.0)
+    case CellValue.DateTime(dt) => Right(summon[DateSystem].serial(dt) != 0.0)
     case CellValue.Empty => Right(false)
     case CellValue.Formula(_, Some(cached), _) => conditionTruthy(label, cached)
     case CellValue.Error(err) =>
@@ -718,7 +766,9 @@ object ArrayArithmetic:
    * equal nothing on this scalar path; the equality broadcast pre-checks them with
    * [[carriedError]] and carries error elements instead (GH-337).
    */
-  def cellValueEquals(a: CellValue, b: CellValue): Boolean =
+  def cellValueEquals(a: CellValue, b: CellValue)(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): Boolean =
     compareCellValues(a, b).fold(_ => false, _ == 0)
 
   /**
@@ -731,7 +781,7 @@ object ArrayArithmetic:
     right: ArrayResult,
     op: BinaryOp,
     pureFill: Boolean
-  ): Either[EvalError, ArrayResult] =
+  )(using DateSystem): Either[EvalError, ArrayResult] =
     broadcastN(Vector(left, right), pureFill = pureFill) { elements =>
       applyOpCarrying(
         elements.headOption.getOrElse(CellValue.Empty),
@@ -1044,7 +1094,7 @@ object ArrayArithmetic:
    * One `&` output element: a carried error on either side wins (left first) — errors propagate,
    * never stringify — otherwise the two texts join under [[ScalarCoercion.concatText]].
    */
-  private[formula] def concatElement(l: CellValue, r: CellValue): CellValue =
+  private[formula] def concatElement(l: CellValue, r: CellValue)(using DateSystem): CellValue =
     carriedError(l).orElse(carriedError(r)) match
       case Some(err) => CellValue.Error(err)
       case None => CellValue.Text(ScalarCoercion.concatText(l) + ScalarCoercion.concatText(r))

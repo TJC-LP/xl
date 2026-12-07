@@ -92,21 +92,19 @@ object Cli:
         jsonOpt,
         sheetsCmd
       ).mapN { (file, outOpt, inPlace, backend, maxSize, stream, compact, mode, cmd) =>
-        runWithOutput(outOpt, inPlace, file, io, mode, cmd.verb) { (out, display) =>
-          runResult(
-            file,
-            None,
-            out,
-            display,
-            backend,
-            maxSize,
-            stream,
-            cmd,
-            WritePolicy(compactStrings = compact),
-            io = io,
-            mode = mode
-          )
-        }
+        runWorkbookCommand(
+          outOpt,
+          inPlace,
+          file,
+          None,
+          backend,
+          maxSize,
+          stream,
+          cmd,
+          WritePolicy(compactStrings = compact),
+          io,
+          mode
+        )
       }
 
     // Headless commands: --file is optional (for constant formulas like =1+1, =PI())
@@ -115,7 +113,12 @@ object Cli:
     val headlessOpts =
       (fileOpt.orNone, sheetOpt, maxSizeOpt, jsonOpt, evalCmd orElse evalArrayCmd).mapN {
         (fileOpt, sheet, maxSize, mode, cmd) =>
-          runHeadless(fileOpt, sheet, maxSize, cmd, io, mode)
+          fileOpt match
+            case None => runHeadless(None, sheet, maxSize, cmd, io, mode)
+            case Some(path) =>
+              WorkbookPasswords.input(path, io, buildReaderConfig(maxSize))((actual, _) =>
+                runHeadless(Some(actual), sheet, maxSize, cmd, io, mode)
+              )
       }
 
     // Sheet-level read-only: --file and --sheet (no --output)
@@ -146,21 +149,19 @@ object Cli:
         jsonOpt,
         sheetWriteSubcmds
       ).mapN { (file, sheet, outOpt, inPlace, backend, maxSize, stream, policy, mode, cmd) =>
-        runWithOutput(outOpt, inPlace, file, io, mode, cmd.verb) { (out, display) =>
-          runResult(
-            file,
-            sheet,
-            out,
-            display,
-            backend,
-            maxSize,
-            stream,
-            cmd,
-            policy,
-            io = io,
-            mode = mode
-          )
-        }
+        runWorkbookCommand(
+          outOpt,
+          inPlace,
+          file,
+          sheet,
+          backend,
+          maxSize,
+          stream,
+          cmd,
+          policy,
+          io,
+          mode
+        )
       }
 
     // Standalone: no --file required (creates new files)
@@ -169,22 +170,40 @@ object Cli:
         runStandalone(outPath, sheetName, sheets, backend, io, mode)
     }
 
+    val convertCmd = Opts.subcommand(
+      "convert",
+      "Convert an Excel workbook and report any feature loss"
+    )(
+      Opts
+        .flag("allow-loss", help = "Allow omitted features and list them in the conversion report")
+        .orFalse
+    )
+    val conversionOpts =
+      (fileOpt, outputOpt.orNone, inPlaceOpt, maxSizeOpt, streamOpt, jsonOpt, convertCmd).mapN {
+        (source, dest, inPlace, maxSize, stream, mode, allowLoss) =>
+          Main.runConversion(source, dest, inPlace, maxSize, stream, allowLoss, io, mode)
+      }
+
     // Diff: compares -f against -g (two inputs, no output); custom exit codes
     val diffOpts = (fileOpt, sheetOpt, maxSizeOpt, jsonOpt, diffCmd).mapN {
       (file, sheet, maxSize, mode, cmd) =>
         cmd match
           case CliCommand.Diff(file2, format, formulasOnly, cellsOnly) =>
-            runDiff(
-              file,
-              file2,
-              sheet,
-              maxSize,
-              CliCommand.diffFormat(format, mode),
-              formulasOnly,
-              cellsOnly,
-              io,
-              mode
-            )
+            WorkbookPasswords.input(file, io, buildReaderConfig(maxSize)) { (left, _) =>
+              WorkbookPasswords.input(file2, io, buildReaderConfig(maxSize)) { (right, _) =>
+                runDiff(
+                  left,
+                  right,
+                  sheet,
+                  maxSize,
+                  CliCommand.diffFormat(format, mode),
+                  formulasOnly,
+                  cellsOnly,
+                  io,
+                  mode
+                )
+              }
+            }
           case other => internal("diff", s"Unexpected diff command: $other", io, mode)
     }
 
@@ -231,7 +250,7 @@ object Cli:
     // The contract itself (ADR-017 §2.13): `xl schema [--json]`, no file required
     val contractOpts = schemaOpts(io)
 
-    rasterOpts orElse infoOpts orElse contractOpts orElse standaloneOpts orElse diffOpts orElse lintOpts orElse headlessOpts orElse sheetsOpts orElse workbookOpts orElse sheetReadOnlyOpts orElse batchDryRunOpts orElse sheetWriteOpts
+    rasterOpts orElse infoOpts orElse contractOpts orElse standaloneOpts orElse conversionOpts orElse diffOpts orElse lintOpts orElse headlessOpts orElse sheetsOpts orElse workbookOpts orElse sheetReadOnlyOpts orElse batchDryRunOpts orElse sheetWriteOpts
 
   /** The parser the binary runs: the program plus `--version`, under decline's `--help`. */
   def command(io: CliIO): Command[IO[ExitCode]] =
@@ -386,7 +405,7 @@ object Cli:
   /**
    * The flag decline-effect's `CommandIOApp` added: `--version`/`-v`, partially visible. Plain, it
    * prints the bare version; with `--json` (#937) it is the `ok:true` envelope whose `data.version`
-   * is that version, under the verb `""` a top-level `--help --json` uses.
+   * is that version, under the verb `"version"` (#952: not the `""` of a top-level `--help`).
    */
   private def versionFlag(io: CliIO): Opts[IO[ExitCode]] =
     val flag = Opts.flag(
@@ -399,6 +418,6 @@ object Cli:
       mode match
         case OutputMode.Json =>
           val data = ujson.Obj("version" -> ujson.Str(BuildInfo.version))
-          emit(Outcome.ok("", Payload.Json(data)), mode, io)
+          emit(Outcome.ok("version", Payload.Json(data)), mode, io)
         case OutputMode.Text => io.out(BuildInfo.version).as(ExitCode.Success)
     }

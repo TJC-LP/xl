@@ -6,7 +6,7 @@ import com.tjclp.xl.formula.parser.ParseError
 import com.tjclp.xl.formula.{Clock, Arity}
 
 import com.tjclp.xl.addressing.CellRange
-import com.tjclp.xl.cells.{CellError, CellValue}
+import com.tjclp.xl.cells.{CellError, CellValue, DateSystem}
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
@@ -39,12 +39,13 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
       case None => Right(Set.empty)
       case Some(location) =>
         ctx.resolveRange(location).map { case (targetSheet, range) =>
+          import ctx.given
           range.cells
             .map(ref => targetSheet(ref))
             // Blank cells stay SKIPS in range folds — a blank holiday cell must not become a
             // phantom 1900-01-01 holiday via decodeAsDate's scalar Empty arm
             .filterNot(_.value == CellValue.Empty)
-            .flatMap(cell => TExpr.decodeAsDate(cell).toOption)
+            .flatMap(cell => TExpr.asDateIn(cell).toOption)
             .toSet
         }
 
@@ -108,6 +109,7 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
       Arity.three,
       flags = FunctionFlags(returnsDate = true, lift = ArrayLift.all)
     ) { (args, ctx) =>
+      import ctx.given
       val (yearExpr, monthExpr, dayExpr) = args
       for
         y <- ctx.evalExpr(yearExpr)
@@ -124,9 +126,13 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
    * (DATE(2008,-3,2) is 2007-09-02), and days overflow or underflow the month the same way
    * (DATE(2008,1,35) is 2008-02-04; DATE(2008,1,-15) is 2007-12-16). A year from 0 to 1899 is
    * offset by 1900, as in Excel; a year outside 0..9999 or a result outside the 1900 date system
-   * (before 1900-01-01 or after 9999-12-31) is #NUM!.
+   * (before 1900-01-01 or after 9999-12-31) is #NUM!. #970: in a 1904 book the system starts on
+   * 1904-01-01, so an earlier result is #NUM! there.
    */
-  private def normalizeDate(y: Int, m: Int, d: Int): Either[EvalError, LocalDate] =
+  private def normalizeDate(y: Int, m: Int, d: Int)(using
+    system: DateSystem
+  ): Either[EvalError, LocalDate] =
+    val firstDay = if system.is1904 then LocalDate.of(1904, 1, 1) else LocalDate.of(1900, 1, 1)
     def numError = Left(EvalError.ErrorValue(CellError.Num, Some(s"DATE($y, $m, $d)")))
     val year = if y >= 0 && y <= 1899 then y + 1900 else y
     if year < 1900 || year > 9999 then numError
@@ -134,7 +140,7 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
       scala.util
         .Try(LocalDate.of(year, 1, 1).plusMonths(m.toLong - 1).plusDays(d.toLong - 1))
         .toOption match
-        case Some(date) if !date.isBefore(LocalDate.of(1900, 1, 1)) && date.getYear <= 9999 =>
+        case Some(date) if !date.isBefore(firstDay) && date.getYear <= 9999 =>
           Right(date)
         case _ => numError
 
@@ -151,6 +157,7 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
       flags = FunctionFlags(returnsNumeric = true, lift = ArrayLift.all)
     ) { (textExpr, ctx) =>
       ctx.evalExpr(textExpr).flatMap { text =>
+        import ctx.given
         DateText
           .serial(text)
           .toRight(
@@ -192,6 +199,7 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
       Arity.two,
       flags = FunctionFlags(returnsDate = true, lift = ArrayLift.arraysOnly)
     ) { (args, ctx) =>
+      import ctx.given
       val (startDateExpr, monthsExpr) = args
       for
         date <- ctx.evalExpr(startDateExpr)
@@ -209,6 +217,7 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
       Arity.two,
       flags = FunctionFlags(returnsDate = true, lift = ArrayLift.arraysOnly)
     ) { (args, ctx) =>
+      import ctx.given
       val (startDateExpr, monthsExpr) = args
       for
         date <- ctx.evalExpr(startDateExpr)
@@ -235,7 +244,8 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
           case "M" =>
             Right(BigDecimal(ChronoUnit.MONTHS.between(start, end)))
           case "D" =>
-            Right(BigDecimal(ChronoUnit.DAYS.between(start, end)))
+            // #983: Excel subtracts serials, which count the phantom 1900-02-29 (serial 60)
+            Right(BigDecimal(serialDay(end) - serialDay(start)))
           case "MD" =>
             val daysDiff = end.getDayOfMonth - start.getDayOfMonth
             val adjustedDays =
@@ -269,6 +279,15 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
       yield result
     }
 
+  /**
+   * #983: a date's whole 1900-system serial. Dates before 1900-03-01 are one lower than their
+   * distance from the epoch, because Excel counts a phantom 1900-02-29 (serial 60) that a
+   * `LocalDate` cannot hold: 1900-01-01 is 1, 1900-02-28 is 59, 1900-03-01 is 61.
+   */
+  private def serialDay(date: LocalDate): Long =
+    val raw = ChronoUnit.DAYS.between(LocalDate.of(1899, 12, 30), date)
+    if raw < 61L then raw - 1L else raw
+
   val networkdays: FunctionSpec[BigDecimal] { type Args = DatePairOptRange } =
     FunctionSpec.simple[BigDecimal, DatePairOptRange](
       "NETWORKDAYS",
@@ -292,6 +311,7 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
       Arity.Range(2, 3),
       flags = FunctionFlags(returnsDate = true, lift = ArrayLift.arraysOnly)
     ) { (args, ctx) =>
+      import ctx.given
       val (startDateExpr, daysExpr, holidaysOpt) = args
       for
         start <- ctx.evalExpr(startDateExpr)
@@ -311,6 +331,7 @@ trait FunctionSpecsDateTime extends FunctionSpecsBase:
       Arity.Range(2, 3),
       flags = FunctionFlags(returnsNumeric = true, lift = ArrayLift.arraysOnly)
     ) { (args, ctx) =>
+      import ctx.given
       val (startDateExpr, endDateExpr, basisOpt) = args
       val basisValueEither = basisOpt match
         case Some(expr) => evalValue(ctx, expr).flatMap(toIntArg("YEARFRAC", _))

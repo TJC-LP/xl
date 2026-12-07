@@ -1,5 +1,7 @@
 package com.tjclp.xl.workbooks
 
+import scala.annotation.{experimental, unroll}
+
 import com.tjclp.xl.addressing.SheetName
 import com.tjclp.xl.styles.color.ThemePalette
 import com.tjclp.xl.styles.font.Font
@@ -41,7 +43,9 @@ final case class WorkbookMetadata(
   sheetStates: Map[SheetName, Option[String]] = Map.empty,
   date1904: Boolean = false,
   calcPr: Option[CalcPr] = None,
-  defaultFont: Option[Font] = None
+  defaultFont: Option[Font] = None,
+  @experimental @unroll protection: Option[com.tjclp.xl.protection.WorkbookProtection] = None,
+  @experimental @unroll fileSharing: Option[com.tjclp.xl.protection.FileSharing] = None
 ):
 
   /**

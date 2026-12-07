@@ -556,6 +556,12 @@ object XlsxReader:
         .foldLeft(manifest)(_.markParsed(_))
 
       // Assemble workbook with optional SourceContext
+      sharing <- ooxmlWb.otherElements.find(_.label == "fileSharing") match
+        case None => Right(None)
+        case Some(e) => ProtectionXml.fileSharing(e).map(Some(_))
+      bookProtection <- ooxmlWb.otherElements.find(_.label == "workbookProtection") match
+        case None => Right(None)
+        case Some(e) => ProtectionXml.book(e).map(Some(_))
       workbook <- assembleWorkbook(
         sheets,
         source,
@@ -567,8 +573,10 @@ object XlsxReader:
         commentPathMapping,
         date1904 = ooxmlWb.date1904,
         calcPr = ooxmlWb.calcPrSettings,
+        protection = bookProtection,
+        fileSharing = sharing,
         activeSheetIndex = activeSheetIndex,
-        docProps,
+        docProps = docProps,
         // GH-425: a stock Calibri-11 Normal is the modeled default — populate only the
         // non-default fact so authored-default books read back defaultFont = None
         defaultFont = styles.normalFont.filter(_ != Font.default),
@@ -863,7 +871,16 @@ object XlsxReader:
             startsWithNewline(secondRun.text) =>
         // Exact match for XL-generated format - strip it
         val cleanedSecondRun = secondRun.copy(text = dropLeadingNewline(secondRun.text))
-        com.tjclp.xl.richtext.RichText(Vector(cleanedSecondRun) ++ tail)
+        val size = firstRun.text.length + secondRun.text.length - cleanedSecondRun.text.length
+        if text.phonetics.exists(
+            _.effectiveRuns(text.toPlainText.length).exists(_.baseStart < size)
+          )
+        then text
+        else
+          text.copy(
+            runs = Vector(cleanedSecondRun) ++ tail,
+            phonetics = text.phonetics.map(_.shifted(-size))
+          )
       case _ =>
         // Different format or no prefix - preserve as-is (might be real Excel file)
         text
@@ -916,6 +933,31 @@ object XlsxReader:
             )
           yield acc.updated(ooxmlComment.ref, domainComment)
       }
+
+  /**
+   * GH-948: the tables of one worksheet, read from its relationships and table parts alone, never
+   * its cells. `readPart` gives a part's text, None when the part is absent or unreadable; a
+   * missing table part fails like the full read does.
+   */
+  private[xl] def worksheetTables(
+    sheetPath: String,
+    readPart: String => Option[String]
+  ): XLResult[Map[String, TableSpec]] =
+    val relsPath =
+      val slash = sheetPath.lastIndexOf('/')
+      val (dir, name) = sheetPath.splitAt(slash + 1)
+      s"${dir}_rels/$name.rels"
+    for
+      relations <- parseWorksheetRelationships(
+        readPart(relsPath).map(relsPath -> _).toList.toMap,
+        sheetPath
+      )
+      targets = relations._2
+      tables <- parseTablesForSheet(
+        targets.flatMap(target => readPart(target).map(target -> _)).toMap,
+        targets
+      )
+    yield tables
 
   /**
    * Parse tables for a single sheet.
@@ -1200,6 +1242,8 @@ object XlsxReader:
     cellMetadata: CellMetadataIndex
   ): XLResult[Sheet] =
     val (preRegisteredRegistry, styleMapping) = buildStyleRegistry(styles)
+    val phoneticDefault =
+      ooxmlSheet.preservedKnown.get("phoneticPr").flatMap(e => PhoneticXml.style(e).toOption)
 
     // One builder pass in parse order (#891): linear when the worksheet lists its cells row-major,
     // as Excel writes them; otherwise the builder sorts once. A repeated ref keeps the last cell.
@@ -1211,6 +1255,8 @@ object XlsxReader:
       // SST resolution already done in OoxmlWorksheet.fromXml. GH-714: an array record whose `cm`
       // resolves to XLDAPR dynamic-array properties is a dynamic array.
       val value = ooxmlCell.value match
+        case CellValue.RichText(t) if t.phonetics.isDefined =>
+          CellValue.RichText(PhoneticXml.inherit(t, phoneticDefault, styles))
         case f @ CellValue.Formula(_, _, arr: FormulaKind.ArrayFormula)
             if ooxmlCell.cellMetadata.isDefined =>
           FormulaKindCodec
@@ -1293,35 +1339,48 @@ object XlsxReader:
     // stays passive (None = the source element rides the preservedKnown passthrough verbatim).
     val autoFilter = ooxmlSheet.preservedKnown
       .get("autoFilter")
-      .flatMap(com.tjclp.xl.ooxml.worksheet.parseAutoFilterRef)
-      .map(com.tjclp.xl.sheets.AutoFilterState.Ranged.apply)
-
-    Right(
-      Sheet(
-        name = name,
-        cells = cellsWithHyperlinks,
-        mergedRanges = ooxmlSheet.mergedRanges,
-        styleRegistry = preRegisteredRegistry,
-        comments = comments,
-        tables = tables,
-        columnProperties = columnProperties,
-        rowProperties = rowProperties,
-        defaultColumnWidth = defaultColumnWidth,
-        defaultRowHeight = defaultRowHeight,
-        baseColumnWidth = baseColumnWidth,
-        pageSetup = pageSetup,
-        freezePane = freezePane,
-        viewSettings = viewSettings,
-        drawings = drawings,
-        conditionalFormats = conditionalFormats,
-        tabColor = tabColor,
-        dataValidations = dataValidations,
-        autoFilter = autoFilter,
-        rangeHyperlinks = com.tjclp.xl.sheets.RangeHyperlinks.from(rangeHyperlinks)
+      .flatMap(e =>
+        com.tjclp.xl.ooxml.worksheet.AutoFilterCodec
+          .read(e, styles.dxfs.map(com.tjclp.xl.ooxml.style.DxfCodec.parse))
       )
+
+    val protection = ooxmlSheet.preservedKnown.get("sheetProtection") match
+      case None => Right(None)
+      case Some(e) => ProtectionXml.sheet(e).map(Some(_))
+    for
+      value <- protection
+      sparklines <- SparklineXml.readList(ooxmlSheet.extLst, ooxmlSheet.rootScope)
+    yield Sheet(
+      name = name,
+      protection = value,
+      sparklineGroups = sparklines,
+      cells = cellsWithHyperlinks,
+      mergedRanges = ooxmlSheet.mergedRanges,
+      styleRegistry = preRegisteredRegistry,
+      comments = comments.view
+        .mapValues(c =>
+          if c.text.phonetics.isEmpty then c
+          else c.copy(text = PhoneticXml.resolve(c.text, styles))
+        )
+        .toMap,
+      tables = tables,
+      columnProperties = columnProperties,
+      rowProperties = rowProperties,
+      defaultColumnWidth = defaultColumnWidth,
+      defaultRowHeight = defaultRowHeight,
+      baseColumnWidth = baseColumnWidth,
+      pageSetup = pageSetup,
+      freezePane = freezePane,
+      viewSettings = viewSettings,
+      drawings = drawings,
+      conditionalFormats = conditionalFormats,
+      tabColor = tabColor,
+      dataValidations = dataValidations,
+      autoFilter = autoFilter,
+      rangeHyperlinks = com.tjclp.xl.sheets.RangeHyperlinks.from(rangeHyperlinks)
     )
 
-  private def buildStyleRegistry(
+  private[xl] def buildStyleRegistry(
     styles: WorkbookStyles
   ): (StyleRegistry, Map[Int, StyleId]) =
     // The registry starts from the source table, not StyleRegistry.default, so source style 0
@@ -1370,15 +1429,15 @@ object XlsxReader:
       do
         val props = ColumnProperties(
           width = attrs.get("width").flatMap(_.toDoubleOption),
-          hidden = attrs.get("hidden").contains("1"),
+          hidden = XmlUtil.isXsdTrue(attrs.get("hidden")),
           // GH-445: column-default style — resolved through the same global→local mapping as
           // cell styleIds so read→modify→write re-emits it instead of silently dropping it
           styleId = attrs.get("style").flatMap(_.toIntOption).flatMap(styleMapping.get),
           outlineLevel = attrs.get("outlineLevel").flatMap(_.toIntOption),
-          collapsed = attrs.get("collapsed").contains("1"),
+          collapsed = XmlUtil.isXsdTrue(attrs.get("collapsed")),
           // #869 review: a width without customWidth was not set manually (an entry widening)
           customWidth = !attrs.contains("width") ||
-            attrs.get("customWidth").exists(v => v == "1" || v == "true")
+            XmlUtil.isXsdTrue(attrs.get("customWidth"))
         )
         // Expand range: min and max are 1-indexed, Column is 0-indexed
         for colIdx <- min to max do builder += (Column.from1(colIdx) -> props)
@@ -1508,10 +1567,14 @@ object XlsxReader:
         .get("zoomScaleSheetLayoutView")
         .flatMap(_.toIntOption)
         .filter(z => z >= 10 && z <= 400)
+      zoomScalePageLayoutView = attrs
+        .get("zoomScalePageLayoutView")
+        .flatMap(_.toIntOption)
+        .filter(SheetView.validZoom)
       topLeftCell = attrs.get("topLeftCell").flatMap(s => ARef.parse(s).toOption)
       if showGridLines.isDefined || zoomScale.isDefined || tabSelected.isDefined ||
         viewMode.isDefined || zoomScaleNormal.isDefined ||
-        zoomScaleSheetLayoutView.isDefined || topLeftCell.isDefined
+        zoomScaleSheetLayoutView.isDefined || zoomScalePageLayoutView.isDefined || topLeftCell.isDefined
     yield SheetView(
       showGridLines = showGridLines.getOrElse(true),
       zoomScale = zoomScale,
@@ -1519,6 +1582,7 @@ object XlsxReader:
       view = viewMode,
       zoomScaleNormal = zoomScaleNormal,
       zoomScaleSheetLayoutView = zoomScaleSheetLayoutView,
+      zoomScalePageLayoutView = zoomScalePageLayoutView,
       topLeftCell = topLeftCell
     )
 
@@ -1636,7 +1700,9 @@ object XlsxReader:
     drawingSnapshots: Map[SheetName, Vector[com.tjclp.xl.drawings.Drawing]],
     chartSnapshots: Map[SheetName, Vector[com.tjclp.xl.context.ChartSnapshot]],
     sheetPathMapping: Map[SheetName, String],
-    preservedSheetNames: Set[SheetName]
+    preservedSheetNames: Set[SheetName],
+    protection: Option[com.tjclp.xl.protection.WorkbookProtection],
+    fileSharing: Option[com.tjclp.xl.protection.FileSharing]
   ): XLResult[Workbook] =
     if sheets.isEmpty then Left(XLError.InvalidWorkbook("Workbook must have at least one sheet"))
     else
@@ -1682,7 +1748,9 @@ object XlsxReader:
           sheetStates = sheetStates,
           date1904 = date1904,
           calcPr = calcPr,
-          defaultFont = defaultFont
+          defaultFont = defaultFont,
+          protection = protection,
+          fileSharing = fileSharing
         )
       sourceContextEither.map(ctx =>
         Workbook(
@@ -1694,6 +1762,8 @@ object XlsxReader:
           sourceContext = ctx.map(
             _.copy(
               definedNamesAsRead = Some(remainingNames),
+              protectionAsRead = Some(protection),
+              fileSharingAsRead = Some(fileSharing),
               preservedSheetNames = preservedSheetNames
             )
           )

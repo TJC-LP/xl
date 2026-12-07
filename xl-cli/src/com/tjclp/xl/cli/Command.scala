@@ -302,6 +302,9 @@ enum CliCommand derives CanEqual:
    * announced for them.
    */
   def usesDefaultSheet: Boolean = this match
+    // #952: whether a batch uses the default sheet depends on its ops; the batch announces it
+    // itself once they are parsed (BatchParser.usesDefaultSheet)
+    case _: Batch => false
     case i: Import => i.newSheet.isEmpty
     case i: ImportMarkdown => i.newSheet.isEmpty
     case Eval(formula, None, overrides) =>

@@ -125,6 +125,13 @@ object WarningCode:
    */
   val ADDIN_CACHE_KEPT: String = "ADDIN_CACHE_KEPT"
 
+  /**
+   * #952: an edit that changed nothing, so a caller reading `--json` need not parse the summary: a
+   * `merge` of a single cell or of an area already merged, an `unmerge` of a range with no merged
+   * cells. The file is still written. Informational: never gates.
+   */
+  val NO_CHANGE: String = "NO_CHANGE"
+
   val all: Vector[String] = Vector(
     READER_WARNING,
     TRUNCATED,
@@ -147,5 +154,6 @@ object WarningCode:
     SPILL_CELLS_SKIPPED,
     FILLED_SPILLS_OVERLAP,
     INTERSECTION_SAMPLED,
-    ADDIN_CACHE_KEPT
+    ADDIN_CACHE_KEPT,
+    NO_CHANGE
   )

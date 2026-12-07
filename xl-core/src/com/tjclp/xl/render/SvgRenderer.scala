@@ -1,7 +1,7 @@
 package com.tjclp.xl.render
 
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
-import com.tjclp.xl.cells.{Cell, CellValue}
+import com.tjclp.xl.cells.{Cell, CellValue, DateSystem}
 import com.tjclp.xl.cf.{CfOverlay, CfPaint}
 import com.tjclp.xl.display.NumFmtFormatter
 import com.tjclp.xl.richtext.TextRun
@@ -11,7 +11,7 @@ import com.tjclp.xl.styles.alignment.{HAlign, VAlign}
 import com.tjclp.xl.styles.border.{Border, BorderSide, BorderStyle}
 import com.tjclp.xl.styles.color.{Color, ThemePalette}
 import com.tjclp.xl.styles.fill.Fill
-import com.tjclp.xl.styles.font.{Font, Underline}
+import com.tjclp.xl.styles.font.{Font, FontScript, Underline}
 
 /**
  * Renders Excel sheets to SVG images with styled cells.
@@ -69,7 +69,33 @@ object SvgRenderer:
     showGridlines: Boolean,
     overlay: CfOverlay
   ): String =
-    toSvgResolving(ResolvedCell(_, _))(
+    toSvg(
+      sheet,
+      range,
+      includeStyles,
+      theme,
+      showLabels,
+      showGridlines,
+      overlay,
+      DateSystem.Excel1900
+    )
+
+  /**
+   * [[toSvg]] with date serials displayed in `dateSystem` (#970): pass
+   * `DateSystem.of(workbook.metadata.date1904)` for a sheet of a 1904 book, whose date-formatted
+   * serials count days from 1904-01-01. The other overloads read serials in the 1900 system.
+   */
+  def toSvg(
+    sheet: Sheet,
+    range: CellRange,
+    includeStyles: Boolean,
+    theme: ThemePalette,
+    showLabels: Boolean,
+    showGridlines: Boolean,
+    overlay: CfOverlay,
+    dateSystem: DateSystem
+  ): String =
+    toSvgResolving(ResolvedCell(_, _, dateSystem), dateSystem)(
       sheet,
       range,
       includeStyles,
@@ -84,7 +110,10 @@ object SvgRenderer:
    * (`RenderUtilsSpec` counts through this seam): every overflow, anchor, hash and text decision
    * reads the one [[ResolvedCell]], so a Custom format code is parsed once per cell.
    */
-  private[render] def toSvgResolving(resolve: (Cell, Sheet) => ResolvedCell)(
+  private[render] def toSvgResolving(
+    resolve: (Cell, Sheet) => ResolvedCell,
+    dateSystem: DateSystem = DateSystem.Excel1900
+  )(
     sheet: Sheet,
     range: CellRange,
     includeStyles: Boolean,
@@ -215,7 +244,14 @@ object SvgRenderer:
         else
           val paint = paints.at(ref)
           val cellOpt = sheet.cells.get(ref).orElse(paint.map(_ => Cell.empty(ref)))
-          Some((col, ref, mergeRange, cellOpt.map(c => PaintedCell(resolve(c, sheet), paint))))
+          Some(
+            (
+              col,
+              ref,
+              mergeRange,
+              cellOpt.map(c => PaintedCell(resolve(c, sheet), paint, dateSystem))
+            )
+          )
       }
 
       // Text spill spans, decided before any rect is drawn: a leftward spill covers cells
@@ -305,6 +341,16 @@ object SvgRenderer:
               val spanRows = mergeRange match
                 case Some(range) => math.min(range.end.row.index0, endRow) - row + 1
                 case None => 1
+              sb.append(
+                diagonalLines(
+                  style.border.diagonal,
+                  xPos,
+                  y,
+                  effectiveWidth,
+                  effectiveHeight,
+                  theme
+                )
+              )
               declareCellEdges(hEdges, vEdges, style.border, col, row, spanCols, spanRows)
           }
 
@@ -380,8 +426,8 @@ object SvgRenderer:
   )
 
   private object PaintedCell:
-    def apply(base: ResolvedCell, paint: Option[CfPaint]): PaintedCell =
-      PaintedCell(painted(base, paint), paint, base.style.isEmpty)
+    def apply(base: ResolvedCell, paint: Option[CfPaint], system: DateSystem): PaintedCell =
+      PaintedCell(painted(base, paint, system), paint, base.style.isEmpty)
 
   /**
    * The text of one cell, anchored in its own `box` and clipped to `clipId` — the box, or the
@@ -397,7 +443,7 @@ object SvgRenderer:
   ): String =
     val out = new StringBuilder
     val resolved = drawn.resolved
-    val strike = strikes(drawn.paint)
+    val strike = resolved.style.exists(_.font.strike)
     // An unstyled cell's text is 15px, and a CF font on it (colour, weight) must not resize it
     val inheritedPx = Option.when(drawn.unstyledBase)(UnstyledFontPx)
     val cell = resolved.cell
@@ -660,6 +706,22 @@ object SvgRenderer:
   /**
    * Render a single border line. Handles double borders specially.
    */
+  /** Diagonals belong to one cell's own (possibly merged) box, not to the shared edge grid. */
+  private[render] def diagonalLines(
+    d: com.tjclp.xl.styles.border.DiagonalBorder,
+    x: Double,
+    y: Double,
+    w: Double,
+    h: Double,
+    theme: ThemePalette
+  ): String =
+    if d.side.style == BorderStyle.None || w <= 0 || h <= 0 then ""
+    else
+      val down =
+        if d.down then renderBorderLine("diagonal", d.side, x, y, x + w, y + h, theme) else ""
+      val up = if d.up then renderBorderLine("diagonal", d.side, x, y + h, x + w, y, theme) else ""
+      down + up
+
   private def renderBorderLine(
     side: String,
     borderSide: BorderSide,
@@ -708,6 +770,14 @@ object SvgRenderer:
       case "right" =>
         s"""      <line x1="${x1 - offset}" y1="$y1" x2="${x1 - offset}" y2="$y2" stroke="$color" stroke-width="1"/>
       <line x1="$x1" y1="$y1" x2="$x1" y2="$y2" stroke="$color" stroke-width="1"/>
+"""
+      case "diagonal" =>
+        val w = math.abs(x2 - x1); val h = math.abs(y2 - y1)
+        val length = math.hypot(w, h); val sign = math.signum(y2 - y1)
+        val dx = (offset * length / (2 * h)).min(w)
+        val dy = (offset * length / (2 * w)).min(h)
+        s"""      <line x1="$x1" y1="${y1 + sign * dy}" x2="${x2 - dx}" y2="$y2" stroke="$color" stroke-width="1"/>
+      <line x1="${x1 + dx}" y1="$y1" x2="$x2" y2="${y2 - sign * dy}" stroke="$color" stroke-width="1"/>
 """
       case _ => ""
 
@@ -767,7 +837,7 @@ object SvgRenderer:
 
         // ALWAYS include font size (don't rely on CSS defaults) - convert pt to px (pt * 4/3)
         val fontSizePx = sizePx.getOrElse((style.font.sizePt * 4.0 / 3.0).toInt)
-        attrs += s"""font-size="${fontSizePx}px""""
+        attrs += scriptFontSize(style.font, fontSizePx)
 
         // ALWAYS include font family (even if default) - unquoted in SVG attributes (GH-255)
         attrs += s"""font-family="${svgFontFamily(style.font.name)}""""
@@ -778,6 +848,13 @@ object SvgRenderer:
         // No style - use explicit defaults for exact fidelity
         """ fill="#000000" font-size="15px" font-family="Calibri""""
       }
+
+  private def scriptFontSize(font: Font, px: Int): String = font.script match
+    case FontScript.Baseline => s"""font-size="${px}px""""
+    case FontScript.Superscript =>
+      s"""font-size="${scriptSize(font, px.toDouble)}px" baseline-shift="super""""
+    case FontScript.Subscript =>
+      s"""font-size="${scriptSize(font, px.toDouble)}px" baseline-shift="sub""""
 
   /**
    * Convert a TextRun to SVG tspan style attributes.
@@ -812,11 +889,13 @@ object SvgRenderer:
         if f.italic then attrs += """font-style="italic""""
 
         // Underline (SVG uses text-decoration)
-        if f.underline != Underline.None then attrs += """text-decoration="underline""""
+        textDecoration(f.underline != Underline.None, f.strike).foreach(d =>
+          attrs += s"""text-decoration="$d""""
+        )
 
         // Font size - always include for exact fidelity - convert pt to px (pt * 4/3)
         val fontSizePx = sizePx.getOrElse((f.sizePt * 4.0 / 3.0).toInt)
-        attrs += s"""font-size="${fontSizePx}px""""
+        attrs += scriptFontSize(f, fontSizePx)
 
         // Font family - always include for exact fidelity - unquoted in SVG attributes (GH-255)
         attrs += s"""font-family="${svgFontFamily(f.name)}""""

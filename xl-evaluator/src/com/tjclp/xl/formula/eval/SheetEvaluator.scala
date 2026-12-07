@@ -1,5 +1,6 @@
 package com.tjclp.xl.formula.eval
 
+import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.formula.ast.TExpr
 import com.tjclp.xl.formula.functions.{FunctionSpec, FunctionSpecs}
 import com.tjclp.xl.formula.graph.DependencyGraph
@@ -431,6 +432,8 @@ object SheetEvaluator:
     else
       val window = rangeFormulaCells.map(at)
       val sheetsByName = book.sheets.iterator.map(s => s.name -> s).toMap
+      // #970: the book's serials convert in its own date system
+      given DateSystem = Evaluator.dateSystem(Some(book))
       val core = graph.cyclicCore
       // #891 (Excel parity): a book whose calcPr iterates holds converged values in its cycles, and
       // Excel shows them. Its cycle members are neither failures nor re-evaluated here: they keep
@@ -1062,7 +1065,7 @@ object SheetEvaluator:
    * Empty rather than parse-failing. ArrayFormula kinds are NOT pinned: their text evaluates as an
    * array and the anchor takes element (0,0) (evaluateCellWithEvaluator).
    */
-  private[eval] def pinnedCache(value: CellValue): Option[CellValue] =
+  private[xl] def pinnedCache(value: CellValue): Option[CellValue] =
     pinnedCache(value, FormulaParser.parse)
 
   /** [[pinnedCache]] with the external check's parse supplied ([[pinnedExternalCache]]). */
@@ -1071,7 +1074,7 @@ object SheetEvaluator:
     parse: String => Either[E, TExpr[?]]
   ): Option[CellValue] =
     value match
-      case CellValue.Formula(_, cached, _: FormulaKind.DataTable) =>
+      case CellValue.Formula(_, cached, _: FormulaKind.DataTable | _: FormulaKind.OpaqueBinary) =>
         Some(cached.getOrElse(CellValue.Empty))
       case _ => pinnedSourceCache(value, parse)
 
@@ -1274,7 +1277,12 @@ object SheetEvaluator:
       sheet.cells.valueAt(r) match
         // GH-430: a DataTable cache is the sole source of truth. Graph analysis normally keeps
         // these records out of the dynamic bucket; keep this guard as structural safety.
-        case CellValue.Formula(_, Some(_), _: FormulaKind.DataTable) => ()
+        case CellValue.Formula(
+              _,
+              Some(_),
+              _: FormulaKind.DataTable | _: FormulaKind.OpaqueBinary
+            ) =>
+          ()
         case f @ CellValue.Formula(_, Some(_), _) =>
           at += r
           stripped += f.copy(cachedValue = None)

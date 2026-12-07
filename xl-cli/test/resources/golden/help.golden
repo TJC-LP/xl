@@ -8,6 +8,7 @@ Usage:
     xl [--json] functions
     xl [--json] schema
     xl [--json] new
+    xl --file <path> [--output <path>] [--in-place] [--max-size <integer>] [--stream] [--json] convert
     xl --file <path> [--sheet <string>] [--max-size <integer>] [--json] diff
     xl [--file <path>] [--max-size <integer>] [--stream] [--strict] [--json] lint
     xl [--file <path>] [--sheet <string>] [--max-size <integer>] [--json] eval
@@ -87,18 +88,18 @@ Options and flags:
         Wrap every result in the JSON envelope; errors too
     --file <path>, -f <path>
         Excel file to operate on (required)
-    --sheet <string>, -s <string>
-        Sheet to select (required for sheet-level operations)
-    --max-size <integer>
-        Max uncompressed size in MB for in-memory load (default: 100, 0 = unlimited). Use for large files when --stream is not supported.
-    --stream
-        Use O(1) memory streaming for large files (100k+ rows). Supports: search, stats, bounds, view (markdown/csv/json). 7-8x faster than in-memory.
-    --strict
-        Writes: exit 1 on formula evaluation errors, non-convergence, or data-table seed warnings, including formulas authored by put/putf/fill/copy (default: advisory, exit 0); a strict failure writes nothing: -o is neither created nor replaced, -i leaves the input unchanged. lint: exit 1 on info/hygiene findings too (default: repair findings only).
     --output <path>, -o <path>
         Output file (required)
     --in-place, -i
         Edit file in-place (same as -o matching -f)
+    --max-size <integer>
+        Max uncompressed size in MB for in-memory load (default: 100, 0 = unlimited). Use for large files when --stream is not supported.
+    --stream
+        Use O(1) memory streaming for large files (100k+ rows). Supports: search, stats, bounds, view (markdown/csv/json). 7-8x faster than in-memory.
+    --sheet <string>, -s <string>
+        Sheet to select (required for sheet-level operations)
+    --strict
+        Writes: exit 1 on formula evaluation errors, non-convergence, or data-table seed warnings, including formulas authored by put/putf/fill/copy (default: advisory, exit 0); a strict failure writes nothing: -o is neither created nor replaced, -i leaves the input unchanged. lint: exit 1 on info/hygiene findings too (default: repair findings only).
     --backend <string>
         XML backend: scalaxml (default, stable) or saxstax (faster)
     --compact-strings
@@ -117,6 +118,8 @@ Subcommands:
         Print the CLI contract: every verb with what it needs and how it exits; --json adds exit/error/warning codes, globals, the batch op schema, the functions and the envelope schema
     new
         Create a blank xlsx file
+    convert
+        Convert an Excel workbook and report any feature loss
     diff
         Compare two workbooks and report cell, style, and structure differences.
 
@@ -789,9 +792,25 @@ Subcommands:
     copy-sheet
         Copy sheet to new name
     merge
-        Merge cells in range
+        Merge cells in a range, as Excel's Merge Cells.
+
+        RULES (Excel's):
+          - The merge grows over every merged area the range touches and absorbs it.
+          - One value is kept, the upper-left cell's. If the upper-left cell is empty, the first
+            non-empty cell (row by row) is cut onto it: formulas that read that cell follow it, and
+            formulas that read the upper-left cell become #REF!. The summary names both.
+          - Every other value in the merged area is cleared.
+          - A range over a legacy (CSE) array formula or a data table is refused.
+          - A dynamic array whose spill range the merge covers shows #SPILL!.
+          - A single cell, or an area that is already merged, changes nothing.
+          - The batch merge op under --stream refuses a merge that would move a value or touch an
+            array, spill or linked cell.
     unmerge
-        Unmerge cells in range
+        Unmerge cells in a range, as Excel's Unmerge Cells.
+
+        Every merged area the range touches is unmerged, whole; a single cell selects the merge it
+        belongs to. The value stays in the upper-left cell and the other cells stay empty. A dynamic
+        array the merge blocked (#SPILL!) spills again.
     comment
         Add comment to cell
     remove-comment

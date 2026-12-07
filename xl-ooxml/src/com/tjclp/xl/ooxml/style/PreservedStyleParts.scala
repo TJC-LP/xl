@@ -28,13 +28,15 @@ final case class PreservedStyleParts(
   cellStyles: Option[Elem] = None,
   tableStyles: Option[Elem] = None,
   colors: Option[Elem] = None,
-  extLst: Option[Elem] = None
+  extLst: Option[Elem] = None,
+  @scala.annotation.experimental @scala.annotation.unroll indexedComponents: Map[String, Elem] =
+    Map.empty
 ) derives CanEqual:
 
   /** True when the source carried none of the passthrough sections. */
   def isEmpty: Boolean =
     cellStyleXfs.isEmpty && cellXfs.isEmpty && cellStyles.isEmpty && tableStyles.isEmpty &&
-      colors.isEmpty && extLst.isEmpty
+      colors.isEmpty && extLst.isEmpty && indexedComponents.isEmpty
 
   /** Number of `<xf>` masters in the preserved `cellStyleXfs`; 0 when absent or empty. */
   def masterCount: Int = cellStyleXfs.map(XmlUtil.getChildren(_, "xf").size).getOrElse(0)
@@ -54,11 +56,21 @@ object PreservedStyleParts:
   def fromXml(root: Elem): PreservedStyleParts =
     def child(label: String): Option[Elem] =
       (root \ label).headOption.collect { case e: Elem => e }
+    val colors = child("colors")
+    val indexedComponents =
+      if IndexedPalette.fromColors(colors).isCustom then
+        Vector("fonts", "fills")
+          .flatMap(k =>
+            child(k).filter(t => t.descendant.exists(_.attribute("indexed").isDefined)).map(k -> _)
+          )
+          .toMap
+      else Map.empty[String, Elem]
     PreservedStyleParts(
       cellStyleXfs = child("cellStyleXfs"),
       cellXfs = child("cellXfs"),
       cellStyles = child("cellStyles"),
       tableStyles = child("tableStyles"),
-      colors = child("colors"),
-      extLst = child("extLst")
+      colors = colors,
+      extLst = child("extLst"),
+      indexedComponents = indexedComponents
     )

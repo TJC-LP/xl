@@ -4,23 +4,31 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import java.util.zip.ZipFile
 
-import cats.effect.IO
+import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import com.tjclp.xl.api.Workbook
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, RefType, Row, SheetName}
 import com.tjclp.xl.cells.CellValue
 import com.tjclp.xl.error.XLError
 import com.tjclp.xl.formula.{FormulaParser, FormulaPrinter, FormulaShifter, TExpr}
+import com.tjclp.xl.formula.eval.SheetEvaluator
+import com.tjclp.xl.formula.functions.ArgValue
+import com.tjclp.xl.formula.graph.{DependencyGraph, ValueDependencies}
 import com.tjclp.xl.formula.printer.FormulaOps
+import com.tjclp.xl.io.{ExcelIO, WorkbookFile, XlsbStreamEdits}
 import com.tjclp.xl.io.streaming.{StreamingTransform, StylePatcher, ZipTransformer}
-import com.tjclp.xl.ooxml.XmlSecurity
+import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
+import com.tjclp.xl.ooxml.style.WorkbookStyles
+import com.tjclp.xl.formula.eval.DynamicArrayAuthoring.Spill
+import com.tjclp.xl.ooxml.{XlsxReader, XmlSecurity}
 import com.tjclp.xl.ooxml.metadata.{LightMetadata, WorkbookMetadataReader}
 import com.tjclp.xl.ooxml.writer.WriterConfig
 import com.tjclp.xl.ops.OffGridRef
-import com.tjclp.xl.sheets.{ColumnProperties, RowProperties, SheetEdits}
+import com.tjclp.xl.sheets.{ColumnProperties, RowProperties, Sheet, SheetEdits}
 import com.tjclp.xl.styles.units.StyleId
 import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.numfmt.NumFmt
+import com.tjclp.xl.workbooks.WorkbookMetadata
 import com.tjclp.xl.cli.CliIO
 import com.tjclp.xl.cli.batch.{FormatHint, OpRegistry, ScopedOp}
 import com.tjclp.xl.cli.contract.{
@@ -45,6 +53,77 @@ import scala.xml.Elem
  * write, the CSV import into a new workbook, lives in [[ImportCommands]].
  */
 object StreamingWriteCommands:
+
+  private enum StyleChanges:
+    case Xml(updated: Option[String])
+    case Binary(added: Vector[(Option[Int], CellStyle)])
+
+  private def readResult[A](r: com.tjclp.xl.error.XLResult[A]): A =
+    r.fold(e => throw CliException(CliError.fromXLError(e, None)), identity)
+
+  private def sameDialect(sourceIsBinary: Boolean, output: Path): IO[Unit] =
+    val name = output.getFileName.toString.toLowerCase(java.util.Locale.ROOT)
+    val different =
+      if sourceIsBinary then name.endsWith(".xlsx") || name.endsWith(".xlsm")
+      else name.endsWith(".xlsb")
+    if different then
+      IO.raiseError(
+        CliException(
+          CliError(
+            ErrorCode.UNSUPPORTED_IN_STREAM,
+            "this streaming edit preserves the source package format",
+            hint = Some("omit --stream for an XLSB/XML conversion")
+          )
+        )
+      )
+    else IO.unit
+
+  private def transform(
+    source: Path,
+    output: Path,
+    sheet: String,
+    cells: Map[ARef, StreamingTransform.CellPatch],
+    metadata: StreamingTransform.WorksheetMetadata,
+    styles: StyleChanges,
+    config: ReaderConfig
+  ): IO[ZipTransformer.TransformResult] =
+    sameDialect(
+      styles match { case StyleChanges.Binary(_) => true; case _ => false },
+      output
+    ) *> (styles match
+      case StyleChanges.Xml(xml) =>
+        ZipTransformer.transformWithMetadata[IO](source, output, sheet, cells, metadata, xml)
+      case StyleChanges.Binary(added) =>
+        for
+          dir <- IO.fromEither(MemoryGuard.spill.leftMap(CliException(_)))
+          _ <- IO
+            .blocking(
+              XlsbStreamEdits(
+                source,
+                output,
+                Vector(XlsbStreamEdits.SheetPatch(sheet, cells, metadata)),
+                added,
+                config,
+                dir
+              )
+            )
+            .flatMap(r =>
+              IO.fromEither(r.leftMap(e => CliException(CliError.fromXLError(e, None))))
+            )
+        yield ZipTransformer.TransformResult(cells.size.toLong, added.size))
+
+  private def spills(
+    source: Path,
+    sheet: String,
+    targets: Vector[CellRange],
+    binary: Boolean,
+    config: ReaderConfig
+  ): Vector[Spill] =
+    if binary then
+      readResult(XlsbStreamEdits.dynamicSpills(source, sheet, targets, config)).map(
+        (anchor, extent, text) => Spill(anchor, text, extent)
+      )
+    else StreamingSpills.read(source, sheet, targets)
 
   /**
    * Hybrid streaming workbook write.
@@ -120,7 +199,8 @@ object StreamingWriteCommands:
     sheetNameOpt: Option[String],
     refStr: String,
     values: List[String],
-    detect: Boolean = true
+    detect: Boolean = true,
+    config: ReaderConfig = ReaderConfig.default
   ): IO[String] =
     for
       // Parse the reference (single cell or range, optionally sheet-qualified)
@@ -131,7 +211,8 @@ object StreamingWriteCommands:
         sourcePath,
         sheetNameOpt,
         qualified,
-        unqualifiedContext("put", refStr, refOrRange)
+        unqualifiedContext("put", refStr, refOrRange),
+        config
       )
 
       // Build value map based on mode
@@ -178,18 +259,20 @@ object StreamingWriteCommands:
         sourcePath,
         worksheetPath,
         batchOps,
-        batchErrors = false
+        batchErrors = false,
+        config = config
       )
-      (cellPatches, updatedStylesXml, worksheetMetadata, _, _) = patches
+      (cellPatches, updatedStylesXml, worksheetMetadata, _, _, _) = patches
 
       // Execute streaming transform, including any detected number formats.
-      result <- ZipTransformer.transformWithMetadata[IO](
+      result <- transform(
         sourcePath,
         outputPath,
         worksheetPath,
         cellPatches,
         worksheetMetadata,
-        updatedStylesXml
+        updatedStylesXml,
+        config
       )
     yield
       val desc = refOrRange match
@@ -254,7 +337,8 @@ object StreamingWriteCommands:
     sheetNameOpt: Option[String],
     refStr: String,
     formulas: List[String],
-    warn: Warning => IO[Unit] = Diagnostics.warn(_, CliIO.system)
+    warn: Warning => IO[Unit] = Diagnostics.warn(_, CliIO.system),
+    config: ReaderConfig = ReaderConfig.default
   ): IO[String] =
     import com.tjclp.xl.addressing.ARef
     import com.tjclp.xl.cells.CellValue
@@ -264,13 +348,14 @@ object StreamingWriteCommands:
       (qualified, refOrRange) <- parseTarget(refStr, "reference")
 
       // THE sheet rule over workbook.xml: qualifier > -s > the only sheet > SHEET_REQUIRED
-      meta <- readMeta(sourcePath)
+      meta <- readMeta(sourcePath, config)
       (sheetName, worksheetPath) <- resolveSheetTargetIn(
         sourcePath,
         meta,
         sheetNameOpt,
         qualified,
-        unqualifiedContext("putf", refStr, refOrRange)
+        unqualifiedContext("putf", refStr, refOrRange),
+        config
       )
       // GH-936: each sheet qualifier stored as the tab's own name, as the in-memory verb does
       tabs = meta.sheets.map(_.name)
@@ -317,26 +402,25 @@ object StreamingWriteCommands:
       (valueMap, offGrid) = built
       // Validate the whole write before opening output; the range may overwrite its own anchor.
       writeAreas = refOrRange.fold(r => Vector(CellRange(r, r)), r => Vector(r))
+      binary <- IO.blocking(WorkbookFile.binary(sourcePath, config))
       cleared <- IO.blocking {
         StreamingSpills
-          .release(StreamingSpills.read(sourcePath, worksheetPath, writeAreas), writeAreas)
+          .release(spills(sourcePath, worksheetPath, writeAreas, binary, config), writeAreas)
           .fold(spill => throw CliException(CliError.fromSpillBlocked(spill)), identity)
       }
       // GH-628: a drag that wrote #REF! for an off-grid reference is reported, not silent
       _ <- OffGridHit
         .warning(offGrid.map(OffGridHit(sheetName, _)), OffGridHit.streamingHint)
         .traverse_(warn)
-      result <-
-        if cleared.isEmpty then
-          ZipTransformer.transformValues[IO](sourcePath, outputPath, worksheetPath, valueMap)
-        else
-          ZipTransformer.transformWithMetadata[IO](
-            sourcePath,
-            outputPath,
-            worksheetPath,
-            valueMap.map((ref, value) => ref -> StreamingTransform.CellPatch.SetValue(value)),
-            StreamingTransform.WorksheetMetadata(clearContents = cleared.map(_.extent))
-          )
+      result <- transform(
+        sourcePath,
+        outputPath,
+        worksheetPath,
+        valueMap.map((ref, value) => ref -> StreamingTransform.CellPatch.SetValue(value)),
+        StreamingTransform.WorksheetMetadata(clearContents = cleared.map(_.extent)),
+        if binary then StyleChanges.Binary(Vector.empty) else StyleChanges.Xml(None),
+        config
+      )
     yield
       val desc = refOrRange match
         case Left(ref) => s"Put formula → ${ref.toA1} (streaming)"
@@ -395,7 +479,8 @@ object StreamingWriteCommands:
     borderBottom: Option[String],
     borderLeft: Option[String],
     borderColor: Option[String],
-    replace: Boolean
+    replace: Boolean,
+    config: ReaderConfig = ReaderConfig.default
   ): IO[String] =
     for
       // Parse the range (optionally sheet-qualified; a single cell is a 1x1 range)
@@ -407,7 +492,8 @@ object StreamingWriteCommands:
         sourcePath,
         sheetNameOpt,
         qualified,
-        unqualifiedContext("style", rangeStr, target)
+        unqualifiedContext("style", rangeStr, target),
+        config
       )
 
       // GH-475: same typo signal as the in-memory style command
@@ -435,14 +521,48 @@ object StreamingWriteCommands:
       )
 
       // Execute streaming transform
-      result <- ZipTransformer.transformStyle[IO](
-        sourcePath,
-        outputPath,
-        worksheetPath,
-        range,
-        cellStyle,
-        replace
-      )
+      binary <- IO.blocking(WorkbookFile.binary(sourcePath, config))
+      result <-
+        if binary then
+          val props = BatchParser.StyleProps(
+            bold,
+            italic,
+            underline,
+            bg,
+            fg,
+            fontSize,
+            fontName,
+            align,
+            valign,
+            wrap,
+            numFormat,
+            border,
+            borderTop,
+            borderRight,
+            borderBottom,
+            borderLeft,
+            borderColor,
+            replace
+          )
+          buildStreamingBatchPatches(
+            sourcePath,
+            worksheetPath,
+            Vector(ScopedOp(BatchParser.BatchOp.Style(range.toA1, props), None, 1)),
+            batchErrors = false,
+            config = config
+          )
+            .flatMap((cells, changes, metadata, _, _, _) =>
+              transform(sourcePath, outputPath, worksheetPath, cells, metadata, changes, config)
+            )
+        else
+          sameDialect(false, outputPath) *> ZipTransformer.transformStyle[IO](
+            sourcePath,
+            outputPath,
+            worksheetPath,
+            range,
+            cellStyle,
+            replace
+          )
 
       // Build result message
       modeLabel = if replace then "(replace, streaming)" else "(additive, streaming)"
@@ -496,12 +616,17 @@ object StreamingWriteCommands:
     sheetNameOpt: Option[String],
     batchSource: String,
     stdin: IO[String] = CliIO.system.stdin,
-    warn: Warning => IO[Unit] = Diagnostics.warn(_, CliIO.system)
+    warn: Warning => IO[Unit] = Diagnostics.warn(_, CliIO.system),
+    config: ReaderConfig = ReaderConfig.default,
+    noRecalc: Boolean = false,
+    announceSheet: IO[Unit] = IO.unit
   ): IO[String] =
     for
       // Parse first: the refusals below come before the worksheet is even resolved
       input <- BatchParser.readBatchInput(batchSource, stdin)
       parseResult <- BatchParser.parseBatchOperations(input)
+      // #952: SHEET_AUTOSELECTED only when some op lands on the default sheet
+      _ <- announceSheet.whenA(BatchParser.usesDefaultSheet(parseResult.scoped))
       _ <- parseResult.warnings.traverse_(warn)
       scoped = parseResult.scoped
 
@@ -512,8 +637,14 @@ object StreamingWriteCommands:
 
       // Resolve the one worksheet this batch streams (workbook.xml only), then refuse by index
       // every op that would land anywhere else
-      meta <- readMeta(sourcePath)
-      (sheetName, worksheetPath) <- resolveBatchSheet(sourcePath, meta, sheetNameOpt, scoped)
+      meta <- readMeta(sourcePath, config)
+      (sheetName, worksheetPath) <- resolveBatchSheet(
+        sourcePath,
+        meta,
+        sheetNameOpt,
+        scoped,
+        config
+      )
       _ <- refuseOtherSheets(scoped, meta.sheets.map(_.name), sheetName)
 
       // A ref qualified with the streamed sheet is honoured as its bare form; GH-936: authored
@@ -524,21 +655,31 @@ object StreamingWriteCommands:
       )
 
       // Separate operations into cell patches vs worksheet metadata
-      (cellPatches, stylesXml, worksheetMetadata, summary, offGrid) <-
-        buildStreamingBatchPatches(sourcePath, worksheetPath, ops)
+      (cellPatches, stylesXml, worksheetMetadata, summary, offGrid, clearedByMerge) <-
+        buildStreamingBatchPatches(sourcePath, worksheetPath, ops, config = config)
+      // --no-recalc keeps every cache in memory too, so the stream writes the same output
+      _ <- refuseStaleMergeCaches(
+        sourcePath,
+        meta,
+        SheetName.unsafe(sheetName),
+        cellPatches,
+        clearedByMerge,
+        config
+      ).unlessA(noRecalc)
       // GH-628: a dragged putf that wrote #REF! for an off-grid reference is reported, not silent
       _ <- OffGridHit
         .warning(offGrid.map(OffGridHit(sheetName, _)), OffGridHit.streamingHint)
         .traverse_(warn)
 
       // Execute streaming transform with metadata
-      result <- ZipTransformer.transformWithMetadata[IO](
+      result <- transform(
         sourcePath,
         outputPath,
         worksheetPath,
         cellPatches,
         worksheetMetadata,
-        stylesXml
+        stylesXml,
+        config
       )
     yield s"Applied ${ops.size} operations (streaming):\n$summary\nCells modified: ${result.cellCount}\nSaved (streaming): $outputPath"
 
@@ -648,10 +789,11 @@ object StreamingWriteCommands:
     sourcePath: Path,
     meta: LightMetadata,
     sheetNameOpt: Option[String],
-    scoped: Vector[ScopedOp]
+    scoped: Vector[ScopedOp],
+    config: ReaderConfig
   ): IO[(String, String)] =
     sheetNameOpt match
-      case Some(_) => resolveSheetTargetIn(sourcePath, meta, sheetNameOpt, None, "batch")
+      case Some(_) => resolveSheetTargetIn(sourcePath, meta, sheetNameOpt, None, "batch", config)
       case None =>
         for
           resolved <- scoped.traverse(opSheetInMemory(meta, _))
@@ -668,7 +810,7 @@ object StreamingWriteCommands:
                     "batch writes one worksheet — pass -s to choose it"
                 )
               )
-          path <- worksheetPath(sourcePath, name.value)
+          path <- worksheetPath(sourcePath, name.value, config)
         yield (name.value, path)
 
   /**
@@ -702,479 +844,840 @@ object StreamingWriteCommands:
     sourcePath: Path,
     worksheetPath: String,
     ops: Vector[ScopedOp],
-    batchErrors: Boolean = true
+    batchErrors: Boolean = true,
+    config: ReaderConfig = ReaderConfig.default
   ): IO[
     (
       Map[ARef, StreamingTransform.CellPatch],
-      Option[String],
+      StyleChanges,
       StreamingTransform.WorksheetMetadata,
       String,
-      Vector[OffGridRef]
+      Vector[OffGridRef],
+      Map[ARef, ScopedOp]
     )
   ] =
-    IO.delay {
-      // Read current styles.xml
-      val zipFile = new ZipFile(sourcePath.toFile)
-      val stylesXml =
-        try
-          val stylesEntry = zipFile.getEntry("xl/styles.xml")
-          if stylesEntry != null then
-            new String(zipFile.getInputStream(stylesEntry).readAllBytes(), StandardCharsets.UTF_8)
-          else minimalStylesXml
-        finally zipFile.close()
-
-      val plainOps = ops.map(_.op)
-      val needsColumnMetadata = plainOps.exists {
-        case BatchParser.BatchOp.ColWidth(_, _) | BatchParser.BatchOp.ColHide(_) |
-            BatchParser.BatchOp.ColShow(_) =>
-          true
-        case _ => false
-      }
-      val targetRows = plainOps.collect {
-        case BatchParser.BatchOp.RowHeight(rowNum, _) => Row.from1(rowNum)
-        case BatchParser.BatchOp.RowHide(rowNum) => Row.from1(rowNum)
-        case BatchParser.BatchOp.RowShow(rowNum) => Row.from1(rowNum)
-      }.toSet
-      val existingMetadata =
-        readExistingWorksheetMetadata(sourcePath, worksheetPath, needsColumnMetadata, targetRows)
-      // Every cell a formatted write lands on: its existing xf decides the outcome (GH-560), so
-      // read those xfs once, without materializing the worksheet.
-      val formattedRefs = plainOps.flatMap(formattedTargets).toSet
-      val existingStyles =
-        if formattedRefs.nonEmpty then scanExistingStyles(sourcePath, worksheetPath, formattedRefs)
-        else Map.empty[ARef, Int]
-      // GH-935: the cells holding content inside each merged range, read once: a merge whose
-      // upper-left cell is empty moves the first of them there and rewrites its readers, which a
-      // stream cannot do, so that case is refused rather than diverging from the in-memory merge
-      val mergeRanges = plainOps.collect { case BatchParser.BatchOp.Merge(r) =>
-        parseArea(r)
-      }.flatten
-      // GH-935 review: the file's merged areas, when the batch merges or unmerges: a new merge
-      // absorbs every merge it touches, so no two <mergeCell> entries ever overlap
-      val touchesMerges = plainOps.exists {
-        case _: BatchParser.BatchOp.Merge | _: BatchParser.BatchOp.Unmerge => true
-        case _ => false
-      }
-      val sourceMerges =
-        if touchesMerges then scanMergedRanges(sourcePath, worksheetPath) else Set.empty[CellRange]
-      // GH-935 review 2: replay the batch's merges and unmerges first, so every merge's GROWN
-      // range is known before the worksheet is read: the cells, arrays and links the decisions
-      // below need are scanned over those ranges, not over the requested ones
-      def grownOver(merges: Set[CellRange], r: CellRange): CellRange =
-        SheetEdits.mergeTarget(com.tjclp.xl.sheets.Sheet("stream").copy(mergedRanges = merges), r)
-      val mergeTargets = plainOps
-        .foldLeft((sourceMerges, Vector.empty[CellRange])) {
-          case ((live, acc), BatchParser.BatchOp.Merge(r)) =>
-            parseArea(r).filter(a => a.start != a.end).fold((live, acc)) { requested =>
-              val t = grownOver(live, requested)
-              (live.filterNot(_.intersects(t)) + t, acc :+ t)
+    val fileStyles = IO.blocking(WorkbookFile.binary(sourcePath, config)).flatMap {
+      case true => ExcelIO.instance[IO].withStreamLimits(config).loadStyles(sourcePath).map(Some(_))
+      case false => IO.pure(None)
+    }
+    fileStyles.flatMap { binaryStyles =>
+      IO.blocking {
+        val isBinary = binaryStyles.nonEmpty
+        val stylesXml =
+          if isBinary then ""
+          else
+            scala.util.Using.resource(new ZipFile(sourcePath.toFile)) { zip =>
+              Option(zip.getEntry("xl/styles.xml")).fold(minimalStylesXml)(entry =>
+                scala.util.Using.resource(zip.getInputStream(entry))(in =>
+                  new String(in.readAllBytes(), StandardCharsets.UTF_8)
+                )
+              )
             }
-          case ((live, acc), BatchParser.BatchOp.Unmerge(r)) =>
-            // GH-935 review 3: an unmerge removes every merged area it touches
-            (parseArea(r).fold(live)(u => live.filterNot(_.intersects(u))), acc)
-          case (state, _) => state
+        val plainOps = ops.map(_.op)
+        val needsColumnMetadata = plainOps.exists {
+          case BatchParser.BatchOp.ColWidth(_, _) | BatchParser.BatchOp.ColHide(_) |
+              BatchParser.BatchOp.ColShow(_) =>
+            true
+          case _ => false
         }
-        ._2
-      val mergeContext =
-        if mergeTargets.nonEmpty then
-          scanMergeContext(sourcePath, worksheetPath, mergeTargets ++ mergeRanges)
-        else StreamingTransform.MergeContext(Set.empty, Vector.empty, Vector.empty)
-      val filledInMerges = mergeContext.filled
-      val liveMerges = mutable.Set[CellRange]() ++ sourceMerges
-
-      // Accumulate patches and metadata
-      val cellPatches = mutable.Map[ARef, StreamingTransform.CellPatch]()
-      val contentAreas = plainOps.flatMap(contentTargets)
-      var liveSpills =
-        if contentAreas.nonEmpty then StreamingSpills.read(sourcePath, worksheetPath, contentAreas)
-        else Vector.empty
-      val clearedSpills = mutable.ListBuffer[CellRange]()
-      val columns = mutable.Map[Column, ColumnProperties]() ++ existingMetadata.columns
-      val rowProps = mutable.Map[Row, RowProperties]() ++ existingMetadata.rowProps
-      val summaryLines = mutable.ListBuffer[String]()
-      // GH-628: the cells a dragged putf wrote #REF! into for an off-grid reference
-      val offGrid = mutable.ListBuffer[OffGridRef]()
-      val existingStyleCache = mutable.Map[Int, CellStyle]()
-      val addedStyleIds = mutable.Map[String, Int]()
-      // The xfs this batch appended, by id: a later op that merges onto a cell an earlier op
-      // styled reads the cell's style from here, not from the file
-      val addedStyles = mutable.Map[Int, CellStyle]()
-
-      var currentStylesXml = stylesXml
-      var stylesModified = false
-
-      /** The file's xf `styleId`, decoded once. */
-      def fileStyleById(styleId: Int): CellStyle =
-        existingStyleCache.getOrElseUpdate(
-          styleId,
-          StylePatcher.getStyle(stylesXml, styleId) match
-            case Right(Some(style)) => style
-            case Right(None) =>
-              throw new Exception(s"Existing style ID $styleId was not found")
-            case Left(e) =>
-              throw new Exception(s"Failed to read existing style: ${e.message}")
-        )
-
-      def existingStyleOf(ref: ARef): (Option[Int], CellStyle) =
-        val styleIdOpt = existingStyles.get(ref)
-        (styleIdOpt, styleIdOpt.map(fileStyleById).getOrElse(CellStyle.default))
-
-      /**
-       * The style a cell has at this point of the batch — the xf an earlier op in this batch gave
-       * it, else its xf in the file — which is what the in-memory arms see when they read
-       * `getCellStyle` after the ops before them have applied.
-       */
-      def currentStyleOf(ref: ARef): CellStyle =
-        def byId(id: Int): CellStyle = addedStyles.getOrElse(id, fileStyleById(id))
-        cellPatches.get(ref) match
-          case Some(StreamingTransform.CellPatch.SetStyle(id)) => byId(id)
-          case Some(StreamingTransform.CellPatch.SetStyleAndValue(id, _)) => byId(id)
-          case _ => existingStyleOf(ref)._2
-
-      def registerStyle(cellStyle: CellStyle): Int =
-        addedStyleIds.getOrElseUpdate(
-          cellStyle.canonicalKey,
-          StylePatcher.addStyle(currentStylesXml, cellStyle) match
-            case Right((updatedStyles, addedStyleId)) =>
-              currentStylesXml = updatedStyles
-              stylesModified = true
-              addedStyles(addedStyleId) = cellStyle
-              addedStyleId
-            case Left(e) => throw new Exception(s"Failed to add style: ${e.message}")
-        )
-
-      /**
-       * The xf a formatted write lands on — identical to the in-memory path (ADR-017 invariant 4,
-       * GH-560): an Explicit hint replaces the numFmt on the cell's existing style, keeping its
-       * font, fill and borders (the `applyNumFmt` path); an Inferred one applies only onto a
-       * General cell and otherwise leaves the cell's xf as it is (`Sheet.put`'s merge rule).
-       */
-      def formattedStyleId(ref: ARef, numFmt: NumFmt, hint: FormatHint): Int =
-        val (existingId, existingStyle) = existingStyleOf(ref)
-        (hint, existingId) match
-          case (FormatHint.Inferred, Some(id)) if existingStyle.numFmt != NumFmt.General => id
-          case _ => registerStyle(existingStyle.withNumFmt(numFmt))
-
-      def applyOp(scoped: ScopedOp): Unit =
-        val hint = scoped.hint
-        scoped.op match
-          case BatchParser.BatchOp.Put(refStr, cellValue, formatOpt) =>
-            val ref = ARef.parse(refStr) match
-              case Right(r) => r
-              case Left(e) => throw new Exception(s"Invalid ref '$refStr': $e")
-            formatOpt match
-              case Some(numFmt) =>
-                val styleId = formattedStyleId(ref, numFmt, hint)
-                cellPatches(ref) = StreamingTransform.CellPatch.SetStyleAndValue(styleId, cellValue)
-              case None =>
-                cellPatches(ref) =
-                  StreamingTransform.CellPatch.SetValue(cellValue, preserveStyle = true)
-            summaryLines += s"  PUT $refStr = $cellValue"
-
-          case BatchParser.BatchOp.PutFormula(refStr, formula, formatOpt, _) =>
-            val ref = ARef.parse(refStr) match
-              case Right(r) => r
-              case Left(e) => throw new Exception(s"Invalid ref '$refStr': $e")
-            val formulaText = CellValue.canonicalFormulaText(formula)
-            val formulaValue = CellValue.Formula(formulaText, None)
-            formatOpt match
-              case Some(numFmt) =>
-                // GH-356: a putf format is always explicit — replace the numFmt, keep the font
-                val styleId = formattedStyleId(ref, numFmt, FormatHint.Explicit)
-                cellPatches(ref) =
-                  StreamingTransform.CellPatch.SetStyleAndValue(styleId, formulaValue)
-              case None =>
-                cellPatches(ref) =
-                  StreamingTransform.CellPatch.SetValue(formulaValue, preserveStyle = true)
-            summaryLines += s"  PUTF $refStr = $formula"
-
-          case BatchParser.BatchOp.PutFormulaDragging(rangeStr, formula, fromRef, formatOpt) =>
-            // Parse formula and apply with shifting (same as non-streaming batch mode)
-            val fromARef = ARef.parse(fromRef) match
-              case Right(r) => r
-              case Left(e) => throw new Exception(s"Invalid 'from' ref '$fromRef': $e")
-            val range = CellRange.parse(rangeStr) match
-              case Right(r) => r
-              case Left(e) => throw new Exception(s"Invalid range '$rangeStr': $e")
-            // The TExpr the shift needs (BatchParser.dragExpression: total, typed FORMULA_ERROR)
-            val parsedExpr = BatchParser.dragExpression(formula) match
-              case Right(expr) => expr
-              case Left(err) => throw CliException(CliError.fromXLError(err, None))
-
-            // Apply formula with shifting; GH-356: the explicit format lands on each cell's own xf
-            val startCol = Column.index0(fromARef.col)
-            val startRow = Row.index0(fromARef.row)
-
-            range.cells.foreach { targetRef =>
-              val colDelta = Column.index0(targetRef.col) - startCol
-              val rowDelta = Row.index0(targetRef.row) - startRow
-              val shifted = FormulaShifter.shiftReporting(parsedExpr, colDelta, rowDelta)
-              if shifted.anyVoided then offGrid += OffGridRef(targetRef, shifted.voided)
-              val shiftedFormula = FormulaPrinter.printFileForm(shifted.expr)
-              val formulaValue = CellValue.Formula(shiftedFormula, None)
-              cellPatches(targetRef) = formatOpt match
-                case Some(numFmt) =>
-                  val styleId = formattedStyleId(targetRef, numFmt, FormatHint.Explicit)
-                  StreamingTransform.CellPatch.SetStyleAndValue(styleId, formulaValue)
-                case None =>
-                  StreamingTransform.CellPatch.SetValue(formulaValue, preserveStyle = true)
-            }
-            summaryLines += s"  PUTF $rangeStr = $formula (from $fromRef, ${range.cells.size} formulas)"
-
-          case BatchParser.BatchOp.PutFormulas(rangeStr, formulas, formatOpt) =>
-            val range = CellRange.parse(rangeStr) match
-              case Right(r) => r
-              case Left(e) => throw new Exception(s"Invalid range '$rangeStr': $e")
-            val cells = range.cellsRowMajor.toVector
-            if cells.length != formulas.length then
-              throw new Exception(
-                s"Range $rangeStr has ${cells.length} cells but ${formulas.length} formulas provided"
+        val targetRows = plainOps.collect {
+          case BatchParser.BatchOp.RowHeight(rowNum, _) => Row.from1(rowNum)
+          case BatchParser.BatchOp.RowHide(rowNum) => Row.from1(rowNum)
+          case BatchParser.BatchOp.RowShow(rowNum) => Row.from1(rowNum)
+        }.toSet
+        val touchesMerges = plainOps.exists {
+          case _: BatchParser.BatchOp.Merge | _: BatchParser.BatchOp.Unmerge => true
+          case _ => false
+        }
+        val allCells = CellRange(ARef.from0(0, 0), ARef.from0(Column.MaxIndex0, Row.MaxIndex0))
+        val layout =
+          Option.when(isBinary && (needsColumnMetadata || targetRows.nonEmpty || touchesMerges))(
+            readResult(
+              XlsbStreamEdits.scanLayout(
+                sourcePath,
+                worksheetPath,
+                needsColumnMetadata,
+                targetRows,
+                if touchesMerges then Vector(allCells) else Vector.empty,
+                config
               )
-            // GH-356: the explicit format lands on each cell's own xf (font kept, numFmt replaced)
-            cells.zip(formulas).foreach { case (ref, formula) =>
-              val formulaText = CellValue.canonicalFormulaText(formula)
-              val formulaValue = CellValue.Formula(formulaText, None)
-              cellPatches(ref) = formatOpt match
-                case Some(numFmt) =>
-                  val styleId = formattedStyleId(ref, numFmt, FormatHint.Explicit)
-                  StreamingTransform.CellPatch.SetStyleAndValue(styleId, formulaValue)
-                case None =>
-                  StreamingTransform.CellPatch.SetValue(formulaValue, preserveStyle = true)
-            }
-            summaryLines += s"  PUTF $rangeStr = [${formulas.length} formulas]"
-
-          case BatchParser.BatchOp.PutValues(rangeStr, values) =>
-            val range = CellRange.parse(rangeStr) match
-              case Right(r) => r
-              case Left(e) => throw new Exception(s"Invalid range '$rangeStr': $e")
-            val cells = range.cellsRowMajor.toVector
-            if cells.length != values.length then
-              throw new Exception(
-                s"Range $rangeStr has ${cells.length} cells but ${values.length} values provided"
+            )
+          )
+        val existingMetadata =
+          if isBinary then
+            layout.fold(ExistingWorksheetMetadata(Map.empty, Map.empty))(l =>
+              ExistingWorksheetMetadata(l.columns, l.rows)
+            )
+          else
+            readExistingWorksheetMetadata(
+              sourcePath,
+              worksheetPath,
+              needsColumnMetadata,
+              targetRows
+            )
+        // Every cell a formatted write lands on: its existing xf decides the outcome (GH-560), so
+        // read those xfs once, without materializing the worksheet.
+        val formattedRefs = plainOps.flatMap(formattedTargets).toSet
+        val existingStyles =
+          if formattedRefs.nonEmpty then
+            if isBinary then
+              readResult(
+                XlsbStreamEdits.scanStyles(sourcePath, worksheetPath, formattedRefs, config)
               )
-            // The op-level `format` (GH-416) is the Explicit hint for every element; detected
-            // formats inside the array are Inferred (GH-560)
-            cells.zip(values).foreach { case (ref, pv) =>
-              pv.format match
+            else scanExistingStyles(sourcePath, worksheetPath, formattedRefs)
+          else Map.empty[ARef, Int]
+        // GH-935: the cells holding content inside each merged range, read once: a merge whose
+        // upper-left cell is empty moves the first of them there and rewrites its readers, which a
+        // stream cannot do, so that case is refused rather than diverging from the in-memory merge
+        val mergeRanges = plainOps.collect { case BatchParser.BatchOp.Merge(r) =>
+          parseArea(r)
+        }.flatten
+        // GH-935 review: the file's merged areas, when the batch merges or unmerges: a new merge
+        // absorbs every merge it touches, so no two <mergeCell> entries ever overlap
+        val sourceMerges =
+          if isBinary then layout.fold(Set.empty[CellRange])(_.merges)
+          else if touchesMerges then scanMergedRanges(sourcePath, worksheetPath)
+          else Set.empty[CellRange]
+        // GH-935 review 2: replay the batch's merges and unmerges first, so every merge's GROWN
+        // range is known before the worksheet is read: the cells, arrays and links the decisions
+        // below need are scanned over those ranges, not over the requested ones
+        def grownOver(merges: Set[CellRange], r: CellRange): CellRange =
+          SheetEdits.mergeTarget(com.tjclp.xl.sheets.Sheet("stream").copy(mergedRanges = merges), r)
+        val mergeTargets = plainOps
+          .foldLeft((sourceMerges, Vector.empty[CellRange])) {
+            case ((live, acc), BatchParser.BatchOp.Merge(r)) =>
+              parseArea(r).filter(a => a.start != a.end).fold((live, acc)) { requested =>
+                val t = grownOver(live, requested)
+                (live.filterNot(_.intersects(t)) + t, acc :+ t)
+              }
+            case ((live, acc), BatchParser.BatchOp.Unmerge(r)) =>
+              // GH-935 review 3: an unmerge removes every merged area it touches
+              (parseArea(r).fold(live)(u => live.filterNot(_.intersects(u))), acc)
+            case (state, _) => state
+          }
+          ._2
+        val mergeContext =
+          if mergeTargets.nonEmpty then
+            if isBinary then
+              readResult(
+                XlsbStreamEdits
+                  .mergeContext(sourcePath, worksheetPath, mergeTargets ++ mergeRanges, config)
+              )
+            else scanMergeContext(sourcePath, worksheetPath, mergeTargets ++ mergeRanges)
+          else StreamingTransform.MergeContext(Set.empty, Vector.empty, Vector.empty)
+        val filledInMerges = mergeContext.filled
+        val liveMerges = mutable.Set[CellRange]() ++ sourceMerges
+
+        // Accumulate patches and metadata
+        val cellPatches = mutable.Map[ARef, StreamingTransform.CellPatch]()
+        val mergeClears = mutable.Map.empty[ARef, ScopedOp]
+        val contentAreas = plainOps.flatMap(contentTargets)
+        var liveSpills =
+          if contentAreas.nonEmpty then
+            spills(sourcePath, worksheetPath, contentAreas, isBinary, config)
+          else Vector.empty
+        val clearedSpills = mutable.ListBuffer[CellRange]()
+        val columns = mutable.Map[Column, ColumnProperties]() ++ existingMetadata.columns
+        val rowProps = mutable.Map[Row, RowProperties]() ++ existingMetadata.rowProps
+        val summaryLines = mutable.ListBuffer[String]()
+        // GH-628: the cells a dragged putf wrote #REF! into for an off-grid reference
+        val offGrid = mutable.ListBuffer[OffGridRef]()
+        val existingStyleCache = mutable.Map[Int, CellStyle]()
+        val addedStyleIds = mutable.Map[(Option[Int], String), Int]()
+        val appended = mutable.ArrayBuffer.empty[(Option[Int], CellStyle)]
+        // The xfs this batch appended, by id: a later op that merges onto a cell an earlier op
+        // styled reads the cell's style from here, not from the file
+        val addedStyles = mutable.Map[Int, CellStyle]()
+
+        var currentStylesXml = stylesXml
+        var stylesModified = false
+
+        /** The file's xf `styleId`, decoded once. */
+        def fileStyleById(styleId: Int): CellStyle =
+          existingStyleCache.getOrElseUpdate(
+            styleId,
+            binaryStyles.fold(StylePatcher.getStyle(stylesXml, styleId))(table =>
+              Right(table.styleAt(styleId))
+            ) match
+              case Right(Some(style)) => style
+              case Right(None) =>
+                throw new Exception(s"Existing style ID $styleId was not found")
+              case Left(e) =>
+                throw new Exception(s"Failed to read existing style: ${e.message}")
+          )
+
+        def existingStyleOf(ref: ARef): (Option[Int], CellStyle) =
+          val styleIdOpt = existingStyles.get(ref)
+          (styleIdOpt, styleIdOpt.map(fileStyleById).getOrElse(CellStyle.default))
+
+        /**
+         * The style a cell has at this point of the batch — the xf an earlier op in this batch gave
+         * it, else its xf in the file — which is what the in-memory arms see when they read
+         * `getCellStyle` after the ops before them have applied.
+         */
+        def currentStyleOf(ref: ARef): CellStyle =
+          def byId(id: Int): CellStyle = addedStyles.getOrElse(id, fileStyleById(id))
+          cellPatches.get(ref) match
+            case Some(StreamingTransform.CellPatch.SetStyle(id)) => byId(id)
+            case Some(StreamingTransform.CellPatch.SetStyleAndValue(id, _)) => byId(id)
+            case _ => existingStyleOf(ref)._2
+
+        def registerStyle(cellStyle: CellStyle, base: Option[Int]): Int =
+          addedStyleIds.getOrElseUpdate(
+            (if isBinary then base else None, cellStyle.canonicalKey),
+            if isBinary then
+              val st = binaryStyles.getOrElse(WorkbookStyles.default)
+              val same = base
+                .filter(id => st.styleAt(id).contains(cellStyle))
+                .orElse(Option.when(base.isEmpty)(st.cellStyles.indexOf(cellStyle)).filter(_ >= 0))
+              same.getOrElse {
+                val id = st.cellStyles.size + appended.size
+                appended += base -> cellStyle; addedStyles(id) = cellStyle; id
+              }
+            else
+              StylePatcher.addStyle(currentStylesXml, cellStyle) match
+                case Right((updatedStyles, addedStyleId)) =>
+                  currentStylesXml = updatedStyles
+                  stylesModified = true
+                  addedStyles(addedStyleId) = cellStyle
+                  addedStyleId
+                case Left(e) => throw new Exception(s"Failed to add style: ${e.message}")
+          )
+
+        /**
+         * The xf a formatted write lands on — identical to the in-memory path (ADR-017 invariant 4,
+         * GH-560): an Explicit hint replaces the numFmt on the cell's existing style, keeping its
+         * font, fill and borders (the `applyNumFmt` path); an Inferred one applies only onto a
+         * General cell and otherwise leaves the cell's xf as it is (`Sheet.put`'s merge rule).
+         */
+        def formattedStyleId(ref: ARef, numFmt: NumFmt, hint: FormatHint): Int =
+          val (existingId, existingStyle) = existingStyleOf(ref)
+          (hint, existingId) match
+            case (FormatHint.Inferred, Some(id)) if existingStyle.numFmt != NumFmt.General => id
+            case _ => registerStyle(existingStyle.withNumFmt(numFmt), existingId)
+
+        def applyOp(scoped: ScopedOp): Unit =
+          val hint = scoped.hint
+          scoped.op match
+            case BatchParser.BatchOp.Put(refStr, cellValue, formatOpt) =>
+              val ref = ARef.parse(refStr) match
+                case Right(r) => r
+                case Left(e) => throw new Exception(s"Invalid ref '$refStr': $e")
+              formatOpt match
                 case Some(numFmt) =>
                   val styleId = formattedStyleId(ref, numFmt, hint)
                   cellPatches(ref) =
-                    StreamingTransform.CellPatch.SetStyleAndValue(styleId, pv.cellValue)
+                    StreamingTransform.CellPatch.SetStyleAndValue(styleId, cellValue)
                 case None =>
                   cellPatches(ref) =
-                    StreamingTransform.CellPatch.SetValue(pv.cellValue, preserveStyle = true)
-            }
-            summaryLines += s"  PUT $rangeStr = [${values.length} values]"
+                    StreamingTransform.CellPatch.SetValue(cellValue, preserveStyle = true)
+              summaryLines += s"  PUT $refStr = $cellValue"
 
-          case BatchParser.BatchOp.Style(rangeStr, props) =>
-            val range = CellRange.parse(rangeStr) match
-              case Right(r) => r
-              case Left(e) => throw new Exception(s"Invalid range '$rangeStr': $e")
+            case BatchParser.BatchOp.PutFormula(refStr, formula, formatOpt, _) =>
+              val ref = ARef.parse(refStr) match
+                case Right(r) => r
+                case Left(e) => throw new Exception(s"Invalid ref '$refStr': $e")
+              val formulaText = CellValue.canonicalFormulaText(formula)
+              val formulaValue = CellValue.Formula(formulaText, None)
+              formatOpt match
+                case Some(numFmt) =>
+                  // GH-356: a putf format is always explicit — replace the numFmt, keep the font
+                  val styleId = formattedStyleId(ref, numFmt, FormatHint.Explicit)
+                  cellPatches(ref) =
+                    StreamingTransform.CellPatch.SetStyleAndValue(styleId, formulaValue)
+                case None =>
+                  cellPatches(ref) =
+                    StreamingTransform.CellPatch.SetValue(formulaValue, preserveStyle = true)
+              summaryLines += s"  PUTF $refStr = $formula"
 
-            // The op's properties as a style, built as StyleBuilder would
-            val overlay = buildCellStyleFromPropsSync(props)
+            case BatchParser.BatchOp.PutFormulaDragging(rangeStr, formula, fromRef, formatOpt) =>
+              // Parse formula and apply with shifting (same as non-streaming batch mode)
+              val fromARef = ARef.parse(fromRef) match
+                case Right(r) => r
+                case Left(e) => throw new Exception(s"Invalid 'from' ref '$fromRef': $e")
+              val range = CellRange.parse(rangeStr) match
+                case Right(r) => r
+                case Left(e) => throw new Exception(s"Invalid range '$rangeStr': $e")
+              // The TExpr the shift needs (BatchParser.dragExpression: total, typed FORMULA_ERROR)
+              val parsedExpr = BatchParser.dragExpression(formula) match
+                case Right(expr) => expr
+                case Left(err) => throw CliException(CliError.fromXLError(err, None))
 
-            // `replace`: every cell gets the overlay as its whole xf. Otherwise (the default) the
-            // overlay is laid over each cell's CURRENT style — the xf an earlier op in this batch
-            // gave it, else its xf in the file — through the very merge the in-memory arm uses, so
-            // a `put … "format":"percent"` followed by `style … "bold":true` is bold AND percent
-            // on both paths (ADR-017 invariant 2)
-            def styleIdFor(ref: ARef): Int =
-              if props.replace then registerStyle(overlay)
-              else registerStyle(StyleBuilder.mergeStyles(currentStyleOf(ref), overlay))
+              // Apply formula with shifting; GH-356: the explicit format lands on each cell's own xf
+              val startCol = Column.index0(fromARef.col)
+              val startRow = Row.index0(fromARef.row)
 
-            // Apply to all cells in range, keeping any value an earlier op wrote
-            range.cells.foreach { ref =>
-              val styleId = styleIdFor(ref)
-              cellPatches(ref) = cellPatches.get(ref) match
-                case Some(StreamingTransform.CellPatch.SetValue(value, _)) =>
-                  StreamingTransform.CellPatch.SetStyleAndValue(styleId, value)
-                case Some(StreamingTransform.CellPatch.SetStyleAndValue(_, value)) =>
-                  StreamingTransform.CellPatch.SetStyleAndValue(styleId, value)
+              range.cells.foreach { targetRef =>
+                val colDelta = Column.index0(targetRef.col) - startCol
+                val rowDelta = Row.index0(targetRef.row) - startRow
+                val shifted = FormulaShifter.shiftReporting(parsedExpr, colDelta, rowDelta)
+                if shifted.anyVoided then offGrid += OffGridRef(targetRef, shifted.voided)
+                val shiftedFormula = FormulaPrinter.printFileForm(shifted.expr)
+                val formulaValue = CellValue.Formula(shiftedFormula, None)
+                cellPatches(targetRef) = formatOpt match
+                  case Some(numFmt) =>
+                    val styleId = formattedStyleId(targetRef, numFmt, FormatHint.Explicit)
+                    StreamingTransform.CellPatch.SetStyleAndValue(styleId, formulaValue)
+                  case None =>
+                    StreamingTransform.CellPatch.SetValue(formulaValue, preserveStyle = true)
+              }
+              summaryLines += s"  PUTF $rangeStr = $formula (from $fromRef, ${range.cells.size} formulas)"
+
+            case BatchParser.BatchOp.PutFormulas(rangeStr, formulas, formatOpt) =>
+              val range = CellRange.parse(rangeStr) match
+                case Right(r) => r
+                case Left(e) => throw new Exception(s"Invalid range '$rangeStr': $e")
+              val cells = range.cellsRowMajor.toVector
+              if cells.length != formulas.length then
+                throw new Exception(
+                  s"Range $rangeStr has ${cells.length} cells but ${formulas.length} formulas provided"
+                )
+              // GH-356: the explicit format lands on each cell's own xf (font kept, numFmt replaced)
+              cells.zip(formulas).foreach { case (ref, formula) =>
+                val formulaText = CellValue.canonicalFormulaText(formula)
+                val formulaValue = CellValue.Formula(formulaText, None)
+                cellPatches(ref) = formatOpt match
+                  case Some(numFmt) =>
+                    val styleId = formattedStyleId(ref, numFmt, FormatHint.Explicit)
+                    StreamingTransform.CellPatch.SetStyleAndValue(styleId, formulaValue)
+                  case None =>
+                    StreamingTransform.CellPatch.SetValue(formulaValue, preserveStyle = true)
+              }
+              summaryLines += s"  PUTF $rangeStr = [${formulas.length} formulas]"
+
+            case BatchParser.BatchOp.PutValues(rangeStr, values) =>
+              val range = CellRange.parse(rangeStr) match
+                case Right(r) => r
+                case Left(e) => throw new Exception(s"Invalid range '$rangeStr': $e")
+              val cells = range.cellsRowMajor.toVector
+              if cells.length != values.length then
+                throw new Exception(
+                  s"Range $rangeStr has ${cells.length} cells but ${values.length} values provided"
+                )
+              // The op-level `format` (GH-416) is the Explicit hint for every element; detected
+              // formats inside the array are Inferred (GH-560)
+              cells.zip(values).foreach { case (ref, pv) =>
+                pv.format match
+                  case Some(numFmt) =>
+                    val styleId = formattedStyleId(ref, numFmt, hint)
+                    cellPatches(ref) =
+                      StreamingTransform.CellPatch.SetStyleAndValue(styleId, pv.cellValue)
+                  case None =>
+                    cellPatches(ref) =
+                      StreamingTransform.CellPatch.SetValue(pv.cellValue, preserveStyle = true)
+              }
+              summaryLines += s"  PUT $rangeStr = [${values.length} values]"
+
+            case BatchParser.BatchOp.Style(rangeStr, props) =>
+              val range = CellRange.parse(rangeStr) match
+                case Right(r) => r
+                case Left(e) => throw new Exception(s"Invalid range '$rangeStr': $e")
+
+              // The op's properties as a style, built as StyleBuilder would
+              val overlay = buildCellStyleFromPropsSync(props)
+
+              // `replace`: every cell gets the overlay as its whole xf. Otherwise (the default) the
+              // overlay is laid over each cell's CURRENT style — the xf an earlier op in this batch
+              // gave it, else its xf in the file — through the very merge the in-memory arm uses, so
+              // a `put … "format":"percent"` followed by `style … "bold":true` is bold AND percent
+              // on both paths (ADR-017 invariant 2)
+              def styleIdFor(ref: ARef): Int =
+                if props.replace then registerStyle(overlay, None)
+                else
+                  registerStyle(
+                    StyleBuilder.mergeStyles(currentStyleOf(ref), overlay),
+                    existingStyles.get(ref)
+                  )
+
+              // Apply to all cells in range, keeping any value an earlier op wrote
+              range.cells.foreach { ref =>
+                val styleId = styleIdFor(ref)
+                cellPatches(ref) = cellPatches.get(ref) match
+                  case Some(StreamingTransform.CellPatch.SetValue(value, _)) =>
+                    StreamingTransform.CellPatch.SetStyleAndValue(styleId, value)
+                  case Some(StreamingTransform.CellPatch.SetStyleAndValue(_, value)) =>
+                    StreamingTransform.CellPatch.SetStyleAndValue(styleId, value)
+                  case _ =>
+                    StreamingTransform.CellPatch.SetStyle(styleId)
+              }
+              summaryLines += s"  STYLE $rangeStr"
+
+            case BatchParser.BatchOp.Merge(rangeStr)
+                if parseArea(rangeStr)
+                  .exists(r => r.start == r.end && !liveMerges.exists(_.contains(r.start))) =>
+              // GH-935 review 4: a single cell is nothing to merge, as in Excel
+              summaryLines += s"  MERGE $rangeStr (a single cell: nothing to merge)"
+
+            case BatchParser.BatchOp.Merge(rangeStr) =>
+              val requested = parseArea(rangeStr).getOrElse(
+                throw new Exception(s"Invalid range '$rangeStr'")
+              )
+              // the merge covers the bounding box of every merged area it touches, as in memory
+              val range = grownOver(liveMerges.toSet, requested)
+              // GH-935: what each cell holds at this point of the batch: an earlier op's value patch
+              // decides, else the file (less what an earlier merge or spill release emptied)
+              def holdsValue(ref: ARef): Boolean = cellPatches.get(ref) match
+                case Some(StreamingTransform.CellPatch.SetValue(v, _)) => v != CellValue.Empty
+                case Some(StreamingTransform.CellPatch.SetStyleAndValue(_, v)) =>
+                  v != CellValue.Empty
                 case _ =>
-                  StreamingTransform.CellPatch.SetStyle(styleId)
-            }
-            summaryLines += s"  STYLE $rangeStr"
+                  filledInMerges.contains(ref) && !clearedSpills.exists(_.contains(ref))
+              val hiddenCells = SheetEdits.hiddenByMerge(range)
+              def refuse(why: String): Nothing =
+                throw CliException(
+                  CliError(
+                    ErrorCode.UNSUPPORTED_IN_STREAM,
+                    s"merge $rangeStr (merging ${range.toA1}): $why, which streaming mode cannot " +
+                      "do; drop --stream to apply it in memory",
+                    hint = Some("drop --stream to apply it in memory")
+                  )
+                )
+              // GH-935 review 2: the stream applies a merge only where the in-memory merge would do
+              // exactly what it can (clear values); anything else is refused before a byte is written
+              mergeContext.arrays.find(_.intersects(range)).foreach { a =>
+                refuse(
+                  s"it intersects the array formula or data table at ${a.toA1} (Excel refuses a " +
+                    "legacy array or data table; a dynamic spill must be released and re-evaluated)"
+                )
+              }
+              val hiddenFilled =
+                (filledInMerges.iterator ++ cellPatches.keysIterator)
+                  .filter(r => hiddenCells.exists(_.contains(r)))
+                  .exists(holdsValue)
+              if !holdsValue(range.start) && hiddenFilled then
+                refuse(
+                  s"the upper-left cell ${range.start.toA1} is empty, so Excel moves the first " +
+                    "non-empty cell of the range into it and points its readers there"
+                )
+              mergeContext.links.find(l => hiddenCells.exists(_.intersects(l))).foreach { l =>
+                refuse(
+                  s"the cells it hides carry the hyperlink at ${l.toA1}, which must be removed"
+                )
+              }
+              liveMerges.filterInPlace(m => !m.intersects(range))
+              liveMerges += range
+              // GH-935: the cells the merge hides lose their contents, as Excel's Merge Cells
+              // clears them (each keeps its style). GH-935 review 3: the patch map IS the state of
+              // every touched cell, so each hidden cell holding a value is set to empty (a file cell
+              // by an empty-value patch, a cell only an earlier op created by dropping its patch);
+              // a cell already empty is left alone, and a later op's value still replaces the patch.
+              (cellPatches.keysIterator ++ filledInMerges.iterator).toVector.distinct
+                .filter(r => hiddenCells.exists(_.contains(r)) && holdsValue(r))
+                .foreach { ref =>
+                  mergeClears.update(ref, scoped)
+                  val inFile = filledInMerges.contains(ref)
+                  cellPatches.get(ref) match
+                    case Some(StreamingTransform.CellPatch.SetStyle(styleId)) =>
+                      cellPatches(ref) =
+                        StreamingTransform.CellPatch.SetStyleAndValue(styleId, CellValue.Empty)
+                    case Some(StreamingTransform.CellPatch.SetStyleAndValue(styleId, _)) =>
+                      cellPatches(ref) =
+                        if inFile then
+                          StreamingTransform.CellPatch.SetStyleAndValue(styleId, CellValue.Empty)
+                        else StreamingTransform.CellPatch.SetStyle(styleId)
+                    case Some(StreamingTransform.CellPatch.SetValue(_, _)) =>
+                      if inFile then
+                        cellPatches(ref) = StreamingTransform.CellPatch.SetValue(CellValue.Empty)
+                      else cellPatches -= ref
+                    case _ =>
+                      cellPatches(ref) = StreamingTransform.CellPatch.SetValue(CellValue.Empty)
+                }
+              val absorbed = if range == requested then "" else s" (merged ${range.toA1})"
+              summaryLines += s"  MERGE $rangeStr$absorbed"
 
-          case BatchParser.BatchOp.Merge(rangeStr)
-              if parseArea(rangeStr)
-                .exists(r => r.start == r.end && !liveMerges.exists(_.contains(r.start))) =>
-            // GH-935 review 4: a single cell is nothing to merge, as in Excel
-            summaryLines += s"  MERGE $rangeStr (a single cell: nothing to merge)"
+            case BatchParser.BatchOp.Unmerge(rangeStr) =>
+              val range = parseArea(rangeStr).getOrElse(
+                throw new Exception(s"Invalid range '$rangeStr'")
+              )
+              // GH-935 review 3: every merged area the range touches, as Excel unmerges a selection
+              liveMerges.filterInPlace(m => !m.intersects(range))
+              summaryLines += s"  UNMERGE $rangeStr"
 
-          case BatchParser.BatchOp.Merge(rangeStr) =>
-            val requested = parseArea(rangeStr).getOrElse(
-              throw new Exception(s"Invalid range '$rangeStr'")
-            )
-            // the merge covers the bounding box of every merged area it touches, as in memory
-            val range = grownOver(liveMerges.toSet, requested)
-            // GH-935: what each cell holds at this point of the batch: an earlier op's value patch
-            // decides, else the file (less what an earlier merge or spill release emptied)
-            def holdsValue(ref: ARef): Boolean = cellPatches.get(ref) match
-              case Some(StreamingTransform.CellPatch.SetValue(v, _)) => v != CellValue.Empty
-              case Some(StreamingTransform.CellPatch.SetStyleAndValue(_, v)) => v != CellValue.Empty
-              case _ =>
-                filledInMerges.contains(ref) && !clearedSpills.exists(_.contains(ref))
-            val hiddenCells = SheetEdits.hiddenByMerge(range)
-            def refuse(why: String): Nothing =
+            case BatchParser.BatchOp.ColWidth(colStr, width) =>
+              val col = Column.fromLetter(colStr) match
+                case Right(c) => c
+                case Left(e) => throw new Exception(s"Invalid column '$colStr': $e")
+              columns(col) = columns.getOrElse(col, ColumnProperties()).withWidth(width)
+              summaryLines += s"  COLWIDTH $colStr = $width"
+
+            case BatchParser.BatchOp.RowHeight(rowNum, height) =>
+              val row = Row.from1(rowNum)
+              rowProps(row) = rowProps.getOrElse(row, RowProperties()).copy(height = Some(height))
+              summaryLines += s"  ROWHEIGHT $rowNum = $height"
+
+            case BatchParser.BatchOp.ColHide(colStr) =>
+              val col = Column.fromLetter(colStr) match
+                case Right(c) => c
+                case Left(e) => throw new Exception(s"Invalid column '$colStr': $e")
+              val existing = columns.getOrElse(col, ColumnProperties())
+              columns(col) = existing.copy(hidden = true)
+              summaryLines += s"  COL-HIDE $colStr"
+
+            case BatchParser.BatchOp.ColShow(colStr) =>
+              val col = Column.fromLetter(colStr) match
+                case Right(c) => c
+                case Left(e) => throw new Exception(s"Invalid column '$colStr': $e")
+              val existing = columns.getOrElse(col, ColumnProperties())
+              columns(col) = existing.copy(hidden = false)
+              summaryLines += s"  COL-SHOW $colStr"
+
+            case BatchParser.BatchOp.RowHide(rowNum) =>
+              val row = Row.from1(rowNum)
+              val existing = rowProps.getOrElse(row, RowProperties())
+              rowProps(row) = existing.copy(hidden = true)
+              summaryLines += s"  ROW-HIDE $rowNum"
+
+            case BatchParser.BatchOp.RowShow(rowNum) =>
+              val row = Row.from1(rowNum)
+              val existing = rowProps.getOrElse(row, RowProperties())
+              rowProps(row) = existing.copy(hidden = false)
+              summaryLines += s"  ROW-SHOW $rowNum"
+
+            // Every op `isStreamable` rejects was refused by `batch` before any byte was written
+            // (UNSUPPORTED_IN_STREAM, by index). Should a caller ever bypass that guard, the failure
+            // stays typed — `BATCH_OP_FAILED` by index carrying this text and hint, never a stack
+            // trace.
+            case other =>
               throw CliException(
                 CliError(
                   ErrorCode.UNSUPPORTED_IN_STREAM,
-                  s"merge $rangeStr (merging ${range.toA1}): $why, which streaming mode cannot " +
-                    "do; drop --stream to apply it in memory",
+                  s"op '${OpRegistry.nameOf(other)}' is not supported in streaming mode; " +
+                    "drop --stream to apply it in memory",
                   hint = Some("drop --stream to apply it in memory")
                 )
               )
-            // GH-935 review 2: the stream applies a merge only where the in-memory merge would do
-            // exactly what it can (clear values); anything else is refused before a byte is written
-            mergeContext.arrays.find(_.intersects(range)).foreach { a =>
-              refuse(
-                s"it intersects the array formula or data table at ${a.toA1} (Excel refuses a " +
-                  "legacy array or data table; a dynamic spill must be released and re-evaluated)"
-              )
-            }
-            val hiddenFilled =
-              (filledInMerges.iterator ++ cellPatches.keysIterator)
-                .filter(r => hiddenCells.exists(_.contains(r)))
-                .exists(holdsValue)
-            if !holdsValue(range.start) && hiddenFilled then
-              refuse(
-                s"the upper-left cell ${range.start.toA1} is empty, so Excel moves the first " +
-                  "non-empty cell of the range into it and points its readers there"
-              )
-            mergeContext.links.find(l => hiddenCells.exists(_.intersects(l))).foreach { l =>
-              refuse(s"the cells it hides carry the hyperlink at ${l.toA1}, which must be removed")
-            }
-            liveMerges.filterInPlace(m => !m.intersects(range))
-            liveMerges += range
-            // GH-935: the cells the merge hides lose their contents, as Excel's Merge Cells
-            // clears them (each keeps its style). GH-935 review 3: the patch map IS the state of
-            // every touched cell, so each hidden cell holding a value is set to empty (a file cell
-            // by an empty-value patch, a cell only an earlier op created by dropping its patch);
-            // a cell already empty is left alone, and a later op's value still replaces the patch.
-            (cellPatches.keysIterator ++ filledInMerges.iterator).toVector.distinct
-              .filter(r => hiddenCells.exists(_.contains(r)) && holdsValue(r))
-              .foreach { ref =>
-                val inFile = filledInMerges.contains(ref)
-                cellPatches.get(ref) match
-                  case Some(StreamingTransform.CellPatch.SetStyle(styleId)) =>
-                    cellPatches(ref) =
-                      StreamingTransform.CellPatch.SetStyleAndValue(styleId, CellValue.Empty)
-                  case Some(StreamingTransform.CellPatch.SetStyleAndValue(styleId, _)) =>
-                    cellPatches(ref) =
-                      if inFile then
-                        StreamingTransform.CellPatch.SetStyleAndValue(styleId, CellValue.Empty)
-                      else StreamingTransform.CellPatch.SetStyle(styleId)
-                  case Some(StreamingTransform.CellPatch.SetValue(_, _)) =>
-                    if inFile then
-                      cellPatches(ref) = StreamingTransform.CellPatch.SetValue(CellValue.Empty)
-                    else cellPatches -= ref
-                  case _ =>
-                    cellPatches(ref) = StreamingTransform.CellPatch.SetValue(CellValue.Empty)
-              }
-            val absorbed = if range == requested then "" else s" (merged ${range.toA1})"
-            summaryLines += s"  MERGE $rangeStr$absorbed"
 
-          case BatchParser.BatchOp.Unmerge(rangeStr) =>
-            val range = parseArea(rangeStr).getOrElse(
-              throw new Exception(s"Invalid range '$rangeStr'")
-            )
-            // GH-935 review 3: every merged area the range touches, as Excel unmerges a selection
-            liveMerges.filterInPlace(m => !m.intersects(range))
-            summaryLines += s"  UNMERGE $rangeStr"
+        // Every failure while applying an op is `BATCH_OP_FAILED` naming the op's 1-based index and
+        // name, with the cause's text as the suffix and `location.opIndex` set — the same rewrap the
+        // in-memory path applies (`BatchParser.opFailed`), so an agent reads one shape on both paths
+        ops.foreach { scoped =>
+          try
+            val targets = contentTargets(scoped.op)
+            val released = StreamingSpills
+              .release(liveSpills, targets)
+              .fold(spill => throw CliException(CliError.fromSpillBlocked(spill)), identity)
+            clearedSpills ++= released.map(_.extent)
+            liveSpills = liveSpills.filterNot(released.contains)
+            applyOp(scoped)
+          catch
+            case scala.util.control.NonFatal(cause) =>
+              if batchErrors then throw BatchParser.opFailed(scoped, cause)
+              else throw cause
+        }
 
-          case BatchParser.BatchOp.ColWidth(colStr, width) =>
-            val col = Column.fromLetter(colStr) match
-              case Right(c) => c
-              case Left(e) => throw new Exception(s"Invalid column '$colStr': $e")
-            columns(col) = columns.getOrElse(col, ColumnProperties()).withWidth(width)
-            summaryLines += s"  COLWIDTH $colStr = $width"
+        val worksheetMetadata = StreamingTransform.WorksheetMetadata(
+          columns = columns.toMap,
+          // the whole merge table when the batch touched it: what is left of the file's plus the
+          // new ones; every file merge no longer present is removed
+          addMerges = if touchesMerges then liveMerges.toSet else Set.empty,
+          removeMerges = if touchesMerges then sourceMerges -- liveMerges else Set.empty,
+          rowProps = rowProps.toMap,
+          clearContents = clearedSpills.toVector
+        )
 
-          case BatchParser.BatchOp.RowHeight(rowNum, height) =>
-            val row = Row.from1(rowNum)
-            rowProps(row) = rowProps.getOrElse(row, RowProperties()).copy(height = Some(height))
-            summaryLines += s"  ROWHEIGHT $rowNum = $height"
+        val updatedStylesXml = if stylesModified then Some(currentStylesXml) else None
 
-          case BatchParser.BatchOp.ColHide(colStr) =>
-            val col = Column.fromLetter(colStr) match
-              case Right(c) => c
-              case Left(e) => throw new Exception(s"Invalid column '$colStr': $e")
-            val existing = columns.getOrElse(col, ColumnProperties())
-            columns(col) = existing.copy(hidden = true)
-            summaryLines += s"  COL-HIDE $colStr"
-
-          case BatchParser.BatchOp.ColShow(colStr) =>
-            val col = Column.fromLetter(colStr) match
-              case Right(c) => c
-              case Left(e) => throw new Exception(s"Invalid column '$colStr': $e")
-            val existing = columns.getOrElse(col, ColumnProperties())
-            columns(col) = existing.copy(hidden = false)
-            summaryLines += s"  COL-SHOW $colStr"
-
-          case BatchParser.BatchOp.RowHide(rowNum) =>
-            val row = Row.from1(rowNum)
-            val existing = rowProps.getOrElse(row, RowProperties())
-            rowProps(row) = existing.copy(hidden = true)
-            summaryLines += s"  ROW-HIDE $rowNum"
-
-          case BatchParser.BatchOp.RowShow(rowNum) =>
-            val row = Row.from1(rowNum)
-            val existing = rowProps.getOrElse(row, RowProperties())
-            rowProps(row) = existing.copy(hidden = false)
-            summaryLines += s"  ROW-SHOW $rowNum"
-
-          // Every op `isStreamable` rejects was refused by `batch` before any byte was written
-          // (UNSUPPORTED_IN_STREAM, by index). Should a caller ever bypass that guard, the failure
-          // stays typed — `BATCH_OP_FAILED` by index carrying this text and hint, never a stack
-          // trace.
-          case other =>
-            throw CliException(
-              CliError(
-                ErrorCode.UNSUPPORTED_IN_STREAM,
-                s"op '${OpRegistry.nameOf(other)}' is not supported in streaming mode; " +
-                  "drop --stream to apply it in memory",
-                hint = Some("drop --stream to apply it in memory")
-              )
-            )
-
-      // Every failure while applying an op is `BATCH_OP_FAILED` naming the op's 1-based index and
-      // name, with the cause's text as the suffix and `location.opIndex` set — the same rewrap the
-      // in-memory path applies (`BatchParser.opFailed`), so an agent reads one shape on both paths
-      ops.foreach { scoped =>
-        try
-          val targets = contentTargets(scoped.op)
-          val released = StreamingSpills
-            .release(liveSpills, targets)
-            .fold(spill => throw CliException(CliError.fromSpillBlocked(spill)), identity)
-          clearedSpills ++= released.map(_.extent)
-          liveSpills = liveSpills.filterNot(released.contains)
-          applyOp(scoped)
-        catch
-          case scala.util.control.NonFatal(cause) =>
-            if batchErrors then throw BatchParser.opFailed(scoped, cause)
-            else throw cause
+        (
+          cellPatches.toMap,
+          if isBinary then StyleChanges.Binary(appended.toVector)
+          else StyleChanges.Xml(updatedStylesXml),
+          worksheetMetadata,
+          summaryLines.mkString("\n"),
+          offGrid.toVector,
+          mergeClears.iterator.filter { (ref, _) =>
+            filledInMerges.contains(ref) ||
+            cellPatches.get(ref).flatMap(writtenValue).exists(_ != CellValue.Empty)
+          }.toMap
+        )
       }
-
-      val worksheetMetadata = StreamingTransform.WorksheetMetadata(
-        columns = columns.toMap,
-        // the whole merge table when the batch touched it: what is left of the file's plus the
-        // new ones; every file merge no longer present is removed
-        addMerges = if touchesMerges then liveMerges.toSet else Set.empty,
-        removeMerges = if touchesMerges then sourceMerges -- liveMerges else Set.empty,
-        rowProps = rowProps.toMap,
-        clearContents = clearedSpills.toVector
-      )
-
-      val updatedStylesXml = if stylesModified then Some(currentStylesXml) else None
-
-      (
-        cellPatches.toMap,
-        updatedStylesXml,
-        worksheetMetadata,
-        summaryLines.mkString("\n"),
-        offGrid.toVector
-      )
     }
+
+  /** GH-948: the evaluator's name-chain limit (`NameWalk.MaxDepth`); a longer chain is opaque. */
+  private val MaxNameChain = 100
+
+  /**
+   * GH-948: whether a worksheet's XML holds a shared formula (`t="shared"`), so a streamed `#REF!`
+   * text may be the placeholder for an unresolved shared child rather than a stored `#REF!`.
+   * Scans the part's bytes in constant memory; a part it cannot find or read answers true.
+   */
+  private def sharesFormulas(path: Path, sheet: SheetName, config: ReaderConfig): IO[Boolean] =
+    worksheetPath(path, sheet.value, config)
+      .flatMap { entry =>
+        Resource
+          .fromAutoCloseable(IO.blocking(new ZipFile(path.toFile)))
+          .use { zip =>
+            Option(zip.getEntry(entry)) match
+              case None => IO.pure(true)
+              case Some(part) =>
+                Resource
+                  .fromAutoCloseable(IO.blocking(zip.getInputStream(part)))
+                  .use(in => IO.blocking(containsSharedAttribute(in)))
+          }
+      }
+      .handleError(_ => true)
+
+  private val SharedValues =
+    Vector("\"shared\"", "'shared'").map(_.getBytes(StandardCharsets.US_ASCII))
+
+  /** Whether the stream holds a quoted `shared` attribute value, read in fixed-size chunks. */
+  private def containsSharedAttribute(in: java.io.InputStream): Boolean =
+    val overlap = SharedValues.map(_.length).max - 1
+    val buffer = new Array[Byte](64 * 1024 + overlap)
+    def found(limit: Int): Boolean =
+      SharedValues.exists { needle =>
+        (0 to limit - needle.length).exists { i =>
+          needle.indices.forall(j => buffer(i + j) == needle(j))
+        }
+      }
+    @scala.annotation.tailrec
+    def scan(kept: Int): Boolean =
+      val read = in.read(buffer, kept, buffer.length - kept)
+      if read <= 0 then false
+      else
+        val limit = kept + read
+        if found(limit) then true
+        else
+          val keep = math.min(overlap, limit)
+          System.arraycopy(buffer, limit - keep, buffer, 0, keep)
+          scan(keep)
+    scan(0)
+
+  private def writtenValue(patch: StreamingTransform.CellPatch): Option[CellValue] =
+    import StreamingTransform.CellPatch
+    patch match
+      case CellPatch.SetValue(value, _) => Some(value)
+      case CellPatch.SetStyleAndValue(_, value) => Some(value)
+      case CellPatch.SetStyle(_) => None
+
+  /**
+   * GH-948: a streamed write cannot refresh a formula cache. Scan surviving formulas across all
+   * sheets only when a merge cleared a value. Later writes can change the same precedent without
+   * refreshing its cache. An opaque reference can reach any cleared cell.
+   *
+   * Formulas the batch writes carry no cache, so only the file's own cached formulas are scanned,
+   * and none under `--no-recalc`, where memory keeps every cache as well. Defined
+   * names resolve from the workbook's metadata: a name reads what its definition reads, and only a
+   * name that is missing, does not parse, or computes its reference is opaque. A formula whose cache
+   * the in-memory recalculation pins (a data table, a cached add-in call, a closed external
+   * workbook) keeps the same cache either way, so it is skipped.
+   *
+   * An XLSB source takes the same check over its binary row stream. Its table parts and shared
+   * formulas are not inspected here, so a structured reference into a table and a `#REF!` text both
+   * count as opaque there: the binary path refuses at least as often as the XML one, never less.
+   */
+  private def refuseStaleMergeCaches(
+    path: Path,
+    meta: LightMetadata,
+    editedSheet: SheetName,
+    patches: Map[ARef, StreamingTransform.CellPatch],
+    mergeClears: Map[ARef, ScopedOp],
+    config: ReaderConfig
+  ): IO[Unit] =
+    IO.defer {
+      mergeClears.minByOption { (ref, op) => (op.index, ref.row.index0, ref.col.index0) } match
+        case None => IO.unit
+        case Some(firstClear) =>
+          sheetTables(path, meta, config).flatMap { tables =>
+          def hits(range: CellRange): Option[(ARef, ScopedOp)] =
+            if range.cellCount <= mergeClears.size then
+              range.cells.flatMap(ref => mergeClears.get(ref).map(ref -> _)).nextOption()
+            else mergeClears.iterator.find((ref, _) => range.contains(ref))
+
+          // A skeleton workbook carries the sheet order, names and tables that resolution needs
+          val nameBook = Workbook(
+            meta.sheets.map(info =>
+              Sheet(info.name).copy(tables = tables.getOrElse(info.name, Map.empty))
+            ),
+            WorkbookMetadata(definedNames = meta.definedNames)
+          )
+          val names = ValueDependencies.Names(nameBook)
+          val opaqueNames = mutable.HashMap.empty[String, Boolean]
+
+          // Conservative across scopes: opaque when any definition of the name is
+          def nameOpaqueFrom(name: String, open: Set[String]): Boolean =
+            val key = name.toLowerCase(java.util.Locale.ROOT)
+            if open.contains(key) || open.sizeIs >= MaxNameChain then true
+            else
+              opaqueNames.get(key) match
+                case Some(known) => known
+                case None =>
+                  val definitions = meta.definedNames.filter(_.name.equalsIgnoreCase(name))
+                  val opaque = definitions.isEmpty || definitions.exists { definition =>
+                    FormulaParser.parse(definition.formula).toOption.forall { body =>
+                      DependencyGraph.containsOpaqueReference(
+                        body,
+                        (inner, _) => nameOpaqueFrom(inner, open + key)
+                      )
+                    }
+                  }
+                  opaqueNames.update(key, opaque)
+                  opaque
+
+          val nameOpaque: (String, Option[SheetName]) => Boolean =
+            (name, _) => nameOpaqueFrom(name, Set.empty)
+
+          // A dynamic call is opaque only when it can reach the edited sheet. OFFSET's window
+          // stays on its base's sheet, so a written base elsewhere cannot; a spill read (`x#`)
+          // reaches only a spill, and a merge over a spill is refused before this scan. INDIRECT
+          // and any other dynamic call can read anywhere.
+          def dynamicCallOpaque(home: SheetName)(call: TExpr.Call[?]): Boolean =
+            call.spec.name match
+              case "ANCHORARRAY" => false
+              case "OFFSET" =>
+                val base = call.spec.argSpec.toValues(call.args).headOption.flatMap {
+                  case ArgValue.Expr(TExpr.Ref(_, _, _) | TExpr.PolyRef(_, _) | TExpr.RangeRef(_, _)) =>
+                    Some(home)
+                  case ArgValue.Expr(TExpr.SheetRef(sheet, _, _, _)) => Some(sheet)
+                  case ArgValue.Expr(TExpr.SheetPolyRef(sheet, _, _)) => Some(sheet)
+                  case ArgValue.Expr(TExpr.SheetRange(sheet, _, _)) => Some(sheet)
+                  case ArgValue.Range(TExpr.RangeLocation.Local(_, _)) => Some(home)
+                  case ArgValue.Range(TExpr.RangeLocation.CrossSheet(sheet, _, _)) => Some(sheet)
+                  case _ => None
+                }
+                base.forall(_.value.equalsIgnoreCase(editedSheet.value))
+              case _ => true
+
+          // `sharedRef`: the text is the #REF! a one-pass read emits for a shared-formula child
+          // whose master it has not seen; the original XML survives the transform, so what that
+          // cell reads is unknown here. A stored `#REF!` formula parses as an error that reads
+          // nothing.
+          def refusal(
+            reader: ValueDependencies.Reader,
+            sheet: SheetName,
+            ref: ARef,
+            formula: String,
+            sharedRef: Boolean = false
+          ): Option[CliException] =
+            val parsed =
+              if sharedRef then None
+              else FormulaParser.parse(formula).toOption
+            val opaque = parsed.forall(
+              DependencyGraph.containsOpaqueReference(
+                _,
+                nameOpaque,
+                dynamicCallOpaque(sheet),
+                // a table that resolves reads its own range, which the reader then checks
+                column => names.tableRange(column, sheet).isEmpty
+              )
+            )
+            val hit =
+              if opaque then Some(firstClear)
+              else
+                parsed.iterator.flatMap(reader.readRanges(_, Some(ref))).flatMap(hits).nextOption()
+            hit.map { (cleared, op) =>
+              val why =
+                if opaque then s"cannot rule out a read of ${cleared.toA1}"
+                else s"reads ${cleared.toA1}"
+              BatchParser.opFailed(
+                op,
+                CliException(
+                  CliError(
+                    ErrorCode.UNSUPPORTED_IN_STREAM,
+                    s"${sheet.value}!${ref.toA1} ${why}, which the merge clears; " +
+                      "drop --stream to refresh its cache",
+                    hint = Some("drop --stream to apply it in memory")
+                  )
+                )
+              )
+            }
+
+          val excel = ExcelIO.instance[IO].withStreamLimits(config)
+          val editedReader =
+            ValueDependencies.Reader(None, Some(editedSheet), names = Some(names))
+          fs2.Stream
+            .emits(meta.sheets)
+            .covary[IO]
+            .flatMap { info =>
+              val isEdited = info.name == editedSheet
+              val reader =
+                if isEdited then editedReader
+                else
+                  ValueDependencies.Reader(
+                    None,
+                    Some(editedSheet),
+                    localReads = false,
+                    names = Some(names),
+                    current = Some(info.name)
+                  )
+              // A #REF! text is the shared-formula placeholder only on a sheet with shared
+              // formulas; that sheet's XML is scanned once, and only if such a text turns up.
+              fs2.Stream.eval(sharesFormulas(path, info.name, config).memoize).flatMap { shared =>
+                // Formula text does not depend on shared strings, even with a text-valued cache.
+                excel
+                  .readSheetStream(path, info.name.value, None)
+                  .flatMap { row =>
+                    fs2.Stream.fromIterator[IO](
+                      row.cells.iterator.flatMap {
+                        // A formula without a cache has none to leave stale
+                        case (col, formula @ CellValue.Formula(text, Some(_), _)) =>
+                          val ref = ARef.from1(col + 1, row.rowIndex)
+                          if isEdited && patches.get(ref).flatMap(writtenValue).isDefined then None
+                          else if SheetEvaluator.pinnedCache(formula).isDefined then None
+                          else if text == "#REF!" then Some(Left(ref))
+                          else refusal(reader, info.name, ref, text).map(Right(_))
+                        case _ => None
+                      },
+                      1
+                    )
+                  }
+                  .evalMapFilter {
+                    case Right(error) => IO.pure(Some(error))
+                    case Left(ref) =>
+                      shared.map { placeholder =>
+                        refusal(reader, info.name, ref, "#REF!", sharedRef = placeholder)
+                      }
+                  }
+              }
+            }
+            .take(1)
+            .compile
+            .last
+            .flatMap {
+              case Some(error) => IO.raiseError(error)
+              case None => IO.unit
+            }
+          }
+    }
+
+  /** Part bodies over this size are not read, so the tables they hold stay unresolved (opaque). */
+  private val MaxTablePartBytes = 16 * 1024 * 1024
+
+  /**
+   * GH-948: each worksheet's tables, from its relationships and table parts alone. A sheet whose
+   * tables cannot be read has none here, so a structured reference to them stays opaque.
+   */
+  private def sheetTables(
+    path: Path,
+    meta: LightMetadata,
+    config: ReaderConfig
+  ): IO[Map[SheetName, Map[String, com.tjclp.xl.tables.TableSpec]]] =
+    meta.sheets
+      .traverse { info =>
+        worksheetPath(path, info.name.value, config).attempt.map(info.name -> _.toOption)
+      }
+      .flatMap { sheetPaths =>
+        Resource
+          .fromAutoCloseable(IO.blocking(new ZipFile(path.toFile)))
+          .use { zip =>
+            IO.blocking {
+              def readPart(name: String): Option[String] =
+                Option(zip.getEntry(name)).flatMap { entry =>
+                  scala.util
+                    .Using(zip.getInputStream(entry))(_.readNBytes(MaxTablePartBytes + 1))
+                    .toOption
+                    .filter(_.length <= MaxTablePartBytes)
+                    .map(bytes => new String(bytes, StandardCharsets.UTF_8))
+                }
+              sheetPaths.iterator.flatMap { (sheet, sheetPath) =>
+                sheetPath
+                  .flatMap(p => XlsxReader.worksheetTables(p, readPart).toOption)
+                  .filter(_.nonEmpty)
+                  .map(sheet -> _)
+              }.toMap
+            }
+          }
+      }
+      .handleError(_ => Map.empty)
 
   private def contentTargets(op: BatchParser.BatchOp): Vector[CellRange] =
     import BatchParser.BatchOp.*
@@ -1541,9 +2044,10 @@ object StreamingWriteCommands:
     sourcePath: Path,
     sheetNameOpt: Option[String],
     qualified: Option[SheetName],
-    verb: String
+    verb: String,
+    config: ReaderConfig
   ): IO[String] =
-    resolveSheetTarget(sourcePath, sheetNameOpt, qualified, verb).map(_._2)
+    resolveSheetTarget(sourcePath, sheetNameOpt, qualified, verb, config).map(_._2)
 
   /**
    * The streamed worksheet as `(sheet name, worksheet part path)`: the name by THE sheet rule over
@@ -1556,9 +2060,12 @@ object StreamingWriteCommands:
     sourcePath: Path,
     sheetNameOpt: Option[String],
     qualified: Option[SheetName],
-    verb: String
+    verb: String,
+    config: ReaderConfig
   ): IO[(String, String)] =
-    readMeta(sourcePath).flatMap(resolveSheetTargetIn(sourcePath, _, sheetNameOpt, qualified, verb))
+    readMeta(sourcePath, config).flatMap(
+      resolveSheetTargetIn(sourcePath, _, sheetNameOpt, qualified, verb, config)
+    )
 
   /** [[resolveSheetTarget]] over metadata the caller already read. */
   private def resolveSheetTargetIn(
@@ -1566,20 +2073,23 @@ object StreamingWriteCommands:
     meta: LightMetadata,
     sheetNameOpt: Option[String],
     qualified: Option[SheetName],
-    verb: String
+    verb: String,
+    config: ReaderConfig
   ): IO[(String, String)] =
     for
       name <- IO.fromEither(
         Resolve.sheetName(meta, sheetNameOpt, qualified, verb).left.map(CliException(_))
       )
-      path <- worksheetPath(sourcePath, name.value)
+      path <- worksheetPath(sourcePath, name.value, config)
     yield (name.value, path)
 
   /**
    * `workbook.xml` (and each sheet's `<dimension>`) as [[LightMetadata]]; unreadable is `IO_READ`.
    */
-  private def readMeta(sourcePath: Path): IO[LightMetadata] =
-    IO.fromEither(WorkbookMetadataReader.read(sourcePath).left.map(readFailure(sourcePath, _)))
+  private def readMeta(sourcePath: Path, config: ReaderConfig): IO[LightMetadata] =
+    ExcelIO.instance[IO].withStreamLimits(config).readMetadata(sourcePath).adaptError {
+      case e: com.tjclp.xl.error.XLException => readFailure(sourcePath, e.error)
+    }
 
   /** An unreadable input is `IO_READ` (exit 3), as on every other verb. */
   private def readFailure(sourcePath: Path, err: XLError): CliException =
@@ -1596,7 +2106,12 @@ object StreamingWriteCommands:
    * The worksheet part path of the named sheet: its `<sheet r:id>` in workbook.xml resolved through
    * workbook.xml.rels, with the `sheet<sheetId>.xml` convention as the fallback.
    */
-  private def worksheetPath(sourcePath: Path, sheetName: String): IO[String] =
+  private def worksheetPath(sourcePath: Path, sheetName: String, config: ReaderConfig): IO[String] =
+    IO.blocking(WorkbookFile.binary(sourcePath, config)).flatMap {
+      case true => IO.pure(sheetName)
+      case false => xmlWorksheetPath(sourcePath, sheetName)
+    }
+  private def xmlWorksheetPath(sourcePath: Path, sheetName: String): IO[String] =
     IO.delay {
       val zipFile = new ZipFile(sourcePath.toFile)
       try
