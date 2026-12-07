@@ -67,3 +67,22 @@ python3 scripts/generate-fixtures.py --skip-lo  # openpyxl fixtures only
 - `xl-evaluator/test/.../DataTableSeederSpec.scala` — datatable-excel*.xlsx as the seeding oracle:
   strip caches, re-seed, compare against Excel's computed interiors (GH-419; xl-evaluator test
   resources include this directory via `xl-evaluator/package.mill`)
+
+## Binary workbook
+
+`poi-sample.xlsb` is an unmodified copy of Apache POI's three-sheet test workbook.
+Sheet1 contains text, compact numbers and a cached total of 4995. The middle sheet, `rich test`, reuses
+shared strings. Sheet3 is empty. Apache POI, copyright 2003–2026 The Apache
+Software Foundation, Apache License 2.0. [Upstream fixture](https://github.com/apache/poi/blob/cfb713df29a3f57a2f132780ec4b173e86436d47/test-data/spreadsheet/sample.xlsb).
+
+`poi-beta2.xlsb` is Apache POI's unmodified Excel 2007 Beta 2 workbook with three tabs. Its sole cell describes the originating Excel version. Apache POI, copyright 2003–2026 The Apache Software Foundation, Apache License 2.0. [Upstream fixture](https://github.com/apache/poi/blob/cfb713df29a3f57a2f132780ec4b173e86436d47/test-data/spreadsheet/Simple.xlsb).
+
+`compact-cells.xlsb` was generated for XL using SheetJS 0.18.5 with `bookType: "xlsb"` and `bookSST: true`. The Grid worksheet contains two synthetic rows with shared strings, numbers, booleans and a leading empty position in row 2. The producer encodes contiguous values using the four-byte short cell header with an implicit column. [Producer implementation](https://github.com/SheetJS/sheetjs/blob/master/bits/68_wsbin.js).
+
+`protected-chart-tab.xlsx` is a synthetic openpyxl workbook with a protected chart tab between two worksheets, an active chart tab, defined names scoped to the chart and final worksheet, and workbook/worksheet editing protection. The chart displays two invented quarterly values. The two physical localSheetId values were set in workbook.xml; ZIP entry timestamps are fixed.
+
+`poi-51519.xlsb` is the independent Japanese workbook from Apache POI's bug 51519 corpus. Its binary SST contains whole-string readings, segmented ruby, and phonetic settings without reading text. SHA-256 is `53ebff181db309ae9b602780591836515678db7590aeb59942f9c3348fe61192`. [Upstream fixture](https://github.com/apache/poi/blob/cfb713df29a3f57a2f132780ec4b173e86436d47/test-data/spreadsheet/51519.xlsb)
+
+`poi-testVarious-styles.bin` is the unchanged `xl/styles.bin` member of Apache POI’s `testVarious.xlsb`. XF 1 on the original sheet’s B4 selects the file’s explicit localized accounting format 44. The fixture contains the stylesheet alone. [Original workbook](https://github.com/apache/poi/blob/cfb713df29a3f57a2f132780ec4b173e86436d47/test-data/spreadsheet/testVarious.xlsb)
+
+`calamine-short-cell-styles.bin` is the unchanged `xl/styles.bin` member of calamine’s public short-cell test workbook. It defines a Chinese time format at ID 56 even though both XFs use format zero. [Source workbook](https://github.com/tafia/calamine/blob/b256767cf7528313f386b1f468fdc9090941529f/tests/short_cell_records.xlsb)

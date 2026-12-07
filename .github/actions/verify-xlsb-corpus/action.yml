@@ -1,0 +1,27 @@
+name: Verify the public XLSB corpus
+description: Compare native XL conversions with an independent workbook reader
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+      with:
+        dotnet-version: '8.0.x'
+    - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+      with:
+        version: '0.13.6'
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/xl-public-workbooks/*/*.xlsb
+        key: xlsb-public-workbooks-${{ hashFiles('scripts/xlsb-corpus/fixtures.json') }}
+    - name: Compare workbooks
+      shell: bash
+      run: |
+        uv run --script scripts/xlsb-corpus/verify.py out/xl-cli/nativeImage.dest/native-executable \
+          --cache "$RUNNER_TEMP/xl-public-workbooks" --report "$RUNNER_TEMP/xlsb-conformance.jsonl"
+    - name: Keep the conformance report
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: xlsb-conformance
+        path: ${{ runner.temp }}/xlsb-conformance.jsonl
+        if-no-files-found: ignore

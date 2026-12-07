@@ -69,13 +69,33 @@ object SaxStreamingReader:
     colBounds: Option[(Int, Int)],
     cellMetadata: CellMetadataIndex = CellMetadataIndex.empty
   ): Stream[F, RowData] =
+    parseWorksheetWithRuby(stream, sst, rowBounds, colBounds, cellMetadata, identity)
+
+  private[xl] def parseWorksheetWithRuby[F[_]: Sync](
+    stream: InputStream,
+    sst: Option[SharedStrings],
+    rowBounds: Option[(Int, Int)],
+    colBounds: Option[(Int, Int)],
+    cellMetadata: CellMetadataIndex,
+    resolveRuby: com.tjclp.xl.richtext.RichText => com.tjclp.xl.richtext.RichText
+  ): Stream[F, RowData] =
     Stream
       .bracket {
         Sync[F].delay {
           val queue: BlockingQueue[ChunkEvent] = new ArrayBlockingQueue(queueCapacity)
           val cancelled = new AtomicBoolean(false)
           val parserThread = new Thread(
-            () => runParser(stream, sst, rowBounds, colBounds, cellMetadata, queue, cancelled),
+            () =>
+              runParser(
+                stream,
+                sst,
+                rowBounds,
+                colBounds,
+                cellMetadata,
+                queue,
+                cancelled,
+                resolveRuby
+              ),
             "xl-sax-stream"
           )
           parserThread.setDaemon(true)
@@ -110,7 +130,8 @@ object SaxStreamingReader:
     colBounds: Option[(Int, Int)],
     cellMetadata: CellMetadataIndex,
     queue: BlockingQueue[ChunkEvent],
-    cancelled: AtomicBoolean
+    cancelled: AtomicBoolean,
+    resolveRuby: com.tjclp.xl.richtext.RichText => com.tjclp.xl.richtext.RichText
   ): Unit =
     val rowBuffer = mutable.ArrayBuffer[RowData]()
 
@@ -133,7 +154,15 @@ object SaxStreamingReader:
       // GH-350: shared XXE hardening + benign-doctype strip, matching the in-memory parseSafe path
       val parser = XmlSecurity.secureSaxParserFactory().newSAXParser()
       val handler =
-        new WorksheetHandler(sst, rowBounds, colBounds, cellMetadata, emitRow, cancelled)
+        new WorksheetHandler(
+          sst,
+          rowBounds,
+          colBounds,
+          cellMetadata,
+          emitRow,
+          cancelled,
+          resolveRuby
+        )
       parser.parse(InputSource(XmlSecurity.stripLeadingDoctypeStream(stream)), handler)
       // Flush any remaining rows
       flushBuffer()
@@ -165,7 +194,8 @@ object SaxStreamingReader:
     colBounds: Option[(Int, Int)],
     cellMetadata: CellMetadataIndex,
     emitRow: RowData => Unit,
-    cancelled: AtomicBoolean
+    cancelled: AtomicBoolean,
+    resolveRuby: com.tjclp.xl.richtext.RichText => com.tjclp.xl.richtext.RichText
   ) extends DefaultHandler:
     // Mutable state for current parsing context
     var currentRowIndex: Int = 0
@@ -186,7 +216,7 @@ object SaxStreamingReader:
     var inValue = false
     var inFormula = false
     var inInlineStr = false
-    var inPhoneticRun = false
+    private val ruby = new com.tjclp.xl.io.streaming.SaxPhonetics(resolveRuby)
     var inInlineRun = false
     var sawInlineRun = false
     var inTextElement = false
@@ -225,6 +255,7 @@ object SaxStreamingReader:
     ): Unit =
       maybeCheckCancelled()
       localName match
+        case _ if inInlineStr && ruby.start(localName, attributes) => ()
         case "row" =>
           currentRowIndex = Option(attributes.getValue("r"))
             .flatMap(_.toIntOption)
@@ -267,20 +298,16 @@ object SaxStreamingReader:
           valueText.clear()
 
         case "is" =>
+          ruby.reset()
           inInlineStr = true
           inlineRuns.clear()
           bareInlineText.clear()
           sawInlineRun = false
 
-        case "r" if inInlineStr && !inPhoneticRun =>
+        case "r" if inInlineStr =>
           inInlineRun = true
 
-        case "rPh" if inInlineStr =>
-          // Phonetic (furigana) runs are presentation metadata, not cell text;
-          // the DOM reader and the SAX SST reader both exclude them.
-          inPhoneticRun = true
-
-        case "t" if inInlineStr && !inPhoneticRun =>
+        case "t" if inInlineStr =>
           inTextElement = true
           valueText.clear()
 
@@ -289,11 +316,16 @@ object SaxStreamingReader:
     override def characters(ch: Array[Char], start: Int, length: Int): Unit =
       // Formula metadata must be read even for a skipped cell: a bounded stream may select a
       // dependent while its shared master lies just outside the requested row/column range.
-      if inFormula || ((inValue || inTextElement) && !skipRow && !skipCell) then
-        valueText.appendAll(ch, start, length)
+      if !ruby.chars(
+          ch,
+          start,
+          length
+        ) && (inFormula || ((inValue || inTextElement) && !skipRow && !skipCell))
+      then valueText.appendAll(ch, start, length)
 
     override def endElement(uri: String, localName: String, qName: String): Unit =
       localName match
+        case _ if ruby.end(localName) => ()
         case "v" if inValue =>
           if !skipRow && !skipCell then cachedValue = Some(valueText.toString)
           inValue = false
@@ -329,9 +361,6 @@ object SaxStreamingReader:
 
         case "r" if inInlineRun =>
           inInlineRun = false
-
-        case "rPh" if inPhoneticRun =>
-          inPhoneticRun = false
 
         case "is" if inInlineStr =>
           // GH-293: defer the commit to </c> so the s= style index is recorded there,
@@ -409,7 +438,7 @@ object SaxStreamingReader:
                     case (Some(formula), _, None) =>
                       CellValue.Formula(FormulaStorage.fromStored(formula), None, textKind)
                     case (None, Some(text), _) =>
-                      CellValue.Text(text)
+                      ruby.annotate(CellValue.Text(text))
                     case (None, None, Some(value)) =>
                       interpretCellValue(value, currentCellType, sst)
                     case (None, None, None) =>
@@ -434,7 +463,7 @@ object SaxStreamingReader:
           inValue = false
           inFormula = false
           inInlineStr = false
-          inPhoneticRun = false
+          ruby.reset()
           inInlineRun = false
           sawInlineRun = false
           inTextElement = false

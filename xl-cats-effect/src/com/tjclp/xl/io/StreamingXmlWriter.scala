@@ -1,5 +1,7 @@
 package com.tjclp.xl.io
 
+import com.tjclp.xl.styles.font.FontScript
+
 import fs2.Stream
 import fs2.data.xml.*
 import fs2.data.xml.XmlEvent.*
@@ -304,9 +306,10 @@ object StreamingXmlWriter:
       case CellValue.Formula(expr, cachedValue, kind) =>
         // <c r="A1"><f>SUM(A1:A10)</f><v>100</v></c>
         // GH-430: record attrs via the shared codec; dataTable records carry no formula text.
-        val recordAttrs = FormulaKindCodec.toAttrs(kind).map { case (name, value) =>
-          Attr(QName(name), List(XmlString(value, false)))
-        }
+        val recordAttrs =
+          com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind).map { case (name, value) =>
+            Attr(QName(name), List(XmlString(value, false)))
+          }
         val formulaEvents = kind match
           case _: FormulaKind.DataTable =>
             List(
@@ -410,6 +413,12 @@ object StreamingXmlWriter:
             // Font style properties
             if f.bold then selfClosing("b")
             if f.italic then selfClosing("i")
+            if f.strike then selfClosing("strike")
+            if f.script != FontScript.Baseline then
+              selfClosing(
+                "vertAlign",
+                List(Attr(QName("val"), List(XmlString(f.script.token, false))))
+              )
             f.underline match
               case Underline.None => ()
               case Underline.Single => selfClosing("u")

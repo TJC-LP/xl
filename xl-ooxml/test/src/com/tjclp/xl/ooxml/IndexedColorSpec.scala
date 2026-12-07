@@ -97,7 +97,7 @@ class IndexedColorSpec extends FunSuite:
         fail(s"Expected Rgb color, got: $other")
   }
 
-  test("indexed color 64+ returns None (custom colors not supported)") {
+  test("indexed color 64 denotes the automatic foreground") {
     val xml = <color indexed="64"/>
     val color = parseColorFromXml(xml)
     assertEquals(color, None, "Index 64+ should return None")
@@ -162,4 +162,42 @@ class IndexedColorSpec extends FunSuite:
         assertEquals(alpha, 0x80, "50% alpha should be preserved")
       case other =>
         fail(s"Expected Rgb color, got: $other")
+  }
+
+  test("a partial workbook palette distinguishes equal-looking indexed fills on preserving saves") {
+    import com.tjclp.xl.ooxml.style.{StyleIndex, OoxmlStyles}
+    import com.tjclp.xl.styles.fill.Fill
+
+    val root = <styleSheet>
+      <fonts><font><color indexed="63"/></font></fonts>
+      <fills><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
+        <fill><patternFill patternType="solid"><fgColor indexed="0"/></patternFill></fill>
+        <fill><patternFill patternType="solid"><fgColor indexed="1"/></patternFill></fill></fills>
+      <borders><border diagonalUp="1"><diagonal style="thin"><color indexed="0"/></diagonal></border></borders>
+      <cellXfs><xf fontId="0" fillId="2" borderId="0"/><xf fontId="0" fillId="3" borderId="0"/></cellXfs>
+      <colors><indexedColors><rgbColor rgb="00112233"/><rgbColor rgb="FF112233"/></indexedColors></colors>
+    </styleSheet>
+    val styles = WorkbookStyles.fromXml(root).fold(fail(_), identity)
+    val ink = Color.Rgb(0xff112233)
+    assertEquals(styles.cellStyles.map(_.fill), Vector.fill(2)(Fill.Solid(ink)))
+    assertEquals(styles.cellStyles(0).font.color, Some(Color.Rgb(0xff333333)))
+    assertEquals(styles.borders(0).diagonal.side.color, Some(ink))
+    val index = StyleIndex(
+      styles.fonts,
+      styles.fills,
+      styles.borders,
+      styles.customNumFmts,
+      styles.cellStyles,
+      Map.empty
+    )
+    val xml = OoxmlStyles(index, preserved = styles.preserved).toXml
+    assertEquals((xml \ "cellXfs" \ "xf").map(_ \@ "fillId").toVector, Vector("2", "3"))
+    assertEquals(
+      (xml \ "fills" \ "fill" \ "patternFill" \ "fgColor").map(_ \@ "indexed").toVector,
+      Vector("0", "1")
+    )
+    assertEquals(
+      (xml \ "borders" \ "border" \ "diagonal" \ "color").map(_ \@ "indexed").toVector,
+      Vector("0")
+    )
   }
