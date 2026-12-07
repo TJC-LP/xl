@@ -52,9 +52,22 @@ object FormulaFormatting:
     sheet: Sheet,
     workbook: Option[Workbook] = None
   ): Option[NumFmt] =
+    inferBuiltInFormatFromReferences(expr, sheet, workbook).map(_._1)
+
+  /**
+   * [[inferFormatFromReferences]] plus the source's built-in id when it is locale-dependent
+   * (GH-995): a bare id 5, 6 or 8 reads as the en-US `"$"` code, and only the id keeps the
+   * inherited format in the reader's local currency instead of a declared, fixed `"$"`.
+   */
+  private[xl] def inferBuiltInFormatFromReferences(
+    expr: TExpr[?],
+    sheet: Sheet,
+    workbook: Option[Workbook] = None
+  ): Option[(NumFmt, Option[Int])] =
     val formats = referencedFormats(expr, sheet, workbook)
-    formats.headOption.flatMap { case (firstFmt, firstCat) =>
-      if formats.forall { case (_, cat) => cat == firstCat } then Some(firstFmt)
+    formats.headOption.flatMap { case (firstFmt, firstId, firstCat) =>
+      if formats.forall { case (_, _, cat) => cat == firstCat } then
+        Some(firstFmt -> firstId.filter(NumFmt.isLocaleDependentId))
       else None
     }
 
@@ -68,14 +81,13 @@ object FormulaFormatting:
     expr: TExpr[?],
     sheet: Sheet,
     workbook: Option[Workbook]
-  ): Vector[(NumFmt, FormatCategory)] =
+  ): Vector[(NumFmt, Option[Int], FormatCategory)] =
     orderedRefs(expr, sheet, workbook).flatMap { case (target, ref) =>
       target.cells
         .get(ref)
         .flatMap(_.styleId)
         .flatMap(target.styleRegistry.get)
-        .map(_.numFmt)
-        .flatMap(fmt => category(fmt).map(fmt -> _))
+        .flatMap(style => category(style.numFmt).map(cat => (style.numFmt, style.numFmtId, cat)))
     }
 
   /**

@@ -190,7 +190,8 @@ class FreshWriteStylePlaneSpec extends FunSuite:
     assertEquals(styleOf(sheet2, ref"A1").numFmt, NumFmt.Custom(fyCode))
     assertEquals(styleOf(sheet2, ref"B1").numFmt, NumFmt.Custom(multCode))
     assertEquals(styleOf(sheet2, ref"C1").numFmt, NumFmt.Custom(bpsCode))
-    assertEquals(styleOf(sheet2, ref"D1").numFmt, NumFmt.Date)
+    // GH-995: built-in id 15 reads as the code Excel shows for it, not xl's m/d/yy Date
+    assertEquals(styleOf(sheet2, ref"D1").numFmt, NumFmt.Custom("d-mmm-yy"))
   }
 
   // ===== (b) dxfs under-registration =====

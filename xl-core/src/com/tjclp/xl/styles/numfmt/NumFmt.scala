@@ -25,28 +25,90 @@ enum NumFmt:
   case Custom(code: String) // User-defined format
 
 object NumFmt:
-  private val builtInById: Map[Int, NumFmt] = Map(
+  /**
+   * Excel's en-US format codes for the built-in number format ids (ECMA-376 Part 1, §18.8.30 lists
+   * them; Excel writes the currency ones with a quoted `"$"`). A cell whose style names one of
+   * these ids carries no `<numFmt>` declaration, so this table is the only place its code lives.
+   */
+  val excelBuiltInCodes: Map[Int, String] = Map(
+    0 -> "General",
+    1 -> "0",
+    2 -> "0.00",
+    3 -> "#,##0",
+    4 -> "#,##0.00",
+    5 -> "\"$\"#,##0_);\\(\"$\"#,##0\\)",
+    6 -> "\"$\"#,##0_);[Red]\\(\"$\"#,##0\\)",
+    7 -> "\"$\"#,##0.00_);\\(\"$\"#,##0.00\\)",
+    8 -> "\"$\"#,##0.00_);[Red]\\(\"$\"#,##0.00\\)",
+    9 -> "0%",
+    10 -> "0.00%",
+    11 -> "0.00E+00",
+    12 -> "# ?/?",
+    13 -> "# ??/??",
+    14 -> "m/d/yyyy",
+    15 -> "d-mmm-yy",
+    16 -> "d-mmm",
+    17 -> "mmm-yy",
+    18 -> "h:mm AM/PM",
+    19 -> "h:mm:ss AM/PM",
+    20 -> "h:mm",
+    21 -> "h:mm:ss",
+    22 -> "m/d/yyyy h:mm",
+    37 -> "#,##0_);(#,##0)",
+    38 -> "#,##0_);[Red](#,##0)",
+    39 -> "#,##0.00_);(#,##0.00)",
+    40 -> "#,##0.00_);[Red](#,##0.00)",
+    41 -> "_(* #,##0_);_(* \\(#,##0\\);_(* \"-\"_);_(@_)",
+    42 -> "_(\"$\"* #,##0_);_(\"$\"* \\(#,##0\\);_(\"$\"* \"-\"_);_(@_)",
+    43 -> "_(* #,##0.00_);_(* \\(#,##0.00\\);_(* \"-\"??_);_(@_)",
+    44 -> "_(\"$\"* #,##0.00_);_(\"$\"* \\(#,##0.00\\);_(\"$\"* \"-\"??_);_(@_)",
+    45 -> "mm:ss",
+    46 -> "[h]:mm:ss",
+    47 -> "mmss.0",
+    48 -> "##0.0E+0",
+    49 -> "@"
+  )
+
+  /**
+   * GH-995: built-in ids no named case means, read as their Excel code so a cell styled by id alone
+   * displays as Excel shows it: the whole-dollar and red-negative currencies (5, 6, 8), the
+   * two-digit fraction (13) and the date/time variants (15-20). They were folded into `Currency`,
+   * `Fraction`, `Date` and `Time`, losing the decimals, the colour and the field order. The ids xl
+   * itself writes for its named cases (7, 14, 21, 22) keep reading as those cases, so a book xl
+   * wrote round-trips to the same model.
+   */
+  private val codeOnlyBuiltInIds: Set[Int] = Set(5, 6, 8, 13, 15, 16, 17, 18, 19, 20)
+
+  /**
+   * Built-in ids Excel resolves in the reader's locale when no `<numFmt>` declares them: the
+   * currency and accounting ids 5-8 and 41-44 and the short dates 14 and 22. A file that declares
+   * one of these ids pins its code (`"$"`), so the declaration must survive a write (GH-995).
+   */
+  def isLocaleDependentId(id: Int): Boolean = localeDependentIds.contains(id)
+
+  private val localeDependentIds: Set[Int] = Set(5, 6, 7, 8, 14, 22, 41, 42, 43, 44)
+
+  /**
+   * True when `code` is the built-in code of `id`, so a style can name the id instead of declaring
+   * a custom `<numFmt>` (GH-995).
+   */
+  def isBuiltInCode(id: Int, code: String): Boolean =
+    id < FirstCustomId && excelBuiltInCodes.get(id).contains(code)
+
+  private val builtInById: Map[Int, NumFmt] = codeOnlyBuiltInIds.iterator
+    .flatMap(id => excelBuiltInCodes.get(id).map(code => id -> (Custom(code): NumFmt)))
+    .toMap ++ Map(
     0 -> General,
     1 -> Integer,
     2 -> Decimal,
     3 -> ThousandsSeparator,
     4 -> ThousandsDecimal,
-    5 -> Currency,
-    6 -> Currency,
     7 -> Currency,
-    8 -> Currency,
     9 -> Percent,
     10 -> PercentDecimal,
     11 -> Scientific,
     12 -> Fraction,
-    13 -> Fraction,
     14 -> Date,
-    15 -> Date,
-    16 -> Date,
-    17 -> Date,
-    18 -> Time,
-    19 -> Time,
-    20 -> Time,
     21 -> Time,
     22 -> DateTime,
     // IDs 23-48: Additional built-in formats (ECMA-376 Part 1, §18.8.30)
