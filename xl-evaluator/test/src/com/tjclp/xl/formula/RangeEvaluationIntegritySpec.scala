@@ -62,7 +62,18 @@ class RangeEvaluationIntegritySpec extends FunSuite:
 
   test("GH-499: XNPV and XIRR resolve cash-flow and date formulas with aligned holes") {
     val sheet = datedFlows
-    assertEquals(sheet.evaluateFormula("=XNPV(0,A1:A3,B1:B3)"), Right(num(21)))
+    // #991: XNPV reads a blank row (desktop Excel 16.115, Mac: #NUM!); XIRR skips it
+    assertEquals(
+      sheet.evaluateFormula("=XNPV(0,A1:A3,B1:B3)"),
+      Right(CellValue.Error(CellError.Num))
+    )
+    assertEquals(
+      materializedDatedFlows
+        .put(ref"A2", num(0))
+        .put(ref"B2", num(44500))
+        .evaluateFormula("=XNPV(0,A1:A3,B1:B3)"),
+      Right(num(21))
+    )
     sheet.evaluateFormula("=XIRR(A1:A3,B1:B3)") match
       case Right(CellValue.Number(rate)) =>
         assert((rate - BigDecimal("0.21")).abs < BigDecimal("0.000001"))

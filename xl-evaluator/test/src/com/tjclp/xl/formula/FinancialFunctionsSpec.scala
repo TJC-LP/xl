@@ -1489,9 +1489,9 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
   }
 
   test("#963: XIRR makes no date-order check when the first amount is 0") {
-    // desktop Excel skips the check here (and returns about 3e-9, #991); xl solves the flows
+    // desktop Excel skips the check here and returns about 3e-9 (#991)
     val s = datedColumn(("0", 45000), ("-1000", 43831), ("0", 43831), ("1100", 44196))
-    assertApprox(evalNumeric("=XIRR(A1:A4,B1:B4)", s), 0.1, 1e-7)
+    assertApprox(evalNumeric("=XIRR(A1:A4,B1:B4)", s), 2.98e-9, 1e-12)
   }
 
   test("#963: XIRR's guess error wins over the date-order #NUM!, as in Excel") {
@@ -1507,7 +1507,7 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
   }
 
   test("#963: XIRR makes no date-order check when the first row is blank") {
-    // desktop Excel returns about 3e-9 here, not #NUM! (#991); xl solves the flows as main did
+    // desktop Excel returns about 3e-9 here, not #NUM! (#991)
     val s = sheetWith(
       ARef.from0(0, 1) -> CellValue.Number(BigDecimal(-1000)),
       ARef.from0(0, 2) -> CellValue.Number(BigDecimal(1100)),
@@ -1517,6 +1517,117 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
       ARef.from0(1, 3) -> CellValue.Number(BigDecimal(43800))
     )
     s.evaluateFormula("=XIRR(A1:A4,B1:B4)") match
-      case Right(CellValue.Number(n)) => assertApprox(n.toDouble, 0.158194036, 1e-6)
+      case Right(CellValue.Number(n)) => assertApprox(n.toDouble, 2.98e-9, 1e-12)
       case other => fail(s"expected a rate, got $other")
+  }
+
+  // ==================== #985/#991: blank and zero rows, date text ====================
+  // Expected values from desktop Excel 16.115 (Mac), as recorded in the issues (made-up flows).
+  // Mac only so far: Windows Excel is unchecked.
+
+  /** Amounts and dates as cells; None is a blank, Left a formula's text, Right a number. */
+  private def flows991(amounts: List[Option[Int]], dates: List[Option[Either[String, Int]]]) =
+    sheetWith(
+      (amounts.zipWithIndex.flatMap { case (a, i) =>
+        a.map(v => ARef.from0(0, i) -> (CellValue.Number(BigDecimal(v)): CellValue))
+      } ++ dates.zipWithIndex.flatMap { case (d, i) =>
+        d.map {
+          case Right(serial) =>
+            ARef.from0(1, i) -> (CellValue.Number(BigDecimal(serial)): CellValue)
+          case Left(text) =>
+            ARef.from0(1, i) -> (CellValue.Formula(
+              "\"" + text + "\"",
+              Some(CellValue.Text(text))
+            ): CellValue)
+        }
+      })*
+    )
+
+  private val blank = None
+  private def d(serial: Int): Option[Either[String, Int]] = Some(Right(serial))
+  private def a(amount: Int): Option[Int] = Some(amount)
+
+  private def xirr991(s: Sheet): Either[?, CellValue] = s.evaluateFormula("=XIRR(A1:A4,B1:B4)")
+  private def xnpv991(s: Sheet): Either[?, CellValue] =
+    s.evaluateFormula("=XNPV(0.1,A1:A4,B1:B4)")
+  private def err(e: CellError): Either[?, CellValue] = Right(CellValue.Error(e))
+
+  private def assertRate(
+    actual: Either[?, CellValue],
+    expected: Double,
+    clue: String,
+    tolerance: Double = 1e-6
+  ): Unit =
+    actual match
+      case Right(CellValue.Number(n)) => assertApprox(n.toDouble, expected, tolerance)
+      case other => fail(s"$clue: expected $expected, got $other")
+
+  private val unused = 2.98e-9
+
+  test("#991: XIRR skips a row whose amount is 0 or blank, whatever its date; XNPV is #NUM!") {
+    val rows = List(
+      // amounts, dates, Excel XNPV(0.1)
+      (List(a(-1000), a(0), a(0), a(1100)), List(d(43831), d(0), blank, d(44197))),
+      (List(a(-1000), a(0), a(0), a(1100)), List(d(43831), blank, blank, d(44197))),
+      (List(a(-1000), blank, a(0), a(1100)), List(d(43831), d(43000), d(43831), d(44197))),
+      (List(a(-1000), blank, blank, a(1100)), List(d(43831), blank, blank, d(44197)))
+    )
+    rows.zipWithIndex.foreach { case ((amounts, dates), i) =>
+      val s = flows991(amounts, dates)
+      assertRate(xirr991(s), 0.0997136, s"XIRR row ${i + 1}")
+      assertEquals(xnpv991(s), err(CellError.Num), s"XNPV row ${i + 1}")
+    }
+  }
+
+  test("#991: a first amount of 0 or blank gives XIRR Excel's 2.98E-09, and XNPV its own rule") {
+    // 0 first, dated before the rest; XNPV has no blank and no earlier date: a value
+    val zeroFirst = flows991(
+      List(a(0), a(-1000), a(0), a(1100)),
+      List(d(43000), d(43831), d(43831), d(44197))
+    )
+    assertRate(xirr991(zeroFirst), unused, "zero first", 1e-12)
+    assertRate(xnpv991(zeroFirst), -0.21016, "XNPV zero first")
+    // 0 first on a blank date: XIRR as above, XNPV #VALUE!
+    val blankDate = flows991(
+      List(a(0), a(-1000), a(0), a(1100)),
+      List(blank, d(43831), d(43831), d(44197))
+    )
+    assertRate(xirr991(blankDate), unused, "zero first, blank date", 1e-12)
+    assertEquals(xnpv991(blankDate), err(CellError.Value))
+    // a leading blank pair and a date before the first date (issue #991's comment)
+    val leadingPair = flows991(
+      List(blank, a(-1000), a(1100), a(50)),
+      List(blank, d(43831), d(44197), d(43800))
+    )
+    assertRate(xirr991(leadingPair), unused, "leading blank pair", 1e-12)
+    assertEquals(xnpv991(leadingPair), err(CellError.Value))
+  }
+
+  test("#991: a date of =\"\" is #VALUE! in XIRR and a date before the first (0) in XNPV") {
+    val s = flows991(
+      List(a(-1000), a(0), a(0), a(1100)),
+      List(d(43831), Some(Left("")), d(43831), d(44197))
+    )
+    assertEquals(xirr991(s), err(CellError.Value))
+    assertEquals(xnpv991(s), err(CellError.Num))
+  }
+
+  test("#985: XNPV is #VALUE! on date text where XIRR reads it") {
+    val s = flows991(
+      List(a(-1000), a(1100)),
+      List(Some(Left("2/27/1900")), Some(Left("3/2/1900")))
+    )
+    assertRate(s.evaluateFormula("=XIRR(A1:A2,B1:B2)"), 5984.253, "XIRR text dates", 1e-2)
+    assertEquals(s.evaluateFormula("=XNPV(0.1,A1:A2,B1:B2)"), err(CellError.Value))
+  }
+
+  test("#991: XIRR keeps a blank amount's date out of the date order and still reads it") {
+    val textDate = flows991(
+      List(a(-1000), blank, a(1100)),
+      List(d(43831), Some(Left("not a date")), d(44197))
+    )
+    assertEquals(textDate.evaluateFormula("=XIRR(A1:A3,B1:B3)"), err(CellError.Value))
+    // a blank date on a non-zero amount is still a misaligned pair
+    val misaligned = flows991(List(a(-1000), a(5), a(1100)), List(d(43831), blank, d(44197)))
+    assertEquals(misaligned.evaluateFormula("=XIRR(A1:A3,B1:B3)"), err(CellError.Num))
   }
