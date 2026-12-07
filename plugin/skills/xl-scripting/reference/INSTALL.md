@@ -96,7 +96,10 @@ failed download or a checksum mismatch stops every later line, and the two prefe
 variables change only inside it. `$ProgressPreference` turns off the progress bar, which slows
 a download of this size in Windows PowerShell 5.1. If the prompt shows `>>` after the paste, press Enter once more. The
 TLS line is for Windows PowerShell 5.1, which can default to a protocol GitHub refuses; the
-session's setting is restored after the download. Add the printed directory to PATH.
+session's setting is restored after the download.
+
+Add the directory that holds `scala-cli.exe`, `%LOCALAPPDATA%\Programs\scala-cli`, to PATH. A
+session opened before the change does not see it.
 
 Update the version and all five digests together; the Windows digest is in both blocks.
 
