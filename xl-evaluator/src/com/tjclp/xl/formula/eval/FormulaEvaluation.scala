@@ -328,7 +328,12 @@ private[formula] object FormulaEvaluation:
         val (nextEdges, nextFormulas, next) =
           visit.foldLeft((edges, formulas, Set.empty[ARef])) { case ((e, f, n), ref) =>
             sheet.cells.valueAt(ref) match
-              case CellValue.Formula(_, _, _: FormulaKind.DataTable) => (e, f, n)
+              case CellValue.Formula(
+                    _,
+                    _,
+                    _: FormulaKind.DataTable | _: FormulaKind.OpaqueBinary
+                  ) =>
+                (e, f, n)
               case CellValue.Formula(text, _, _) =>
                 FormulaParser.parse(text) match
                   case Right(expr) =>
@@ -508,7 +513,8 @@ private[formula] object FormulaEvaluation:
           val ref = cell.ref
           cell.value match
             // GH-430: a data table's cells are pinned value sources
-            case CellValue.Formula(_, _, _: FormulaKind.DataTable) => ()
+            case CellValue.Formula(_, _, _: FormulaKind.DataTable | _: FormulaKind.OpaqueBinary) =>
+              ()
             case CellValue.Formula(text, _, _) =>
               qualifiedSheets(text).foreach { sheet =>
                 qualifying.getOrElseUpdate(sheet, mutable.ArrayBuffer.empty) += ((at, ref, text))
@@ -552,7 +558,7 @@ private[formula] object FormulaEvaluation:
         val ref = cell.ref
         cell.value match
           // GH-430: a data table's cells are pinned value sources
-          case CellValue.Formula(_, _, _: FormulaKind.DataTable) => ()
+          case CellValue.Formula(_, _, _: FormulaKind.DataTable | _: FormulaKind.OpaqueBinary) => ()
           case CellValue.Formula(text, _, _) => index(target, ref, text)
           case _ => ()
       }
@@ -599,6 +605,7 @@ private[formula] object FormulaEvaluation:
         stale.toList.map(nodes(_)).groupMap(_._1)(_._2).foldLeft(book) { case (b, (at, refs)) =>
           b.put(refs.foldLeft(sheets(at)) { (s, ref) =>
             s(ref).value match
+              case CellValue.Formula(_, _, _: FormulaKind.OpaqueBinary) => s
               case f @ CellValue.Formula(_, Some(_), _) => s.put(ref, f.copy(cachedValue = None))
               case _ => s
           })

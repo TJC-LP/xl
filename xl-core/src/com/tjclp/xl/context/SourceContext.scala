@@ -1,6 +1,9 @@
 package com.tjclp.xl.context
 
-import com.tjclp.xl.addressing.SheetName
+import scala.annotation.{experimental, unroll}
+
+import com.tjclp.xl.addressing.{ARef, Column, GridAxisShift, Row, SheetName}
+import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.charts.Chart
 import com.tjclp.xl.drawings.Drawing
 import com.tjclp.xl.ooxml.PartManifest
@@ -32,6 +35,13 @@ final case class ChartSnapshot(
 enum SourceContent derives CanEqual:
   case OnDisk(path: Path)
   case InMemory(bytes: ArraySeq[Byte])
+  case Xlsb(archive: OnDisk | InMemory, source: XlsbSource)
+
+  /** Physical storage is independent of the package dialect. */
+  def physical: OnDisk | InMemory = this match
+    case p: OnDisk => p
+    case b: InMemory => b
+    case Xlsb(archive, _) => archive
 
 object SourceContent:
   /**
@@ -41,6 +51,93 @@ object SourceContent:
   private[xl] def rawArray(bytes: ArraySeq[Byte]): Array[Byte] = bytes match
     case b: ArraySeq.ofByte => b.unsafeArray
     case other => other.toArray
+
+/** A checked row or column edit used to relocate source XML cell references. */
+final case class WorksheetGridEdit(rows: Boolean, first: Int, delta: Int) derives CanEqual
+
+object WorksheetGridEdit:
+  /**
+   * Apply the recorded edits in order, distinguishing a deleted anchor from an invalid insertion.
+   */
+  private[xl] def anchor(
+    edits: Vector[WorksheetGridEdit],
+    ref: ARef
+  ): com.tjclp.xl.error.XLResult[Option[ARef]] =
+    edits.foldLeft[com.tjclp.xl.error.XLResult[Option[ARef]]](Right(Some(ref))) { (result, e) =>
+      result.flatMap {
+        case None => Right(None)
+        case Some(cell) =>
+          val index = if e.rows then cell.row.index0 else cell.col.index0
+          val limit = if e.rows then Row.MaxIndex0 else Column.MaxIndex0
+          val moved = GridAxisShift
+            .point(index, e.first, e.delta, limit)
+            .map(i =>
+              if e.rows then ARef.from0(cell.col.index0, i) else ARef.from0(i, cell.row.index0)
+            )
+          Either.cond(
+            moved.nonEmpty || e.delta < 0,
+            moved,
+            com.tjclp.xl.error.XLError
+              .InvalidRange(cell.toA1, "annotation displaced outside worksheet")
+          )
+      }
+    }
+
+final case class XlsbAxisStep(
+  part: String,
+  rows: Boolean,
+  first: Int,
+  delta: Int,
+  direct: Boolean = false
+)
+
+/**
+ * Optional pure support for moving file-native formula syntax outside the evaluator registry.
+ * Construct one rewriter per participating sheet, from the current model and its shifted table
+ * geometry.
+ */
+private[xl] trait XlsbAxisFormulaSyntax:
+  def forSheet(
+    before: Workbook,
+    positioned: Vector[Sheet],
+    owner: SheetName,
+    target: SheetName,
+    rows: Boolean,
+    first: Int,
+    delta: Int
+  ): (String, ARef, ARef) => Option[String]
+
+  /** Named ranges use an A1 origin and may be workbook-scoped without an owning sheet. */
+  def forNames(
+    before: Workbook,
+    positioned: Vector[Sheet],
+    owner: Option[SheetName],
+    target: SheetName,
+    rows: Boolean,
+    first: Int,
+    delta: Int
+  ): String => Option[String] = _ => None
+
+/**
+ * Only binary-backed sheet stores carry this provenance. The epoch orders local edits around
+ * workbook-wide edits; ordinary cell writes share the same immutable trace.
+ */
+private[xl] final case class XlsbGridTrace(
+  fingerprint: SourceFingerprint,
+  part: String,
+  epoch: Int = 0,
+  pending: Vector[(Int, XlsbAxisStep)] = Vector.empty,
+  syntax: Option[XlsbAxisFormulaSyntax] = None
+)
+
+final case class XlsbSource(
+  workbookPart: String,
+  baseline: Workbook,
+  maxCompressionRatio: Int,
+  maxUncompressedSize: Long,
+  maxEntryCount: Int,
+  axisSteps: Vector[XlsbAxisStep] = Vector.empty
+)
 
 /**
  * Captures metadata about the physical XLSX that produced a [[Workbook]]. The context enables
@@ -97,8 +194,53 @@ final case class SourceContext(
   chartSnapshots: Map[SheetName, Vector[ChartSnapshot]] = Map.empty,
   sheetPathMapping: Map[SheetName, String] = Map.empty,
   definedNamesAsRead: Option[Vector[DefinedName]] = None,
-  preservedSheetNames: Set[SheetName] = Set.empty
+  preservedSheetNames: Set[SheetName] = Set.empty,
+  @experimental @unroll protectionAsRead: Option[
+    Option[com.tjclp.xl.protection.WorkbookProtection]
+  ] = None,
+  @experimental @unroll fileSharingAsRead: Option[Option[com.tjclp.xl.protection.FileSharing]] =
+    None,
+  @experimental @unroll xmlGridEdits: Map[String, Vector[WorksheetGridEdit]] = Map.empty
 ) derives CanEqual:
+
+  def xlsb: Option[XlsbSource] = content match
+    case SourceContent.Xlsb(_, source) => Some(source)
+    case _ => None
+
+  /**
+   * Record a coordinated grid operation against the stable original part, including across
+   * worksheet rename/reorder. Fresh sheets have no binary source records to relocate.
+   */
+  private[xl] def recordAxisStep(
+    sheet: SheetName,
+    rows: Boolean,
+    at: Int,
+    delta: Int
+  ): SourceContext =
+    content match
+      case SourceContent.Xlsb(archive, src) if delta != 0 =>
+        sheetPathMapping
+          .get(sheet)
+          .fold(this)(p =>
+            copy(content =
+              SourceContent.Xlsb(
+                archive,
+                src.copy(axisSteps = src.axisSteps :+ XlsbAxisStep(p, rows, at, delta))
+              )
+            )
+          )
+      case SourceContent.OnDisk(_) | SourceContent.InMemory(_) if delta != 0 =>
+        sheetPathMapping
+          .get(sheet)
+          .fold(this)(p =>
+            copy(xmlGridEdits =
+              xmlGridEdits.updated(
+                p,
+                xmlGridEdits.getOrElse(p, Vector.empty) :+ WorksheetGridEdit(rows, at, delta)
+              )
+            )
+          )
+      case _ => this
 
   /** True when no workbook modifications have been recorded. */
   def isClean: Boolean = modificationTracker.isClean
@@ -173,7 +315,12 @@ final case class SourceContext(
       sheetPathMapping.nonEmpty && workbook.sheets.exists(s => !sheetPathMapping.contains(s.name))
     val definedNamesDiverged =
       definedNamesAsRead.exists(_ != workbook.metadata.definedNames)
-    if untrackedAddition || definedNamesDiverged then withRemovals.markMetadataModified
+    if untrackedAddition || definedNamesDiverged || fileSharingAsRead.exists(
+        _ != workbook.metadata.fileSharing
+      ) || protectionAsRead.exists(
+        _ != workbook.metadata.protection
+      )
+    then withRemovals.markMetadataModified
     else withRemovals
 
   /**

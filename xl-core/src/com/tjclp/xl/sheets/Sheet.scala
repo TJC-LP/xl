@@ -1,5 +1,7 @@
 package com.tjclp.xl.sheets
 
+import scala.annotation.{experimental, unroll}
+
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, RefType, Row, SheetName}
 import com.tjclp.xl.cells.{Cell, CellValue, Comment, Hyperlink}
 import com.tjclp.xl.cf.{CfRule, ConditionalFormat}
@@ -99,8 +101,26 @@ final case class Sheet(
   dataValidations: Vector[DataValidation] = Vector.empty,
   autoFilter: Option[AutoFilterState] = None,
   rangeHyperlinks: RangeHyperlinks = RangeHyperlinks.empty,
+  @experimental @unroll protection: Option[com.tjclp.xl.protection.SheetProtection] = None,
+  @experimental @unroll sparklineGroups: Vector[com.tjclp.xl.charts.SparklineGroup] = Vector.empty,
   baseColumnWidth: Option[Int] = None
 ):
+
+  def withSparklineGroups(groups: Vector[com.tjclp.xl.charts.SparklineGroup]): XLResult[Sheet] =
+    com.tjclp.xl.charts.SparklineGroup.validate(groups).map(_ => copy(sparklineGroups = groups))
+
+  def withProtection(value: com.tjclp.xl.protection.SheetProtection): Sheet =
+    copy(protection = Some(value))
+  def withoutProtection: Sheet = copy(protection = None)
+
+  /** Resolve the protection XF at this cell, including row, column and default styles. */
+  def cellProtectionAt(ref: ARef): com.tjclp.xl.protection.CellProtection =
+    val style = cells
+      .styleAt(ref)
+      .orElse(rowProperties.get(ref.row).flatMap(_.styleId))
+      .orElse(columnProperties.get(ref.col).flatMap(_.styleId))
+      .getOrElse(StyleId(0))
+    styleRegistry.get(style).fold(com.tjclp.xl.protection.CellProtection())(_.effectiveProtection)
 
   /**
    * Get cell at reference (returns empty cell if not present). A cell with no hyperlink of its own
@@ -255,7 +275,9 @@ final case class Sheet(
     val propIndices =
       if rowAxis then rowProperties.keysIterator.map(_.index0)
       else columnProperties.keysIterator.map(_.index0)
-    ((cells.refs ++ comments.keysIterator ++ drawingRefs ++ freezeRefs).map(axisOf)
+    ((sparklineGroups.iterator.flatMap(
+      _.sparklines.iterator.map(_.location)
+    ) ++ cells.refs ++ comments.keysIterator ++ drawingRefs ++ freezeRefs).map(axisOf)
       ++ propIndices).maxOption
 
   /**
@@ -301,14 +323,20 @@ final case class Sheet(
     // edge (GH-428) and drop it when it collapses into a deletion or is pushed fully past the
     // edge. Used by merged ranges, conditional-format envelopes, data validations, print areas,
     // tables, and the autoFilter range — every sqref-shaped structure must shift identically.
-    val axisMax = if rowAxis then Row.MaxIndex0 else Column.MaxIndex0
     def shiftRangeOnAxis(range: CellRange): Option[CellRange] =
-      Sheet
-        .shiftSpan(axisOf(range.start), axisOf(range.end), at, count, deleting, axisMax)
-        .map((ns, ne) => CellRange(rebuild(range.start, ns), rebuild(range.end, ne)))
+      Sheet.shiftRange(range, rowAxis, at, count, deleting)
 
     // Merged ranges: clamp the active-axis span; drop if it collapses entirely into the deletion.
     val newMerges = mergedRanges.flatMap(shiftRangeOnAxis)
+    val shiftedLinks = rangeHyperlinks.links.flatMap { link =>
+      shiftRangeOnAxis(link.range).flatMap { range =>
+        val excluded = link.excluded.flatMap(shiftRangeOnAxis)
+        if range == link.range && excluded == link.excluded then Some(link)
+        else
+          val shifted = link.copy(range = range, excluded = excluded)
+          Option.when(excluded.isEmpty || shifted.coverage.nonEmpty)(shifted)
+      }
+    }
 
     // Freeze pane: shift/clamp BOTH the anchor and the scroll target on the active axis
     // (clamp a deleted ref to `at`) — dropping scrolledTo here would silently unscroll the
@@ -435,17 +463,35 @@ final case class Sheet(
     val newAutoFilter = autoFilter.map {
       case AutoFilterState.Ranged(r) =>
         shiftRangeOnAxis(r).fold(AutoFilterState.Remove)(AutoFilterState.Ranged.apply)
+      case AutoFilterState.Filtered(r, columns) =>
+        shiftRangeOnAxis(r).fold[AutoFilterState](AutoFilterState.Remove) { moved =>
+          val shifted =
+            if rowAxis then columns
+            else
+              columns.flatMap { column =>
+                idx(r.colStart.index0 + column.colId)
+                  .filter(c => c >= moved.colStart.index0 && c <= moved.colEnd.index0)
+                  .map(c => column.copy(colId = c - moved.colStart.index0))
+              }
+          if shifted.isEmpty then AutoFilterState.Ranged(moved)
+          else AutoFilterState.Filtered(moved, shifted)
+        }
       case AutoFilterState.Remove => AutoFilterState.Remove
     }
 
     copy(
-      cells = newCells.putAll(headerStamps.iterator.map(_._2)),
+      cells = newCells.putAll(headerStamps.iterator.map(_._2)).recordAxis(rowAxis, at, by),
       comments = newComments,
       rowProperties = newRowProps,
       columnProperties = newColProps,
       mergedRanges = newMerges,
+      rangeHyperlinks =
+        if shiftedLinks == rangeHyperlinks.links then rangeHyperlinks
+        else RangeHyperlinks.from(shiftedLinks),
       freezePane = newFreeze,
       drawings = newDrawings,
+      sparklineGroups = com.tjclp.xl.charts.SparklineGroup
+        .shift(sparklineGroups, name, name.value, rowAxis, at, count, deleting, true),
       conditionalFormats = newCondFmts,
       dataValidations = newDataValidations,
       pageSetup = newPageSetup,
@@ -987,7 +1033,11 @@ final case class Sheet(
           )
         case other => other
       }
-      copy(drawings = newDrawings)
+      copy(
+        drawings = newDrawings,
+        sparklineGroups = com.tjclp.xl.charts.SparklineGroup
+          .shift(sparklineGroups, name, edited, isRow, at, count, deleting, false)
+      )
 
   /** Remove the drawing at `index` (z-order position); identity when out of range. */
   def removeDrawing(index: Int): Sheet =
@@ -1226,7 +1276,7 @@ final case class Sheet(
 
   /** Clear all cells */
   def clearCells: Sheet =
-    copy(cells = CellStore.empty)
+    copy(cells = CellStore.empty.withGridTrace(cells.gridTrace))
 
   /** Clear all merged ranges */
   def clearMerged: Sheet =
@@ -1409,7 +1459,7 @@ final case class Sheet(
       applied.workbook(applied.scope.defaultSheet.getOrElse(name))
     }
 
-object Sheet:
+object Sheet extends SheetFactories:
   /**
    * The one style-merge policy for codec-inferred formats (GH-590 shares it with `rowSyntax`): the
    * existing style wins, except that a codec `NumFmt` fills in a `General` one. If the user set
@@ -1468,6 +1518,24 @@ object Sheet:
         if ref.contains(':') then XLError.InvalidRange(ref, reason)
         else XLError.InvalidCellRef(ref, reason)
     )
+
+  private[xl] def shiftRange(
+    range: CellRange,
+    rows: Boolean,
+    at: Int,
+    count: Int,
+    deleting: Boolean
+  ): Option[CellRange] =
+    if rows then
+      shiftSpan(range.rowStart.index0, range.rowEnd.index0, at, count, deleting, Row.MaxIndex0)
+        .map((a, b) =>
+          CellRange(ARef.from0(range.colStart.index0, a), ARef.from0(range.colEnd.index0, b))
+        )
+    else
+      shiftSpan(range.colStart.index0, range.colEnd.index0, at, count, deleting, Column.MaxIndex0)
+        .map((a, b) =>
+          CellRange(ARef.from0(a, range.rowStart.index0), ARef.from0(b, range.rowEnd.index0))
+        )
 
   /**
    * Span algebra shared by every range-shaped structure a structural edit moves: merged ranges,
@@ -1628,6 +1696,11 @@ object Sheet:
     }
     chart.copy(series = shiftedSeries)
 
+/**
+ * Named factories are separate from the generated case-class factory so its constructor forwarders
+ * retain their individual shapes on Scala 3.9.
+ */
+private[sheets] trait SheetFactories:
   /**
    * Create empty sheet with name.
    *

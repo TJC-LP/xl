@@ -307,3 +307,19 @@ class DateTimeCellArithmeticSpec extends FunSuite:
     )
     assertNumber(sheet.evaluateFormula("=DATEDIF(A1,A2,\"D\")"), BigDecimal(90))
   }
+
+  test("#983: DATEDIF \"D\" is the serial difference, counting the phantom 1900-02-29") {
+    // serials 1 and 367 are 1900-01-01 and 1901-01-01; Excel's serial span is 366 days
+    assertNumber(emptySheet.evaluateFormula("=DATEDIF(1,367,\"D\")"), BigDecimal(366))
+    assertNumber(emptySheet.evaluateFormula("=367-1"), BigDecimal(366))
+    // date cells crossing 1900-03-01 agree with subtracting them
+    val sheet = sheetWith(
+      ref"A1" -> dateCell(1900, 2, 28),
+      ref"A2" -> dateCell(1900, 3, 1)
+    )
+    assertNumber(sheet.evaluateFormula("=DATEDIF(A1,A2,\"D\")"), BigDecimal(2))
+    assertNumber(sheet.evaluateFormula("=A2-A1"), BigDecimal(2))
+    // spans that do not cross 1900-03-01 are unchanged
+    assertNumber(emptySheet.evaluateFormula("=DATEDIF(1,59,\"D\")"), BigDecimal(58))
+    assertNumber(emptySheet.evaluateFormula("=DATEDIF(61,426,\"D\")"), BigDecimal(365))
+  }
