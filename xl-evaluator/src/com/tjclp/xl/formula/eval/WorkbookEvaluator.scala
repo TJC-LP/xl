@@ -1356,15 +1356,15 @@ object WorkbookEvaluator:
     if trailing.isEmpty then steps else steps :+ CalcStep.Straight(trailing.toList)
 
   /**
-   * GH-469: the members' currently cached NUMERIC values — Excel's iterative-calculation seed.
-   * Members with no cache are omitted and fall back to 0 inside [[jacobiFixpoint]].
+   * GH-469: the members' currently cached values — Excel's iterative-calculation seed. Members with
+   * no cache are omitted and fall back to 0 inside [[jacobiFixpoint]].
    *
-   * Only `Number` caches seed. A stale error or text cache is deliberately NOT trusted: arithmetic
-   * propagates both (`#DIV/0! * 0.5 + 10` is `#DIV/0!`; `"junk" * 0.5` is `#VALUE!`), so seeding
-   * one into a perfectly healthy cycle makes the poison its own fixpoint — the run would wedge at
-   * the seed, report `converged = true` with no error, and never heal. Falling back to 0 for every
-   * non-numeric shape keeps the pre-GH-469 healing behavior for poisoned books while still fixing
-   * GH-469's reported failure, whose caches are numeric.
+   * Number, text and TRUE/FALSE caches seed (#910): Excel starts iteration from whatever a cell
+   * holds, so a latch (`=IF(B1=76, C1, A1)`) keeps the text it holds. That reverses the text half
+   * of GH-469's safeguard on purpose: a stale text cache in an arithmetic cycle now persists as
+   * `#VALUE!` (`"junk" * 0.5`), as it does in Excel; `seedFromCaches = false` is the cold start
+   * that heals it. Error caches still never seed: arithmetic propagates them (`#DIV/0! * 0.5 + 10`
+   * is `#DIV/0!`), so one would wedge a healthy cycle at its poison and report `converged = true`.
    */
   private[eval] def warmSeed(
     baseSheets: Vector[Sheet],
@@ -1372,7 +1372,12 @@ object WorkbookEvaluator:
   ): Map[QualifiedRef, CellValue] =
     members.flatMap { (q, idx, _) =>
       baseSheets.lift(idx).fold(CellValue.Empty)(_.cells.valueAt(q.ref)) match
-        case CellValue.Formula(_, Some(cached @ CellValue.Number(_)), _) => Some(q -> cached)
+        case CellValue.Formula(
+              _,
+              Some(cached @ (CellValue.Number(_) | CellValue.Text(_) | CellValue.Bool(_))),
+              _
+            ) =>
+          Some(q -> cached)
         case _ => None
     }.toMap
 

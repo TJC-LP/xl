@@ -14,11 +14,11 @@ import munit.FunSuite
  * `recalculate(IterativeCalc(maxIter, maxChange))` fixpoints cycle members — a Gauss–Seidel sweep
  * in the graph's within-component order by default (GH-482), `IterationScheme.Jacobi` for
  * previous-round reads — instead of erroring: members seed to 0 (Excel's uninitialized semantics;
- * GH-469 warm-starts from cached numbers), iterate until every |Δ| < maxChange or maxIter, and
- * non-convergence KEEPS the last values with NO error (Excel semantics — the deliberate inversion
- * vs the default path). Dependents of a cycle are NOT pre-marked blocked — they evaluate off the
- * converged values. The default `recalculate()` is byte-identical to before (opt-in only; the
- * CalcPr metadata is deliberately NOT auto-honored — bridge explicitly via
+ * GH-469/#910 warm-start from cached values other than errors), iterate until every |Δ| < maxChange
+ * or maxIter, and non-convergence KEEPS the last values with NO error (Excel semantics — the
+ * deliberate inversion vs the default path). Dependents of a cycle are NOT pre-marked blocked —
+ * they evaluate off the converged values. The default `recalculate()` is byte-identical to before
+ * (opt-in only; the CalcPr metadata is deliberately NOT auto-honored — bridge explicitly via
  * `wb.metadata.calcPr.filter(_.iterativeCalculation).map(IterativeCalc.fromCalcPr)`).
  */
 class IterativeRecalcSpec extends FunSuite:
@@ -306,9 +306,8 @@ class IterativeRecalcSpec extends FunSuite:
 
   /**
    * A perfectly healthy linear cycle (fixpoint A1 = 80/3, B1 = 100/3) whose LOADED caches are junk.
-   * Warm seeding must not let the junk decide the answer: a non-numeric seed makes the arithmetic
-   * propagate the junk forever (`#DIV/0! * 0.5 + 10` is `#DIV/0!` — a fixpoint), so seeding it
-   * would wedge the cycle at its poison AND report success.
+   * An error seed makes the arithmetic propagate the junk forever (`#DIV/0! * 0.5 + 10` is
+   * `#DIV/0!` — a fixpoint), so errors never seed. A text seed does since #910, as in Excel.
    */
   private def poisonedHealthyCycle(cache: CellValue): Workbook =
     Workbook(
@@ -338,14 +337,52 @@ class IterativeRecalcSpec extends FunSuite:
     assert(result.certified, "a healed, error-free contraction is at its global fixpoint")
   }
 
-  test("GH-469: a healthy cycle carrying stale text caches HEALS (non-numeric seeds fall to 0)") {
+  // #910: Excel seeds iterative calculation from whatever the cell holds, text and TRUE/FALSE
+  // included, so a stale text cache in an arithmetic cycle persists as `#VALUE!` ("junk" * 0.5),
+  // exactly as Excel computes it. This reverses GH-469's text half on purpose: a latch
+  // (`=IF(cond, value, itself)`) must keep the text it holds. Errors still never seed, and
+  // `seedFromCaches = false` is the cold start that heals the cycle.
+  test("#910: a stale text cache in an arithmetic cycle persists, as in Excel") {
     val result = poisonedHealthyCycle(CellValue.Text("junk"))
       .recalculate(IterativeCalc(200, BigDecimal("1E-12")))
+    assertEquals(cached(result.workbook, "S", a1), Some(CellValue.Error(CellError.Value)))
+    assertEquals(cached(result.workbook, "S", b1), Some(CellValue.Error(CellError.Value)))
+  }
+
+  test("#910: seedFromCaches = false still heals a cycle carrying stale text caches") {
+    val result = poisonedHealthyCycle(CellValue.Text("junk"))
+      .recalculate(IterativeCalc(200, BigDecimal("1E-12")).copy(seedFromCaches = false))
     val a = cachedNum(result.workbook, "S", a1).getOrElse(
       fail(s"A1 must heal to a number, got ${cached(result.workbook, "S", a1)}")
     )
     assert((a - healedA).abs < BigDecimal("1E-9"), s"A1=$a, expected ~$healedA")
     assert(result.converged && result.isClean, s"errors: ${result.errors.map(_.render)}")
+  }
+
+  /** #910: the latch idiom — A1 keeps its own value while B1 is not 76. */
+  private def latch(held: CellValue): Workbook =
+    Workbook(
+      Sheet(SheetName.unsafe("S"))
+        .put(a1, CellValue.Formula("=IF(B1=76,C1,A1)", Some(held)))
+        .put(b1, num(77))
+        .put(c1, CellValue.Text("hello"))
+    )
+
+  test("#910: a latch holding text keeps it (Excel seeds from the held value)") {
+    val result = latch(CellValue.Text("hello")).recalculate(IterativeCalc(100, BigDecimal("0.001")))
+    assertEquals(cached(result.workbook, "S", a1), Some(CellValue.Text("hello")))
+    assert(result.converged && result.isClean, s"errors: ${result.errors.map(_.render)}")
+  }
+
+  test("#910: a latch holding TRUE keeps it") {
+    val result = latch(CellValue.Bool(true)).recalculate(IterativeCalc(100, BigDecimal("0.001")))
+    assertEquals(cached(result.workbook, "S", a1), Some(CellValue.Bool(true)))
+  }
+
+  test("#910: a latch holding an error does not keep it (errors never seed)") {
+    val result =
+      latch(CellValue.Error(CellError.NA)).recalculate(IterativeCalc(100, BigDecimal("0.001")))
+    assertEquals(cachedNum(result.workbook, "S", a1), Some(BigDecimal(0)))
   }
 
   test("GH-469: fromCalcPr inherits the Excel-parity warm-start default") {
