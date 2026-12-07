@@ -482,10 +482,41 @@ class EvalCommandSpec extends CatsEffectSuite:
     readsPlacement(wb, "=Other!A1", "D5", "D5")
   }
 
-  test("GH-715 known gap (#729): another sheet's CACHED formula that reads the placement") {
-    // A cached formula on another sheet is read as its cache, never re-evaluated, so the guard
-    // never sees its read of Test!D5: the answer is that cache (here 14).
+  test("#729: another sheet's CACHED formula that reads the placement is circular") {
+    // A cached formula on another sheet used to be read as its cache, never re-evaluated, so the
+    // guard never saw its read of Test!D5 and the answer was that cache (14). The placement is a
+    // changed cell, so its readers on every sheet are uncached and evaluated, as Excel would.
     val cached = CellValue.Formula("=Test!D5*2", Some(CellValue.Number(BigDecimal(14))))
+    val direct = stale.put(staleOther.put(ref"A1", cached))
+    // through a second sheet's cached formula, and a chain of them
+    val chained = stale.put(
+      staleOther
+        .put(ref"A1", CellValue.Formula("=Other!B1+1", Some(CellValue.Number(BigDecimal(15)))))
+        .put(ref"B1", cached)
+    )
+    // through INDIRECT, and through a defined name, neither of which names the sheet in its text
+    val indirect = stale.put(
+      staleOther.put(
+        ref"A1",
+        CellValue.Formula("=INDIRECT(\"Test!D5\")*2", Some(CellValue.Number(BigDecimal(14))))
+      )
+    )
+    val viaName = stale
+      .put(
+        staleOther
+          .put(ref"A1", CellValue.Formula("=spot*2", Some(CellValue.Number(BigDecimal(14)))))
+      )
+      .copy(metadata = stale.metadata.copy(definedNames = Vector(DefinedName("spot", "Test!$D$5"))))
+    readsPlacement(direct, "=Other!A1", "D5", "D5") >>
+      readsPlacement(direct, "=IFERROR(Other!A1,0)", "D5", "D5") >>
+      readsPlacement(chained, "=Other!A1+1", "D5", "D5") >>
+      readsPlacement(indirect, "=Other!A1", "D5", "D5") >>
+      readsPlacement(viaName, "=Other!A1", "D5", "D5")
+  }
+
+  test("#729: another sheet's cached formula that does not read the placement keeps its cache") {
+    // only the placement's readers are uncached: a reader of another cell answers from its cache
+    val cached = CellValue.Formula("=Test!D6*2", Some(CellValue.Number(BigDecimal(14))))
     val wb = stale.put(staleOther.put(ref"A1", cached))
     for result <- ReadCommands.eval(wb, Some(staleTest), "=Other!A1", Some("D5"), Nil)
     yield assert(result.contains("Result: 14 (number)"), result)

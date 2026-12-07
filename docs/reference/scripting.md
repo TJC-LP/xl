@@ -726,10 +726,10 @@ positionless array mode (top-left value). `evaluateArrayWithClosure(book, data, 
 overrides)` returns `Either[FormulaEvaluationError, (Sheet, CellRange)]`, sharing spill tracking
 with the precedent fold. Its origin anchors the output and does not place a plain formula.
 
-These APIs preserve the CLI's existing conservative range analysis and limitations: cached
-cross-sheet cycles may still return their cache. Dynamic-reader invalidation retains the
-existing override behavior. The remaining cross-sheet and inspection-case work tracked in GH-729
-is unchanged by this extraction. The older evaluation APIs keep their signatures and behavior.
+These APIs preserve the CLI's existing conservative range analysis and limitations. A cached
+formula on another sheet that reads the placement is evaluated, not read as its cache, so the
+cycle it closes is reported (#729). Dynamic-reader invalidation retains the existing override
+behavior. The inspection cases still tracked in GH-729 are unchanged. The older evaluation APIs keep their signatures and behavior.
 
 `sheet.evaluateForRangePerCell(range)` (also `(range, clock, workbook)`, since 0.24.0) is the
 total, per-cell evaluation behind `xl view --eval`: a `RangeEvalResult(values, failures, blocked)`

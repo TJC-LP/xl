@@ -219,7 +219,13 @@ private[formula] object FormulaEvaluation:
         case Left(error) => Left(FormulaEvaluationError.Failed(error))
       applied = overrides.foldLeft(target) { case (s, (ref, value)) => s.put(ref, value) }
       original = wb.sheets.find(_.name == target.name).fold(CellStore.empty)(_.cells)
-      changed = overrides.keySet ++ changedCells(original, target.cells)
+      // #729: the placement is changed too — the formula replaces whatever `at` holds — so a
+      // cached formula on another sheet that reads it, directly or through other formulas, is
+      // made uncached: evaluated, its read of the placement trips the run-time guard instead of
+      // the stale cache answering for it. Same-sheet precedents are evaluated (and checked
+      // statically) anyway, so the walk runs only when another sheet could read back
+      placed = at.filter(_ => readsBackFromElsewhere(wb, target.name))
+      changed = overrides.keySet ++ changedCells(original, target.cells) ++ placed
       replaced = wb.put(applied)
       tempBook =
         if changed.isEmpty then replaced else uncacheReaders(replaced, applied.name, changed)
@@ -619,6 +625,29 @@ private[formula] object FormulaEvaluation:
    * never miss one the parser reads. An unquoted name runs back from its `!` to a character no
    * unquoted sheet name holds; a quoted one is matched whole, `''` an escaped quote.
    */
+  /**
+   * #729: whether a formula on a sheet other than `home` could read `home`, judged from its text
+   * alone (no parse): it qualifies a reference with `home`'s name, the book has defined names (one
+   * may name a cell of `home`), or it computes a reference at run time (INDIRECT, OFFSET). False
+   * for a one-sheet book and for other sheets that never mention `home`, so `eval --at` there
+   * touches only the formula's own precedents.
+   */
+  private def readsBackFromElsewhere(wb: Workbook, home: SheetName): Boolean =
+    val folded = foldSheet(home.value)
+    val named = wb.metadata.definedNames.nonEmpty
+    wb.sheets.exists { other =>
+      other.name != home && other.cells.iterator.exists { cell =>
+        cell.value match
+          case CellValue.Formula(text, _, _) =>
+            named || qualifiedSheets(text)
+              .contains(folded) || RunTimeReference.findFirstIn(text).isDefined
+          case _ => false
+      }
+    }
+
+  /** A call whose reference is computed at run time, as its formula text spells it. */
+  private val RunTimeReference = """(?i)\b(?:INDIRECT|OFFSET)\s*\(""".r
+
   private[formula] def qualifiedSheets(text: String): Set[String] =
     if text.indexOf('!') < 0 then Set.empty
     else

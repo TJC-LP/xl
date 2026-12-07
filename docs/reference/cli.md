@@ -1025,10 +1025,9 @@ Without `--at` the formula has no cell of its own, so it evaluates as it would t
 - Inspecting an address is not a read: `ROW(D5)`, `ROWS(D5:D6)` and `CELL("row",D5)` evaluate at D5.
 - The check that names the path follows only the formulas on the placement's sheet, and only the formula's own precedents: a cycle elsewhere on the sheet does not stop it.
 - It counts every cell of a range read as a value, even where the plain cell reads only one of them by implicit intersection: when B10 holds `=D5`, `eval "=B:B+1" --at D5` reports `D5 → B10 → D5`, though the plain cell at D5 reads only B5. That over-report is deliberate, as a dependency graph tracks the range rather than the one cell it yields: a false cycle is safer than an answer computed from a stale value.
-- A read the check cannot see is caught when the evaluation makes it: a reference computed at run time (`INDIRECT("D5")`, `OFFSET(A1,4,0)` at A5, a defined name naming `<ref>`) or another sheet's formula that reads `<ref>` fails as `Circular reference detected: the formula reads its own placement D5 at run time (…)`.
+- A read the check cannot see is caught when the evaluation makes it: a reference computed at run time (`INDIRECT("D5")`, `OFFSET(A1,4,0)` at A5, a defined name naming `<ref>`) or another sheet's formula that reads `<ref>`, cached or not (#729: the placement counts as changed, so every formula on another sheet that reads it, directly or through other formulas, is evaluated rather than read as its cache), fails as `Circular reference detected: the formula reads its own placement D5 at run time (…)`.
 
-**Known gaps.** Two reads still go unseen:
-- another sheet's formula that holds a cached value is read as that value, not re-evaluated, so its read of `<ref>` is missed and the answer uses `<ref>`'s current content ([#729](https://github.com/TJC-LP/xl/issues/729));
+**Known gap.** One read still goes unseen:
 - XLOOKUP reads its return cell as stored, so an uncached formula there that reaches `<ref>` only at run time (`=INDIRECT("D5")`) is returned as its record, not reported ([#742](https://github.com/TJC-LP/xl/issues/742)).
 
 **With `--with`.** The overrides apply with or without `--at`, in `eval` and `evala` alike, to the sheet the formula evaluates on: the `--at` sheet, else `-s`. So `-s Data eval … --at Other!D5 --with B1=5` sets Other!B1, and an override qualified with another sheet's name is `INVALID_REFERENCE`.
