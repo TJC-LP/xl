@@ -32,6 +32,24 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ---
 
+
+## Excel binary workbooks
+
+The [XLSB format reference](xlsb.md) covers source preservation, streaming and protected workbooks.
+
+The CLI detects XLSB from the workbook part in the ZIP package. A destination ending in `.xlsb` selects binary output. For a password-protected XLSB, set `XL_INPUT_PASSWORD` in the environment of the CLI process. Binary workbook mutations retain the input password by default. Set `XL_OUTPUT_PASSWORD` to protect a new binary workbook or select a different output password. The CLI reads these values from its environment so passwords stay out of command arguments.
+
+```sh
+xl -f model.xlsb sheets
+xl -f forecast.xlsx -o forecast.xlsb convert
+xl -f forecast.xlsb -o forecast.xlsx --json convert --allow-loss
+xl -f model.xlsb -s Inputs --stream view A1:D20
+xl -f model.xlsb -s Inputs -o edited.xlsb put B2 125
+```
+
+For library use, `ExcelIO.read` and `ExcelIO.write` handle unencrypted binary workbooks. The `xl-office-crypto` module provides `OfficeCrypto.readXlsb` and `OfficeCrypto.writeXlsb` with explicit character-array passwords. `OfficeCrypto.decryptedPackage` exposes a scoped plaintext path for streaming.
+
+
 ## Quick Reference
 
 ```bash
@@ -1586,6 +1604,7 @@ xl -f in.xlsx -s Model -o out.xlsx sheet-view --gridlines off --zoom 85
 # Tab colors: named, #hex, rgb(r,g,b), or theme:<slot>[:<tint>]
 xl -f in.xlsx -s Model -o out.xlsx tab-color "#1F4E79"
 xl -f in.xlsx -s Model -o out.xlsx tab-color theme:accent2:0.25
+xl -f in.xlsb -s Model -o out.xlsb tab-color theme:followedhyperlink
 xl -f in.xlsx -s Model -o out.xlsx tab-color --clear     # clears a modeled color only
 
 # Landscape, fit to one page wide and tall
@@ -2269,6 +2288,9 @@ associated open-time names; it is also listed without failing unless `--strict` 
   or a proof that no other execution path exists. Indirect name chains and computed references are
   not resolved. Ordinary lint exits 0 on info alone; `--strict` exits 1. This reporting rule is
   independent of structural validation of macro sheet parts.
+- **`binary-structure`** identifies a malformed BIFF12 part or cell table, including an invalid sheet envelope or an XF reference outside the source style table.
+- **`worksheet-index`** identifies a binary index entry whose row, column segment or byte offset disagrees with the corresponding worksheet cell.
+
 - **`child-order`** — child elements of `xl/workbook.xml` (CT_Workbook) or a worksheet
   (CT_Worksheet) out of ECMA-376 schema sequence (e.g. `<externalReferences>` after
   `<extLst>`)

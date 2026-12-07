@@ -221,7 +221,9 @@ class StylePatcherSpec extends FunSuite:
     ThemeSlot.Accent3 -> 6,
     ThemeSlot.Accent4 -> 7,
     ThemeSlot.Accent5 -> 8,
-    ThemeSlot.Accent6 -> 9
+    ThemeSlot.Accent6 -> 9,
+    ThemeSlot.Hyperlink -> 10,
+    ThemeSlot.FollowedHyperlink -> 11
   )
 
   /** A style using `color` in the font, a solid fill, a textured fill's background and a border. */
@@ -338,4 +340,25 @@ class StylePatcherSpec extends FunSuite:
         """<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1"/></cellXfs>"""
       )
     assertEquals(styleOf(excelDark1, 1).fill, Fill.Solid(Color.Theme(ThemeSlot.Dark1, 0.0)))
+  }
+
+  test(
+    "adding a font to an accounting XF keeps its built-in slot; appended custom formats start at 164"
+  ) {
+    val source =
+      """<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="44" formatCode="[$€-407]#,##0.00"/></numFmts><fonts count="1"><font/></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellXfs count="1"><xf fontId="0" fillId="0" borderId="0" numFmtId="44"/></cellXfs></styleSheet>"""
+    val old = StylePatcher
+      .getStyle(source, 0)
+      .fold(e => fail(e.message), identity)
+      .getOrElse(fail("no accounting XF"))
+    val change = StylePatcher.mergeStyles(
+      old,
+      CellStyle.default.withFont(com.tjclp.xl.styles.font.Font.default.withBold())
+    )
+    val (xml, i) = StylePatcher.addStyle(source, change).fold(e => fail(e.message), identity)
+    assertEquals(StylePatcher.getStyle(xml, i).toOption.flatten.flatMap(_.numFmtId), Some(44))
+    val (next, n) = StylePatcher
+      .addStyle(xml, CellStyle.default.withNumFmt(NumFmt.Custom("0.0000")))
+      .fold(e => fail(e.message), identity)
+    assertEquals(StylePatcher.getStyle(next, n).toOption.flatten.flatMap(_.numFmtId), Some(164))
   }

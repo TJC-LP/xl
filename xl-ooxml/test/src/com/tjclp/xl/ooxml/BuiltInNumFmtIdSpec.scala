@@ -70,7 +70,8 @@ class BuiltInNumFmtIdSpec extends FunSuite:
     val read = WorkbookStyles.fromXml(stylesXml).fold(e => fail(e), identity)
     val declared = read.styleAt(1).getOrElse(fail("no xf 1"))
     val bare = read.styleAt(2).getOrElse(fail("no xf 2"))
-    assertEquals(declared.numFmtId, None, "a declared locale code carries no built-in id")
+    // #1071: a declared low id keeps its slot, and the writer declares the code there again
+    assertEquals(declared.numFmtId, Some(44), "a declared locale code keeps its slot")
     assertEquals(bare.numFmtId, Some(5), "a bare locale id keeps its id")
     val sheet = Sheet("Data")
       .put(ref"A1", CellValue.Number(BigDecimal("1234.5")))
@@ -81,7 +82,15 @@ class BuiltInNumFmtIdSpec extends FunSuite:
       val out = Files.createTempFile("builtin-numfmt-locale", ".xlsx")
       XlsxWriter.writeWith(Workbook(sheet), out, config).fold(e => fail(s"write: $e"), identity)
       val styles = entry(out, "xl/styles.xml")
-      assert(styles.contains("numFmtId=\"164\""), s"declared \"$$\" code lost ($config): $styles")
+      assert(
+        styles.contains(
+          s"""<numFmt formatCode="${scala.xml.Utility.escape(code44)}" numFmtId="44""""
+        ) ||
+          styles.contains(
+            s"""<numFmt numFmtId="44" formatCode="${scala.xml.Utility.escape(code44)}""""
+          ),
+        s"declared \"$$\" code lost ($config): $styles"
+      )
       assert(styles.contains("numFmtId=\"5\""), s"bare id 5 lost ($config): $styles")
       assert(
         !styles.contains(scala.xml.Utility.escape(NumFmt.excelBuiltInCodes.getOrElse(5, "?"))),

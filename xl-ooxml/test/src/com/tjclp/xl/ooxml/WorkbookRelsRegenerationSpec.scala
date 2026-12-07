@@ -177,18 +177,27 @@ class WorkbookRelsRegenerationSpec extends FunSuite:
 
   test("GH-320 LAW: a cell edit keeps every workbook.xml r:id resolving to its part") {
     TestFixtures.all.foreach { fixture =>
-      val (_, wb) = readFixture(fixture)
+      val (source, wb) = readFixture(fixture)
+      val originalRels = workbookRels(source)
+      val originalTabs = sheetRelIds(source)
       val out = writeTo(edit(wb, CellValue.Number(BigDecimal(1))), "law")
       val rels = workbookRels(out)
       val entries = zipEntryNames(out)
-      // every <sheet r:id> resolves to a worksheet-type rel whose target part exists
-      sheetRelIds(out).foreach { case (name, rId) =>
+      val tabs = sheetRelIds(out)
+      assertEquals(tabs.map(_._1), originalTabs.map(_._1), fixture)
+      // A cell edit keeps every tab attached to its original part, including chart sheets.
+      tabs.zip(originalTabs).foreach { case ((name, rId), (_, originalId)) =>
+        val (expectedType, originalTarget, _) = originalRels.getOrElse(
+          originalId,
+          fail(s"$fixture: source sheet '$name' has a missing relationship $originalId")
+        )
         val (relType, target, _) =
           rels.getOrElse(rId, fail(s"$fixture: sheet '$name' r:id=$rId missing from rels: $rels"))
+        assertEquals(relType, expectedType, s"$fixture: changed relationship type for '$name'")
         assertEquals(
-          relType,
-          relTypeWorksheetUri,
-          s"$fixture: sheet '$name' r:id=$rId resolves to a non-worksheet part ($target)"
+          resolveTarget(target),
+          resolveTarget(originalTarget),
+          s"$fixture: replaced part for '$name'"
         )
         assert(
           entries.contains(resolveTarget(target)),

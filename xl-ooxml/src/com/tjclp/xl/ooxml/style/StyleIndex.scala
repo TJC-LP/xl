@@ -43,18 +43,6 @@ final case class StyleIndex(
   def xfIdAt(index: Int): Int = xfIds.lift(index).getOrElse(0)
 
 object StyleIndex:
-
-  /**
-   * GH-995: a custom format whose code is the built-in code of the style's own id (`d-mmm-yy` read
-   * from id 15) keeps that id and needs no `<numFmt>` declaration, as Excel writes it.
-   *
-   * A locale-dependent id a file DECLARED (`"$"` under 44) reaches here with no id (StyleParser
-   * drops it), so its code stays declared at 164+; a bare one (5 with no `<numFmt>`) keeps its id
-   * and stays undeclared, shown in the reader's currency as Excel does.
-   */
-  private def keepsBuiltInId(style: CellStyle, code: String): Boolean =
-    style.numFmtId.exists(id => NumFmt.isBuiltInCode(id, code))
-
   /** Empty StyleIndex with only default style (useful for testing) */
   val empty: StyleIndex = StyleIndex(
     fonts = Vector.empty,
@@ -181,44 +169,37 @@ object StyleIndex:
       (fonts, fills, borders)
     }
 
-    // Collect custom number formats (built-ins don't need entries)
-    val customNumFmts = {
-      val seen = mutable.LinkedHashSet.empty[String]
-      unified.foreach { style =>
-        style.numFmt match
-          // GH-995: a code-only built-in (d-mmm-yy under id 15) keeps its id, undeclared
-          case NumFmt.Custom(code) if !keepsBuiltInId(style, code) => seen += code
-          case _ => ()
-      }
-      seen.toVector.zipWithIndex.map { case (code, idx) =>
-        (164 + idx, NumFmt.Custom(code))
-      }
+    // Reserved identifiers carry locale-sensitive meaning even when NumFmt represents their
+    // appearance with a custom-code fallback. Keep explicit overrides in their original slots.
+    // The first declaration controls a colliding low slot in a fresh workbook; other codes get
+    // independent custom slots. Custom IDs from separate source files are never blindly reused.
+    def low(style: CellStyle) = style.numFmtId.filter(i => i >= 0 && i < NumFmt.FirstCustomId)
+    val lowDeclarations = mutable.LinkedHashMap.empty[Int, NumFmt]
+    unified.foreach { s =>
+      s.numFmt match
+        case c: NumFmt.Custom =>
+          low(s)
+            .filterNot(i => NumFmt.fromId(i).contains(c))
+            .foreach(i => lowDeclarations.getOrElseUpdate(i, c))
+        case _ => ()
     }
-
-    // GH-471: a fresh write rebuilds the numFmt registry at 164+, but styles read from a source
-    // carry the SOURCE ids in CellStyle.numFmtId — and the serializers prefer the raw id over a
-    // code lookup. Re-map every cellXf numFmt reference through the rebuilt registry (keyed by
-    // format CODE): custom codes point at the rebuilt declaration; a raw id survives only when
-    // it is a genuine built-in (< NumFmt.FirstCustomId, undeclared by definition). Without this,
-    // non-contiguous source ids (194, 300, 407) ship undeclared and cells silently change
-    // display format. canonicalKey excludes numFmtId (except a bare locale-dependent built-in,
-    // whose id this remap keeps), so styleToIndex stays valid as-is.
-    val customIdByCode: Map[String, Int] = customNumFmts.collect { case (id, NumFmt.Custom(code)) =>
-      code -> id
-    }.toMap
-    val remappedStyles = unified.map { style =>
-      style.numFmt match
-        case NumFmt.Custom(code) if keepsBuiltInId(style, code) => style
-        case NumFmt.Custom(code) =>
-          val rebuiltId = customIdByCode.get(code)
-          if style.numFmtId == rebuiltId then style else style.copy(numFmtId = rebuiltId)
+    val customs = mutable.LinkedHashMap.empty[NumFmt, Int]
+    def custom(fmt: NumFmt) = customs.getOrElseUpdate(fmt, NumFmt.FirstCustomId + customs.size)
+    val remappedStyles = unified.map { s =>
+      s.numFmt match
+        case c: NumFmt.Custom =>
+          val id = low(s).filter(i => lowDeclarations.get(i).forall(_ == c)).getOrElse(custom(c))
+          if s.numFmtId.contains(id) then s else s.copy(numFmtId = Some(id))
         case fmt =>
-          // A raw id in the custom range with a built-in semantic type (only constructible via
-          // withNumFmtId) would dangle in the rebuilt table — fall back to the built-in id.
-          if style.numFmtId.exists(_ >= NumFmt.FirstCustomId) then
-            style.copy(numFmtId = NumFmt.builtInId(fmt))
-          else style
+          val fallback = NumFmt.builtInId(fmt)
+          val retained = low(s).orElse(fallback)
+          if retained.exists(lowDeclarations.contains) then
+            val declared = NumFmt.Custom(NumFmt.formatCode(fmt))
+            s.copy(numFmt = declared, numFmtId = Some(custom(declared)))
+          else if s.numFmtId.exists(_ >= NumFmt.FirstCustomId) then s.copy(numFmtId = fallback)
+          else s
     }
+    val customNumFmts = lowDeclarations.toVector ++ customs.iterator.map((f, id) => id -> f)
 
     StyleIndex(
       fontSet.toVector,
@@ -273,7 +254,7 @@ object StyleIndex:
     // Step 1: Parse original styles.xml to get ALL components (byte-perfect preservation).
     // GH-412: the source archive may live on disk or in memory (byte-array reads).
     val originalWorkbookStyles: WorkbookStyles = {
-      val rawStream = ctx.content match
+      val rawStream = ctx.content.physical match
         case SourceContent.OnDisk(path) => new FileInputStream(path.toFile)
         case SourceContent.InMemory(bytes) =>
           new ByteArrayInputStream(SourceContent.rawArray(bytes))
@@ -344,11 +325,36 @@ object StyleIndex:
         fontsBuilder(0) = f
         fontSet += f
     }
-    val numFmtCodeSet = mutable.Set.from(originalWorkbookStyles.customNumFmts.map(_._2 match {
-      case NumFmt.Custom(code) => code
-      case _ => ""
-    }))
-    var nextNumFmtId = if numFmtsBuilder.isEmpty then 164 else numFmtsBuilder.map(_._1).max + 1
+    val originalFormats = originalWorkbookStyles.customNumFmts.toMap
+    val customIds = mutable.Map.from(originalFormats.iterator.collect {
+      case (id, fmt) if id >= NumFmt.FirstCustomId => fmt -> id
+    })
+    var nextNumFmtId = originalFormats.keysIterator
+      .filter(_ >= NumFmt.FirstCustomId)
+      .maxOption
+      .fold(NumFmt.FirstCustomId)(_ + 1)
+    def sourceFormat(style: CellStyle): CellStyle = style.numFmt match
+      case custom: NumFmt.Custom =>
+        val original = NumFmt.existingId(style.numFmtId, custom, originalFormats)
+        val id = original.getOrElse(
+          customIds.getOrElseUpdate(
+            custom, {
+              val n = nextNumFmtId; nextNumFmtId += 1; numFmtsBuilder += n -> custom; n
+            }
+          )
+        )
+        if style.numFmtId.contains(id) then style else style.copy(numFmtId = Some(id))
+      case fmt
+          if style.numFmtId
+            .filter(i => i >= 0 && i < NumFmt.FirstCustomId)
+            .orElse(NumFmt.builtInId(fmt))
+            .exists(i => originalFormats.get(i).exists(_ != fmt)) =>
+        sourceFormat(style.withNumFmt(NumFmt.Custom(NumFmt.formatCode(fmt))))
+      case fmt
+          if style.numFmtId
+            .exists(i => i >= NumFmt.FirstCustomId && !originalFormats.contains(i)) =>
+        style.copy(numFmtId = NumFmt.builtInId(fmt))
+      case _ => style
 
     // Step 4: Process sheets for style remapping
     // When metadata or reorder changes force ALL sheets to be regenerated from domain model,
@@ -391,7 +397,7 @@ object StyleIndex:
                     remapping(localIdx) = addedIdx
                   case None =>
                     // Truly new style - add it now
-                    unifiedStyles = unifiedStyles :+ style
+                    unifiedStyles = unifiedStyles :+ sourceFormat(style)
                     additionalStyles(key) = nextIdx
                     remapping(localIdx) = nextIdx
                     nextIdx += 1
@@ -410,13 +416,6 @@ object StyleIndex:
                       borderSet += style.border
                       bordersBuilder += style.border
 
-                    style.numFmt match
-                      case NumFmt.Custom(code)
-                          if !numFmtCodeSet.contains(code) && !keepsBuiltInId(style, code) =>
-                        numFmtCodeSet += code
-                        numFmtsBuilder += ((nextNumFmtId, NumFmt.Custom(code)))
-                        nextNumFmtId += 1
-                      case _ => ()
         }
 
         sheetIdx -> remapping.toMap

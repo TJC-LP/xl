@@ -28,7 +28,8 @@ final case class CliIO(
   out: String => IO[Unit],
   err: String => IO[Unit],
   stdin: IO[String],
-  write: String => IO[Unit] = text => IO.blocking(System.out.print(text))
+  write: String => IO[Unit] = text => IO.blocking(System.out.print(text)),
+  environment: String => Option[String] = sys.env.get
 )
 
 object CliIO:

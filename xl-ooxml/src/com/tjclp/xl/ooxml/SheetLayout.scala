@@ -4,13 +4,14 @@ import com.tjclp.xl.workbooks.DefinedName
 
 /** Reportable non-worksheet kind; the model still contains worksheets only (GH-788). */
 enum PreservedSheetKind derives CanEqual:
-  case Macro, InternationalMacro, Chart, Dialog
+  case Macro, InternationalMacro, Chart, Dialog, Module
 
   def slug: String = this match
     case Macro => "macro"
     case InternationalMacro => "international-macro"
     case Chart => "chart"
     case Dialog => "dialog"
+    case Module => "module"
 
   def isMacro: Boolean = this == Macro || this == InternationalMacro
 
@@ -218,16 +219,25 @@ object SheetLayout:
   ): SheetLayout =
     val refs = sourceRefs.toVector
     val mask = SheetKinds.worksheetMask(refs, sourceRels)
+    val byId = sourceRels.relationships.iterator.map(rel => rel.id -> rel.target).toMap
+    val paths = refs.map(ref =>
+      byId
+        .get(ref.relationshipId)
+        .map(Relationships.resolveWorkbookTarget)
+        .getOrElse(s"xl/worksheets/sheet${ref.sheetId}.xml")
+    )
+    planByPath(refs, mask, paths, modelSourcePaths)
+
+  /** Place opaque tabs beside the same surviving worksheet for either workbook dialect. */
+  private[xl] def planByPath(
+    refs: Vector[SheetRef],
+    mask: Vector[Boolean],
+    paths: Vector[String],
+    modelSourcePaths: Vector[Option[String]]
+  ): SheetLayout =
     if SourceSheetIndex(mask).allWorksheets then
       SheetLayout(Vector.tabulate(modelSourcePaths.size)(Slot.Model(_)), SourceSheetIndex(mask))
     else
-      val targetById = sourceRels.relationships.iterator.map(rel => rel.id -> rel.target).toMap
-      def sourcePath(ref: SheetRef): String =
-        targetById
-          .get(ref.relationshipId)
-          .map(Relationships.resolveWorkbookTarget)
-          .getOrElse(s"xl/worksheets/sheet${ref.sheetId}.xml")
-      val paths: Vector[String] = refs.map(sourcePath)
       val modelIndexByPath: Map[String, Int] =
         modelSourcePaths.zipWithIndex.collect { case (Some(path), m) => path -> m }.toMap
 

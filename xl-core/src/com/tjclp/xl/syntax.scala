@@ -47,7 +47,11 @@ object syntax:
   export extensions.*
 
   // RichText string extensions (.red, .bold, etc.)
-  export richtext.RichText.{given, *}
+  // Preserve the two published DSL factories without exporting default getters for the
+  // rich-text case class's evolving fields.
+  export richtext.RichText.{apply as _, given, *}
+  def apply(runs: richtext.TextRun*): richtext.RichText = richtext.RichText(runs*)
+  def apply(runs: Vector[richtext.TextRun]): richtext.RichText = richtext.RichText(runs)
 
   // CellCodec given instances for type class-based put() methods
   // Note: Scala 3's export doesn't transitively propagate givens from re-exports,

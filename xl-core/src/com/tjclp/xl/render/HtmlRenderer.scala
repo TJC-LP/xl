@@ -10,7 +10,7 @@ import com.tjclp.xl.styles.alignment.{HAlign, VAlign}
 import com.tjclp.xl.styles.border.{BorderStyle, BorderSide}
 import com.tjclp.xl.styles.color.{Color, ThemePalette}
 import com.tjclp.xl.styles.fill.Fill
-import com.tjclp.xl.styles.font.{Font, Underline}
+import com.tjclp.xl.styles.font.{Font, FontScript, Underline}
 import com.tjclp.xl.styles.CellStyle
 
 /** Renders Excel sheets to HTML tables with inline CSS styling */
@@ -252,13 +252,28 @@ object HtmlRenderer:
                   val spills = includeStyles && span.spills
 
                   val style =
-                    if includeStyles then cellStyleToInlineCss(resolved, strikes(paint), theme)
+                    if includeStyles then cellStyleToInlineCss(resolved, theme)
                     else ""
                   val cellStyle = resolved.style
+                  val diagonal =
+                    if !includeStyles then ""
+                    else
+                      cellStyle.fold("") { c =>
+                        val height = rowHeights
+                          .slice(rowObj.index0 - startRow, rowObj.index0 - startRow + mergeRowspan)
+                          .sum
+                          .toDouble
+                        val w = cellWidthPx.toDouble
+                        val lines =
+                          SvgRenderer.diagonalLines(c.border.diagonal, 0, 0, w, height, theme)
+                        if lines.isEmpty then ""
+                        else
+                          s"""<svg class="xl-diagonal" aria-hidden="true" viewBox="0 0 $w $height" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none">$lines</svg>"""
+                      }
                   // Excel's #### marker: a clipped numeral reads as a different, plausible
                   // number (GH-459). Must agree with SvgRenderer.
                   val text = hashOverflowText(resolved.content, cellStyle, cellWidthPx)
-                    .getOrElse(cellValueToHtml(resolved, theme))
+                    .getOrElse(cellValueToHtml(resolved, theme, includeStyles))
                   // A merge's single line is anchored in a box as wide as the merge, as
                   // SvgRenderer anchors it: a td's own line box overflows only at its end
                   val boxedInMerge = includeStyles && mergeRange.isDefined &&
@@ -298,7 +313,9 @@ object HtmlRenderer:
                         .flatMap(_.bar)
                         .flatMap(dataBarCss(_, cellWidthPx, theme))
                         .fold("")(css => s"; $css")
-                      s""" style="$finalStyle$barCss""""
+                      val diagonalCss =
+                        if diagonal.isEmpty then "" else "; position: relative; isolation: isolate"
+                      s""" style="$finalStyle$barCss$diagonalCss""""
 
                   // Add comment as title attribute (tooltip) if present
                   val commentAttr =
@@ -313,7 +330,7 @@ object HtmlRenderer:
                         .getOrElse("")
                     else ""
 
-                  Some(s"<td$mergeAttrs$styleAttr$commentAttr>$content</td>")
+                  Some(s"<td$mergeAttrs$styleAttr$commentAttr>$diagonal$content</td>")
           }
           .mkString
 
@@ -400,19 +417,31 @@ $headerRow$tableRows
    *   - Formula: Shows cached value formatted, or raw formula if no cache
    *   - Error: Excel error code
    */
-  private def cellValueToHtml(cell: ResolvedCell, theme: ThemePalette): String =
+  private def cellValueToHtml(
+    cell: ResolvedCell,
+    theme: ThemePalette,
+    includeStyles: Boolean
+  ): String =
+    val base =
+      if includeStyles then cell.style.map(_.font.script).getOrElse(FontScript.Baseline)
+      else FontScript.Baseline
     cell.cell.value match
       case CellValue.RichText(richText) =>
         NumFmtFormatter
           .formatRichText(richText, cell.numFmt)
           .runs
-          .map(run => runToHtml(run, theme))
+          .map(run => scriptHtml(run.font.fold(base)(_.script), runToHtml(run, theme)))
           .mkString
 
       case _ =>
         // The resolved content: a cached formula's value formatted with the NumFmt (matches
         // Excel display), an uncached formula's source, the formatted text of everything else
-        escapeHtml(cell.content.text)
+        scriptHtml(base, escapeHtml(cell.content.text))
+
+  private def scriptHtml(script: FontScript, content: String): String = script match
+    case FontScript.Baseline => content
+    case FontScript.Superscript => s"<sup>$content</sup>"
+    case FontScript.Subscript => s"<sub>$content</sub>"
 
   /**
    * Convert a TextRun to HTML with formatting.
@@ -441,6 +470,7 @@ $headerRow$tableRows
           html = s"""<span style="font-family: '${escapeCss(f.name)}'">$html</span>"""
 
         // Apply bold/italic/underline as outermost wrappers
+        if f.strike then html = s"<s>$html</s>"
         if f.underline != Underline.None then html = s"<u>$html</u>"
         if f.italic then html = s"<i>$html</i>"
         if f.bold then html = s"<b>$html</b>"
@@ -468,7 +498,6 @@ $headerRow$tableRows
    */
   private def cellStyleToInlineCss(
     cell: ResolvedCell,
-    strike: Boolean,
     theme: ThemePalette
   ): String =
     val styleOpt = cell.style
@@ -478,7 +507,7 @@ $headerRow$tableRows
       // Font properties (apply only if not default)
       if style.font.bold then css += "font-weight: bold"
       if style.font.italic then css += "font-style: italic"
-      textDecoration(style.font.underline != Underline.None, strike).foreach { d =>
+      textDecoration(style.font.underline != Underline.None, style.font.strike).foreach { d =>
         css += s"text-decoration: $d"
       }
       style.font.color.foreach(c => css += s"color: ${colorToHex(c, theme)}")

@@ -41,7 +41,10 @@ final case class WorkbookStyles(
   dxfs: Vector[Elem] = Vector.empty,
   normalFont: Option[Font] = None,
   xfIds: Vector[Int] = Vector.empty,
-  preserved: PreservedStyleParts = PreservedStyleParts.empty
+  preserved: PreservedStyleParts = PreservedStyleParts.empty,
+  @scala.annotation.experimental @scala.annotation.unroll richRunProperties: Vector[
+    Option[String]
+  ] = Vector.empty
 ):
   def styleAt(index: Int): Option[CellStyle] = cellStyles.lift(index)
 
@@ -59,9 +62,22 @@ object WorkbookStyles:
 
   def fromXml(elem: Elem): Either[String, WorkbookStyles] =
     val numFmts = parseNumFmts(elem)
-    val fonts = parseFonts(elem)
-    val fills = parseFills(elem)
-    val borders = parseBorders(elem)
+    val preserved = PreservedStyleParts.fromXml(elem)
+    val palette = IndexedPalette.fromColors(preserved.colors)
+    val fonts = parseFonts(elem, palette)
+    val fills = parseFills(elem, palette)
+    val borders = parseBorders(elem, palette)
+    val phoneticFonts = (elem \ "fonts" \ "font").collect { case f: Elem =>
+      val extra = f.child
+        .collect { case c: Elem => c }
+        .exists(c =>
+          !Set("name", "b", "i", "u", "sz", "color")(
+            c.label
+          ) || (c.label == "color" && !c.attributes.asAttrMap.keySet
+            .subsetOf(Set("rgb", "theme", "tint")))
+        )
+      Option.when(extra)(com.tjclp.xl.ooxml.PhoneticXml.fontProperties(f))
+    }.toVector
     val cellStyles = parseCellXfs(elem, fonts, fills, borders, numFmts)
     val dxfs = (elem \ "dxfs").headOption
       .collect { case e: Elem => getChildren(e, "dxf").toVector }
@@ -76,7 +92,9 @@ object WorkbookStyles:
         dxfs = dxfs,
         normalFont = parseNormalFont(elem, fonts),
         xfIds = parseXfIds(elem),
-        preserved = PreservedStyleParts.fromXml(elem)
+        preserved = preserved,
+        richRunProperties =
+          if phoneticFonts.exists(_.isDefined) then phoneticFonts else Vector.empty
       )
     )
 
@@ -125,15 +143,15 @@ object WorkbookStyles:
       case Some(_) => Map.empty
       case None => Map.empty
 
-  private def parseFonts(root: Elem): Vector[Font] =
+  private def parseFonts(root: Elem, palette: IndexedPalette): Vector[Font] =
     (root \ "fonts").headOption match
       case Some(fontsElem: Elem) =>
-        val parsed = getChildren(fontsElem, "font").map(parseFont).toVector
+        val parsed = getChildren(fontsElem, "font").map(parseFont(_, palette)).toVector
         if parsed.nonEmpty then parsed else Vector(Font.default)
       case Some(_) => Vector(Font.default)
       case None => Vector(Font.default)
 
-  private def parseFont(fontElem: Elem): Font =
+  private[xl] def parseFont(fontElem: Elem, palette: IndexedPalette): Font =
     val name = (fontElem \ "name").headOption
       .flatMap(_.attribute("val"))
       .map(_.text)
@@ -146,8 +164,8 @@ object WorkbookStyles:
       .flatMap(v => v.text.toDoubleOption)
       .filter(_ > 0)
       .getOrElse(Font.default.sizePt)
-    val bold = (fontElem \ "b").nonEmpty
-    val italic = (fontElem \ "i").nonEmpty
+    val bold = com.tjclp.xl.ooxml.XmlUtil.fontFlag(fontElem, "b")
+    val italic = com.tjclp.xl.ooxml.XmlUtil.fontFlag(fontElem, "i")
     // u@val per ST_UnderlineValues (GH-423): bare <u/> means single (the schema default);
     // unknown tokens from malformed files stay lenient and read as Single (the pre-typed
     // truthy behavior for any present <u>)
@@ -157,18 +175,29 @@ object WorkbookStyles:
           .map(attr => Underline.fromToken(attr.text).getOrElse(Underline.Single))
           .getOrElse(Underline.Single)
       case None => Underline.None
-    val color = (fontElem \ "color").headOption.collect { case e: Elem => e }.flatMap(parseColor)
-    Font(name, size, bold, italic, underline, color)
+    val color =
+      (fontElem \ "color").headOption.collect { case e: Elem => e }.flatMap(parseColor(_, palette))
+    val strike = (fontElem \ "strike").headOption.exists(n => !Set("0", "false")(n \@ "val"))
+    Font(
+      name,
+      size,
+      bold,
+      italic,
+      underline,
+      color,
+      strike,
+      com.tjclp.xl.ooxml.XmlUtil.fontScript(fontElem)
+    )
 
-  private def parseFills(root: Elem): Vector[Fill] =
+  private def parseFills(root: Elem, palette: IndexedPalette): Vector[Fill] =
     (root \ "fills").headOption match
       case Some(fillsElem: Elem) =>
-        val parsed = getChildren(fillsElem, "fill").map(parseFill).toVector
+        val parsed = getChildren(fillsElem, "fill").map(parseFill(_, palette)).toVector
         if parsed.nonEmpty then parsed else Vector(Fill.None)
       case Some(_) => Vector(Fill.None)
       case None => Vector(Fill.None)
 
-  private def parseFill(fillElem: Elem): Fill =
+  private[xl] def parseFill(fillElem: Elem, palette: IndexedPalette): Fill =
     (fillElem \ "patternFill").headOption match
       case Some(patternElem: Elem) =>
         val patternType = patternElem
@@ -179,16 +208,22 @@ object WorkbookStyles:
           case PatternType.None => Fill.None
           case PatternType.Solid =>
             val fg =
-              (patternElem \ "fgColor").headOption.collect { case e: Elem => e }.flatMap(parseColor)
+              (patternElem \ "fgColor").headOption
+                .collect { case e: Elem => e }
+                .flatMap(parseColor(_, palette))
             fg.map(Fill.Solid.apply).getOrElse(Fill.None)
           case other =>
             // GH-566: fgColor and bgColor are both optional (CT_PatternFill). openpyxl writes the
             // foreground only; Excel writes indexed 64/65 or auto="1" for its automatic colours,
             // which parseColor reports as None — the texture is kept, never collapsed to no fill.
             val fg =
-              (patternElem \ "fgColor").headOption.collect { case e: Elem => e }.flatMap(parseColor)
+              (patternElem \ "fgColor").headOption
+                .collect { case e: Elem => e }
+                .flatMap(parseColor(_, palette))
             val bg =
-              (patternElem \ "bgColor").headOption.collect { case e: Elem => e }.flatMap(parseColor)
+              (patternElem \ "bgColor").headOption
+                .collect { case e: Elem => e }
+                .flatMap(parseColor(_, palette))
             Fill.Pattern(fg, bg, other)
       case Some(_) => Fill.None
       case None => Fill.None
@@ -196,52 +231,16 @@ object WorkbookStyles:
   private def parsePatternType(value: String): Option[PatternType] =
     PatternType.fromToken(value)
 
-  private def parseBorders(root: Elem): Vector[Border] =
+  private def parseBorders(root: Elem, palette: IndexedPalette): Vector[Border] =
     (root \ "borders").headOption match
       case Some(bordersElem: Elem) =>
-        val parsed = getChildren(bordersElem, "border").map(parseBorder).toVector
+        val parsed = getChildren(bordersElem, "border").map(parseBorder(_, palette)).toVector
         if parsed.nonEmpty then parsed else Vector(Border.none)
       case Some(_) => Vector(Border.none)
       case None => Vector(Border.none)
 
-  private def parseBorder(borderElem: Elem): Border =
-    Border(
-      left = parseBorderSide(borderElem, "left"),
-      right = parseBorderSide(borderElem, "right"),
-      top = parseBorderSide(borderElem, "top"),
-      bottom = parseBorderSide(borderElem, "bottom")
-    )
-
-  private def parseBorderSide(borderElem: Elem, side: String): BorderSide =
-    (borderElem \ side).headOption match
-      case Some(sideElem: Elem) =>
-        val style = sideElem
-          .attribute("style")
-          .flatMap(attr => parseBorderStyle(attr.text))
-          .getOrElse(BorderStyle.None)
-        val color =
-          (sideElem \ "color").headOption.collect { case e: Elem => e }.flatMap(parseColor)
-        BorderSide(style, color)
-      case Some(_) => BorderSide.none
-      case None => BorderSide.none
-
-  private def parseBorderStyle(value: String): Option[BorderStyle] =
-    value.toLowerCase match
-      case "none" => Some(BorderStyle.None)
-      case "thin" => Some(BorderStyle.Thin)
-      case "medium" => Some(BorderStyle.Medium)
-      case "thick" => Some(BorderStyle.Thick)
-      case "dashed" => Some(BorderStyle.Dashed)
-      case "dotted" => Some(BorderStyle.Dotted)
-      case "double" => Some(BorderStyle.Double)
-      case "hair" => Some(BorderStyle.Hair)
-      case "dashdot" => Some(BorderStyle.DashDot)
-      case "dashdotdot" => Some(BorderStyle.DashDotDot)
-      case "slantdashdot" => Some(BorderStyle.SlantDashDot)
-      case "mediumdashed" => Some(BorderStyle.MediumDashed)
-      case "mediumdashdot" => Some(BorderStyle.MediumDashDot)
-      case "mediumdashdotdot" => Some(BorderStyle.MediumDashDotDot)
-      case _ => None
+  private[xl] def parseBorder(borderElem: Elem, palette: IndexedPalette): Border =
+    BorderXml.read(borderElem, palette)
 
   private def parseCellXfs(
     root: Elem,
@@ -252,8 +251,9 @@ object WorkbookStyles:
   ): Vector[CellStyle] =
     (root \ "cellXfs").headOption match
       case Some(cellXfsElem: Elem) =>
+        val masters = root \ "cellStyleXfs" \ "xf"
         val parsed = getChildren(cellXfsElem, "xf").map { xfElem =>
-          parseCellStyle(xfElem, fonts, fills, borders, numFmts)
+          parseCellStyle(xfElem, fonts, fills, borders, numFmts, masters)
         }.toVector
         if parsed.nonEmpty then parsed else Vector(CellStyle.default)
       case Some(_) => Vector(CellStyle.default)
@@ -264,7 +264,8 @@ object WorkbookStyles:
     fonts: Vector[Font],
     fills: Vector[Fill],
     borders: Vector[Border],
-    numFmts: Map[Int, NumFmt]
+    numFmts: Map[Int, NumFmt],
+    masters: scala.collection.Seq[scala.xml.Node]
   ): CellStyle =
     val font = xfElem
       .attribute("fontId")
@@ -290,17 +291,21 @@ object WorkbookStyles:
       fill = fill,
       border = border,
       numFmt = numFmt,
-      numFmtId = numFmtIdOpt.filterNot(declaresLocaleCode(_, numFmts)),
+      numFmtId = numFmtIdOpt.filterNot(declaresBareCode(_, numFmts)),
+      protection = com.tjclp.xl.ooxml.ProtectionXml.cell(xfElem, masters),
       align = align
     )
 
   /**
    * GH-995: `id` is a locale-dependent built-in (`$` currency 5-8 and 41-44, short dates 14 and 22)
-   * that the file declares with a `<numFmt>`. The declaration pins the code in every locale, so the
-   * style carries no id and the writer declares the code again; a bare id stays bare.
+   * that the file declares with exactly the code a bare id now reads as (`"$"#,##0_);...` under 5).
+   * The declaration pins `"$"` in every locale, but the model could not tell it from a bare id, so
+   * the style carries no id and the writer declares the code again at 164+. A declaration that
+   * differs from the bare reading keeps its slot (StyleIndex declares it there); a bare id stays
+   * bare.
    */
-  private def declaresLocaleCode(id: Int, numFmts: Map[Int, NumFmt]): Boolean =
-    NumFmt.isLocaleDependentId(id) && numFmts.contains(id)
+  private def declaresBareCode(id: Int, numFmts: Map[Int, NumFmt]): Boolean =
+    NumFmt.isLocaleDependentId(id) && numFmts.get(id).exists(d => NumFmt.fromId(id).contains(d))
 
   private def parseAlignment(xfElem: Elem): Option[Align] =
     (xfElem \ "alignment").headOption match
@@ -364,7 +369,10 @@ object WorkbookStyles:
       case "0" | "false" | "FALSE" => Some(false)
       case _ => None
 
-  private def parseColor(colorElem: Elem): Option[Color] =
+  private[ooxml] def parseColor(colorElem: Elem): Option[Color] =
+    parseColor(colorElem, IndexedPalette.standard)
+
+  private[xl] def parseColor(colorElem: Elem, palette: IndexedPalette): Option[Color] =
     // Try RGB first
     colorElem
       .attribute("rgb")
@@ -385,7 +393,10 @@ object WorkbookStyles:
         colorElem
           .attribute("indexed")
           .flatMap(attr => attr.text.toIntOption)
-          .flatMap(idx => ColorHelpers.indexedColorToRgb(idx))
+          .flatMap(idx =>
+            palette
+              .resolve(idx, (colorElem \@ "tint").toDoubleOption.filter(_.isFinite).getOrElse(0.0))
+          )
       }
 
   private def parseRgb(value: String): Option[Color] =
