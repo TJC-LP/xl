@@ -1063,7 +1063,7 @@ object ArgSpec:
     case Direct(expr: TExpr[BigDecimal])
 
   @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
-  given npvValue: ArgSpec[NpvValue] with
+  given npvValueSpec: ArgSpec[NpvValue] with
     def describeParts: List[String] = List("value")
 
     def parse(
