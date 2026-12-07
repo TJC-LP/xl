@@ -121,19 +121,23 @@ class RangeEvaluationCrossSheetSpec extends FunSuite:
     ).put(sheet("T", "A1" -> cached("S!A1+1", 1)))
     val result = window(wb, "A1:C1")
     assertEquals(result.values, Map(at("C1") -> num(8)))
-    assertEquals(located(result), Vector("S!A1"))
+    // #906: the member on the other sheet is named too, after the window's own
+    assertEquals(located(result), Vector("S!A1", "T!A1"))
     assert(result.failures.forall(_.error.message.contains("Circular reference")))
     assertEquals(result.blocked, Vector(at("B1")))
   }
 
-  test("a cycle wholly on another sheet blocks the window's reader of it") {
+  test("a cycle wholly on another sheet blocks the window's reader of it and is named (#906)") {
     val wb = Workbook(sheet("S", "H1" -> cached("T!X1*2", 4), "C1" -> cached("7+1", 0)))
       .put(sheet("T", "X1" -> cached("Y1+1", 2), "Y1" -> cached("X1+1", 1)))
     val result = window(wb, "A1:H1")
     assertEquals(result.values, Map(at("C1") -> num(8)))
-    // the members are on the other sheet: none is listed (as before #891), the reader is blocked
-    assertEquals(result.failures, Vector.empty)
+    // #906: the members are listed though they lie on the other sheet, so the reader's block is
+    // never silent; the reader is blocked
+    assertEquals(located(result), Vector("T!X1", "T!Y1"))
+    assert(result.failures.forall(_.error.message.contains("Circular reference")), result.summary)
     assertEquals(result.blocked, Vector(at("H1")))
+    assert(!result.isClean, result.summary)
   }
 
   test("an iterating book keeps a cross-sheet cycle's converged caches and computes off them") {
