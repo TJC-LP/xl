@@ -227,14 +227,63 @@ object StyleBuilder:
    *
    * Section separators (`;`) and quoted literals count on their own — `"Yes ";;"No "` (the 1/0
    * toggle-flag idiom) is a legal code with no digit-placeholder in it at all, and the older
-   * "contains # 0 @ yy mm dd hh" heuristic dropped it. Date/time letters must be DOUBLED (`yy`,
-   * `mm`, `dd`, `hh`, `ss`) so ordinary words ("medium", "decimal") are not mistaken for codes.
+   * "contains # 0 @ yy mm dd hh" heuristic dropped it. A doubled date/time letter (`yy`, `mm`,
+   * `dd`, `hh`, `ss`) counts anywhere, and so does a string made only of date/time letters (`y m d
+   * h s`), `AM/PM` / `A/P` and the separators Excel's date formats use (`/ - . : , space`): `m/d`,
+   * `d`, `h`, `m/yy` and `h:mm AM/PM` are all in Excel's Format Cells list (GH-999). Ordinary words
+   * ("medium", "decimal", "curency") have other letters, so they still fail.
    */
   def looksLikeFormatCode(s: String): Boolean =
     val lower = s.toLowerCase
     val structural = "#0@?;\"*_\\[%".exists(s.contains(_))
     val dateLike = List("yy", "mm", "dd", "hh", "ss", "am/pm").exists(lower.contains)
-    structural || dateLike
+    structural || dateLike || isDateTimeCode(lower)
+
+  /**
+   * True when a custom code formats a date or time (`m/d`, `yyyy-mm-dd`, `h:mm AM/PM`) and holds no
+   * digit placeholders, so a string written under it should be read as a date (GH-999).
+   */
+  def isDateFormatCode(code: String): Boolean =
+    val lower = formatTokens(code.toLowerCase)
+    !"#0?@".exists(lower.contains(_)) &&
+    (List("yy", "mm", "dd", "hh", "ss", "am/pm").exists(lower.contains) || isDateTimeCode(lower))
+
+  /**
+   * The format tokens of `code` alone: quoted literals, escaped (`\x`), padded (`_x`) and repeated
+   * (`*x`) characters dropped, and a bracket kept only when it is an elapsed-time field (`[h]`), so
+   * the letters of `"Address: "` or a `[Red]` colour are not read as date fields.
+   */
+  private def formatTokens(lower: String): String =
+    val out = new StringBuilder
+    @annotation.tailrec
+    def go(i: Int): Unit =
+      if i < lower.length then
+        lower.charAt(i) match
+          case '"' =>
+            val close = lower.indexOf('"', i + 1)
+            go(if close < 0 then lower.length else close + 1)
+          case '\\' | '_' | '*' => go(i + 2)
+          case '[' =>
+            val close = lower.indexOf(']', i + 1)
+            val end = if close < 0 then lower.length else close
+            val inner = lower.substring(i + 1, end)
+            if inner.nonEmpty && inner.forall(c => "hms".contains(c)) then out.append(inner)
+            go(end + 1)
+          case c =>
+            out.append(c)
+            go(i + 1)
+    go(0)
+    out.toString
+
+  /**
+   * GH-999: `lower` is made only of date/time letters, `am/pm` / `a/p` markers and date separators,
+   * with at least one letter: a short date or time code such as `m/d`, `d` or `h`.
+   */
+  private def isDateTimeCode(lower: String): Boolean =
+    val bare = lower.replace("am/pm", "").replace("a/p", "")
+    lower.trim.nonEmpty &&
+    bare.forall(c => "ymdhs".contains(c) || "/-.:, ".contains(c)) &&
+    (bare.exists(c => "ymdhs".contains(c)) || bare.length < lower.length)
 
   /**
    * GH-475: warning for a numFmt string that is neither a known name nor code-shaped.
