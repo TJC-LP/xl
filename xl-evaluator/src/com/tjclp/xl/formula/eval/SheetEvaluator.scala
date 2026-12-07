@@ -379,8 +379,9 @@ object SheetEvaluator:
    * own, so an unrelated failure elsewhere stays silent. A cycle's members in the closure are
    * listed on whichever sheet they lie (#906), so a reader blocked by a cycle wholly on another
    * sheet is never blocked silently. In a book whose calcPr iterates, cycle members keep their
-   * caches and are not failures; when one of them holds no cache, the result is projected from an
-   * iterative `recalculate` of the book.
+   * caches and are not failures; the cycles the range reaches are iterated from those caches and
+   * reported in `unconverged` when they do not converge (#950). When a member holds no cache, the
+   * result is projected from an iterative `recalculate` of the book.
    *
    * #891: the graph questions go to the workbook's recalculation graph (cross-sheet cycles, defined
    * names, #504's precise lookups); the sheet-level graph and its hash-map Tarjan and Kahn are
