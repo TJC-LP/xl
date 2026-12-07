@@ -243,7 +243,11 @@ object SvgRenderer:
         if mergeRange.exists(_.start != ref) then None
         else
           val paint = paints.at(ref)
-          val cellOpt = sheet.cells.get(ref).orElse(paint.map(_ => Cell.empty(ref)))
+          // A record-less position takes its row's or column's style (GH-1003)
+          val cellOpt = sheet.cells
+            .get(ref)
+            .orElse(sheet.axisStyledEmpty(ref))
+            .orElse(paint.map(_ => Cell.empty(ref)))
           Some(
             (
               col,

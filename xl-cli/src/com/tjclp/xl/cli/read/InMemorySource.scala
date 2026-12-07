@@ -84,7 +84,10 @@ final class InMemorySource(wb: Workbook) extends SheetSource:
   def detail(sheet: SheetName, ref: ARef, withStyle: Boolean): IO[CellDetail] =
     named(sheet).map { s =>
       val cell = s.cells.get(ref)
-      val style = if withStyle then cell.flatMap(InMemorySource.styleOf(s, _)) else None
+      // A position with no record shows its row's or column's style, as in Excel (GH-1003)
+      val style =
+        if withStyle then cell.orElse(s.axisStyledEmpty(ref)).flatMap(InMemorySource.styleOf(s, _))
+        else None
       val record = CellRecord.of(
         s.name,
         ref,
