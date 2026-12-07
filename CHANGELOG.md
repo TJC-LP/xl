@@ -57,6 +57,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `100E+2147483647` threw. They now share `NumberText.canonical` (xl-core, the #780 rule):
   plain without trailing zeros within a scale of ±400, scientific (`1E+999999999`) past it.
   Output for ordinary numbers is unchanged.
+- **Hidden and collapsed columns and rows saved by LibreOffice stay hidden** (#969). `<col>` and
+  `<row>` flags are `xsd:boolean`, and LibreOffice Calc writes `hidden="true"`, not `"1"`. The
+  in-memory reader took only `"1"` as true, so a LibreOffice-hidden column or row read as visible
+  and the next write unhid it. `hidden`, `collapsed`, `customWidth`, `customHeight`,
+  `customFormat`, `thickTop` and `thickBot` now accept both spellings (`XmlUtil.isXsdTrue`).
 
 - **Formulas in 1904-date-system workbooks work in the book's own system** (#970). In a book with
   `<workbookPr date1904="1"/>` the evaluator read the file's stored serials as 1900 serials while

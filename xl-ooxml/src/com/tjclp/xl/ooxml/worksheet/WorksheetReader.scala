@@ -11,6 +11,7 @@ import com.tjclp.xl.ooxml.XmlUtil.{
   getChild,
   getChildren,
   getTextPreservingWhitespace,
+  isXsdTrue,
   parseTextRuns
 }
 import com.tjclp.xl.ooxml.{
@@ -180,13 +181,13 @@ object WorksheetReader extends XmlReadable[OoxmlWorksheet]:
         spans = attrs.get("spans")
         style = attrs.get("s").flatMap(_.toIntOption)
         height = attrs.get("ht").flatMap(_.toDoubleOption)
-        customHeight = attrs.get("customHeight").contains("1")
-        customFormat = attrs.get("customFormat").contains("1")
-        hidden = attrs.get("hidden").contains("1")
+        customHeight = isXsdTrue(attrs.get("customHeight"))
+        customFormat = isXsdTrue(attrs.get("customFormat"))
+        hidden = isXsdTrue(attrs.get("hidden"))
         outlineLevel = attrs.get("outlineLevel").flatMap(_.toIntOption)
-        collapsed = attrs.get("collapsed").contains("1")
-        thickBot = attrs.get("thickBot").contains("1")
-        thickTop = attrs.get("thickTop").contains("1")
+        collapsed = isXsdTrue(attrs.get("collapsed"))
+        thickBot = isXsdTrue(attrs.get("thickBot"))
+        thickTop = isXsdTrue(attrs.get("thickTop"))
         dyDescent = attrs.get("x14ac:dyDescent").flatMap(_.toDoubleOption)
 
         cellElems = getChildren(e, "c")
