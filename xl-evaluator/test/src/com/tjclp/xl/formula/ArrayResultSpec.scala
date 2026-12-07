@@ -71,7 +71,8 @@ class ArrayResultSpec extends FunSuite:
       Right(ArrayResult(Vector(Vector(n(7), CellValue.Empty), Vector.fill(2)(CellValue.Empty))))
     )
     whole.slice(1, 1048576, 0, 16384) match
-      case Left(EvalError.EvalFailed(msg, _)) => assert(msg.contains("1,048,576-cell limit"), msg)
+      case Left(EvalError.EvalFailed(msg, _, _)) =>
+        assert(msg.contains("1,048,576-cell limit"), msg)
       case other => fail(s"expected the cell-limit refusal, got $other")
   }
 

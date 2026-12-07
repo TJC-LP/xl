@@ -1336,9 +1336,9 @@ object SheetEvaluator:
         )
       // #829: a dynamic cycle reads at the cell boundary as Tarjan's static cycle does — the
       // reason alone, beside `Circular reference` — never as a generic evaluation failure
-      case EvalError.EvalFailed(reason, _) if Evaluator.isDynamicCycle(error) =>
+      case EvalError.EvalFailed(reason, _, _) if Evaluator.isDynamicCycle(error) =>
         XLError.FormulaError(formulaContext.getOrElse(""), reason)
-      case EvalError.EvalFailed(reason, ctx) =>
+      case EvalError.EvalFailed(reason, ctx, _) =>
         val fullContext = (ctx.toList ++ formulaContext.toList).mkString(", ")
         XLError.FormulaError(
           formulaContext.getOrElse(""),

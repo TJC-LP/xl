@@ -324,7 +324,7 @@ class ArrayLiftingSpec extends FunSuite:
 
   test("a host failure in an element fails the whole call loudly, never as #VALUE!") {
     arrayEval("=VLOOKUP(B2:B4,Missing!A1:B3,2,FALSE)") match
-      case Left(EvalError.EvalFailed(msg, _)) => assert(msg.contains("Missing"), msg)
+      case Left(EvalError.EvalFailed(msg, _, _)) => assert(msg.contains("Missing"), msg)
       case other => fail(s"expected a loud failure, got $other")
   }
 
@@ -511,7 +511,7 @@ class ArrayLiftingSpec extends FunSuite:
 
   test("an intersection without the formula's position is the same loud error as @") {
     Evaluator.eval(parse("=ABS(C2:C4)"), sheet) match
-      case Left(EvalError.EvalFailed(msg, _)) => assert(msg.contains("cell position"), msg)
+      case Left(EvalError.EvalFailed(msg, _, _)) => assert(msg.contains("cell position"), msg)
       case other => fail(s"expected a loud failure, got $other")
   }
 

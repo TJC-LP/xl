@@ -270,7 +270,13 @@ class DynamicNameRangeSlotSpec extends FunSuite:
     )
     assertEquals(
       slot(wb, "cycA"),
-      Left(EvalError.EvalFailed("Defined name cycle detected while resolving 'cycA'.", None))
+      Left(
+        EvalError.EvalFailed(
+          "Defined name cycle detected while resolving 'cycA'.",
+          None,
+          Some(EvalError.CycleKind.DefinedName) // #751: classified by its marker
+        )
+      )
     )
     assertEquals(
       slot(wb, "nope"),

@@ -107,7 +107,7 @@ class EvaluationTotalitySpec extends FunSuite:
   test("a throwing randomness source is contained the same way") {
     val rng = throwingRng(() => new ClassCastException("not a number"))
     Evaluator.instance(rng).eval(parse("=RAND()*2"), sheet) match
-      case Left(EvalError.EvalFailed(reason, _)) =>
+      case Left(EvalError.EvalFailed(reason, _, _)) =>
         assert(reason.startsWith("Evaluation threw java.lang.ClassCastException: not a number"))
         assert(reason.contains("internal evaluator defect"), reason)
         assert(!reason.contains(" at "), s"no cell position was given: $reason")
@@ -117,7 +117,7 @@ class EvaluationTotalitySpec extends FunSuite:
   test("the defect message caps the throwable's message and tolerates a null one") {
     val long = throwingClock(() => new IllegalStateException("x" * 500))
     Evaluator.instance.eval(parse("=TODAY()"), sheet, long, None, None) match
-      case Left(EvalError.EvalFailed(reason, _)) =>
+      case Left(EvalError.EvalFailed(reason, _, _)) =>
         assert(reason.contains("x" * 200 + "…"), reason)
         assert(!reason.contains("x" * 201), reason)
       case other => fail(s"expected a contained defect, got $other")
@@ -136,7 +136,7 @@ class EvaluationTotalitySpec extends FunSuite:
   test("IFERROR and ISERROR never swallow a defect") {
     List("=IFERROR(TODAY(),0)", "=ISERROR(TODAY())", "=IFERROR(1/0,TODAY())").foreach { f =>
       Evaluator.instance.eval(parse(f), sheet, boom, None, Some(ref"B1")) match
-        case Left(EvalError.EvalFailed(reason, _)) => assertEquals(reason, defectAtB1, f)
+        case Left(EvalError.EvalFailed(reason, _, _)) => assertEquals(reason, defectAtB1, f)
         case other => fail(s"$f: a defect must stay a defect, got $other")
     }
     assert(sheet.evaluateFormula("=IFERROR(TODAY(),0)", boom).isLeft)
@@ -144,7 +144,7 @@ class EvaluationTotalitySpec extends FunSuite:
 
   test("the companion Evaluator.eval is guarded too") {
     Evaluator.eval(parse("=TODAY()"), sheet, boom) match
-      case Left(EvalError.EvalFailed(reason, _)) =>
+      case Left(EvalError.EvalFailed(reason, _, _)) =>
         assert(reason.contains("internal evaluator defect"))
       case other => fail(s"expected a contained defect, got $other")
   }
