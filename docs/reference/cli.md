@@ -855,8 +855,9 @@ analysed. JSON key `sumproductTails`, `[{ref, message}]`.
 the formula and constants holding its other cells. `audit` evaluates each anchor once from the
 book's saved values and notes every other cell whose value differs from its element, or is blank
 (`cached 40, the array at B2 computes 60 — run xl recalc`); an anchor whose cone reads a volatile
-function is not checked. `recalc` and every write's recalculation rewrite those cells. JSON key
-`staleArrayMembers`, `[{ref, message}]`.
+function, or that sits in a cycle, is not checked. `recalc` rewrites those cells. A write rewrites
+them only when it changes the array's inputs, and a cell the write itself wrote keeps its value.
+JSON key `staleArrayMembers`, `[{ref, message}]`.
 
 Text mode prints the headline, then one section per non-empty bucket, findings before notes, every
 list in workbook order (sheet, row, column). `-s <sheet>` restricts the cell buckets to one sheet (a

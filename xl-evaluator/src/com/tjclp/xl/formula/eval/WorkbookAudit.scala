@@ -106,7 +106,7 @@ object StaleDataTable:
  * #949 adds `staleArrayMembers`, a note: the cells of a legacy (CSE) array other than its anchor
  * are constants in the file, so one whose value differs from what the anchor computes from the
  * book's saved values (or that is blank) shows an older model. Each anchor evaluates once; one
- * whose cone reads a volatile function is not checked.
+ * whose cone reads a volatile function, or that sits in a cycle, is not checked.
  *
  * Every bucket is in workbook order — sheet position, then row, then column — so two runs on the
  * same file print the same report. Pure and total.
