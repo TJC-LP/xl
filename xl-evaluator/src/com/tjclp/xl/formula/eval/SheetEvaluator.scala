@@ -484,8 +484,12 @@ object SheetEvaluator:
           val added = wanting.iterator.flatMap(sheetsByName.get).flatMap(formulasOf).toSet
           widen(targets ++ added ++ graph.precedents(added, pinned), widened ++ wanting)
       val targets = if dynamic.isEmpty then closure else widen(closure, Set.empty)
+      // what evaluates after `refs` (every edge) and what a failure at `refs` blocks (#949: not a
+      // reader of a failed legacy array's other cell, which reads the saved value)
       def dependentsOf(refs: Set[QualifiedRef]): Set[QualifiedRef] =
-        (graph.dependents(refs -- pinned, pinned) & targets) -- refs -- pinned
+        (graph.orderedDependents(refs -- pinned, pinned) & targets) -- refs -- pinned
+      def blockedBy(refs: Set[QualifiedRef]): Set[QualifiedRef] =
+        (graph.valueDependents(refs -- pinned, pinned) & targets) -- refs -- pinned
       def formulaText(q: QualifiedRef): String =
         sheetsByName.get(q.sheet).flatMap(_.cells.get(q.ref)).map(_.value) match
           case Some(CellValue.Formula(expression, _, _)) => expression
@@ -498,7 +502,7 @@ object SheetEvaluator:
         // every target downstream of any cycle of the book: the canonical order below leaves them
         // all out
         val coreBlocked =
-          if iterating then Set.empty[QualifiedRef] else graph.dependents(core, Set.empty)
+          if iterating then Set.empty[QualifiedRef] else graph.valueDependents(core, Set.empty)
         val cycleBlocked = (coreBlocked & targets) -- cyclic
         val live = targets -- cyclic -- cycleBlocked -- (if iterating then core else Set.empty)
 
@@ -580,7 +584,7 @@ object SheetEvaluator:
                         val threaded = threadComputed(sheets(position), q.ref, value)
                         (sheets.updated(position, threaded), next, failedNow, blockedNow)
                       case scala.util.Left(error) =>
-                        val newlyBlocked = dependentsOf(Set(q)) -- blockedNow
+                        val newlyBlocked = blockedBy(Set(q)) -- blockedNow
                         (
                           stripped(sheets, newlyBlocked + q),
                           results,

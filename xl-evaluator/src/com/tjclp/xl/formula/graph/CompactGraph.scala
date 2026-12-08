@@ -61,11 +61,12 @@ private[formula] final class CompactGraph private (
   constReaders: IArray[Int],
   val parses: FormulaParses,
   /**
-   * #949: point edges (packed `src << 32 | dst`) that only order a reader of a legacy array's other
-   * cell after the array's anchor. The reader reads the cell's saved value when the anchor fails,
-   * so a failure walk ([[reach]] with `valueOnly`) does not follow them.
+   * #949: edges (packed `src << 32 | dst`) that only order a reader of a legacy array's other cell
+   * after the array's anchor: anchor to reader for a point read, anchor to the range node for a
+   * range read. The reader reads the cell's saved value when the anchor fails, so a failure walk
+   * ([[reach]] with `valueOnly`) does not follow them.
    */
-  orderingOnly: Set[Long],
+  orderingOnly: CompactGraph.SortedLongs,
   /**
    * A VLOOKUP/HLOOKUP was narrowed to the strip picked by a selector cell that a data table
    * substitutes. Right for recalculation (the cell holds that value); a what-if pass over that
@@ -496,6 +497,32 @@ private[formula] final class CompactGraph private (
 
 private[formula] object CompactGraph:
 
+  /** #949: a sorted, distinct set of packed longs, unboxed, answered by binary search. */
+  final class SortedLongs private (values: Array[Long]):
+    def nonEmpty: Boolean = values.length > 0
+    def size: Int = values.length
+    def contains(x: Long): Boolean = java.util.Arrays.binarySearch(values, x) >= 0
+
+    /** The values not in `other`. */
+    def without(other: SortedLongs): SortedLongs =
+      if !other.nonEmpty then this else new SortedLongs(values.filterNot(other.contains))
+
+  object SortedLongs:
+    val empty: SortedLongs = new SortedLongs(Array.emptyLongArray)
+
+    /** `values` sorted and deduplicated (the array is sorted in place). */
+    @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
+    def of(values: Array[Long]): SortedLongs =
+      java.util.Arrays.sort(values)
+      var n = 0
+      var k = 0
+      while k < values.length do
+        if n == 0 || values(n - 1) != values(k) then
+          values(n) = values(k)
+          n += 1
+        k += 1
+      new SortedLongs(java.util.Arrays.copyOf(values, n))
+
   /**
    * #949: one sheet's multi-cell legacy arrays (range, anchor id), sorted by first row, with the
    * running maximum of their last rows, so the arrays touching a band of rows are found by a binary
@@ -627,6 +654,9 @@ private[formula] object CompactGraph:
     val rSheet, rRow0, rCol0, rRow1, rCol1 = new IntBuf()
     val pointSrc, pointDst = new IntBuf()
     val orderSrc, orderDst = new IntBuf()
+    // range reads that miss the anchor: (anchor, range id), once per distinct range
+    val rangeOrderAnchor, rangeOrderRange = new IntBuf()
+    val rangesOrdered = mutable.BitSet.empty
     val readerRange, readerDst = new IntBuf()
     val constKeys = new LongBuf()
     val constReaders = new IntBuf()
@@ -654,27 +684,37 @@ private[formula] object CompactGraph:
         }
       )
 
-    // #949: a read of a legacy array's other cell (point or range) that misses the anchor gets a
-    // point read of the anchor, so it orders after it and an edit upstream of the anchor reaches it
+    // #949: a read of a legacy array's other cell that misses the anchor orders after the anchor,
+    // so an edit upstream of the anchor reaches it: a point read by an edge from the anchor, a range
+    // read by one edge from the anchor to the range's node (once per distinct range, `rangeId`)
     var i = 0
-    def readLegacyAnchors(s: Int, range: CellRange): Unit =
-      legacyBySheet
-        .get(s)
-        .foreach(_.foreachTouching(range.start.row.index0, range.end.row.index0) {
-          (array, anchor) =>
-            if anchor != i && array.intersects(range) &&
-              !range.contains(ARef.from0(nodes.col(anchor), nodes.row(anchor)))
-            then
-              orderSrc += anchor
-              orderDst += i
-        })
+    def readLegacyAnchors(s: Int, range: CellRange, rangeId: Int): Unit =
+      if rangeId < 0 || !rangesOrdered.contains(rangeId) then
+        if rangeId >= 0 then rangesOrdered += rangeId
+        legacyBySheet
+          .get(s)
+          .foreach(_.foreachTouching(range.start.row.index0, range.end.row.index0) {
+            (array, anchor) =>
+              if array.intersects(range) &&
+                !range.contains(ARef.from0(nodes.col(anchor), nodes.row(anchor)))
+              then
+                if rangeId >= 0 then
+                  rangeOrderAnchor += anchor
+                  rangeOrderRange += rangeId
+                // a point read of its own other cell: Excel reports the array circular
+                else if anchor == i then selfReads += i
+                else
+                  orderSrc += anchor
+                  orderDst += i
+          })
 
     val record: (SheetName, CellRange) => Set[QualifiedRef] = (target, range) =>
       val s = nodes.sheetOf(target)
       // a range on a sheet the workbook lacks holds no cell, so it orders nothing
       if s >= 0 then
-        scratch += intern(s, range)
-        if legacyBySheet.nonEmpty then readLegacyAnchors(s, range)
+        val id = intern(s, range)
+        scratch += id
+        if legacyBySheet.nonEmpty then readLegacyAnchors(s, range, id)
       Set.empty
 
     while i < f do
@@ -714,7 +754,7 @@ private[formula] object CompactGraph:
                 if key >= 0L then
                   constKeys += key
                   constReaders += reader
-                if legacyBySheet.nonEmpty then readLegacyAnchors(s, CellRange(p.ref, p.ref))
+                if legacyBySheet.nonEmpty then readLegacyAnchors(s, CellRange(p.ref, p.ref), -1)
           }
           scratch.sortDistinct()
           var k = 0
@@ -796,19 +836,29 @@ private[formula] object CompactGraph:
       i += 1
     // #949: ordering edges join the CSR; the pairs no real read also makes are ordering-only
     val orderingOnly =
-      if orderSrc.length == 0 then Set.empty[Long]
+      if orderSrc.length == 0 && rangeOrderAnchor.length == 0 then SortedLongs.empty
       else
-        val pairs = mutable.HashSet.empty[Long]
+        // an anchor that reads a range over its own cells closes a cycle through the range node,
+        // as Excel reports such an array circular
+        val pairs = new LongBuf()
+        i = 0
+        while i < rangeOrderAnchor.length do
+          val anchor = rangeOrderAnchor(i)
+          val node = rangeNode(rangeOrderRange(i))
+          edge(anchor, node)
+          pairs += (anchor.toLong << 32) | node.toLong
+          i += 1
         i = 0
         while i < orderSrc.length do
           edge(orderSrc(i), orderDst(i))
           pairs += (orderSrc(i).toLong << 32) | orderDst(i).toLong
           i += 1
+        val real = new LongBuf()
         i = 0
         while i < pointSrc.length do
-          pairs -= (pointSrc(i).toLong << 32) | pointDst(i).toLong
+          real += (pointSrc(i).toLong << 32) | pointDst(i).toLong
           i += 1
-        pairs.toSet
+        SortedLongs.of(pairs.toArray).without(SortedLongs.of(real.toArray))
     coveredKeys.foreach { key =>
       val ids = idsOf.getOrElse(key, Array.emptyIntArray)
       val m = ids.length

@@ -589,7 +589,7 @@ object DataTableSeeder:
     val indexed = ordered.flatMap(q => sheetIndex.get(q.sheet).map(idx => (q, idx)))
     val downstreamOfCore =
       if core.isEmpty then Set.empty[QualifiedRef]
-      else ctx.graph.dependents(core, Set.empty)
+      else ctx.graph.orderedDependents(core, Set.empty)
     WhatIfCone(
       base = indexed.filter((q, _) => uncached.contains(q)),
       beforeCycle =

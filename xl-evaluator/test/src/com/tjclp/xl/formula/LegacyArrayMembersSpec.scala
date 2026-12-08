@@ -123,6 +123,55 @@ class LegacyArrayMembersSpec extends FunSuite:
       }
   }
 
+  test("a formula of its own inside a failed array's range still gets its new value") {
+    // {=LINEST(A1:A2,A1:A2)} over B2:B3 fails; B3 holds its own formula (an edit put it there):
+    // it computes 35 from A1 = 7 and is written, while the anchor is blocked
+    val wb = Workbook(
+      Vector(
+        Sheet(S)
+          .put(ref"A1", num(7))
+          .put(ref"A2", num(2))
+          .put(ref"B2", cse("LINEST(A1:A2,A1:A2)", CellRange(ref"B2", ref"B3"), 1))
+          .put(ref"B3", CellValue.Formula("A1*5", Some(num(5))))
+      )
+    )
+    val result = wb.recalculate()
+    assert(result.errors.map(_.ref).contains(ref"B2"), result.errors)
+    assert(!result.errors.map(_.ref).contains(ref"B3"), result.errors)
+    assertEquals(value(result.workbook, ref"B3"), Some(num(35)))
+  }
+
+  test(
+    "view --eval: a reader of a failed array's other cell computes, a reader of the anchor is blocked"
+  ) {
+    // the targeted evaluation behind `view --eval`, on the LINEST book: D1 reads C2 (saved 7)
+    val sheet = Sheet(S)
+      .put(ref"A1", num(1))
+      .put(ref"A2", num(2))
+      .put(ref"B2", cse("LINEST(A1:A2,A1:A2)", CellRange(ref"B2", ref"C2"), 1))
+      .put(ref"C2", num(7))
+      .put(ref"D1", CellValue.Formula("C2*2", Some(num(0))))
+      .put(ref"D2", CellValue.Formula("B2*2", Some(num(2))))
+    val wb = Workbook(Vector(sheet))
+    val result =
+      sheet.evaluateForRangePerCell(CellRange(ref"D1", ref"D2"), Clock.system, Some(wb))
+    assertEquals(result.values.get(ref"D1"), Some(num(14)))
+    assert(!result.blocked.contains(ref"D1"), result.toString)
+    assert(!result.failures.exists(_.ref == ref"D1"), result.toString)
+    assert(result.blocked.contains(ref"D2") || result.failures.exists(_.ref == ref"D2"), result)
+  }
+
+  test("an array in a cycle blocks readers of its anchor, not readers of its other cells") {
+    // A1 reads B3 and the array {=A1:A2*2} reads A1: a cycle, a #REF-style error in a book that
+    // does not iterate. C1 reads B3, which the blocked anchor never rewrites: it keeps 41
+    val wb = book().update(S, _.put(ref"A1", CellValue.Formula("B3*0+10", Some(num(10)))))
+    val result = wb.fold(e => fail(e.toString), _.recalculate())
+    val failed = result.errors.map(_.ref).toSet
+    assert(failed.contains(ref"B2"), result.errors)
+    assert(!failed.contains(ref"C1"), result.errors)
+    assertEquals(value(result.workbook, ref"C1"), Some(num(41)))
+  }
+
   test("a lookup whose column index is an array cell keeps its whole table (no stale fold)") {
     // {=A1:A2+1} over B2:B3; A5 looks up column B3 of D10:F10, where F10 computes from A2. The
     // edit moves B3 from 2 to 3, so A5 must order after F10 (below it), not fold on the stale 2.
@@ -162,6 +211,50 @@ class LegacyArrayMembersSpec extends FunSuite:
     assertEquals(touching(3, 7), Set(1, 2, 3))
     assertEquals(touching(8, 8), Set(1, 3))
     assertEquals(touching(11, 12), Set.empty[Int])
+  }
+
+  test("whole-column readers over many arrays: edges stay linear, readers see the new cells") {
+    // n arrays {=A_r*2} over B_r:C_r (C_r a saved 0) and n readers D_r = SUM(C:C)+r. One ordering
+    // edge per array into the C:C range node, not one per (reader, array) pair
+    val n = 1000
+    val sheet = (1 to n).foldLeft(Sheet(S)) { (acc, r) =>
+      val row = ARef.from1(1, r)
+      acc
+        .put(row, num(r))
+        .put(ARef.from1(2, r), cse(s"A$r*2", CellRange(ARef.from1(2, r), ARef.from1(3, r)), 0))
+        .put(ARef.from1(3, r), num(0))
+        .put(ARef.from1(4, r), CellValue.Formula(s"SUM(C:C)+$r", Some(num(0))))
+    }
+    val wb = Workbook(Vector(sheet))
+    val graph = com.tjclp.xl.formula.graph.CompactGraph.build(wb)
+    assert(graph.edgeCount < 20 * n, s"${graph.edgeCount} edges for $n arrays and $n readers")
+    // every C_r becomes 2r, so SUM(C:C) = n(n+1)
+    val total = n.toDouble * (n + 1)
+    assertEquals(value(wb.recalculate().workbook, ARef.from1(4, 1)), Some(num(total + 1)))
+  }
+
+  test(
+    "an array that reads its own other cell is circular, as in Excel; other readers keep going"
+  ) {
+    // {=SUM(B3:B4)*0+A1:A2*2} over B2:B3 reads B3:B4, which crosses its own B3: a cycle through the
+    // range. The array keeps its saved cells, and C1, which reads B3:B4 too, computes from them
+    def book(anchor: String) = Workbook(
+      Vector(
+        Sheet(S)
+          .put(ref"A1", num(10))
+          .put(ref"A2", num(30))
+          .put(ref"B2", cse(anchor, CellRange(ref"B2", ref"B3"), 20))
+          .put(ref"B3", num(40))
+          .put(ref"B4", num(5))
+          .put(ref"C1", CellValue.Formula("SUM(B3:B4)", Some(num(45))))
+      )
+    )
+    List("SUM(B3:B4)*0+A1:A2*2", "B3*0+A1:A2*2").foreach { anchor =>
+      val result = book(anchor).recalculate()
+      assertEquals(result.errors.map(_.ref), Vector(ref"B2"), s"$anchor: ${result.errors}")
+      assertEquals(value(result.workbook, ref"B3"), Some(num(40)))
+      assertEquals(value(result.workbook, ref"C1"), Some(num(45)))
+    }
   }
 
   test("the fill rule: one row repeats down, one column across, past the result is #N/A") {

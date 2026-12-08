@@ -36,9 +36,10 @@ private[eval] final class RecalcGraph private (graph: CompactGraph, counters: Re
 
   /**
    * Every formula reachable from `seeds` through readers, the seeds excluded, never passing through
-   * a formula of `skip`.
+   * a formula of `skip`, by every edge: what must be evaluated after the seeds. A scheduling walk
+   * (dynamic buckets, cones, data-table steps); a walk that blocks cells takes [[valueDependents]].
    */
-  def dependents(seeds: Set[QualifiedRef], skip: Set[QualifiedRef]): Set[QualifiedRef] =
+  def orderedDependents(seeds: Set[QualifiedRef], skip: Set[QualifiedRef]): Set[QualifiedRef] =
     if seeds.isEmpty then Set.empty
     else
       val reach = graph.reach(ids(seeds), ids(skip))
@@ -46,9 +47,10 @@ private[eval] final class RecalcGraph private (graph: CompactGraph, counters: Re
       refs(reach.formulas)
 
   /**
-   * [[dependents]] as a failure walk (#949): a reader of a legacy array's other cell is not reached
-   * through the array's anchor, since it reads the cell's saved value when the anchor fails.
-   * Readers of the anchor cell itself are reached as before.
+   * [[orderedDependents]] as a blocking walk (#949): what a failure or a cycle at `seeds` blocks. A
+   * reader of a legacy array's other cell is not reached through the array's anchor, since a
+   * blocked or failed anchor writes none of its cells and the reader reads the saved value. Readers
+   * of the anchor cell itself are reached as before.
    */
   def valueDependents(seeds: Set[QualifiedRef], skip: Set[QualifiedRef]): Set[QualifiedRef] =
     if seeds.isEmpty then Set.empty
