@@ -220,12 +220,10 @@ class FormulaEvaluationSpec extends FunSuite:
     assertEquals(result.left.toOption.flatMap(_.cycle), None)
   }
 
-  test("GH-741: cached cross-sheet cycle gap remains scoped to GH-729") {
+  test("#729: another sheet's cached formula that reads the placement is a cycle") {
+    // the placement is a changed cell, so its cached readers are evaluated, not read as caches
     val other = Sheet("Other").put(ref"A1", CellValue.Formula("Data!D5*2", Some(number(14))))
-    assertEquals(
-      SheetEvaluator.evaluateAt(Workbook(sheet, other), sheet, "Other!A1", at),
-      Right(number(14))
-    )
+    cycle(SheetEvaluator.evaluateAt(Workbook(sheet, other), sheet, "Other!A1", at), List(at))
   }
 
   test("GH-741: low-level currentCell retains its existing position-only behavior") {
