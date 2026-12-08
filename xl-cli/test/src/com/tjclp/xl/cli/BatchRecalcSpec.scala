@@ -238,7 +238,7 @@ class BatchRecalcSpec extends FunSuite:
   }
 
   test("GH-507: default structural writes withdraw unknown named caches and dependent caches") {
-    val before = blindNameWorkbook("Data!$A$1:$A$3,Data!$A$8:$A$10", 33)
+    val before = blindNameWorkbook("Data!$A$1:$A$3,Data!$A$8:$A$10,", 33)
     val other = before.sheets
       .find(_.name.value == "Other")
       .get
@@ -1764,7 +1764,7 @@ class BatchRecalcSpec extends FunSuite:
       data,
       Sheet("Other")
         .put(ref"B2", CellValue.Formula("SUM(Outer)", Some(CellValue.Number(BigDecimal(33)))))
-    ).withDefinedName("Blind", "Data!$A$1:$A$3,Data!$A$8:$A$10")
+    ).withDefinedName("Blind", "Data!$A$1:$A$3,Data!$A$8:$A$10,")
       .withDefinedName("Outer", "Blind")
     val out = tempXlsx()
 
@@ -1786,7 +1786,7 @@ class BatchRecalcSpec extends FunSuite:
       "premise: the ALIAS itself must parse (else it would be caught without the closure)"
     )
     assert(
-      FormulaParser.parse("Data!$A$1:$A$3,Data!$A$8:$A$10").isLeft,
+      FormulaParser.parseDefinition("Data!$A$1:$A$3,Data!$A$8:$A$10,").isLeft,
       "premise: the aliased name must still be unparseable (else the graph is not blind here)"
     )
     val summed = formulaOn(readBack(out), "Other", ref"B2")
@@ -1807,7 +1807,7 @@ class BatchRecalcSpec extends FunSuite:
     // two areas) that FormulaParser rejects, so it contributes no NameRef edge and B2 has no
     // precedents at all — StructuralEditor.staleCaches provably never considered it. Deleting
     // Data row 2 makes the truth 1+3 + 8+9+10 = 31, but the file certified 33.
-    val wb = blindNameWorkbook("Data!$A$1:$A$3,Data!$A$8:$A$10", 33)
+    val wb = blindNameWorkbook("Data!$A$1:$A$3,Data!$A$8:$A$10,", 33)
     val out = tempXlsx()
 
     val summary = WriteCommands
@@ -1824,8 +1824,8 @@ class BatchRecalcSpec extends FunSuite:
       .unsafeRunSync()
 
     assert(
-      FormulaParser.parse("Data!$A$1:$A$3,Data!$A$8:$A$10").isLeft,
-      "premise: the parser must still reject the union form (else the graph is not blind here)"
+      FormulaParser.parseDefinition("Data!$A$1:$A$3,Data!$A$8:$A$10,").isLeft,
+      "premise: the parser must still reject the malformed union (else the graph is not blind here)"
     )
     val summed = formulaOn(readBack(out), "Other", ref"B2")
     assertEquals(summed.expression, "SUM(Blind)", "the formula text itself must ride verbatim")
@@ -1878,7 +1878,7 @@ class BatchRecalcSpec extends FunSuite:
         .put(ref"B3", CellValue.Formula("Blindfold*2", Some(CellValue.Number(BigDecimal("0.16")))))
         .put(ref"B4", CellValue.Formula("\"Blind\"&\"x\"", Some(CellValue.Text("Blindx"))))
         .put(ref"B5", CellValue.Formula("1+1", Some(CellValue.Number(2))))
-    ).withDefinedName("Blind", "Data!$A$1:$A$3,Data!$A$8:$A$10")
+    ).withDefinedName("Blind", "Data!$A$1:$A$3,Data!$A$8:$A$10,")
       .withDefinedName("Blindfold", "0.08")
     val out = tempXlsx()
 

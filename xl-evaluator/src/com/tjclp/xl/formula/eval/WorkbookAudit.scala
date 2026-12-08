@@ -687,7 +687,7 @@ object WorkbookAudit:
         parsed
           .getOrElseUpdate(
             node.definition.formula,
-            FormulaParser.parse(node.definition.formula).toOption
+            FormulaParser.parseDefinition(node.definition.formula).toOption
           )
           .fold(NameWalk.Step.empty)(NameWalk.Step.of(_, node.sheet, resolve, direct))
       val walk = NameWalk.Walk(step)

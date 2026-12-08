@@ -138,6 +138,25 @@ object FormulaParser:
         case Left(err) => Left(err)
 
   /**
+   * #942: parse a defined name's definition (its `refersTo`). A definition is a formula with one
+   * extension: a union of references may stand at its top level without parentheses, as Excel
+   * stores `nmU` = `Sheet1!$B$1,Sheet1!$D$1` (a cell formula needs `(Sheet1!$B$1,Sheet1!$D$1)`, its
+   * `,` being an argument separator otherwise). Any text [[parse]] accepts parses to the same tree;
+   * text it refuses is read again as one parenthesised group, and kept only when that group is a
+   * union, so every other failure reports [[parse]]'s own diagnosis.
+   */
+  def parseDefinition(input: String): Either[ParseError, TExpr[?]] =
+    parse(input) match
+      case right @ Right(_) => right
+      case refused @ Left(_) =>
+        val body = if input.startsWith("=") then input.substring(1) else input
+        parse(s"($body)") match
+          case Right(union @ ReferenceOperators.OperatorCall(call))
+              if call.spec.name == ReferenceOperators.UnionName =>
+            Right(union)
+          case _ => refused
+
+  /**
    * Resolve top-level polymorphic references to typed references.
    *
    * When a formula is just a cell reference (e.g., "=A1" or "=Sheet1!A1"), the parser returns a

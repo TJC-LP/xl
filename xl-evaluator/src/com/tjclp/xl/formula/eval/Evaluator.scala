@@ -639,10 +639,10 @@ object Evaluator:
     memo: Option[AggregateMemo]
   ): Either[ParseError, TExpr[?]] =
     memo.flatMap(_.passCache) match
-      case Some(passCache) => passCache.parsedNameBody(formula)(FormulaParser.parse)
+      case Some(passCache) => passCache.parsedNameBody(formula)(FormulaParser.parseDefinition)
       case None =>
         memo.foreach(_.counters.increment(RecalcCounters.Counter.NameParses))
-        FormulaParser.parse(formula)
+        FormulaParser.parseDefinition(formula)
 
   /**
    * The (sheet, range) a range-typed argument slot names — THE resolver for a function's range slot
@@ -2574,7 +2574,8 @@ private class EvaluatorImpl(
         // array-mode call
         arrayTypedArg =
           if allowArrayResults then None
-          else Some(referenceArgument(_, sheet, clock, workbook, currentCell, arrayTyped = true))
+          else Some(referenceArgument(_, sheet, clock, workbook, currentCell, arrayTyped = true)),
+        onDefiningSheet = Some(nameBodyOperands(_, _, clock, workbook, currentCell))
       )
     )
     // a reference position asks a function that returns a reference (`FunctionSpec.reference`)
@@ -2599,6 +2600,47 @@ private class EvaluatorImpl(
         if rows == 1 && cols == 1 then result
         else Right(ArrayResult.constant(rows, cols, CellValue.Error(CellError.Value)))
       case _ => result
+
+  /**
+   * #942: the operands a defined name's body reads with on `definingSheet` — what [[evalNameBody]]
+   * evaluates a body with: array mode, a fresh binding environment (LET bindings never leak into a
+   * name's definition), the name trail, no SUMPRODUCT extent. A union name's computed areas
+   * (`OFFSET(Sheet1!$A$1,0,3)`, another name) resolve through these.
+   */
+  private def nameBodyOperands(
+    definingSheet: Sheet,
+    name: NameWalk.Node,
+    clock: Clock,
+    workbook: Option[Workbook],
+    currentCell: Option[ARef]
+  )(using DateSystem): EvalContext.Operands =
+    val trail = resolvingNames.enter(name)
+    val derived: EvaluatorImpl = new EvaluatorWithDepth(
+      currentDepth,
+      allowArrayResults = true,
+      Map.empty,
+      rng,
+      memoOpt,
+      trail,
+      workbookPath,
+      aggregateMemoOpt,
+      placementGuard,
+      arrayRangeBounds = None,
+      passPosition = passPosition,
+      preserveInputArrays = preserveInputArrays
+    )
+    EvalContext.Operands(
+      arrayMode = true,
+      referenceArg =
+        Some(derived.referenceArgument(_, definingSheet, clock, workbook, currentCell)),
+      selectsReference = true,
+      nameTrail = trail,
+      nameReference = Some(
+        derived.evalNameRef(_, _, definingSheet, clock, workbook, currentCell, asReference = true)
+      ),
+      passPosition = passPosition,
+      onDefiningSheet = Some(derived.nameBodyOperands(_, _, clock, workbook, currentCell))
+    )
 
   /**
    * An argument in Excel's reference operand class ([[EvalContext.evalReferenceArg]]), and the
