@@ -140,4 +140,6 @@ class QueryTextSpec extends FunSuite:
     val of = QueryText.parse("revenue of Acme Q3 2025", vocabulary)
     assertEquals((of.terms, of.entity), (Vector("revenue"), Vector("acme")))
     assertEquals(QueryText.parse("revenue for Zeta", vocabulary).entity, Vector("zeta"))
+    val sheetOf = QueryText.parse("Q3 EBITDA in Summary of Acme", vocabulary)
+    assertEquals((sheetOf.sheetHint, sheetOf.entity), (Some("Summary"), Vector("acme")))
   }
