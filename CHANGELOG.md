@@ -36,8 +36,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `xl audit` notes a `SUMPRODUCT` over whole columns that reads no blank tail (with the reason) or whose blank row's product is an error; JSON key `sumproductTails` (#740).
   **Behaviour change:** `xl audit --json` gains `sumproductTails`; no computed value changes.
 
+### Changed
+
+- Applying a `Patch.Batch` that holds runs of `Put`s is 2 to 3 times faster on 1,000 to 100,000 puts (#907). **Behaviour change:** none.
+
 ### Fixed
 
+- **`ADDRESS` and `CHOOSE`'s index lift over arrays in array formulas; `OFFSET` over an array of offsets is `#VALUE!` (#732).** In a dynamic-array formula or `evala`, `ROW(A1:A3)` and `COLUMN(A1:C1)` arrays now flow through `ADDRESS` (every argument) and `CHOOSE`'s index, element by element, as in Excel 365: `=ADDRESS(ROW(A1:A3),1)` is `{"$A$1";"$A$2";"$A$3"}`, `=CHOOSE(ROW(A1:A3),"a","b","c")` is `{"a";"b";"c"}`, and `=CHOOSE({1,2},A1:A3,B1:B3)` spills 3x2. An index past the values or below 1 is `#VALUE!` at that position. Plain cells are unchanged. **Behaviour change:** in an array formula, `ADDRESS` over an array argument returns an array (was its first element).
+- **Behaviour change:** in an array formula, `CHOOSE` over an array index returns an array (was the first element or one column); `SUM(CHOOSE({1,2},A1:A3,B1:B3))` is 66 (was 6).
+- **Behaviour change:** in an array formula, `OFFSET(A1,ROW(A1:A3),0)` is `#VALUE!` in each of its three cells (was the value at the first offset).
 - `COUNTA` and `COUNTBLANK` over a range computed at run time (`INDIRECT`) that holds the formula's own cell now report the circular reference instead of counting the cell (#916).
   **Behaviour change:** `=COUNTA(INDIRECT("A1:A10"))` in A5 was 3 and is now a circular-reference error; `COUNTBLANK` likewise.
 - **Evaluator: a typed `Aggregate` over a computed reference resolves it (#863).** `TExpr.Aggregate(id, RangeLocation.Computed(expr))` returned `#VALUE!` (COUNT returned 0, COUNTA returned 1) because the computed reference was never resolved; it now aggregates the cells the expression yields. The parser never builds this node, so formulas read from a workbook are not affected. **Behaviour change:** library callers that build the node get the aggregate instead of `#VALUE!`, 0 or 1.
