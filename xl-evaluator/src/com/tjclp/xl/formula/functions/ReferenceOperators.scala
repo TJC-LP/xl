@@ -3,7 +3,7 @@ package com.tjclp.xl.formula.functions
 import com.tjclp.xl.formula.Arity
 import com.tjclp.xl.formula.ast.{RangeForm, TExpr}
 import com.tjclp.xl.formula.eval.{ArrayArithmetic, ArrayResult, EvalError, Evaluator, RangeOperand}
-import com.tjclp.xl.formula.parser.{ParseError, ReferenceChars}
+import com.tjclp.xl.formula.parser.{FormulaParser, ParseError, ReferenceChars}
 
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
 import com.tjclp.xl.cells.{CellError, CellValue}
@@ -458,7 +458,7 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
     args: (Operand, Operand),
     ctx: EvalContext
   ): Either[EvalError, RangeOperand] =
-    intersect(args._1, args._2, ctx).flatMap {
+    intersect(args._1, args._2, ctx, Set.empty).flatMap {
       case Vector(one) => Right(one)
       case _ =>
         Left(
@@ -530,17 +530,27 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
     op: Operand,
     ctx: EvalContext
   ): Either[EvalError, Vector[RangeOperand]] =
+    areasWithin(op, ctx, Set.empty)
+
+  /** [[areas]], with the defined names whose union bodies are being expanded around it (#942). */
+  private def areasWithin(
+    op: Operand,
+    ctx: EvalContext,
+    expanding: Set[String]
+  ): Either[EvalError, Vector[RangeOperand]] =
     op match
       case Left(location) =>
-        ctx
-          .resolveRange(location)
-          .map((sheet, range) => Vector(RangeOperand(sheet, range)))
+        ctx.resolveRange(location) match
+          case Right((sheet, range)) => Right(Vector(RangeOperand(sheet, range)))
+          // #942: a name defined as a union is not one range; its areas are those of its body
+          case Left(notOneRange) =>
+            nameAreasWithin(location, ctx, expanding).getOrElse(Left(notOneRange))
       case Right(OperatorCall(call)) if call.spec.name == UnionName =>
         call.args
           .asInstanceOf[List[Operand]]
           .foldLeft[Either[EvalError, Vector[RangeOperand]]](Right(Vector.empty)) {
             (acc, operand) =>
-              acc.flatMap(found => areas(operand, ctx).map(found ++ _))
+              acc.flatMap(found => areasWithin(operand, ctx, expanding).map(found ++ _))
           }
           .flatMap { found =>
             if distinctSheets(found.map(_.sheet.name).toList).size <= 1 then Right(found)
@@ -551,7 +561,7 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
           }
       case Right(OperatorCall(call)) =>
         val (left, right) = binaryOperands(call)
-        intersect(left, right, ctx)
+        intersect(left, right, ctx, expanding)
       case Right(other) =>
         ctx.evalReference(other).flatMap {
           case operand: RangeOperand => Right(Vector(operand))
@@ -569,14 +579,81 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
             Left(EvalError.ErrorValue(code.getOrElse(CellError.Value), Some("not a reference")))
         }
 
+  /**
+   * #942: the areas of a defined name whose definition is a union or an intersection (`nmU` =
+   * `Sheet1!$B$1,Sheet1!$D$1`), read on the name's defining sheet, as the consumers that take
+   * several areas need them; a chain of names (`nmV` = `nmU`) is followed. None when the location
+   * is no such name, so the caller keeps its own diagnosis. Only a range slot that failed to
+   * resolve to one range asks, so a name bound to one range never pays for the lookup. A name
+   * already being expanded (`nmU` = `nmU,A1`) is Excel's circular reference, `#REF!` here as in a
+   * name cycle elsewhere; a chain past [[MaxNameExpansion]] names is too.
+   */
+  def nameAreas(
+    location: TExpr.RangeLocation,
+    ctx: EvalContext
+  ): Option[Either[EvalError, Vector[RangeOperand]]] =
+    nameAreasWithin(location, ctx, Set.empty)
+
+  /** #942: the range location a defined name written as an expression names (`SUM(nmU)`). */
+  def namedLocation(expr: TExpr[?]): Option[TExpr.RangeLocation] = expr match
+    case TExpr.Coerced(inner, _) => namedLocation(inner)
+    case TExpr.NameRef(name) => Some(TExpr.RangeLocation.Name(name, None))
+    case TExpr.SheetNameRef(sheet, name) => Some(TExpr.RangeLocation.Name(name, Some(sheet)))
+    case _ => None
+
+  private val MaxNameExpansion = 64
+
+  private def nameAreasWithin(
+    location: TExpr.RangeLocation,
+    ctx: EvalContext,
+    expanding: Set[String]
+  ): Option[Either[EvalError, Vector[RangeOperand]]] =
+    location match
+      case TExpr.RangeLocation.Name(name, scope) =>
+        ctx.workbook.flatMap { wb =>
+          Evaluator.lookupDefinedName(wb, scope.getOrElse(ctx.sheet.name), name).flatMap { dn =>
+            val definingSheet = Evaluator.definedNameScope(wb, dn).getOrElse(ctx.sheet)
+            val key = s"${dn.localSheetId.fold("")(_.toString)}!${dn.name.toUpperCase}"
+            val revisited = expanding.contains(key) || expanding.sizeIs >= MaxNameExpansion
+            def expand(body: Operand): Either[EvalError, Vector[RangeOperand]] =
+              if revisited then
+                Left(
+                  EvalError.ErrorValue(
+                    CellError.Ref,
+                    Some(s"defined name '$name' refers to itself")
+                  )
+                )
+              else areasWithin(body, ctx.copy(sheet = definingSheet), expanding + key)
+            FormulaParser.parseDefinition(dn.formula).toOption.flatMap {
+              case body @ OperatorCall(_) => Some(expand(Right(body.asInstanceOf[TExpr[Any]])))
+              // a chain that comes back to a name is a name cycle: its own diagnosis stands
+              case TExpr.NameRef(next) if !revisited =>
+                nameAreasWithin(
+                  TExpr.RangeLocation.Name(next, None),
+                  ctx.copy(sheet = definingSheet),
+                  expanding + key
+                )
+              case TExpr.SheetNameRef(sheet, next) if !revisited =>
+                nameAreasWithin(
+                  TExpr.RangeLocation.Name(next, Some(sheet)),
+                  ctx.copy(sheet = definingSheet),
+                  expanding + key
+                )
+              case _ => None
+            }
+          }
+        }
+      case _ => None
+
   private def intersect(
     left: Operand,
     right: Operand,
-    ctx: EvalContext
+    ctx: EvalContext,
+    expanding: Set[String]
   ): Either[EvalError, Vector[RangeOperand]] =
     for
-      leftAreas <- areas(left, ctx)
-      rightAreas <- areas(right, ctx)
+      leftAreas <- areasWithin(left, ctx, expanding)
+      rightAreas <- areasWithin(right, ctx, expanding)
       pairs = for l <- leftAreas; r <- rightAreas yield (l, r)
       _ <-
         if pairs.forall((l, r) => sameSheetName(l.sheet.name, r.sheet.name)) then Right(())

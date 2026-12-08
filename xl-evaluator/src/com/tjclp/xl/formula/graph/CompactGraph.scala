@@ -556,7 +556,7 @@ private[formula] object CompactGraph:
     val nameRanges = DependencyGraph.NameRanges.empty
     val nameBodies = mutable.HashMap.empty[String, Option[TExpr[?]]]
     val parseName: String => Option[TExpr[?]] =
-      text => nameBodies.getOrElseUpdate(text, FormulaParser.parse(text).toOption)
+      text => nameBodies.getOrElseUpdate(text, FormulaParser.parseDefinition(text).toOption)
     val rangeIds = mutable.HashMap.empty[(Int, Long, Long), Int]
     val rSheet, rRow0, rCol0, rRow1, rCol1 = new IntBuf()
     val pointSrc, pointDst = new IntBuf()

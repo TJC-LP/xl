@@ -60,12 +60,8 @@ class ExcelMergeOracleSpec extends FunSuite:
     "f10-01" -> (
       Set("Sheet3!A1", "Sheet3!A2", "Sheet3!A3"),
       "xl does not evaluate 3-D references (SUM(Sheet1:Sheet2!B1) fails to parse, merged or not)"
-    ),
-    "f12-05" -> (
-      Set("Sheet1!F1"),
-      "xl cannot read a defined name whose definition is a union (Sheet1!$B$1,Sheet1!$D$1), " +
-        "merged or not"
     )
+    // #942 lifted f12-05: a defined name whose definition is a union reads its areas
   )
 
   private def ref(a1: String): ARef = ARef.parse(a1).fold(e => fail(e), identity)

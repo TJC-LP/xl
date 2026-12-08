@@ -1,0 +1,181 @@
+package com.tjclp.xl.formula
+
+import com.tjclp.xl.{*, given}
+import com.tjclp.xl.addressing.{ARef, SheetName}
+import com.tjclp.xl.cells.{CellError, CellValue}
+import com.tjclp.xl.formula.eval.{ArrayResult, EvalError, Evaluator}
+import com.tjclp.xl.formula.graph.QualifiedGraph
+import com.tjclp.xl.formula.graph.DependencyGraph.QualifiedRef
+import com.tjclp.xl.formula.parser.FormulaParser
+import com.tjclp.xl.sheets.Sheet
+import com.tjclp.xl.workbooks.{DefinedName, Workbook}
+import munit.FunSuite
+
+/**
+ * #942: a defined name whose definition is a union of references (`nmU` =
+ * `Sheet1!$B$1,Sheet1!$D$1`, stored without parentheses as Excel writes it) reads as the areas it
+ * names wherever several areas are accepted — the variadic aggregates, AREAS, INDEX's area_num — in
+ * a plain cell and in an array formula alike. In a value position it is `#VALUE!`, as a written
+ * union is.
+ */
+class UnionDefinedNameSpec extends FunSuite:
+
+  private def num(i: Int): CellValue = CellValue.Number(BigDecimal(i))
+  private def formula(expr: String): CellValue = CellValue.Formula(expr, None)
+  private val value = CellValue.Error(CellError.Value)
+
+  // B1 = 7, C1 = 1, D1 = 5 (the merge oracle's f12-05 grid)
+  private val sheet1 = Sheet(SheetName.unsafe("Sheet1"))
+    .put(ARef.from0(1, 0), num(7))
+    .put(ARef.from0(2, 0), num(1))
+    .put(ARef.from0(3, 0), num(5))
+
+  private val book = Workbook(sheet1)
+    .withDefinedName("nmU", "Sheet1!$B$1,Sheet1!$D$1")
+    .withDefinedName("nmP", "(Sheet1!$B$1,Sheet1!$D$1)")
+    .withDefinedName("nmV", "nmU")
+
+  private def plain(f: String, wb: Workbook = book): Either[String, CellValue] =
+    wb.evaluateFormula(f, "Sheet1").left.map(_.message)
+
+  /** The formula as an array formula, its 1×1 result unwrapped. */
+  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
+  private def array(f: String, wb: Workbook = book): Either[EvalError, Any] =
+    FormulaParser
+      .parse(f)
+      .left
+      .map(e => EvalError.EvalFailed(e.toString, None))
+      .flatMap(expr =>
+        Evaluator.arrayInstance.eval(
+          expr.asInstanceOf[TExpr[Any]],
+          wb.sheets.head,
+          workbook = Some(wb)
+        )
+      )
+      .map {
+        case a: ArrayResult if a.rows == 1 && a.cols == 1 => a(0, 0)
+        case other => other
+      }
+
+  private def bothModes(f: String, expected: CellValue): Unit =
+    assertEquals(plain(f), Right(expected), s"plain $f")
+    val arrayValue = array(f) match
+      case Right(n: BigDecimal) => Right(CellValue.Number(n))
+      case Right(c: CellValue) => Right(c)
+      case Left(EvalError.ErrorValue(e, _)) => Right(CellValue.Error(e))
+      case other => Left(other.toString)
+    assertEquals(arrayValue, Right(expected), s"array $f")
+
+  // ===== The definition parses =====
+
+  test("a top-level union definition parses to the parenthesised union's tree") {
+    assertEquals(
+      FormulaParser.parseDefinition("Sheet1!$B$1,Sheet1!$D$1"),
+      FormulaParser.parse("(Sheet1!$B$1,Sheet1!$D$1)")
+    )
+    assertEquals(
+      FormulaParser.parseDefinition("=Sheet1!$B$1,Sheet1!$D$1"),
+      FormulaParser.parse("(Sheet1!$B$1,Sheet1!$D$1)")
+    )
+  }
+
+  test("every text parse accepts parses the same; other failures keep parse's diagnosis") {
+    for text <- List("Sheet1!$B$1:$C$2", "Sheet1!$B$1*2", "OFFSET(Sheet1!$B$1,0,1)", "nmU") do
+      assertEquals(FormulaParser.parseDefinition(text), FormulaParser.parse(text), text)
+    // values are no union: the cell formula's own error stands
+    for text <- List("1,2", "Sheet1!$B$1,", "SUM(") do
+      assert(FormulaParser.parseDefinition(text).isLeft, text)
+      assertEquals(FormulaParser.parseDefinition(text), FormulaParser.parse(text), text)
+  }
+
+  test("a cell formula still refuses a top-level union") {
+    assert(FormulaParser.parse("=B1,D1").isLeft)
+  }
+
+  // ===== The consumers that take several areas read every area =====
+
+  test("SUM, COUNT, AVERAGE, MAX over a union name: plain cell and array formula (#942)") {
+    bothModes("=SUM(nmU)", num(12)) // Excel for Mac 16.115 (merge oracle f12-05 F1 before merge)
+    bothModes("=COUNT(nmU)", num(2))
+    bothModes("=AVERAGE(nmU)", num(6))
+    bothModes("=MAX(nmU)", num(7))
+    bothModes("=SUM(nmU,1)", num(13)) // several arguments take the per-argument fold
+  }
+
+  test("a parenthesised union definition reads the same") {
+    bothModes("=SUM(nmP)", num(12))
+  }
+
+  test("AREAS and INDEX's area_num over a union name") {
+    bothModes("=AREAS(nmU)", num(2))
+    bothModes("=INDEX(nmU,1,1,2)", num(5))
+    bothModes("=INDEX(nmU,1,1,1)", num(7))
+  }
+
+  test("a name chained to a union name reads its areas") {
+    bothModes("=SUM(nmV)", num(12))
+    bothModes("=AREAS(nmV)", num(2))
+  }
+
+  test("in a value position a union name is #VALUE!, as a written union is") {
+    bothModes("=nmU", value)
+    bothModes("=nmU+1", value)
+    assertEquals(plain("=(B1,D1)"), Right(value))
+  }
+
+  test("COUNTBLANK takes one range: a union name is #VALUE!, as a written union is") {
+    bothModes("=COUNTBLANK(nmU)", value)
+    bothModes("=COUNTBLANK((B1,D1))", value)
+  }
+
+  test("a union name whose areas are on two sheets is #VALUE!") {
+    val wb = Workbook(sheet1, Sheet(SheetName.unsafe("Sheet2")).put(ARef.from0(1, 0), num(3)))
+      .withDefinedName("nmX", "Sheet1!$B$1,Sheet2!$B$1")
+    assertEquals(plain("=SUM(nmX)", wb), Right(value))
+  }
+
+  test("a union name that contains itself is an error, never a hang") {
+    val wb = book.withDefinedName("nmC", "Sheet1!$B$1,nmC")
+    plain("=SUM(nmC)", wb) match
+      case Right(CellValue.Error(_)) | Left(_) => ()
+      case other => fail(s"a self-containing union name must fail, got $other")
+    array("=AREAS(nmC)", wb) match
+      case Right(CellValue.Error(_)) | Left(_) => ()
+      case other => fail(s"a self-containing union name must fail, got $other")
+  }
+
+  test("a sheet-scoped union name reads its unqualified areas on its own sheet") {
+    val sheet2 = Sheet(SheetName.unsafe("Sheet2"))
+      .put(ARef.from0(1, 0), num(100))
+      .put(ARef.from0(3, 0), num(20))
+    val wb = Workbook(sheet1, sheet2)
+    val scoped = wb.copy(metadata =
+      wb.metadata.copy(definedNames =
+        wb.metadata.definedNames :+ DefinedName("nmS", "$B$1,$D$1", localSheetId = Some(1))
+      )
+    )
+    assertEquals(plain("=SUM(Sheet2!nmS)", scoped), Right(num(120)))
+  }
+
+  // ===== Recalculation orders a union name's precedents first =====
+
+  test("recalculate() computes a union name's formula precedents before its reader") {
+    val calc = Sheet(SheetName.unsafe("Sheet1"))
+      .put(ARef.from0(1, 0), formula("=3+4")) // B1 = 7
+      .put(ARef.from0(3, 0), formula("=B1-2")) // D1 = 5
+      .put(ARef.from0(5, 0), formula("=SUM(nmU)")) // F1
+    val result = Workbook(calc).withDefinedName("nmU", "Sheet1!$B$1,Sheet1!$D$1").recalculate()
+    assert(result.isClean, s"expected a clean recalc, got ${result.errors.map(_.render)}")
+    val f1 = result.workbook.sheets.head.cells.get(ARef.from0(5, 0)).map(_.value)
+    assertEquals(f1.collect { case CellValue.Formula(_, cached, _) => cached }, Some(Some(num(12))))
+  }
+
+  test("the dependency graph carries an edge from a union name's reader to every area") {
+    val calc = sheet1.put(ARef.from0(5, 0), formula("=SUM(nmU)"))
+    val wb = Workbook(calc).withDefinedName("nmU", "Sheet1!$B$1,Sheet1!$D$1")
+    val s1 = SheetName.unsafe("Sheet1")
+    val edges = QualifiedGraph.of(wb).precedentsOf(QualifiedRef(s1, ARef.from0(5, 0)))
+    assert(edges.contains(QualifiedRef(s1, ARef.from0(1, 0))), s"F1 -> B1 missing: $edges")
+    assert(edges.contains(QualifiedRef(s1, ARef.from0(3, 0))), s"F1 -> D1 missing: $edges")
+    assert(!edges.contains(QualifiedRef(s1, ARef.from0(2, 0))), s"F1 must not read C1: $edges")
+  }

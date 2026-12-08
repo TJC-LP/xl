@@ -394,7 +394,7 @@ private[xl] object ValueDependencies:
               open += key
               val body = bodies.getOrElseUpdate(
                 definition,
-                FormulaParser.parse(definition.formula).toOption
+                FormulaParser.parseDefinition(definition.formula).toOption
               )
               val read = body.fold(Set.empty[CellRange]) { expr =>
                 Reader(bounds, Some(target), fold(from) == fold(target), Some(this), Some(from))

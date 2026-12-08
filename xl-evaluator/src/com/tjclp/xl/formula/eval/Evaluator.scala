@@ -623,10 +623,10 @@ object Evaluator:
     memo: Option[AggregateMemo]
   ): Either[ParseError, TExpr[?]] =
     memo.flatMap(_.passCache) match
-      case Some(passCache) => passCache.parsedNameBody(formula)(FormulaParser.parse)
+      case Some(passCache) => passCache.parsedNameBody(formula)(FormulaParser.parseDefinition)
       case None =>
         memo.foreach(_.counters.increment(RecalcCounters.Counter.NameParses))
-        FormulaParser.parse(formula)
+        FormulaParser.parseDefinition(formula)
 
   /**
    * The (sheet, range) a range-typed argument slot names — THE resolver for a function's range slot
