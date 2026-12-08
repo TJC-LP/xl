@@ -617,8 +617,9 @@ object WriteCommands:
     array: Boolean
   ): IO[String] =
     for
-      // GH-430: TABLE(...) is a data-table record's display text, not a writable formula
-      _ <- formulas.flatMap(f => ValueParser.dataTableFormulaError(f).map((f, _))) match
+      // GH-430: TABLE(...) is a data-table record's display text, not a writable formula;
+      // #1103: a CELL with no cell reference is a file Excel will not open
+      _ <- formulas.flatMap(f => ValueParser.unwritableFormulaError(f).map((f, _))) match
         case (formula, msg) :: _ =>
           IO.raiseError(
             CliException(
