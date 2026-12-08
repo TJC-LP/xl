@@ -455,6 +455,51 @@ class GridSearchSpec extends CatsEffectSuite:
       assert(fy.forall(_.score < 0.5), fy.map(c => (c.ref.toA1, c.score)).toString)
   }
 
+  test("a variance column takes only the scenarios of its own group, not its whole header row") {
+    // `Q1 2026: Actual | Budget | Var` and `Q2 2026: Forecast | Budget | Var` in one header row
+    val sheet = Sheet("Mixed")
+      .t("B3", "Q1 2026")
+      .merge(CellRange.parse("B3:D3").toOption.get)
+      .t("E3", "Q2 2026")
+      .merge(CellRange.parse("E3:G3").toOption.get)
+      .t("B4", "Actual")
+      .t("C4", "Budget")
+      .t("D4", "Var")
+      .t("E4", "Forecast")
+      .t("F4", "Budget")
+      .t("G4", "Var")
+      .t("A5", "Revenue")
+      .n("B5", 50)
+      .n("C5", 48)
+      .n("D5", 2)
+      .n("E5", 55)
+      .n("F5", 52)
+      .n("G5", 3)
+    // with merges unknown, `Q1 2026` fills right up to `Q2 2026`: the same groups
+    def check(merges: Boolean): IO[Unit] =
+      def best(q: String) =
+        search(sheet, q, merges = merges).map(_.headOption.map(c => (c.ref.toA1, c.score)))
+      def weak(q: String) = search(sheet, q, merges = merges).map { cs =>
+        assert(
+          cs.forall(_.score < 0.5),
+          s"$q (merges=$merges): " + cs.map(c => (c.ref.toA1, c.score))
+        )
+      }
+      for
+        q1Actual <- best("Q1 2026 actual revenue variance")
+        q1Budget <- best("Q1 2026 budget revenue variance")
+        q2Forecast <- best("Q2 2026 forecast revenue variance")
+        q2Budget <- best("Q2 2026 budget revenue variance")
+        _ <- weak("Q1 2026 forecast revenue variance")
+        _ <- weak("Q2 2026 actual revenue variance")
+      yield
+        assertEquals(q1Actual, Some(("D5", 0.8)), s"merges=$merges")
+        assertEquals(q1Budget, Some(("D5", 0.8)), s"merges=$merges")
+        assertEquals(q2Forecast, Some(("G5", 0.8)), s"merges=$merges")
+        assertEquals(q2Budget, Some(("G5", 0.8)), s"merges=$merges")
+    check(merges = true) *> check(merges = false)
+  }
+
   test("a label repeated twice in its column (statement and reconciliation) is not penalised") {
     val sheet = Sheet("P&L")
       .t("B3", "FY2025")

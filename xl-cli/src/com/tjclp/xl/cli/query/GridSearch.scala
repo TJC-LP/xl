@@ -342,14 +342,55 @@ object GridSearch:
         .map(ts => ts.flatMap(t => Period.extract(t)._1.flatMap(_.flavor)).distinct)
         .collectFirst { case Vector(f) => f }
 
-    // Scenarios a header row names on their own (`Actual | Budget | Var`), by row
-    val scenariosByRow: Map[Int, Set[Char]] =
+    // Scenarios a header row names on their own (`Actual | Budget | Var`), by row and column
+    val scenariosByRow: Map[Int, Vector[(Int, Char)]] =
       labs.values
         .filter(l => l.textual && l.flavorOnly)
         .groupBy(_.row)
         .view
-        .mapValues(_.flatMap(_.period.flatMap(_.flavor)).toSet)
+        .mapValues(_.toVector.flatMap(l => l.period.flatMap(_.flavor).map(l.col -> _)))
         .toMap
+
+    /** The columns a spread header covers for `col` (its merge, or up to the next cell right). */
+    def spanOf(l: Lab, col: Int): Option[(Int, Int)] =
+      if !spread(l, col) then None
+      else
+        grid
+          .at(l.row, l.col)
+          .flatMap(_.mergedInto)
+          .filter(m => m.start.col != m.end.col)
+          .map(m => (m.start.col.index0, m.end.col.index0))
+          .orElse {
+            val next = ((l.col + 1) to lastCol).find(c => record(l.row, c).isDefined)
+            Some((l.col, next.fold(lastCol)(_ - 1)))
+          }
+          .filter((lo, hi) => lo <= col && col <= hi)
+
+    /**
+     * The scenarios a variance column compares: those its header rows name in its own group, the
+     * narrowest spread header above it (`Q1 2026` merged over `Actual | Budget | Var`), or with no
+     * such header the cells left of it back to the previous variance column.
+     */
+    def groupScenarios(s: Stack, col: Int): Set[Char] =
+      val all = s.head +: s.others
+      all
+        .map(_.row)
+        .distinct
+        .flatMap { r =>
+          val span = all
+            .filter(_.row < r)
+            .flatMap(l => spanOf(l, col))
+            .minByOption((lo, hi) => hi - lo)
+            .getOrElse {
+              val prevVar = (col - 1 to 0 by -1)
+                .find(c => labs.get((r, c)).exists(_.tokens.contains("variance")))
+              (prevVar.fold(0)(_ + 1), col)
+            }
+          scenariosByRow
+            .getOrElse(r, Vector.empty)
+            .collect { case (c, f) if span._1 <= c && c <= span._2 => f }
+        }
+        .toSet
 
     def candidate(
       row: Lab,
@@ -381,18 +422,21 @@ object GridSearch:
         if uncovered.size == bySheet.size + byFile.size
         (periodFactor, under) <- qPeriod match
           case Some(qp) =>
-            // A variance column (`Q3 2026 / Var`) compares the scenarios beside it in its header
-            // row (`Actual | Budget | Var`) or the workbook's: each fits it at 0.8
-            val compared = stack.exists(s =>
-              s.tokens.contains("variance") && qp.flavor.exists(f =>
-                contextFlavor.contains(f) ||
-                  (s.head +: s.others).exists(l => scenariosByRow.get(l.row).exists(_.contains(f)))
-              )
+            // A variance column (`Q3 2026 / Var`) compares the scenarios beside it in its group
+            // (`Actual | Budget | Var`), or the workbook's when the group names none: each fits
+            // it at 0.8, and a scenario its group does not name does not fit it at all
+            val group = stack
+              .filter(_.tokens.contains("variance"))
+              .map(s => groupScenarios(s, xCol))
+            val compared = group.exists(g =>
+              qp.flavor.exists(f => if g.nonEmpty then g.contains(f) else contextFlavor.contains(f))
             )
+            val outsideGroup =
+              group.exists(g => g.nonEmpty && qp.flavor.exists(f => !g.contains(f)))
             val (q, cost) =
               if selfNamed && compared && period.flavor.isEmpty then (qp.copy(flavor = None), 0.8)
               else (qp, 1.0)
-            if q.hasTime && !period.hasTime then None
+            if (q.hasTime && !period.hasTime) || (outsideGroup && period.flavor.isEmpty) then None
             else
               Some(Period.compat(q, period))
                 .map((f, u) => (f * cost, u))
