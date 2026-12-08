@@ -280,8 +280,9 @@ Subcommands:
 
         The answer is ONE cell: file, sheet, address, value, formula, the labels it
         matched and what the formula reads one step back. When the question leaves
-        the period open or two cells match equally, the result is "ambiguous" with a
-        short ranked list instead of a guess; "not_found" when nothing matches.
+        the period open, two cells match equally or matching workbooks were left out
+        by --max-workbooks, the result is "ambiguous" with a short ranked list
+        instead of a guess; "not_found" when nothing matches.
 
         USAGE:
           xl query "Q3 EBITDA for Acme" --dir models/

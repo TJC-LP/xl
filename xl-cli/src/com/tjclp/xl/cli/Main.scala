@@ -869,8 +869,9 @@ are understood. No model call: the rules are deterministic.
 
 The answer is ONE cell: file, sheet, address, value, formula, the labels it
 matched and what the formula reads one step back. When the question leaves
-the period open or two cells match equally, the result is "ambiguous" with a
-short ranked list instead of a guess; "not_found" when nothing matches.
+the period open, two cells match equally or matching workbooks were left out
+by --max-workbooks, the result is "ambiguous" with a short ranked list
+instead of a guess; "not_found" when nothing matches.
 
 USAGE:
   xl query "Q3 EBITDA for Acme" --dir models/
@@ -902,7 +903,12 @@ EXIT CODES:
         Opts
           .option[Int]("candidates", "List up to N candidates, beside an answer too (default 5)")
           .orNone,
-        Opts.option[Int]("max-workbooks", "Search at most N workbooks (default 12)").orNone
+        Opts
+          .option[Int](
+            "max-workbooks",
+            "Search at most N workbooks (default 12); more matches give a list, not an answer"
+          )
+          .orNone
       ).mapN(QueryArgs.apply)
     }
 

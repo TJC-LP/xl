@@ -1,5 +1,7 @@
 package com.tjclp.xl.cli.query
 
+import java.nio.file.Paths
+
 import com.tjclp.xl.addressing.{ARef, SheetName}
 import com.tjclp.xl.cells.CellValue
 
@@ -11,13 +13,17 @@ enum QueryStatus derives CanEqual:
     case Ambiguous => "ambiguous"
     case NotFound => "not_found"
 
-/** Why a result is not a single answer: `period`, `close_scores`, `no_workbook`, `no_label`. */
+/**
+ * Why a result is not a single answer: `period`, `close_scores`, `unsearched` (matching workbooks
+ * were left out by the cap), `no_workbook`, `no_label`.
+ */
 enum QueryReason derives CanEqual:
-  case Period, CloseScores, NoWorkbook, NoLabel
+  case Period, CloseScores, Unsearched, NoWorkbook, NoLabel
 
   def name: String = this match
     case Period => "period"
     case CloseScores => "close_scores"
+    case Unsearched => "unsearched"
     case NoWorkbook => "no_workbook"
     case NoLabel => "no_label"
 
@@ -59,6 +65,16 @@ object Ranking:
       case _ => None
     }
 
+  private def fileName(file: String): String =
+    Option(Paths.get(file).getFileName).fold(file)(_.toString)
+
+  /**
+   * Equal values in one workbook, in copies of it (same file name) or, with `acrossFiles` (the
+   * workbooks were picked for one company), in any searched workbook: one fact.
+   */
+  private def sameFact(a: Candidate, b: Candidate, acrossFiles: Boolean): Boolean =
+    (acrossFiles || a.file == b.file || fileName(a.file) == fileName(b.file)) && sameValue(a, b)
+
   private def sameValue(a: Candidate, b: Candidate): Boolean =
     (a.record.value, b.record.value) match
       case (CellValue.Number(x), CellValue.Number(y)) =>
@@ -67,9 +83,14 @@ object Ranking:
 
   /**
    * Rank `all`. `maxCandidates` caps the list; `runnersUp` asks for that list beside an `ok` answer
-   * too.
+   * too; `foldAcrossFiles` lets equal values in different workbooks count as one fact.
    */
-  def rank(all: Vector[Candidate], maxCandidates: Int, runnersUp: Boolean): Ranking =
+  def rank(
+    all: Vector[Candidate],
+    maxCandidates: Int,
+    runnersUp: Boolean,
+    foldAcrossFiles: Boolean = false
+  ): Ranking =
     val pool = all.filter(_.score >= Min).sortBy(order)
     pool.headOption match
       case None => Ranking(QueryStatus.NotFound, Some(QueryReason.NoLabel), None, Vector.empty)
@@ -92,7 +113,7 @@ object Ranking:
         val keep = origins
           .sortBy(c => (-c.score, if c.record.formula.isDefined then 0 else 1, c.position))
           .foldLeft(Vector.empty[(Candidate, Vector[Candidate])]) { (groups, c) =>
-            groups.indexWhere((head, _) => sameValue(head, c)) match
+            groups.indexWhere((head, _) => sameFact(head, c, foldAcrossFiles)) match
               case -1 => groups :+ (c -> Vector.empty)
               case i => groups.updated(i, groups(i)._1 -> (groups(i)._2 :+ c))
           }
@@ -103,16 +124,18 @@ object Ranking:
         val folded: Set[Candidate] = linkTarget.keySet ++ keep.flatMap(_._2)
         val ranked = keep.map((c, dupes) => Ranked(c, alsoAt(c, dupes)))
 
-        /** Best of each (file, period) group first, then the rest by score. */
+        /** Best of each file first, then of each (file, period) group, then the rest by score. */
         def listed(exclude: Set[Candidate]): Vector[Ranked] =
           val rest = pool.filterNot(c => folded.contains(c) || exclude.contains(c))
-          val firsts =
-            rest
-              .groupBy(c => (c.file, c.period.map(_.resolved)))
-              .values
-              .flatMap(_.sortBy(order).headOption)
-              .toVector
-          val ordered = firsts.sortBy(order) ++ rest.filterNot(firsts.contains)
+          def bestOf[K](in: Vector[Candidate], key: Candidate => K): Vector[Candidate] =
+            in.groupBy(key).values.flatMap(_.sortBy(order).headOption).toVector.sortBy(order)
+          val perFile = bestOf(rest, _.file)
+          val perPeriod =
+            bestOf(rest.filterNot(perFile.contains), c => (c.file, c.period.map(_.resolved)))
+          val ordered =
+            perFile ++ perPeriod ++ rest.filterNot(c =>
+              perFile.contains(c) || perPeriod.contains(c)
+            )
           ordered.take(maxCandidates).map { c =>
             ranked.find(_.candidate == c).getOrElse(Ranked(c, Vector.empty))
           }

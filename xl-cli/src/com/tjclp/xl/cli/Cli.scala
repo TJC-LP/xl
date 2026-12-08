@@ -299,10 +299,17 @@ object Cli:
         }
     Argv.verbOf(argv) match
       case Some(word) if !Argv.verbs.contains(word) =>
+        // A verb's own option before the verb leaves its value where the verb should be
+        val before = argv
+          .lift(argv.indexOf(word) - 1)
+          .filter(f => f.startsWith("--") && !Argv.globals.contains(f))
         val error = CliError(
           ErrorCode.UNKNOWN_VERB,
           s"unknown verb '$word'",
-          hint = Some("run `xl --help` for the list of verbs"),
+          hint = Some(before.fold("run `xl --help` for the list of verbs") {
+            case "--dir" => "--dir is an option of query: xl query \"<question>\" --dir <folder>"
+            case f => s"$f is an option of a verb: put it after the verb"
+          }),
           candidates = Suggest.closest(word, Argv.verbs)
         )
         usageFailure("", error, mode, io)

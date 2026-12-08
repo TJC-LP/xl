@@ -30,14 +30,15 @@ object QueryCommands:
 
   private val verb = "query"
 
+  private def usage(message: String): CliError =
+    CliError.usage(message, Some("run `xl query --help` for the usage"))
+
   /** The request a command line describes, or the usage error. */
   def request(
     args: QueryArgs,
     file: Option[Path],
     sheet: Option[String]
   ): Either[CliError, (QueryRequest, Set[ReturnField])] =
-    def usage(message: String): CliError =
-      CliError.usage(message, Some("run `xl query --help` for the usage"))
     for
       _ <- Either.cond(
         file.isDefined || args.dirs.nonEmpty,
@@ -49,9 +50,6 @@ object QueryCommands:
         (),
         usage("query takes --dir or -f, not both")
       )
-      _ <- args.dirs
-        .find(d => !Files.isDirectory(d))
-        .fold(Right(()))(d => Left(usage(s"--dir $d is not a directory")))
       _ <- Either.cond(args.question.trim.nonEmpty, (), usage("query needs a question"))
       range <- args.range.traverse(r => CellRange.parse(r).leftMap(e => usage(s"--range: $e")))
       _ <- args.headerRow
@@ -93,7 +91,10 @@ object QueryCommands:
     io: CliIO,
     mode: OutputMode
   ): IO[ExitCode] =
-    request(args, file, sheet) match
+    val checked = IO
+      .blocking(args.dirs.find(d => !Files.isDirectory(d)))
+      .map(_.fold(request(args, file, sheet))(d => Left(usage(s"--dir $d is not a directory"))))
+    checked.flatMap {
       case Left(error) => Main.emit(Outcome.failed(verb, error), mode, io)
       case Right((req, fields)) =>
         val config = Main.buildReaderConfig(maxSize)
@@ -119,8 +120,19 @@ object QueryCommands:
                         s"$s: searched the first ${CellQuery.maxRows} rows and ${CellQuery.maxCols} columns"
                       )
                     )
-                    Outcome.ok(verb, payload, readerWarnings ++ skipped ++ truncated)
+                    val unsearched = Option.when(result.unsearched > 0)(
+                      Warning(
+                        WarningCode.TRUNCATED,
+                        s"${result.unsearched} matching workbooks not searched (--max-workbooks ${req.maxWorkbooks})"
+                      )
+                    )
+                    Outcome.ok(
+                      verb,
+                      payload,
+                      readerWarnings ++ skipped ++ truncated ++ unsearched.toList
+                    )
               }
             }
           }
           .flatMap(Main.emit(_, mode, io))
+    }

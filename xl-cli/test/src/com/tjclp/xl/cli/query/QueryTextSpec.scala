@@ -116,6 +116,18 @@ class QueryTextSpec extends FunSuite:
     assertEquals(p.period.map(_.show), Some("FY2026"))
   }
 
+  test("`<label> in <period> for <Entity>`: parsed without the hint, the entity is kept") {
+    val revenue = QueryText.parse("revenue in Q3 2025 for Juniper", vocabulary, allowHint = false)
+    assertEquals(revenue.entity, Vector("juniper"))
+    assertEquals(revenue.terms, Vector("revenue"))
+    assertEquals(revenue.period.map(_.show), Some("Q3 2025"))
+    val heads =
+      QueryText.parse("Engineering headcount in Jun 2026 for Harbor", vocabulary, allowHint = false)
+    assertEquals(heads.entity, Vector("harbor"))
+    assertEquals(heads.terms, Vector("engineering", "headcount"))
+    assertEquals(heads.period.map(_.show), Some("Jun 2026"))
+  }
+
   test("for/of names an entity only with words outside the finance lexicon") {
     val p = QueryText.parse("Acme cost of goods sold Q3 2025", vocabulary)
     assertEquals(p.terms, Vector("cogs"))

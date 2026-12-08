@@ -53,10 +53,25 @@ class RankingSpec extends FunSuite:
   test("agreeing duplicates are one fact, kept at the formula cell") {
     val constant = cand("a.xlsx", "Data", "B2", 10, 0.95)
     val formula = cand("b.xlsx", "Data", "C3", 10, 0.95, Some("A1+A2"))
-    val r = Ranking.rank(Vector(constant, formula), 5, runnersUp = false)
+    val r = Ranking.rank(Vector(constant, formula), 5, runnersUp = false, foldAcrossFiles = true)
     assertEquals(r.status, QueryStatus.Ok)
     assertEquals(r.answer.map(_.candidate.file), Some("b.xlsx"))
     assertEquals(r.answer.map(_.alsoAt), Some(Vector("a.xlsx:Data!B2")))
+  }
+
+  test("equal values in different workbooks fold only for one company or a copy of one book") {
+    val a = cand("acme.xlsx", "Data", "B2", 10, 0.95)
+    val b = cand("cobalt.xlsx", "Data", "B2", 10, 0.95)
+    val copy = cand("old/acme.xlsx", "Data", "B2", 10, 0.95)
+    assertEquals(Ranking.rank(Vector(a, b), 5, runnersUp = false).status, QueryStatus.Ambiguous)
+    assertEquals(Ranking.rank(Vector(a, copy), 5, runnersUp = false).status, QueryStatus.Ok)
+  }
+
+  test("the list takes the best cell of each workbook first") {
+    val lbo = (1 to 5).toVector.map(i => cand("lbo.xlsx", "P", s"B$i", i, 0.9 - i * 0.01))
+    val pnl = cand("pnl.xlsx", "P", "C9", 99, 0.8)
+    val r = Ranking.rank(lbo :+ pnl, 3, runnersUp = false)
+    assertEquals(r.candidates.map(_.candidate.file), Vector("lbo.xlsx", "pnl.xlsx", "lbo.xlsx"))
   }
 
   test("two different values within the margin: ambiguous, close_scores") {

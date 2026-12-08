@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Add `xl query "<question>" --dir <folder>` (or `-f <workbook>`): find the one cell that answers a question such as `Q3 EBITDA for Acme` across workbooks, with its sheet, address, value, formula, the row and column labels it matched and its precedents one step back. Rules only: label synonyms, periods (`FY2025`, `Q3 FY25`, `2025E`, `March 2025`), merged and stacked headers, key-value rows. When the period is open or two cells match equally it returns a short ranked list (`ambiguous`), never a guess. A folder locator picks the workbooks by file and sheet names; `CellQuery.search` takes them directly.
+- Add `xl query "<question>" --dir <folder>` (or `-f <workbook>`): find the one cell that answers a question such as `Q3 EBITDA for Acme` across workbooks, with its sheet, address, value, formula, the row and column labels it matched and its precedents one step back. Rules only: label synonyms, periods (`FY2025`, `Q3 FY25`, `2025E`, `March 2025`), merged and stacked headers, key-value rows. When the period is open, two cells match equally or matching workbooks were left out by `--max-workbooks`, it returns a short ranked list (`ambiguous`), never a guess. A folder locator picks the workbooks by file and sheet names; `CellQuery.search` takes them directly.
 
 - Retain each worksheet’s Page Layout zoom when rebuilding or converting workbooks. Fresh XML output now includes the original `zoomScalePageLayoutView` percentage. XLSB reads retain a valid active zoom when an Excel export contains an out-of-range cached view percentage.
 

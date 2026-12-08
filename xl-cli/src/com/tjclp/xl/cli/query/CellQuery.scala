@@ -5,7 +5,7 @@ import java.nio.file.Path
 import cats.effect.IO
 import cats.syntax.all.*
 
-import com.tjclp.xl.addressing.{CellRange, SheetName}
+import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
 import com.tjclp.xl.cli.MemoryGuard
 import com.tjclp.xl.cli.read.{Capability, CellRecord, SheetSource}
 import com.tjclp.xl.formula.graph.{DependencyGraph, QualifiedGraph}
@@ -44,6 +44,7 @@ final case class WorkbookPick(
   searched: Boolean
 ) derives CanEqual
 
+/** `unsearched`: workbooks that matched but were left out by `maxWorkbooks`. */
 final case class QueryResult(
   parsed: ParsedQuery,
   status: QueryStatus,
@@ -53,7 +54,8 @@ final case class QueryResult(
   workbooks: Vector[WorkbookPick],
   truncatedSheets: Vector[String],
   warnings: Vector[String],
-  elapsedMs: Long
+  elapsedMs: Long,
+  unsearched: Int = 0
 ) derives CanEqual
 
 /**
@@ -77,21 +79,21 @@ object CellQuery:
     IO.monotonic.flatMap { start =>
       IO.ref(Vector.empty[String]).flatMap { warnings =>
         val warn = (w: String) => warnings.update(_ :+ w)
-        val located: IO[(ParsedQuery, Vector[WorkbookCandidate])] = request.file match
+        val located: IO[(ParsedQuery, Located)] = request.file match
           case Some(f) =>
             val vocabulary = QueryText.fileTokens(f.getFileName.toString).toSet
             IO.pure(
-              QueryText.parse(request.text, vocabulary) -> Vector(
-                WorkbookCandidate(f, 1.0, Vector.empty)
+              QueryText.parse(request.text, vocabulary) -> Located(
+                Vector(WorkbookCandidate(f, 1.0, Vector.empty)),
+                0
               )
             )
           case None =>
-            FolderLocator.load(request.roots, excel, request.maxWorkbooks, warn).flatMap {
-              locator =>
-                val parsed = QueryText.parse(request.text, locator.vocabulary)
-                locator.locate(parsed).map(parsed -> _)
-            }
-        located.flatMap { (parsed, picks) =>
+            FolderLocator
+              .load(request.roots, excel, request.maxWorkbooks)
+              .flatMap(locate(request.text, _))
+        located.flatMap { (parsed, loc) =>
+          val picks = loc.picks
           val found =
             if picks.isEmpty then
               IO.pure(
@@ -107,12 +109,26 @@ object CellQuery:
                   0L
                 )
               )
-            else search(parsed, picks, request, excel, config, warn)
+            else search(parsed, picks, request, excel, config, warn, loc.unsearched)
           (found, warnings.get, IO.monotonic).mapN { (result, ws, end) =>
             result.copy(warnings = ws ++ result.warnings, elapsedMs = (end - start).toMillis)
           }
         }
       }
+    }
+
+  /**
+   * Parse and locate. A sheet hint that names no sheet of the located workbooks is dropped and the
+   * question parsed and located again with its words as ordinary text (`revenue in Q3 for Acme`).
+   */
+  def locate(text: String, locator: WorkbookLocator): IO[(ParsedQuery, Located)] =
+    val hinted = QueryText.parse(text, locator.vocabulary)
+    locator.locate(hinted).flatMap { located =>
+      hinted.sheetHint match
+        case Some(h) if !located.picks.exists(_.sheets.exists(hintMatches(h, _))) =>
+          val plain = QueryText.parse(text, locator.vocabulary, allowHint = false)
+          locator.locate(plain).map(plain -> _)
+        case _ => IO.pure(hinted -> located)
     }
 
   /** A workbook opened for searching: in memory (with the workbook) or streamed. */
@@ -135,18 +151,23 @@ object CellQuery:
       .flatMap((source, wb) => source.sheets.map(Opened(pick, source, wb, _)))
 
   /** Whether a sheet hint names the sheet: its tokens are a subset of the sheet name's. */
-  def hintMatches(hint: String, sheet: SheetName): Boolean =
+  def hintMatches(hint: String, sheet: String): Boolean =
     val wanted = Labels.tokens(hint)
-    wanted.nonEmpty && wanted.forall(Labels.tokens(sheet.value).contains)
+    wanted.nonEmpty && wanted.forall(Labels.tokens(sheet).contains)
 
-  /** Step 2 alone: search the given workbooks for `parsed`. */
+  /**
+   * Step 2 alone: search the given workbooks for `parsed`. `unsearched` counts workbooks that
+   * matched but are not in `picks`; while it is above zero no single answer is returned (the best
+   * cells come back as a ranked list).
+   */
   def search(
     parsed: ParsedQuery,
     picks: Vector[WorkbookCandidate],
     request: QueryRequest,
     excel: ExcelIO[IO],
     config: ReaderConfig,
-    warn: String => IO[Unit] = _ => IO.unit
+    warn: String => IO[Unit] = _ => IO.unit,
+    unsearched: Int = 0
   ): IO[QueryResult] =
     picks
       .traverse { pick =>
@@ -163,22 +184,47 @@ object CellQuery:
       .flatMap { openedAll =>
         val opened = openedAll.flatten
         // A sheet hint that names a sheet somewhere is a hard filter; otherwise its words are text
-        val hinted = parsed.sheetHint.filter(h => opened.exists(_.sheets.exists(hintMatches(h, _))))
+        val hinted =
+          parsed.sheetHint.filter(h => opened.exists(_.sheets.exists(s => hintMatches(h, s.value))))
         val query =
           if parsed.sheetHint.isDefined && hinted.isEmpty then
-            QueryText
-              .parse(parsed.text, parsed.entity.toSet, allowHint = false)
-              .copy(entity = parsed.entity)
+            val vocabulary = parsed.entity.toSet ++
+              picks.flatMap(p => QueryText.fileTokens(p.path.getFileName.toString))
+            QueryText.parse(parsed.text, vocabulary, allowHint = false)
           else parsed
         def wanted(sheet: SheetName): Boolean =
           request.sheet
-            .forall(_.equalsIgnoreCase(sheet.value)) && hinted.forall(hintMatches(_, sheet))
+            .forall(_.equalsIgnoreCase(sheet.value)) && hinted.forall(hintMatches(_, sheet.value))
+        val entityWarning = Option.when(
+          request.file.isDefined && query.entity.nonEmpty && !query.entity.exists { w =>
+            picks.exists(p => QueryText.fileTokens(p.path.getFileName.toString).contains(w)) ||
+            opened.exists(_.sheets.exists(s => QueryText.fileTokens(s.value).contains(w)))
+          }
+        )(
+          s"'${query.entity.mkString(" ")}' matches neither the file name nor a sheet name of the workbook"
+        )
         opened
           .traverse(o => searchWorkbook(o, query, request, wanted))
           .map { perBook =>
             val candidates = perBook.flatMap(_._1)
             val truncated = perBook.flatMap(_._2)
-            val ranking = Ranking.rank(candidates, request.maxCandidates, request.runnersUp)
+            val ranked =
+              Ranking.rank(
+                candidates,
+                request.maxCandidates,
+                request.runnersUp || unsearched > 0,
+                foldAcrossFiles = query.entity.nonEmpty
+              )
+            // With matching workbooks left unopened the best cell is a guess: list it instead
+            val ranking =
+              if unsearched > 0 && ranked.status == QueryStatus.Ok then
+                Ranking(
+                  QueryStatus.Ambiguous,
+                  Some(QueryReason.Unsearched),
+                  None,
+                  (ranked.answer.toList.toVector ++ ranked.candidates).take(request.maxCandidates)
+                )
+              else ranked
             val byFile = opened.map(o => o.file -> o).toMap
             // The graph is built only for workbooks that contribute a listed formula cell
             val graphs: Map[String, (Workbook, QualifiedGraph)] =
@@ -213,8 +259,9 @@ object CellQuery:
                 WorkbookPick(p.path.toString, p.score, p.matched, opened.exists(_.pick == p))
               ),
               truncatedSheets = truncated,
-              warnings = Vector.empty,
-              elapsedMs = 0L
+              warnings = entityWarning.toList.toVector,
+              elapsedMs = 0L,
+              unsearched = unsearched
             )
           }
       }
@@ -236,7 +283,7 @@ object CellQuery:
           case Some(used) =>
             val clipped = CellRange(
               used.start,
-              com.tjclp.xl.addressing.ARef.from0(
+              ARef.from0(
                 math.min(used.end.col.index0, used.start.col.index0 + maxCols - 1),
                 math.min(used.end.row.index0, used.start.row.index0 + maxRows - 1)
               )

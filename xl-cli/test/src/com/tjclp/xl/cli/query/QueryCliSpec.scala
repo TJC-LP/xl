@@ -15,7 +15,9 @@ class QueryCliSpec extends CatsEffectSuite:
     "acme_lbo_model.xlsx",
     "dunmore_lbo_model.xlsx",
     "everline_pnl_fy2025.xlsb",
-    "everline_budget_2026.xlsx"
+    "everline_budget_2026.xlsx",
+    "acme_headcount_plan_2026.xlsx",
+    "harbor_headcount_plan_2026.xlsx"
   )
 
   private val fixtures = ResourceSuiteLocalFixture(
@@ -97,4 +99,122 @@ class QueryCliSpec extends CatsEffectSuite:
       assert(badReturn.stderr.contains("colour"), badReturn.stderr)
       assertEquals(unreadable.exit, 3, unreadable.stderr)
       assertEquals(ujson.read(json.stdout)("error")("code").str, "USAGE")
+  }
+
+  test("`<label> in <period> for <Entity>` keeps the entity and answers from its workbooks") {
+    for
+      revenue <- CliHarness.run(
+        "query",
+        "revenue in Q3 2025 for Acme",
+        "--dir",
+        dir.toString,
+        "--json"
+      )
+      heads <- CliHarness.run(
+        "query",
+        "Engineering headcount in Jun 2026 for Harbor",
+        "--dir",
+        dir.toString,
+        "--json"
+      )
+    yield
+      val r = ujson.read(revenue.stdout)("data")
+      assertEquals(r("parsed")("entity").arr.map(_.str).toVector, Vector("acme"))
+      assertEquals(r("status").str, "ok", r.toString)
+      assertEquals(r("answer")("ref").str, "'P&L'!E10")
+      val h = ujson.read(heads.stdout)("data")
+      assertEquals(h("status").str, "ok", h.toString)
+      assert(h("answer")("file").str.endsWith("harbor_headcount_plan_2026.xlsx"), h.toString)
+  }
+
+  test("--max-workbooks: matching workbooks left unsearched give a list, a count and a warning") {
+    CliHarness
+      .run("query", "Q3 2025 EBITDA", "--dir", dir.toString, "--max-workbooks", "3", "--json")
+      .flatMap { json =>
+        CliHarness
+          .run("query", "Q3 2025 EBITDA", "--dir", dir.toString, "--max-workbooks", "3")
+          .map { text =>
+            val env = ujson.read(json.stdout)
+            val data = env("data")
+            assertEquals(data("status").str, "ambiguous")
+            assertEquals(data("reason").str, "unsearched")
+            assertEquals(data("answer"), ujson.Null)
+            assertEquals(data("unsearchedWorkbooks").num, (books.size - 3).toDouble)
+            assertEquals(data("workbooks").arr.size, 3)
+            assert(data("candidates").arr.exists(_("ref").str == "'P&L'!E42"), data.toString)
+            assert(env("warnings").arr.exists(_("code").str == "TRUNCATED"), env.toString)
+            assert(text.stdout.contains(s"${books.size - 3} more match"), text.stdout)
+          }
+      }
+  }
+
+  test("-s, --range and --header-row limit where the answer and its labels may be") {
+    val file = dir.resolve("acme_pnl_fy2025.xlsx").toString
+    def data(args: String*) =
+      CliHarness
+        .run(("-f" +: file +: "query" +: args :+ "--json")*)
+        .map(r => ujson.read(r.stdout)("data"))
+    for
+      summary <- data("Q3 EBITDA", "-s", "Summary")
+      inRange <- data("Q3 EBITDA", "--range", "B1:F60")
+      noLabel <- data("Q3 EBITDA", "--range", "C1:F60")
+      header4 <- data("Q3 EBITDA", "--header-row", "4", "-s", "P&L")
+      header2 <- data("Q3 EBITDA", "--header-row", "2", "-s", "P&L")
+    yield
+      assertEquals(summary("answer")("ref").str, "Summary!E18")
+      assertEquals(inRange("answer")("ref").str, "'P&L'!E42")
+      // the row label B42 lies outside C1:F60
+      assertEquals(noLabel("status").str, "not_found")
+      assertEquals(header4("answer")("ref").str, "'P&L'!E42")
+      assertNotEquals(header2("status").str, "ok")
+  }
+
+  test("--candidates: runners-up beside the answer, capped") {
+    CliHarness
+      .run("query", "Q3 EBITDA for Acme", "--dir", dir.toString, "--candidates", "2", "--json")
+      .map { run =>
+        val data = ujson.read(run.stdout)("data")
+        assertEquals(data("status").str, "ok")
+        assert(data("candidates").arr.nonEmpty && data("candidates").arr.size <= 2, data.toString)
+      }
+  }
+
+  test("the answer carries the unit note the sheet states") {
+    CliHarness.run("query", "Q3 EBITDA for Acme", "--dir", dir.toString, "--json").map { run =>
+      assertEquals(ujson.read(run.stdout)("data")("answer")("unit").str, "$ in millions")
+    }
+  }
+
+  test("-f with a company the workbook does not name: answered, with a warning") {
+    val file = dir.resolve("everline_pnl_fy2025.xlsb").toString
+    CliHarness.run("-f", file, "query", "Q3 EBITDA for Acme", "--json").map { run =>
+      val env = ujson.read(run.stdout)
+      assert(
+        env("warnings").arr.exists(_("message").str.contains("'acme' matches neither")),
+        env.toString
+      )
+    }
+  }
+
+  test("an unreadable workbook under --dir is skipped with one warning") {
+    Resource
+      .make(IO.blocking(Files.createTempDirectory("xl-query-bad-")))(TestFixtures.delete)
+      .use { bad =>
+        for
+          _ <- QueryFixtures.writeAll(bad, Set("acme_pnl_fy2025.xlsx"))
+          _ <- IO.blocking(Files.writeString(bad.resolve("acme_broken.xlsx"), "not a workbook"))
+          run <- CliHarness.run("query", "Q3 EBITDA for Acme", "--dir", bad.toString, "--json")
+        yield
+          val env = ujson.read(run.stdout)
+          assertEquals(env("data")("answer")("ref").str, "'P&L'!E42")
+          val broken = env("warnings").arr.filter(_("message").str.contains("acme_broken.xlsx"))
+          assertEquals(broken.size, 1, env.toString)
+      }
+  }
+
+  test("--dir before the verb: the hint says where it goes") {
+    CliHarness.run("--dir", dir.toString, "query", "Q3 EBITDA for Acme").map { run =>
+      assertEquals(run.exit, 2)
+      assert(run.stderr.contains("--dir is an option of query"), run.stderr)
+    }
   }

@@ -1037,7 +1037,7 @@ xl query "Everline Q3 revenue" --dir models/ --json
 ```
 'P&L'!E42 = 47.1    acme_pnl_fy2025.xlsx
 formula: =SUM(E35:E38)
-row: EBITDA (B42)   column: Q3 / Fiscal Year 2025 (E4)   score 0.90
+row: EBITDA (B42)   column: Q3 / Fiscal Year 2025 (E4)   unit: $ in millions   score 0.90
 also at: Summary!E18
 reads: 'P&L'!E35:E38
 ```
@@ -1047,13 +1047,18 @@ reads: 'P&L'!E35:E38
   most one period (`FY2025`, `2025E`, `Q3 2025`, `3Q25`, `Q3 FY25`, `March 2025`, `Mar-25`, `LTM`,
   plus `actual`/`budget`/`forecast`), and the company or model as a word of a file name (`Acme`,
   `LBO`; `for <X>` names it explicitly). A trailing `in <Sheet>` filters to that sheet when one
-  exists.
+  of the located workbooks has it; otherwise its words count as ordinary text (`revenue in Q3 2025
+  for Acme`).
 - **Statuses** (`data.status`): `ok` (`answer` is the cell), `ambiguous` (`reason` `period` when
   the question leaves the year open and several periods match, `close_scores` when different cells
-  match about equally; `candidates` lists up to 5, never a guess), `not_found` (`reason`
-  `no_workbook` or `no_label`). All three exit 0.
+  match about equally, `unsearched` when the best cell came from a capped set of workbooks;
+  `candidates` lists up to 5, the best cell of each workbook first, never a guess), `not_found`
+  (`reason` `no_workbook` or `no_label`). All three exit 0. `unsearchedWorkbooks` counts workbooks
+  that matched but were left out by `--max-workbooks` (with a `TRUNCATED` warning); while it is
+  above zero the status is never `ok`.
 - **The cell object**: `file`, `sheet`, `cell`, `ref`, `value`, `formatted`, `kind`, `formula`,
-  `rowLabel`, `columnLabel` (`text`, `cell`, `period`, `parents`), `period`, `score`, `hidden`,
+  `rowLabel`, `columnLabel` (`text`, `cell`, `period`, `parents`), `period`, `unit` (the unit note
+  of the labels or the sheet title, e.g. `$ in millions`), `score`, `hidden`,
   `alsoAt` (other cells holding the same fact, e.g. a summary link folded into its origin) and
   `precedents` (what the formula reads, one step back: each cell with its value and formula, each
   range as one entry; `null` for a streamed workbook).
@@ -1065,7 +1070,10 @@ reads: 'P&L'!E35:E38
   (`TRUNCATED` names a clipped sheet).
 - **Exit codes**: 0 for every result; 2 for a wrong command line (no `--dir` or `-f`, both, a bad
   option); 3 when the `-f` workbook cannot be read. A workbook under `--dir` that cannot be read is
-  skipped with a `READER_WARNING`.
+  skipped with a `READER_WARNING`; with `-f`, a company named in the question that matches neither
+  the file name nor a sheet name is answered with a `READER_WARNING`.
+- **Not covered**: finding an exact text or a number across workbooks (`xl search` does that in one
+  file) and reading a range (`xl view`) are not part of `query`.
 
 The library behind the verb is `com.tjclp.xl.cli.query.CellQuery` (internal to `xl-cli`):
 `CellQuery.run` locates and searches; `CellQuery.search` takes the workbooks directly, the seam a

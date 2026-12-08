@@ -28,7 +28,12 @@ object Labels:
     "opex" -> Vector("operating expenses", "operating costs"),
     "sga" -> Vector("sg&a", "selling general administrative"),
     "salesmarketing" -> Vector("sales & marketing", "s&m"),
-    "da" -> Vector("d&a", "depreciation amortization", "depreciation & amortization"),
+    "da" -> Vector(
+      "d&a",
+      "depreciation amortization",
+      "depreciation & amortization",
+      "depreciation"
+    ),
     "ebit" -> Vector("operating income", "operating profit"),
     "netincome" -> Vector("net income", "net profit", "net earnings", "ni"),
     "capex" -> Vector("capital expenditure", "capital expenditures"),
@@ -72,6 +77,23 @@ object Labels:
   private def isUnit(content: String): Boolean =
     content
       .exists(c => c == '$' || c == '€' || c == '£') || unitWords.findFirstIn(content).isDefined
+
+  private val wholeUnit =
+    "(?i)^[$€£]?\\s*(?:in\\s+)?(?:mm|m|bn|k|000s?|usd|eur|gbp|millions?|thousands?|billions?)$|^[$€£]$".r
+
+  /**
+   * The unit note a label or title states (`Revenue ($mm)` → `$mm`, `Income Statement ($ in
+   * millions)` → `$ in millions`, a `$mm` header cell), the text [[clean]] drops.
+   */
+  def unitOf(text: String): Option[String] =
+    val t = Normalizer.normalize(text, Normalizer.Form.NFKC).trim
+    parenthetical
+      .findAllMatchIn(t)
+      .map(_.group(1))
+      .find(isUnit)
+      .flatMap(_.split(';').headOption)
+      .map(_.trim)
+      .orElse(Option.when(wholeUnit.matches(t))(t))
 
   /**
    * NFKC, lowercase, trimmed; footnote marks (`*`, `†`, `‡`, superscript digits, `(1)`, a trailing

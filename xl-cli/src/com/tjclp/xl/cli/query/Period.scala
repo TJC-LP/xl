@@ -172,7 +172,9 @@ object Period:
       else 1.0
     val flavor =
       if differ(q.flavor, h.flavor) then 0.0
-      else if q.flavor.isDefined && h.flavor.isEmpty then 0.8
+      // An unlabeled column is fair as an actual, not as a budget or estimate
+      else if q.flavor.isDefined && h.flavor.isEmpty then
+        if q.flavor.contains('A') then 0.8 else 0.45
       else 1.0
     val factor = granularity * special * year * flavor
     (factor, factor > 0.0 && q.year.isEmpty && h.year.isDefined)
