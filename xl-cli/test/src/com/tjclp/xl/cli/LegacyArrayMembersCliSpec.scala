@@ -66,6 +66,53 @@ class LegacyArrayMembersCliSpec extends CatsEffectSuite:
 
   private def ok(run: CliRun): Unit = assertEquals(run.exit, 0, run.toString)
 
+  test("batch that renames the sheet and edits an input still rewrites the array's other cell") {
+    for
+      src <- source(book())
+      out <- outPath()
+      run <- CliHarness.run(
+        List("-f", src.toString, "-o", out.toString, "batch", "-"),
+        """[{"op":"rename-sheet","from":"S","to":"Model"},""" +
+          """{"op":"put","sheet":"Model","ref":"A2","value":30}]"""
+      )
+      b3 <- value(out, ref"B3")
+      c1 <- value(out, ref"C1")
+    yield
+      ok(run)
+      assertEquals(b3, Some(num(60)))
+      assertEquals(c1, Some(num(61)))
+  }
+
+  test("a value written into an array cell is kept the same way by put, batch and iterative put") {
+    val iterative = CalcPr(iterativeCalculation = true, Some(100), None)
+    def written(
+      wb: Workbook,
+      args: List[String],
+      stdin: String = ""
+    ): IO[(Option[CellValue], Option[CellValue])] =
+      for
+        src <- source(wb)
+        out <- outPath()
+        run <- CliHarness.run(List("-f", src.toString, "-o", out.toString) ++ args, stdin)
+        _ = ok(run)
+        b3 <- value(out, ref"B3")
+        c1 <- value(out, ref"C1")
+      yield (b3, c1)
+    for
+      plain <- written(book(), List("put", "B3", "99"))
+      batch <- written(
+        book(),
+        List("batch", "-"),
+        """[{"op":"put","ref":"B3","value":99},{"op":"put","ref":"A2","value":30}]"""
+      )
+      iter <- written(book(calcPr = Some(iterative)), List("put", "B3", "99"))
+    yield
+      val kept = (Some(num(99)), Some(num(100)))
+      assertEquals(plain, kept)
+      assertEquals(batch, kept)
+      assertEquals(iter, kept)
+  }
+
   private def xlsbSource(wb: Workbook): IO[Path] = IO.blocking {
     val p = Files.createTempFile("xl-949-src-", ".xlsb")
     Files.write(p, XlsbWriter.writeToBytes(wb).fold(e => fail(e.message), identity))
