@@ -30,7 +30,8 @@ audit
     "dataTableStale": [],
     "inconsistentFormulas": [],
     "formulasOmittingCells": [],
-    "numbersAsText": []
+    "numbersAsText": [],
+    "sumproductTails": []
   },
   "warnings": [],
   "error": null
