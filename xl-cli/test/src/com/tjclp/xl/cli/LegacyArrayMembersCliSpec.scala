@@ -147,6 +147,35 @@ class LegacyArrayMembersCliSpec extends CatsEffectSuite:
       ok(runXlsx) // .xlsx stores the cell as a plain value: Excel keeps it
   }
 
+  test("a batch copy into an array's inputs saves on .xlsb and leaves no array cell pinned") {
+    // E1:E2 = 5, 50 is copied over A1:A2; the copy's own recalculation must not count as a write
+    val wb = book()
+      .update(SheetName.unsafe("S"), _.put(ref"E1", num(5)).put(ref"E2", num(50)))
+      .fold(e => fail(e.message), identity)
+    val copy = """{"op":"copy","source":"E1:E2","target":"A1:A2"}"""
+    for
+      src <- xlsbSource(wb)
+      out <- xlsbOut()
+      run <- CliHarness.run(List("-f", src.toString, "-o", out.toString, "batch", "-"), s"[$copy]")
+      b3 <- value(out, ref"B3")
+      c1 <- value(out, ref"C1")
+      xlsxSrc <- source(wb)
+      xlsx <- outPath()
+      runXlsx <- CliHarness.run(
+        List("-f", xlsxSrc.toString, "-o", xlsx.toString, "batch", "-"),
+        s"""[$copy,{"op":"put","ref":"A2","value":70}]"""
+      )
+      b3Xlsx <- value(xlsx, ref"B3")
+      c1Xlsx <- value(xlsx, ref"C1")
+    yield
+      ok(run)
+      assertEquals(b3, Some(num(100)))
+      assertEquals(c1, Some(num(101)))
+      ok(runXlsx)
+      assertEquals(b3Xlsx, Some(num(140)))
+      assertEquals(c1Xlsx, Some(num(141)))
+  }
+
   test("an .xlsb book with a CSE array saves after put and recalc, the array intact") {
     for
       src <- xlsbSource(book())
