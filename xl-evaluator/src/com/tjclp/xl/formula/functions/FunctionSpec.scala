@@ -252,8 +252,11 @@ final case class EvalContext(
    * #940: an argument Excel types as an ARRAY (ROWS', COLUMNS': `FunctionFlags.arrayArguments`). A
    * reference reads as [[evalReference]] does; an operator expression evaluates whole in either
    * mode, so `ROWS(A1:C1*1)` in a plain cell is 1, not the intersection's `#VALUE!`. A function
-   * called inside it keeps its own parameters' typing: IF's condition is a value, intersected in a
-   * plain cell, while the reference INDEX or OFFSET returns reads whole.
+   * called inside it is evaluated as the plain cell evaluates it: IF's condition is a value,
+   * intersected (as in Excel), and the reference INDEX or OFFSET returns reads whole. Known gap
+   * (#940): Excel carries the array context into an array-accepting parameter of the nested call,
+   * so `ROWS(SUM(A1:A10*1))` off the range is 1 there and `#VALUE!` here; that needs per-parameter
+   * kinds.
    */
   private[formula] def evalArrayTypedArg(expr: TExpr[Any]): Either[EvalError, Any] =
     operands.arrayTypedArg.fold(evalReference(expr))(_(expr))

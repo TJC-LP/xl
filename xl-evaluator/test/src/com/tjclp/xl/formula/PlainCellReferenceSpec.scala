@@ -76,9 +76,9 @@ class PlainCellReferenceSpec extends FunSuite:
   }
 
   test("#940: a function inside ROWS' argument keeps its own parameters' typing") {
-    // SUM's argument is value-typed: in a plain cell off the range its expression intersects to
-    // #VALUE!, which ROWS returns; an array formula sums the array, one value
-    assertEquals(plain("=ROWS(SUM(A1:A10*1))", ref"D20"), Right(CellValue.Error(CellError.Value)))
+    // Known gap (#940, not pinned here): Excel carries the array context into SUM's argument, so
+    // ROWS(SUM(A1:A10*1)) in a plain cell off the range is 1 (Excel 16.115); xl still evaluates the
+    // nested SUM as the plain cell does (#VALUE!). An array formula agrees with Excel.
     assertEquals(array("=ROWS(SUM(A1:A10*1))"), Right(num(1)))
     // IF's condition is a value: intersected in the plain cell (row 5: 5>2 selects A1:A10)
     assertEquals(plain("=ROWS(IF(A1:A10>2,A1:A10,A1:A3)*1)", ref"D5"), Right(num(10)))
