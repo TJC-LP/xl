@@ -256,7 +256,8 @@ class InspectCommandsSpec extends CatsEffectSuite:
           "dataTableStale",
           "inconsistentFormulas",
           "formulasOmittingCells",
-          "numbersAsText"
+          "numbersAsText",
+          "sumproductTails"
         )
       )
       assertEquals(d("clean"), ujson.False)

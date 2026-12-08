@@ -33,8 +33,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`[{ref, message}]`), and `WorkbookAudit` the same three fields. A book's `<ignoredErrors>` are
   not read yet, and the unlocked-formula rule is not checked (xl does not model cell protection).
 
+- `xl audit` notes a `SUMPRODUCT` over whole columns that reads no blank tail (with the reason) or whose blank row's product is an error; JSON key `sumproductTails` (#740).
+  **Behaviour change:** `xl audit --json` gains `sumproductTails`; no computed value changes.
+
 ### Fixed
 
+- `COUNTA` and `COUNTBLANK` over a range computed at run time (`INDIRECT`) that holds the formula's own cell now report the circular reference instead of counting the cell (#916).
+  **Behaviour change:** `=COUNTA(INDIRECT("A1:A10"))` in A5 was 3 and is now a circular-reference error; `COUNTBLANK` likewise.
+- **Evaluator: a typed `Aggregate` over a computed reference resolves it (#863).** `TExpr.Aggregate(id, RangeLocation.Computed(expr))` returned `#VALUE!` (COUNT returned 0, COUNTA returned 1) because the computed reference was never resolved; it now aggregates the cells the expression yields. The parser never builds this node, so formulas read from a workbook are not affected. **Behaviour change:** library callers that build the node get the aggregate instead of `#VALUE!`, 0 or 1.
+- **Evaluator: `ROWS` and `COLUMNS` count an operator expression whole in a plain cell (#940).** `=ROWS(A1:C1*1)` was `#VALUE!` and is now 1, and `=COLUMNS(B1:C1*1)` was `#VALUE!` and is now 2, matching Excel for Mac 16.115; the operand was being cut to one cell by implicit intersection before it was counted. `=ROWS(SUM(A1:A10*1))` in a plain cell off the range is still `#VALUE!` where Excel gives 1 (the rest of #940). **Behaviour change:** `=ROWS(A1:C1*1)` and `=COLUMNS(B1:C1*1)` in a plain cell `#VALUE!` -> 1 and 2. **Behaviour change:** `=ROWS(A1:A10*1)` in a plain cell `1` -> 10, and `=ROWS(IF(A1:A10>2,A1:A10,A1:A3)*1)` `1` -> 10 in row 5 and `1` -> 3 in row 1.
+- `xl cell` on a book of running totals (`=SUM($A$2:A2)` filled down tens of thousands of rows) no longer runs out of heap; `xl deps --depth 1` likewise (#1009). **Behaviour change:** none in results. **API:** `QualifiedGraph` is no longer a case class (no public constructor, `copy` or `unapply`).
 - `NPV(rate, value1, [value2], ...)` takes up to 254 value arguments: numbers, references, ranges and array constants, discounted as one series (#972). Direct arguments read as `SUM`'s do: a reference as its cells, another expression as one value (intersected with the formula's row in a plain cell, whole in an array formula), and an error inside a computed array is returned. **Behaviour change:** `=NPV(0.1,50,60)` was refused, now ≈ 95.04.
 - `NPV` at a rate of -1 is `#DIV/0!`, as in Excel (#1094). **Behaviour change:** `=NPV(-1,100,200)` was `#NUM!`, now `#DIV/0!`.
 - `XIRR` is `#NUM!` where its terms overflow in double precision near the guess (#1007). **Behaviour change:** `=XIRR(A1:A3,B1:B3,-0.95)` on the issue's flows was 0.009858, now `#NUM!`.

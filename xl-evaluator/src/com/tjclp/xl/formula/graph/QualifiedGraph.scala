@@ -38,16 +38,93 @@ import com.tjclp.xl.workbooks.Workbook
  * once every member has been seen. [[declaredPrecedents]] walks the declared view the same way.
  * Pure and total: built from the workbook value alone.
  */
-final case class QualifiedGraph(
-  dependencies: Map[QualifiedRef, Set[QualifiedRef]],
-  pointDependents: Map[QualifiedRef, Set[QualifiedRef]],
-  rangeReaders: Map[SheetName, Vector[QualifiedGraph.RangeReaders]],
-  rangeCells: Map[QualifiedGraph.DeclaredRange, Set[QualifiedRef]]
+final class QualifiedGraph private (
+  val pointDependents: Map[QualifiedRef, Set[QualifiedRef]],
+  val rangeReaders: Map[SheetName, Vector[QualifiedGraph.RangeReaders]],
+  private val formulaList: () => Vector[QualifiedRef],
+  private val cellsBySheet: Map[SheetName, CellStore]
 ) derives CanEqual:
   import QualifiedGraph.{DeclaredRange, Node}
 
+  /** Structural equality over the four views; it forces the expansion, so keep it to tests. */
+  override def equals(other: Any): Boolean = other match
+    case that: QualifiedGraph =>
+      (this eq that) || (dependencies == that.dependencies &&
+        pointDependents == that.pointDependents && rangeReaders == that.rangeReaders &&
+        rangeCells == that.rangeCells)
+    case _ => false
+
+  override def hashCode: Int = (dependencies, pointDependents, rangeReaders, rangeCells).##
+
+  // Occupied = holds a value: a style-only record is kept in `Sheet.cells` as Empty, and is no
+  // more an input than the blank beside it (the rule InMemorySource and the streaming reader use).
+  // One expansion per distinct range, made on first use: a running total `SUM($A$2:A2)` filled
+  // down 30,000 rows declares 30,000 distinct ranges, and expanding them all is hundreds of
+  // millions of entries (#1009), so the reads that only need the symbolic view never pay for it.
+  private val expansions =
+    scala.collection.mutable.HashMap.empty[(SheetName, ARef, ARef), Set[QualifiedRef]]
+
+  private def expand(sheet: SheetName, range: CellRange): Set[QualifiedRef] =
+    expansions.synchronized {
+      expansions.getOrElseUpdate(
+        (sheet, range.start, range.end),
+        cellsBySheet.get(sheet).fold(Set.empty[QualifiedRef]) { cells =>
+          cells
+            .inRange(range)
+            .filter(QualifiedGraph.holdsValue)
+            .map(c => QualifiedRef(sheet, c.ref))
+            .toSet
+        }
+      )
+    }
+
+  /**
+   * Formula → the cells it reads: single refs exactly, ranges as their occupied cells. Every
+   * non-data-table formula is a key. Built on first use from the symbolic index.
+   */
+  lazy val dependencies: Map[QualifiedRef, Set[QualifiedRef]] =
+    // formula → the cells it names individually (the point map, inverted)
+    val points = pointDependents.foldLeft(Map.empty[QualifiedRef, Set[QualifiedRef]]) {
+      case (acc, (cell, readers)) =>
+        readers.foldLeft(acc) { (m, reader) =>
+          m.updated(reader, m.getOrElse(reader, Set.empty) + cell)
+        }
+    }
+    // formula → the occupied cells of every range it reads (one expansion per distinct range)
+    val viaRanges = rangeReaders.foldLeft(Map.empty[QualifiedRef, Set[QualifiedRef]]) {
+      case (acc, (sheet, entries)) =>
+        entries.foldLeft(acc) { (m, entry) =>
+          val cells = expand(sheet, entry.range)
+          if cells.isEmpty then m
+          else
+            entry.readers.foldLeft(m) { (m2, reader) =>
+              m2.updated(reader, QualifiedGraph.union(m2.getOrElse(reader, Set.empty), cells))
+            }
+        }
+    }
+    formulaCells.iterator
+      .map(q =>
+        q -> QualifiedGraph.union(points.getOrElse(q, Set.empty), viaRanges.getOrElse(q, Set.empty))
+      )
+      .toMap
+
+  /** Every declared range → its occupied cells; an empty one or one on a missing sheet is empty. */
+  lazy val rangeCells: Map[DeclaredRange, Set[QualifiedRef]] =
+    rangeReaders.iterator.flatMap { (sheet, entries) =>
+      entries.iterator.map(entry =>
+        DeclaredRange.of(sheet, entry.range) -> expand(sheet, entry.range)
+      )
+    }.toMap
+
+  private lazy val declaredRanges: Set[DeclaredRange] =
+    rangeReaders.iterator.flatMap { (sheet, entries) =>
+      entries.iterator.map(entry => DeclaredRange.of(sheet, entry.range))
+    }.toSet
+
   /** Every formula cell the graph knows (data-table records excluded). */
-  def formulas: Set[QualifiedRef] = dependencies.keySet
+  lazy val formulas: Set[QualifiedRef] = formulaCells.toSet
+
+  private lazy val formulaCells: Vector[QualifiedRef] = formulaList()
 
   /** The cells `q` reads directly: single refs exactly, ranges as their occupied cells. */
   def precedentsOf(q: QualifiedRef): Set[QualifiedRef] = dependencies.getOrElse(q, Set.empty)
@@ -138,12 +215,12 @@ final case class QualifiedGraph(
           val covered = layer.iterator
             .flatMap {
               case Node.Cell(c) => Iterator.single(c)
-              case Node.Range(r) => rangeCells.getOrElse(r, Set.empty).iterator
+              case Node.Range(r) => occupiedIn(r).iterator
             }
             .filterNot(seenCells)
             .toSet
           go(
-            covered.filter(dependencies.contains),
+            covered.filter(formulas.contains),
             seenCells ++ covered,
             seenRanges ++ layer.iterator.collect { case Node.Range(r) => r },
             remaining - 1,
@@ -154,7 +231,8 @@ final case class QualifiedGraph(
 
   /** The occupied cells of a declared range (anchors ignored); empty when no formula reads it. */
   def occupiedIn(range: DeclaredRange): Set[QualifiedRef] =
-    rangeCells.getOrElse(DeclaredRange.of(range.sheet, range.range), Set.empty)
+    val key = DeclaredRange.of(range.sheet, range.range)
+    if declaredRanges.contains(key) then expand(key.sheet, key.range) else Set.empty
 
   private def layers(
     start: QualifiedRef,
@@ -221,7 +299,8 @@ object QualifiedGraph:
       case Node.Cell(q) => q.toString
       case Node.Range(r) => r.toString
 
-  val empty: QualifiedGraph = QualifiedGraph(Map.empty, Map.empty, Map.empty, Map.empty)
+  val empty: QualifiedGraph =
+    new QualifiedGraph(Map.empty, Map.empty, () => Vector.empty, Map.empty)
 
   /** Sheet name, then row, then column — the order every layer and every CLI listing uses. */
   val byPosition: Ordering[QualifiedRef] =
@@ -260,59 +339,21 @@ object QualifiedGraph:
     // Reverse insertion so a duplicated sheet name keeps its FIRST position, like indexWhere.
     val cellsBySheet: Map[SheetName, CellStore] =
       wb.sheets.reverseIterator.map(sheet => sheet.name -> sheet.cells).toMap
-    val expansions =
-      scala.collection.mutable.HashMap.empty[(SheetName, ARef, ARef), Set[QualifiedRef]]
-
-    // Occupied = holds a value: a style-only record is kept in `Sheet.cells` as Empty, and is no
-    // more an input than the blank beside it (the rule InMemorySource and the streaming reader use)
-    def occupied(sheet: SheetName, range: CellRange): Set[QualifiedRef] =
-      expansions.getOrElseUpdate(
-        (sheet, range.start, range.end),
-        cellsBySheet.get(sheet).fold(Set.empty[QualifiedRef]) { cells =>
-          cells.inRange(range).filter(holdsValue).map(c => QualifiedRef(sheet, c.ref)).toSet
+    val formulaList = () =>
+      wb.sheets.iterator.flatMap { sheet =>
+        sheet.cells.iterator.collect {
+          case cell @ Cell(ref, _, _, _) if isFormulaNode(cell.value) =>
+            QualifiedRef(sheet.name, ref)
         }
-      )
-
-    // formula → the cells it names individually (the point map, inverted)
-    val points = index.pointDependents.foldLeft(Map.empty[QualifiedRef, Set[QualifiedRef]]) {
-      case (acc, (cell, readers)) =>
-        readers.foldLeft(acc) { (m, reader) =>
-          m.updated(reader, m.getOrElse(reader, Set.empty) + cell)
-        }
-    }
-    // formula → the occupied cells of every range it reads (one expansion per distinct range)
-    val viaRanges = index.rangeDependents.foldLeft(Map.empty[QualifiedRef, Set[QualifiedRef]]) {
-      case (acc, (sheet, entries)) =>
-        entries.foldLeft(acc) { (m, entry) =>
-          val cells = occupied(sheet, entry.range)
-          if cells.isEmpty then m
-          else
-            entry.dependents.foldLeft(m) { (m2, reader) =>
-              m2.updated(reader, union(m2.getOrElse(reader, Set.empty), cells))
-            }
-        }
-    }
-    val dependencies = wb.sheets.iterator.flatMap { sheet =>
-      sheet.cells.iterator.collect {
-        case cell @ Cell(ref, _, _, _) if isFormulaNode(cell.value) =>
-          val q = QualifiedRef(sheet.name, ref)
-          q -> union(points.getOrElse(q, Set.empty), viaRanges.getOrElse(q, Set.empty))
-      }
-    }.toMap
+      }.toVector
     val readers = index.rangeDependents.map { (sheet, entries) =>
       sheet -> entries
         .map(entry => RangeReaders(entry.range, entry.dependents))
         .sortBy(entry => rangeKey(entry.range))
     }
-    // the memo `viaRanges` filled: shared sets, no second expansion
-    val rangeCells = index.rangeDependents.iterator.flatMap { (sheet, entries) =>
-      entries.iterator.map(entry =>
-        DeclaredRange.of(sheet, entry.range) -> occupied(sheet, entry.range)
-      )
-    }.toMap
-    QualifiedGraph(dependencies, index.pointDependents, readers, rangeCells)
+    new QualifiedGraph(index.pointDependents, readers, formulaList, cellsBySheet)
 
-  private def holdsValue(cell: Cell): Boolean = cell.value match
+  private[graph] def holdsValue(cell: Cell): Boolean = cell.value match
     case CellValue.Empty => false
     case _ => true
 
@@ -326,7 +367,7 @@ object QualifiedGraph:
     (range.start.row.index0, range.start.col.index0, range.end.row.index0, range.end.col.index0)
 
   /** Union that copies the smaller side into the larger one (a shared expansion stays shared). */
-  private def union(a: Set[QualifiedRef], b: Set[QualifiedRef]): Set[QualifiedRef] =
+  private[graph] def union(a: Set[QualifiedRef], b: Set[QualifiedRef]): Set[QualifiedRef] =
     if a.isEmpty then b
     else if b.isEmpty then a
     else if a.size < b.size then b ++ a

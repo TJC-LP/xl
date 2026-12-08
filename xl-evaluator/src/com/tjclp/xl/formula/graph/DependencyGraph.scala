@@ -735,6 +735,8 @@ object DependencyGraph:
       case TExpr.UnaryPlus(expr) => go(expr)
       // GH-355: postfix percent — dependencies under it feed recalc edges
       case TExpr.Percent(expr) => go(expr)
+      // #863: a computed reference depends on what it is computed from, as in a function's slot
+      case TExpr.Aggregate(_, TExpr.RangeLocation.Computed(e)) => go(e)
       case TExpr.Aggregate(_, location) => location.localCells
 
       // GH-193: LET — union of binding-value and body dependencies; BindingRef has none
