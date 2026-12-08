@@ -77,6 +77,8 @@ object GridSearch:
   /** Rows at the top of a sheet where a title row may state the sheet's unit note. */
   val UnitRows: Int = 5
 
+  private val unitHeader = "^units?$".r
+
   /** A label cell of the sheet: its normalised tokens and the period it names. */
   final private case class Lab(
     row: Int,
@@ -264,6 +266,11 @@ object GridSearch:
         .find(c => record(row, c).isDefined)
         .flatMap(c => labs.get((row, c)))
 
+    /** A label read for `col` that spans several columns (merged, or filled right). */
+    def spread(l: Lab, col: Int): Boolean =
+      l.col != col ||
+        grid.at(l.row, l.col).flatMap(_.mergedInto).exists(m => m.start.col != m.end.col)
+
     def stackFor(hitRow: Int, head: Lab, col: Int, labelCol: Int, xRow: Int): Option[Stack] =
       val below = ((hitRow + 1) to math.min(hitRow + 2, xRow - 1)).iterator
         .map(r => effective(r, col))
@@ -284,8 +291,17 @@ object GridSearch:
         )
       )
       core.filterNot(_ => contradicted).map { corePeriod =>
-        val period = parents.foldLeft(corePeriod)((p, l) => l.period.flatMap(p.merge).getOrElse(p))
         val all = head +: (below ++ parents)
+        val merged =
+          parents.foldLeft(corePeriod)((p, l) => l.period.flatMap(p.merge).getOrElse(p))
+        // A quarter over its months (`Q3 2025` merged over `Jul | Aug | Sep`) is the months' group,
+        // not their period: it names the column only when it is the column's own cell (`Sep-25 /
+        // Q3 2025`)
+        val ownQuarter = all.exists(l => l.period.exists(_.quarter.isDefined) && !spread(l, col))
+        val period =
+          if merged.month.isDefined && merged.quarter.isDefined && !ownQuarter then
+            merged.copy(quarter = None)
+          else merged
         Stack(head, below ++ parents, period, all.flatMap(_.tokens).distinct)
       }
 
@@ -295,7 +311,8 @@ object GridSearch:
     val titleTokens = titleRecords.flatMap(r => Labels.tokens(r.raw)).distinct
     // The sheet's unit note, from a row with no number: a title row (one text cell, not a bare
     // period such as `FY2024 ($mm)`) as a parenthetical (`Income Statement ($ in millions)`) or
-    // the whole cell; in a header row only a leftmost cell that is nothing but the unit
+    // the whole cell; in another row a cell that is nothing but the unit, leftmost or in a row
+    // with no period label
     def barePeriod(r: CellRecord): Boolean =
       labs
         .get((r.ref.row.index0, r.ref.col.index0))
@@ -306,13 +323,15 @@ object GridSearch:
       .flatMap { row =>
         val cells = row.iterator.filterNot(_.isEmpty).toVector
         val title = cells.count(isText) == 1 && !cells.exists(barePeriod)
+        val periodRow = cells
+          .exists(r => labs.get((r.ref.row.index0, r.ref.col.index0)).exists(_.period.isDefined))
         cells.zipWithIndex.collect {
           case (r, i) if isText(r) =>
             Labels
               .unitOf(r.raw)
               .filter(u =>
                 if title then i == 0 || r.raw.contains(s"($u")
-                else i == 0 && Labels.clean(r.raw).isEmpty
+                else (i == 0 || !periodRow) && Labels.clean(r.raw).isEmpty
               )
         }.flatten
       }
@@ -322,6 +341,15 @@ object GridSearch:
       Vector(ctx.sheetTokens, ctx.fileTokens).iterator
         .map(ts => ts.flatMap(t => Period.extract(t)._1.flatMap(_.flavor)).distinct)
         .collectFirst { case Vector(f) => f }
+
+    // Scenarios a header row names on their own (`Actual | Budget | Var`), by row
+    val scenariosByRow: Map[Int, Set[Char]] =
+      labs.values
+        .filter(l => l.textual && l.flavorOnly)
+        .groupBy(_.row)
+        .view
+        .mapValues(_.flatMap(_.period.flatMap(_.flavor)).toSet)
+        .toMap
 
     def candidate(
       row: Lab,
@@ -353,10 +381,16 @@ object GridSearch:
         if uncovered.size == bySheet.size + byFile.size
         (periodFactor, under) <- qPeriod match
           case Some(qp) =>
-            // A self-named column (`Var`) is about both scenarios: either word fits it at 0.8
+            // A variance column (`Q3 2026 / Var`) compares the scenarios beside it in its header
+            // row (`Actual | Budget | Var`) or the workbook's: each fits it at 0.8
+            val compared = stack.exists(s =>
+              s.tokens.contains("variance") && qp.flavor.exists(f =>
+                contextFlavor.contains(f) ||
+                  (s.head +: s.others).exists(l => scenariosByRow.get(l.row).exists(_.contains(f)))
+              )
+            )
             val (q, cost) =
-              if selfNamed && period.flavor.isEmpty && qp.flavor.isDefined then
-                (qp.copy(flavor = None), 0.8)
+              if selfNamed && compared && period.flavor.isEmpty then (qp.copy(flavor = None), 0.8)
               else (qp, 1.0)
             if q.hasTime && !period.hasTime then None
             else
@@ -369,11 +403,19 @@ object GridSearch:
         // A percent (`YoY %` column, `Margin %` row, percent format) or a date has no money unit
         val unitless = row.tokens.contains("%") || stackTokens.contains("%") ||
           x.style.exists(st => isPercentFormat(st.numFmt)) || dateOf(x).isDefined
-        // A unit-only cell right of the value: the first text cell along the row
-        val unitCell = ((xCol + 1) to lastCol).iterator
-          .flatMap(c => record(xRow, c))
-          .find(isText)
-          .flatMap(r => Labels.unitCell(r.raw))
+        // A unit-only cell right of the value: the first text cell along the row, in a column whose
+        // header is empty or says `Unit` (a key-value row: the cell next to the value)
+        def unitColumn(c: Int): Boolean = stack.exists { s =>
+          (s.head +: s.others).map(_.row).distinct.forall { r =>
+            record(r, c).forall(h => isText(h) && unitHeader.matches(Labels.clean(h.raw)))
+          }
+        }
+        val unitEnd = if stack.isEmpty then math.min(xCol + 1, lastCol) else lastCol
+        val unitCell = ((xCol + 1) to unitEnd).iterator
+          .flatMap(c => record(xRow, c).map(c -> _))
+          .find((_, r) => isText(r))
+          .filter((c, _) => stack.isEmpty || unitColumn(c))
+          .flatMap((_, r) => Labels.unitCell(r.raw))
         // The unit of the cell's own row label or column stack, else its unit cell
         val labelUnit =
           if unitless then None
@@ -407,7 +449,15 @@ object GridSearch:
               s.others.map(_.labelRef)
             )
           ),
-          period = Option.unless(period.isEmpty)(period),
+          // A quarter question reads the quarter of a `Sep-25 / Q3 2025` column
+          period = Option
+            .unless(period.isEmpty)(period)
+            .map(p =>
+              if qPeriod
+                  .exists(qp => qp.quarter.isDefined && qp.month.isEmpty) && p.quarter.isDefined
+              then p.copy(month = None)
+              else p
+            ),
           underspecified = under || forcedUnder,
           hidden = hidden,
           unit = ownUnit,

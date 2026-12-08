@@ -1047,8 +1047,11 @@ reads: 'P&L'!E35:E38
   `'s` are ignored), at most one period (`FY2025`, `2025E`, `Q3 2025`, `3Q25`, `Q3 FY25`, `March
   2025`, `Mar-25`, `LTM`, plus `actual`/`budget`/`forecast`), and the company or model as a word of
   a file name (`Acme`, `LBO`; `for <X>` names it explicitly). A trailing `in <Sheet>` (or `in
-  <Sheet> for <X>`) filters to that sheet when one of the located workbooks has it; otherwise its
-  words count as ordinary text (`revenue in Q3 2025 for Acme`).
+  <Sheet> for <X>`, `in <Sheet> of <X>` when a file name holds `X`) filters to that sheet when one
+  of the located workbooks has it; otherwise its words count as ordinary text (`revenue in Q3 2025
+  for Acme`). A column with no scenario counts as actuals: `budget` or `forecast` needs a column
+  that says so (or the workbook's name), and a variance column (`Q3 2026 / Var`) takes only the
+  scenarios its header row or workbook names.
 - **Statuses** (`data.status`): `ok` (`answer` is the cell), `ambiguous` (`reason` `period` when the
   question leaves the year open and several periods match, `close_scores` when different cells match
   about equally, `unsearched` when the best cell came from a capped set of workbooks; `candidates`
@@ -1061,8 +1064,10 @@ reads: 'P&L'!E35:E38
 - **The cell object**: `file`, `sheet`, `cell`, `ref`, `value`, `formatted`, `kind`, `formula`,
   `rowLabel`, `columnLabel` (`text`, `cell`, `period`, `parents`), `period`, `unit` (the unit the
   cell's own row label or column header states, e.g. `Revenue ($mm)`, else the first text cell right
-  of the value when it is a unit such as `x`), `sheetUnit` (the note of a title row, e.g. `$ in
-  millions`, never a column header; only when the cell has no unit of its own), `score`, `hidden`,
+  of the value when it is a unit such as `x` in a column headed `Unit` or nothing; for a key-value
+  row only the cell next to the value), `sheetUnit` (the note of a title row, e.g. `$ in millions`,
+  or a cell that is nothing but the note in a row with no period label; never a column header; only
+  when the cell has no unit of its own), `score`, `hidden`,
   `alsoAt` (other cells holding the same fact, e.g. a summary link folded into its origin; text mode
   names five and counts the rest) and `precedents` (what the formula reads, one step back: each cell
   with its value and formula, each range as one entry; `null` for a streamed workbook). A percent (a

@@ -244,9 +244,28 @@ class QueryCliSpec extends CatsEffectSuite:
         dir.toString,
         "--json"
       )
+      sheetOf <- CliHarness.run(
+        "query",
+        "Q3 EBITDA in Summary of Acme",
+        "--dir",
+        dir.toString,
+        "--json"
+      )
     yield
       assertEquals(ujson.read(possessive.stdout)("data")("answer")("ref").str, "'P&L'!E42")
       assertEquals(ujson.read(sheet.stdout)("data")("answer")("ref").str, "Summary!E18")
+      assertEquals(ujson.read(sheetOf.stdout)("data")("answer")("ref").str, "Summary!E18")
+  }
+
+  test("a budget or forecast question is not answered from actuals (`FY25 Total`, `Var`)") {
+    val qs = Vector("Acme budget revenue FY25", "Everline Q3 2026 forecast revenue variance")
+    qs.traverse(q => CliHarness.run("query", q, "--dir", dir.toString, "--json")).map { runs =>
+      runs.foreach { run =>
+        val data = ujson.read(run.stdout)("data")
+        assertEquals(data("status").str, "not_found", run.stdout)
+        assertEquals(data("answer"), ujson.Null)
+      }
+    }
   }
 
   test("a capped search with no match is not_found (unsearched), not no_label") {

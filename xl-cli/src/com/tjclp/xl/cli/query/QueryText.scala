@@ -21,7 +21,7 @@ object QueryText:
 
   private val sheetHintRx = "(?i)^(.*\\S)\\s+(?:in|sheet)\\s+(\\S.*)$".r
   private val entityRx = "(?i)\\b(for|of)\\s+(.+)$".r
-  private val hintThenEntityRx = "(?i)^(.*?\\S)\\s+(for\\s+\\S.*)$".r
+  private val hintThenEntityRx = "(?i)^(.*?\\S)\\s+((for|of)\\s+(\\S.*))$".r
 
   /** Lowercase tokens of a file name, split on `_ - . space` (the extension dropped). */
   def fileTokens(fileName: String): Vector[String] =
@@ -37,9 +37,16 @@ object QueryText:
    */
   def parse(text: String, vocabulary: Set[String], allowHint: Boolean = true): ParsedQuery =
     val trimmed = text.trim
+    def named(words: String): Vector[String] =
+      Labels.tokensOfCleaned(Period.extract(Labels.clean(words))._2)
     val (body, hint) = trimmed match
-      // `in Summary for Acme`: the sheet is the words before `for`, the entity stays in the body
-      case sheetHintRx(before, hintThenEntityRx(sheet, entity)) if allowHint =>
+      // `in Summary for Acme` (or `of Acme`, a file-name word): the sheet is the words before it,
+      // the entity stays in the body
+      case sheetHintRx(before, hintThenEntityRx(sheet, entity, kw, words))
+          if allowHint && (kw.equalsIgnoreCase("for") || {
+            val ws = named(words).filterNot(Labels.lexicon.contains)
+            ws.nonEmpty && ws.forall(vocabulary.contains)
+          }) =>
         (s"$before $entity", Some(sheet.trim))
       case sheetHintRx(before, sheet) if allowHint => (before, Some(sheet.trim))
       case _ => (trimmed, None)
@@ -50,8 +57,8 @@ object QueryText:
       .toList
       .toVector
       .flatMap { m =>
-        val named = Labels.tokensOfCleaned(Period.extract(Labels.clean(m.group(2)))._2)
-        if m.group(1).equalsIgnoreCase("of") then named.filter(vocabulary.contains) else named
+        val words = named(m.group(2))
+        if m.group(1).equalsIgnoreCase("of") then words.filter(vocabulary.contains) else words
       }
       .filterNot(Labels.lexicon.contains)
     val implicitEntity = words.filter(w => !Labels.lexicon.contains(w) && vocabulary.contains(w))

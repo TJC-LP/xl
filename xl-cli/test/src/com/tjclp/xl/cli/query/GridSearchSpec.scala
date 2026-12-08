@@ -282,7 +282,7 @@ class GridSearchSpec extends CatsEffectSuite:
     }
   }
 
-  test("unit cell: the first text cell along the row, however far right") {
+  test("unit cell: the first text cell along the row, in a column headed `Unit` or nothing") {
     val sheet = Sheet("Credit")
       .t("B3", "Q1 2025")
       .t("C3", "Q2 2025")
@@ -297,6 +297,32 @@ class GridSearchSpec extends CatsEffectSuite:
     }
   }
 
+  test("unit cell: a tick in a `Comment` column is not a unit; a unit note right of the title is") {
+    val sheet = Sheet("Credit")
+      .t("A1", "Norma — Credit stats")
+      .t("F1", "($ in thousands)")
+      .t("B4", "Q1 2025")
+      .t("C4", "Q2 2025")
+      .t("D4", "Unit")
+      .t("E4", "Comment")
+      .t("A5", "Interest cover")
+      .n("B5", 4.1)
+      .n("C5", 4.3)
+      .t("D5", "x")
+      .t("A6", "Covenant headroom")
+      .n("B6", 80)
+      .n("C6", 85)
+      .t("E6", "x")
+    def units(q: String) =
+      search(sheet, q).map(_.headOption.map(c => (c.ref.toA1, c.unit, c.sheetUnit)))
+    for
+      headroom <- units("covenant headroom Q2 2025")
+      cover <- units("interest cover Q2 2025")
+    yield
+      assertEquals(headroom, Some(("C6", None, Some("$ in thousands"))))
+      assertEquals(cover, Some(("C5", Some("x"), None)))
+  }
+
   test("a quarter label under a quarter-end date answers the quarter in full") {
     val sheet = Sheet("Quarterly")
       .put(at("B3"), CellValue.DateTime(LocalDate.of(2025, 6, 30).atStartOfDay))
@@ -307,7 +333,29 @@ class GridSearchSpec extends CatsEffectSuite:
       .n("B5", 10)
       .n("C5", 12)
     search(sheet, "revenue Q3 2025").map { cs =>
-      assertEquals(cs.headOption.map(c => (c.ref.toA1, c.score)), Some(("C5", 1.0)))
+      assertEquals(
+        cs.headOption.map(c => (c.ref.toA1, c.score, c.period.map(_.show))),
+        Some(("C5", 1.0, Some("Q3 2025")))
+      )
+    }
+  }
+
+  test("a quarter merged over its months names the total, not the months") {
+    val sheet = Sheet("By Quarter")
+      .t("B3", "Q3 2025")
+      .merge(CellRange.parse("B3:E3").toOption.get)
+      .t("B4", "Jul")
+      .t("C4", "Aug")
+      .t("D4", "Sep")
+      .t("E4", "Total")
+      .t("A5", "Revenue")
+      .n("B5", 16)
+      .n("C5", 17)
+      .n("D5", 18)
+      .n("E5", 51)
+    search(sheet, "revenue Q3 2025").map { cs =>
+      assertEquals(cs.headOption.map(_.ref.toA1), Some("E5"))
+      assert(cs.drop(1).forall(_.score < 0.5), cs.map(c => (c.ref.toA1, c.score)).toString)
     }
   }
 
@@ -377,6 +425,34 @@ class GridSearchSpec extends CatsEffectSuite:
         )
       }
     }
+  }
+
+  test("a variance column takes only a scenario its header row names; a `Total` column none") {
+    val sheet = Sheet("Quarterly")
+      .t("B3", "Q3 2026")
+      .merge(CellRange.parse("B3:D3").toOption.get)
+      .t("B4", "Actual")
+      .t("C4", "Budget")
+      .t("D4", "Var")
+      .t("A5", "Revenue")
+      .n("B5", 11)
+      .n("C5", 10)
+      .n("D5", 1)
+    val total = Sheet("Summary")
+      .t("B3", "FY25 Total")
+      .t("A4", "Revenue")
+      .n("B4", 536)
+    def best(s: Sheet, q: String) = search(s, q).map(_.headOption.map(c => (c.ref.toA1, c.score)))
+    for
+      actual <- best(sheet, "Q3 2026 actual revenue variance")
+      budget <- best(sheet, "Q3 2026 budget revenue variance")
+      forecast <- search(sheet, "Q3 2026 forecast revenue variance")
+      fy <- search(total, "budget revenue FY25")
+    yield
+      assertEquals(actual, Some(("D5", 0.8)))
+      assertEquals(budget, Some(("D5", 0.8)))
+      assert(forecast.forall(_.score < 0.5), forecast.map(c => (c.ref.toA1, c.score)).toString)
+      assert(fy.forall(_.score < 0.5), fy.map(c => (c.ref.toA1, c.score)).toString)
   }
 
   test("a label repeated twice in its column (statement and reconciliation) is not penalised") {
