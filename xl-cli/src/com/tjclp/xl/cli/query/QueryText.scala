@@ -7,8 +7,8 @@ import java.util.Locale
  * the `entity` words that pick workbooks, and a `sheetHint` (`… in Summary`) that becomes a hard
  * sheet filter when a candidate workbook has such a sheet (otherwise the question is parsed again
  * with `allowHint = false`, so the words count as ordinary text). `optional` holds the free words
- * (`by`, `per`, `on`): no label has to match them, and a label that holds them is not charged for
- * them.
+ * among the terms (`by`, `on`): like a weak word, one may go unmatched, but only when no cell
+ * matches every word, so a label that holds it wins.
  */
 final case class ParsedQuery(
   text: String,
@@ -20,7 +20,7 @@ final case class ParsedQuery(
 ) derives CanEqual:
 
   /** What a label is scored against: the terms and the free words. */
-  def scored: Vector[String] = terms ++ optional
+  def scored: Vector[String] = (terms ++ optional).distinct
 
 /** Question text to [[ParsedQuery]]: deterministic rules, no model. Pure. */
 object QueryText:
@@ -63,8 +63,11 @@ object QueryText:
     "your"
   )
 
-  /** Free words: no label has to hold them (`revenue by segment`, `return on equity`). */
-  val freeWords: Set[String] = Set("by", "on", "as", "from", "with", "per", "during", "across")
+  /**
+   * Free words: a label need not hold them when no label holds every word (`revenue by segment`).
+   * `per` is not one: it names a ratio (`revenue per store`).
+   */
+  val freeWords: Set[String] = Set("by", "on", "as", "from", "with", "during", "across")
   private val entityRx = "(?i)\\b(for|of)\\s+(.+)$".r
   private val hintThenEntityRx = "(?i)^(.*?\\S)\\s+((for|of)\\s+(\\S.*))$".r
 
@@ -108,7 +111,8 @@ object QueryText:
       .filterNot(Labels.lexicon.contains)
     val implicitEntity = words.filter(w => !Labels.lexicon.contains(w) && vocabulary.contains(w))
     val entity = (explicit ++ implicitEntity).distinct
-    val (free, terms) = words.filterNot(entity.contains).partition(freeWords.contains)
+    val terms = words.filterNot(entity.contains)
+    val free = terms.filter(freeWords.contains)
     ParsedQuery(
       text = trimmed,
       terms = terms,

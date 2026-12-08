@@ -793,3 +793,109 @@ class GridSearchSpec extends CatsEffectSuite:
       assertEquals(before.map(_.ref.toA1), Vector("B4"))
       assertEquals(after, Vector.empty)
   }
+
+  /** The one cell an `ok` answer cites, `not_found`, or the status of anything else. */
+  private def outcome(cs: Vector[Candidate]): String =
+    val r = Ranking.rank(cs, 5, runnersUp = false)
+    r.status match
+      case QueryStatus.Ok => r.answer.map(_.candidate.ref.toA1).getOrElse("ok")
+      case QueryStatus.NotFound => "not_found"
+      case other => other.toString
+
+  test("a quarter-end month repeated under another scenario stays its month, not the quarter") {
+    val sheet = dates(
+      Sheet("Flash")
+        .t("B1", "Vesper Tools")
+        .t("C4", "Actual")
+        .t("D4", "Actual")
+        .t("E4", "Actual")
+        .t("F4", "Budget"),
+      5,
+      3,
+      Vector(1, 2, 3, 3).map(eom(2025, _)),
+      "mmm-yy"
+    )
+      .t("B6", "Revenue")
+      .n("C6", 100)
+      .n("D6", 110)
+      .n("E6", 120)
+      .n("F6", 125)
+    for
+      marBudget <- search(sheet, "revenue Mar 2025 budget")
+      q1Budget <- search(sheet, "revenue Q1 2025 budget")
+      q1 <- search(sheet, "revenue Q1 2025")
+    yield
+      assertEquals(outcome(marBudget), "F6")
+      assertEquals(outcome(q1Budget), "not_found")
+      assertEquals(outcome(q1), "not_found")
+  }
+
+  test("a section heading stops at the blank row after its block") {
+    val sheet = Sheet("Segments")
+      .t("A1", "Wren Holdings")
+      .t("B4", "FY2024")
+      .t("C4", "FY2025")
+      .t("A5", "Construction")
+      .t("A6", "Revenue")
+      .n("B6", 100)
+      .n("C6", 110)
+      .t("A7", "EBITDA")
+      .n("B7", 20)
+      .n("C7", 22)
+      .t("A8", "Industrial")
+      .t("A9", "Revenue")
+      .n("B9", 200)
+      .n("C9", 210)
+      .t("A10", "EBITDA")
+      .n("B10", 50)
+      .n("C10", 52)
+      .t("A12", "Total Revenue")
+      .n("B12", 300)
+      .n("C12", 320)
+      .t("A13", "Total EBITDA")
+      .n("B13", 70)
+      .n("C13", 74)
+      .t("A14", "Net Debt")
+      .n("B14", 400)
+      .n("C14", 380)
+      .t("A15", "Headcount")
+      .n("B15", 900)
+      .n("C15", 950)
+    for
+      heads <- search(sheet, "Industrial headcount FY2025")
+      debt <- search(sheet, "Industrial net debt FY2025")
+      ebitda <- search(sheet, "Industrial EBITDA FY2025")
+      construction <- search(sheet, "Construction revenue FY2025")
+    yield
+      assertEquals(outcome(heads), "not_found")
+      assertEquals(outcome(debt), "not_found")
+      assertEquals(outcome(ebitda), "C10")
+      assertEquals(outcome(construction), "C6")
+  }
+
+  test("`per` is a required word: `revenue per store` is the ratio row or nothing") {
+    val withRatio = Sheet("Store KPIs")
+      .t("A1", "Tansy Goods")
+      .t("C4", "FY2025")
+      .t("B5", "Revenue")
+      .n("C5", 9900)
+      .t("B6", "Stores")
+      .n("C6", 96)
+      .t("B7", "Revenue per store")
+      .n("C7", 103.1)
+    val noRatio = Sheet("Store KPIs")
+      .t("A1", "Tansy Goods")
+      .t("C4", "FY2025")
+      .t("B5", "Revenue")
+      .n("C5", 9900)
+      .t("B6", "Stores")
+      .n("C6", 96)
+    for
+      ratio <- search(withRatio, "revenue per store FY2025")
+      by <- search(withRatio, "revenue by store FY2025")
+      none <- search(noRatio, "revenue per store FY2025")
+    yield
+      assertEquals(outcome(ratio), "C7")
+      assertEquals(outcome(by), "not_found")
+      assertEquals(outcome(none), "not_found")
+  }
