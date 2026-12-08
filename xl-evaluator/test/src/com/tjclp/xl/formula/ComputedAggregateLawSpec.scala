@@ -4,6 +4,7 @@ import com.tjclp.xl.{*, given}
 import com.tjclp.xl.cells.{CellError, CellValue}
 import com.tjclp.xl.formula.ast.TExpr
 import com.tjclp.xl.formula.eval.{EvalError, Evaluator}
+import com.tjclp.xl.formula.graph.DependencyGraph
 import com.tjclp.xl.formula.parser.FormulaParser
 import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.workbooks.Workbook
@@ -71,4 +72,28 @@ class ComputedAggregateLawSpec extends FunSuite:
       shown(Evaluator.instance.eval(node, sheet, Clock.system, None)),
       Right(CellValue.Number(BigDecimal(4)))
     )
+  }
+
+  test("#863: the node depends on what its computed reference is computed from, like the Call") {
+    val inner = parse("OFFSET(A1,0,0,3,B2)")
+    val node = TExpr.Aggregate("SUM", TExpr.RangeLocation.Computed(inner))
+    assertEquals(
+      DependencyGraph.extractDependencies(node),
+      DependencyGraph.extractDependencies(parse("SUM(OFFSET(A1,0,0,3,B2))"))
+    )
+    assert(DependencyGraph.extractDependencies(node).contains(ref"B2"))
+  }
+
+  test("#863: a LET name read by the computed reference stays a reference") {
+    // LET(r, A1, SUM over OFFSET(r,0,0,3,1)), with the typed node as the body
+    val node = parse("LET(r,A1,OFFSET(r,0,0,3,1))") match
+      case TExpr.Let(bindings, offset) =>
+        TExpr.Let(bindings, TExpr.Aggregate("SUM", TExpr.RangeLocation.Computed(offset)))
+      case other => fail(s"not a LET: $other")
+    List(Evaluator.instance, Evaluator.arrayInstance).foreach { evaluator =>
+      assertEquals(
+        shown(evaluator.eval(node, sheet, Clock.system, workbook, at)),
+        Right(CellValue.Number(BigDecimal(9)))
+      )
+    }
   }

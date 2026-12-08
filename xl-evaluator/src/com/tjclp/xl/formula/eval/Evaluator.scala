@@ -1069,6 +1069,8 @@ object Evaluator:
       case TExpr.Aggregate(_, location) =>
         location match
           case TExpr.RangeLocation.Binding(_) => true
+          // #863: as in a function's range slot, a computed reference reads what it computes from
+          case TExpr.RangeLocation.Computed(inner) => readsBindingAsRange(inner)
           case _ => false
       case TExpr.Coerced(inner, _) => readsBindingAsRange(inner)
       case TExpr.UnaryPlus(inner) => readsBindingAsRange(inner)
@@ -2521,8 +2523,11 @@ private class EvaluatorImpl(
         arrayRangeBounds = arrayRangeBounds,
         boundedArrayArg = Some((expr, bound) => evalArrayArg(expr, Some(bound))),
         passPosition = passPosition,
+        // only a plain cell's array-typed argument differs from evalReference: no closure for an
+        // array-mode call
         arrayTypedArg =
-          Some(referenceArgument(_, sheet, clock, workbook, currentCell, arrayTyped = true))
+          if allowArrayResults then None
+          else Some(referenceArgument(_, sheet, clock, workbook, currentCell, arrayTyped = true))
       )
     )
     // a reference position asks a function that returns a reference (`FunctionSpec.reference`)
@@ -2610,7 +2615,16 @@ private class EvaluatorImpl(
           asReference = true
         )
       case TExpr.Let(letBindings, body) =>
-        evalLet(letBindings, body, sheet, clock, workbook, currentCell, referenceBody = true)
+        evalLet(
+          letBindings,
+          body,
+          sheet,
+          clock,
+          workbook,
+          currentCell,
+          referenceBody = true,
+          arrayTypedBody = arrayTyped
+        )
       // the slot's coercion is the consumer's: a reference, an array or a value reaches it as is,
       // and the consumer applies Excel's rule for each (an aggregate's rule for a value typed
       // into its argument list: `SUM("5")` is 5, `SUM("x")` is #VALUE!)
@@ -2860,7 +2874,9 @@ private class EvaluatorImpl(
     clock: Clock,
     workbook: Option[Workbook],
     currentCell: Option[ARef],
-    referenceBody: Boolean = false
+    referenceBody: Boolean = false,
+    // #940: the body sits in a plain cell's array-typed argument (ROWS(LET(x,A1:C1,x*1)))
+    arrayTypedBody: Boolean = false
   )(using DateSystem): Either[EvalError, Any] =
     def scoped(env: Map[String, Any])(using DateSystem): EvaluatorImpl =
       new EvaluatorWithDepth(
@@ -2940,7 +2956,8 @@ private class EvaluatorImpl(
           sheet,
           clock,
           workbook,
-          currentCell
+          currentCell,
+          arrayTypedBody
         )
       else
         scoped(env).eval(

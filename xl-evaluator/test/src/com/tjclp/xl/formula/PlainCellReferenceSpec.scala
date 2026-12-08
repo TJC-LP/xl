@@ -67,6 +67,9 @@ class PlainCellReferenceSpec extends FunSuite:
     // a reference a name computes, or one INDEX returns, reads whole under the operator
     assertEquals(plain("=ROWS(dyn*1)", ref"D20"), Right(num(10)))
     assertEquals(plain("=ROWS(INDEX(A1:B10,0,1)*1)", ref"D20"), Right(num(10)))
+    // a LET body in the argument is the argument
+    assertEquals(plain("=ROWS(LET(x,A1:C1,x*1))", ref"D20"), Right(num(1)))
+    assertEquals(plain("=COLUMNS(LET(x,A1:C1,x*1))", ref"D20"), Right(num(3)))
     // array formulas already counted these whole
     List("=ROWS(A1:C1*1)" -> 1, "=COLUMNS(B1:C1*1)" -> 2, "=ROWS(A1:A10*B1:B10)" -> 10)
       .foreach((formula, n) => assertEquals(array(formula), Right(num(n)), formula))
