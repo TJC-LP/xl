@@ -275,6 +275,34 @@ class LegacyArrayMembersSpec extends FunSuite:
     assertEquals(value(result.workbook, ref"B2"), Some(num(20)))
   }
 
+  test(
+    "criteria reads over an array column, at two levels of the pass, see the rewritten cells"
+  ) {
+    // 600 rows (each half past the 256-row slice threshold): {=B*{1,2}} over C:D per row, D saved as 0.
+    // E1 reads D1:D300; E2 reads D301:D600, whose arrays evaluate a level later. Column slices
+    // are per-column generation (#949): each sums 2*B over its own rows
+    val n = 600
+    val sheet = (1 to n).foldLeft(Sheet(S)) { (sh, i) =>
+      def at(c: String) = ARef.parse(s"$c$i").fold(e => fail(e.toString), identity)
+      sh.put(at("A"), num(0))
+        // rows 301+ read a formula, so their arrays evaluate a level later than E1
+        .put(at("B"), if i <= 300 then num(i) else CellValue.Formula("ROW()", Some(num(0))))
+        .put(at("C"), cse(s"B$i*{1,2}", CellRange(at("C"), at("D")), 0))
+        .put(at("D"), num(0))
+    }
+    val wb = Workbook(
+      Vector(
+        sheet
+          .put(ref"E1", CellValue.Formula("SUMIF(A1:A300,0,D1:D300)", Some(num(0))))
+          .put(ref"E2", CellValue.Formula("SUMIF(A301:A600,0,D301:D600)", Some(num(0))))
+      )
+    )
+    val result = wb.recalculate()
+    assertEquals(result.errors, Vector.empty)
+    assertEquals(value(result.workbook, ref"E1"), Some(num((1 to 300).sum * 2)))
+    assertEquals(value(result.workbook, ref"E2"), Some(num((301 to n).sum * 2)))
+  }
+
   test("the fill rule: one row repeats down, one column across, past the result is #N/A") {
     val range = CellRange(ref"E1", ref"G2")
     val wb = Workbook(

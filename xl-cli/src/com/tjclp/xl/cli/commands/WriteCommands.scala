@@ -1905,10 +1905,20 @@ object WriteCommands:
     clock: Clock = Clock.system,
     origins: Map[String, Option[String]] = Map.empty
   ): IO[(Workbook, Option[RecalcResult], Option[String])] =
-    // #949: a renamed sheet's arrays are found on its old self
-    val old = oldSelf(before, edited, origins)
-    val oldByName = edited.sheets.zipWithIndex.flatMap((s, i) => old(s, i).map(s.name -> _)).toMap
-    refuseXlsbArrayEdit(oldByName.get, outputPath, writtenRefs(before, edited, origins)) *> {
+    // #949: only an .xlsb output diffs the book for the refusal (under --no-recalc too), inside the
+    // memory guard; a renamed sheet's arrays are found on its old self
+    val xlsbGuard =
+      if !isXlsb(outputPath) then IO.unit
+      else
+        MemoryGuard
+          .blocking(outputPath, "recalc") {
+            val old = oldSelf(before, edited, origins)
+            val oldByName =
+              edited.sheets.zipWithIndex.flatMap((s, i) => old(s, i).map(s.name -> _)).toMap
+            (oldByName, writtenRefs(before, edited, origins))
+          }
+          .flatMap((oldByName, targets) => refuseXlsbArrayEdit(oldByName.get, outputPath, targets))
+    xlsbGuard *> {
       if mutating && !policy.noRecalc then
         MemoryGuard
           .blocking(outputPath, "recalc")(
@@ -1925,12 +1935,15 @@ object WriteCommands:
    * one is refused as it always was ("edit XLSB formula group"): Excel would recompute it away. The
    * writer saves only the values recalculation gives them.
    */
+  private def isXlsb(outputPath: Path): Boolean =
+    outputPath.getFileName.toString.toLowerCase(java.util.Locale.ROOT).endsWith(".xlsb")
+
   private def refuseXlsbArrayEdit(
     sheetBefore: SheetName => Option[Sheet],
     outputPath: Path,
     targets: Map[SheetName, Set[ARef]]
   ): IO[Unit] =
-    val xlsb = outputPath.getFileName.toString.toLowerCase(java.util.Locale.ROOT).endsWith(".xlsb")
+    val xlsb = isXlsb(outputPath)
     // One scan per edited sheet, and only for an .xlsb output.
     def arrays(sheet: SheetName): Vector[(ARef, CellRange)] =
       sheetBefore(sheet).fold(Vector.empty)(

@@ -201,7 +201,14 @@ class LegacyArrayMembersCliSpec extends CatsEffectSuite:
       written <- IO.blocking(Files.exists(out))
       xlsx <- outPath()
       runXlsx <- CliHarness.run("-f", src.toString, "-o", xlsx.toString, "put", "B3", "99")
+      noRecalc <- xlsbOut()
+      runNoRecalc <- CliHarness.run(
+        List("-f", src.toString, "-o", noRecalc.toString, "--no-recalc", "batch", "-"),
+        """[{"op":"put","ref":"B3","value":99}]"""
+      )
     yield
+      // batch under --no-recalc refuses it too
+      assert(runNoRecalc.toString.contains("edit XLSB formula group"), runNoRecalc.toString)
       assertNotEquals(run.exit, 0, run.toString)
       assert(run.toString.contains("edit XLSB formula group"), run.toString)
       assert(!written, "nothing is written")
