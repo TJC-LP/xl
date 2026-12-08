@@ -51,21 +51,41 @@ class AuditSumProductTailSpec extends FunSuite:
   }
 
   test("#740: whole columns mixed with whole rows get no tail") {
-    val n = notes("=SUMPRODUCT(A:A,1:1)")
+    val n = notes("=SUMPRODUCT(--(A:A=\"\"),--(1:1=\"\"))")
     assertEquals(n.size, 1)
     assert(n.head.contains("mixed with whole rows"), n.head)
-  }
-
-  test("#740: a defined name standing for a whole column gets no tail") {
-    val n = notes("=COUNTIF(A:A,\"x\")+SUMPRODUCT(Col)", DefinedName("Col", "S!$A:$A"))
-    assertEquals(n.size, 1)
-    assert(n.head.contains("defined name"), n.head)
   }
 
   test("#740: a tail whose blank row is an error is noted") {
     val n = notes("=SUMPRODUCT(B:B/C:C)")
     assertEquals(n.size, 1)
     assert(n.head.contains("#DIV/0!"), n.head)
+  }
+
+  test(
+    "#740: a bare range beside an expression is no false error note (blank row's product is 0)"
+  ) {
+    assertEquals(notes("=SUMPRODUCT(A:A,--(B:B>0))"), Vector.empty[String])
+    assertEquals(notes("=SUMPRODUCT(--(B:B>0),A:A)"), Vector.empty[String])
+    // the blank row's product with a bare range is an error when the expression's is
+    assertEquals(notes("=SUMPRODUCT(A:A,B:B/C:C)").size, 1)
+  }
+
+  test("#740: a bare whole column or name beside ROW(A:A) skips rows that add 0: no note") {
+    assertEquals(notes("=SUMPRODUCT(A:A,--(ROW(A:A)>1))"), Vector.empty[String])
+    assertEquals(notes("=SUMPRODUCT(Col)", DefinedName("Col", "S!$A:$A")), Vector.empty[String])
+    assertEquals(
+      notes("=SUMPRODUCT(Col,ROW(A:A))", DefinedName("Col", "S!$A:$A")),
+      Vector.empty[String]
+    )
+  }
+
+  test("#740: an edge range that starts below row 1 reads every row: no note") {
+    assertEquals(notes("=SUMPRODUCT((A2:A1048576=\"\")*ROW(A2:A1048576))"), Vector.empty[String])
+    assertEquals(
+      notes("=SUMPRODUCT(--(A2:A1048576=\"\"),RAND()+A2:A1048576*0)"),
+      Vector.empty[String]
+    )
   }
 
   test("#740: shapes with a tail, bounded ranges and non-ranges are not noted") {

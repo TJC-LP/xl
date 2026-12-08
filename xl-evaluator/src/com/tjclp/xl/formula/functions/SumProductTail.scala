@@ -216,9 +216,6 @@ private[formula] object SumProductTail:
     /** an argument reads a row or column number (ROW, COLUMN), which varies from row to row */
     case PositionRead
 
-    /** a defined name stands where the range is: its extent is not analysed */
-    case NamedRange
-
     /** The reason in a sentence, for the audit. */
     def describe: String = this match
       case MixedAxes => "whole columns are mixed with whole rows"
@@ -228,7 +225,6 @@ private[formula] object SumProductTail:
       case WholeColumnKept => "a whole column is used as a value that varies by row (ROW(A:A))"
       case BoundedBeside => "a bounded range sits beside the whole column"
       case PositionRead => "an argument reads a row or column number (ROW, COLUMN)"
-      case NamedRange => "a defined name stands where a range is, and its extent is not analysed"
 
   /** [[plan]] without the extent check: the lines, or the reason the plan declines. */
   private def planArgs(
@@ -267,32 +263,27 @@ private[formula] object SumProductTail:
       case None => Right(lines.collect { case Right(arg) => arg })
 
   /**
-   * #740: the reason SUMPRODUCT's `args` would get no blank tail, read off the formula and the
-   * defined names (no workbook bounds, nothing evaluated): `Left(None)` when no argument has a
-   * whole column (row) at all, so nothing is skipped; `Left(Some(reason))` when the plan declines;
-   * otherwise the tail and the planned arguments, read over the blank line. The blank row the plan
-   * reads is the last one, blank unless the sheet's used range reaches it. `nameRange` is what a
-   * defined name in a range slot refers to (a name in an expression is not analysed): a name that
-   * stands for a whole column is [[NoTail.NamedRange]], as SUMPRODUCT reads it through the name
-   * only after trimming it to the used rows.
+   * #740: the reason SUMPRODUCT's `args` would get no blank tail, read off the formula alone
+   * (nothing evaluated): `Left(None)` when nothing is skipped that could change the sum,
+   * `Left(Some( reason))` when the plan declines, otherwise the tail and the planned arguments,
+   * read over the blank line (its caller maps the bare range locations). Nothing is skipped when:
+   *   - no argument has a true whole column (row) in a value position (`A:A`, not `A2:A1048576`:
+   *     the evaluator reads every row of an edge range that starts below row 1, GH-746), or
+   *   - the plan declines but an argument is a bare whole-column range or a bare name: a blank cell
+   *     multiplies the product by 0, so every skipped row adds 0 and the trimmed sum is Excel's. (A
+   *     planned tail with such an argument is still read, for an error in it.)
+   * The blank row the plan reads is the last one, blank unless the sheet's used range reaches it.
    */
   def diagnose(
-    args: List[ArgSpec.SumProductArg],
-    nameRange: (Option[SheetName], String) => Option[CellRange]
+    args: List[ArgSpec.SumProductArg]
   ): Either[Option[NoTail], (Tail, List[ArgSpec.SumProductArg])] =
-    val named = args.flatMap {
-      case Left(TExpr.RangeLocation.Name(name, scope)) => nameRange(scope, name)
-      case Right(TExpr.NameRef(name)) => nameRange(None, name)
-      case Right(TExpr.SheetNameRef(qualifier, name)) => nameRange(Some(qualifier), name)
-      case _ => None
-    }
     val ranges: List[CellRange] = args.flatMap {
       case Left(TExpr.RangeLocation.Local(range, _)) => List(range)
       case Left(TExpr.RangeLocation.CrossSheet(_, range, _)) => List(range)
       case Left(_) => Nil
       case Right(expr) => TExpr.collectRanges(writtenReferences(expr)).map(_._2)
     }
-    def whole(r: CellRange): Boolean = trimsRows(r, true) || trimsColumns(r, true)
+    def wholeAxis(r: CellRange): Boolean = r.isFullColumn || r.isFullRow
     // a whole column the call reads only inside a function's range slot (SUMPRODUCT(SUM(A:A))) is
     // one exact reference: nothing is skipped, so only value positions count here
     val values: List[CellRange] = args.flatMap {
@@ -301,8 +292,14 @@ private[formula] object SumProductTail:
       case Left(_) => Nil
       case Right(expr) => TExpr.collectValueRanges(writtenReferences(expr)).map(_._2)
     }
-    if named.exists(whole) then Left(Some(NoTail.NamedRange))
-    else if !values.exists(whole) then Left(None)
+    val bare = args.exists {
+      case Left(TExpr.RangeLocation.Local(range, _)) => wholeAxis(range)
+      case Left(TExpr.RangeLocation.CrossSheet(_, range, _)) => wholeAxis(range)
+      case Left(_: TExpr.RangeLocation.Name) => true
+      case Right(_: TExpr.NameRef | _: TExpr.SheetNameRef) => true
+      case _ => false
+    }
+    if !values.exists(wholeAxis) then Left(None)
     else
       val none: (Option[(Row, Row)], Option[(Column, Column)]) = (None, None)
       of(ranges, none) match
@@ -333,7 +330,7 @@ private[formula] object SumProductTail:
           }
           planArgs(tail, args, spans, (_, _) => false) match
             case Right(lines) => Right((tail, lines))
-            case Left(reason) => Left(Some(reason))
+            case Left(reason) => Left(Option.unless(bare)(reason))
 
   private def trimsEdge(r: CellRange, tail: Tail): Boolean =
     if tail.alongRows then trimsRows(r, tail.edges) else trimsColumns(r, tail.edges)

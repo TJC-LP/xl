@@ -322,15 +322,6 @@ object WorkbookAudit:
     parses: com.tjclp.xl.formula.graph.FormulaParses,
     counters: RecalcCounters
   ): Vector[(QualifiedRef, String)] =
-    val index = wb.metadata.definedNameIndex
-    val sheetIndex: Map[SheetName, Int] =
-      wb.sheets.zipWithIndex.reverseIterator.map((sheet, i) => sheet.name -> i).toMap
-    def nameRange(from: SheetName)(scope: Option[SheetName], name: String): Option[CellRange] =
-      val at = scope.orElse(Some(from)).flatMap(sheetIndex.get)
-      index.resolve(name, at).flatMap(d => FormulaParser.parse(d.formula).toOption).collect {
-        case TExpr.RangeRef(range, _) => range
-        case TExpr.SheetRange(_, range, _) => range
-      }
     wb.sheets.iterator.flatMap { sheet =>
       sheet.cells.iterator.flatMap { cell =>
         cell.value match
@@ -347,7 +338,7 @@ object WorkbookAudit:
               )
               calls.result().flatMap { call =>
                 val args = call.args.asInstanceOf[List[ArgSpec.SumProductArg]]
-                SumProductTail.diagnose(args, nameRange(sheet.name)) match
+                SumProductTail.diagnose(args) match
                   case Left(Some(reason)) =>
                     Some(
                       q -> s"no blank tail: ${reason.describe}; the sum stops at the last row with data, short of Excel's whole column"
@@ -382,7 +373,15 @@ object WorkbookAudit:
     }
     if reachesEnd then None
     else
-      val text = FormulaPrinter.print(TExpr.Call(FunctionSpecs.sumproduct, lines))
+      // a bare range location is read over the blank line too, as the evaluator's tail reads it
+      val onLine = lines.map {
+        case Left(TExpr.RangeLocation.Local(range, form)) =>
+          Left(TExpr.RangeLocation.Local(tail.line(range), form))
+        case Left(TExpr.RangeLocation.CrossSheet(sheet, range, form)) =>
+          Left(TExpr.RangeLocation.CrossSheet(sheet, tail.line(range), form))
+        case other => other
+      }
+      val text = FormulaPrinter.print(TExpr.Call(FunctionSpecs.sumproduct, onLine))
       wb.evaluateFormula(text, on.value, clock) match
         case Right(CellValue.Error(e)) => Some(e.toExcel)
         case _ => None
