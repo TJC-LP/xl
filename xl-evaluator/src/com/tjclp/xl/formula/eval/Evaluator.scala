@@ -97,6 +97,13 @@ trait Evaluator:
   private[formula] def withArrayResults: Evaluator = this
 
   /**
+   * #732: this evaluator for a formula whose root is the OFFSET call `root` — the one place an
+   * array of offsets or sizes spills `#VALUE!` (see `offsetArrayInputs`). Implementations outside
+   * the evaluator ignore it.
+   */
+  private[formula] def rootedAtOffset(root: TExpr.Call[?]): Evaluator = this
+
+  /**
    * GH-695: the generation memo this evaluator carries, if any — where an evaluation fold records
    * each spill anchor's computed array for the generation's `x#` readers.
    */
@@ -254,6 +261,15 @@ object Evaluator:
         guard = None
       )
     )
+
+  /**
+   * #732: the OFFSET call a formula's root is, under the parser's conversion wrappers; None for any
+   * other root.
+   */
+  private[formula] def offsetRoot(expr: TExpr[?]): Option[TExpr.Call[?]] = expr match
+    case call: TExpr.Call[?] if call.spec.name == "OFFSET" => Some(call)
+    case TExpr.Coerced(inner, _) => offsetRoot(inner)
+    case _ => None
 
   /**
    * Convenience method for direct evaluation (forwards to instance.eval).
@@ -1754,7 +1770,10 @@ private final class TotalEvaluator(underlying: Evaluator) extends Evaluator:
     workbook: Option[Workbook] = None,
     currentCell: Option[ARef] = None
   ): Either[EvalError, A] =
-    EvalDefect.guard(currentCell)(underlying.eval(expr, sheet, clock, workbook, currentCell))
+    // #732: only a formula whose root is an OFFSET call gets the rooted evaluator; every other
+    // formula evaluates with `underlying` itself, at no cost
+    val target = Evaluator.offsetRoot(expr).fold(underlying)(underlying.rootedAtOffset)
+    EvalDefect.guard(currentCell)(target.eval(expr, sheet, clock, workbook, currentCell))
 
   override private[formula] def withArrayResults: Evaluator =
     TotalEvaluator(underlying.withArrayResults)
@@ -1798,7 +1817,9 @@ private class EvaluatorImpl(
   // formula keep it, a precedent evaluated on demand (a deeper evaluator) does not
   passPosition: EvalPosition = EvalPosition.None,
   // Only while evaluating a reference producer's scalar input; plain references still intersect.
-  preserveInputArrays: Boolean = false
+  preserveInputArrays: Boolean = false,
+  // #732: the formula's root OFFSET call, when it is one (see `offsetArrayInputs`)
+  offsetSpillRoot: Option[TExpr.Call[?]] = None
 ) extends Evaluator:
   /** Current recursion depth for cross-sheet formula evaluation. */
   protected def currentDepth: Int = 0
@@ -1840,6 +1861,20 @@ private class EvaluatorImpl(
       arrayRangeBounds = arrayRangeBounds,
       passPosition = passPosition,
       preserveInputArrays = preserveInputArrays
+    )
+
+  override private[formula] def rootedAtOffset(root: TExpr.Call[?]): Evaluator =
+    new EvaluatorImpl(
+      allowArrayResults,
+      bindings,
+      rng,
+      resolvingNames,
+      workbookPath,
+      aggregateMemo,
+      arrayRangeBounds = arrayRangeBounds,
+      passPosition = passPosition,
+      preserveInputArrays = preserveInputArrays,
+      offsetSpillRoot = Some(root)
     )
 
   /** Same formula/environment, with array shape retained only under a reference scalar input. */
@@ -2329,11 +2364,14 @@ private class EvaluatorImpl(
     // through operators, coercions, names, LET and nested element-wise calls. Supported ArrayLift
     // substitutes one element before this boundary. Selector conditions retain legacy scalar rules;
     // their selected results travel through the reference callback, whole and lazily.
-    // #732: OFFSET's numeric inputs are value-typed and its result one reference, so in an array
-    // formula an array of offsets or sizes is #VALUE! (Excel 365), never its first element, spilled
-    // over the shape of the first array input (`OFFSET(A1,ROW(A1:A3),0)` is three #VALUE! cells;
-    // arguments short-circuit there, so a second array input's shape is not seen)
-    val offsetArrayInputs = allowArrayResults && !selectsReference && call.spec.name == "OFFSET"
+    // #732: OFFSET's numeric inputs are value-typed and its result one reference, so an array
+    // formula whose root is OFFSET over an array of offsets or sizes is #VALUE! (Excel 365), never
+    // its first element, spilled over the shape of the first array input (`OFFSET(A1,ROW(A1:A3),0)`
+    // is three #VALUE! cells; arguments short-circuit there, so a second array input's shape is not
+    // seen). Only at the root: an OFFSET under N, SUMPRODUCT or any other call, in an array formula
+    // or a plain cell, keeps its earlier behaviour.
+    val offsetArrayInputs =
+      allowArrayResults && !selectsReference && offsetSpillRoot.exists(_ eq call)
     val offsetArrayShape = new java.util.concurrent.atomic.AtomicReference[(Int, Int)]((1, 1))
     val referenceScalar = !call.spec.flags.selector &&
       (preserveInputArrays || offsetArrayInputs ||
@@ -3645,7 +3683,8 @@ private class EvaluatorWithDepth(
   arrayRangeBounds: Option[CellRange => CellRange] = None,
   passPosition: EvalPosition = EvalPosition.None,
   // Only while evaluating a reference producer's scalar input; plain references still intersect.
-  preserveInputArrays: Boolean = false
+  preserveInputArrays: Boolean = false,
+  offsetSpillRoot: Option[TExpr.Call[?]] = None
 ) extends EvaluatorImpl(
       allowArrayResults,
       bindings,
@@ -3655,11 +3694,28 @@ private class EvaluatorWithDepth(
       aggregateMemo,
       arrayRangeBounds = arrayRangeBounds,
       passPosition = passPosition,
-      preserveInputArrays = preserveInputArrays
+      preserveInputArrays = preserveInputArrays,
+      offsetSpillRoot = offsetSpillRoot
     ):
   override protected def currentDepth: Int = depth
   override protected def memoOpt: Option[Evaluator.EvalMemo] = memo
   override protected def placementGuard: Option[Evaluator.PlacementGuard] = guard
+  override private[formula] def rootedAtOffset(root: TExpr.Call[?]): Evaluator =
+    new EvaluatorWithDepth(
+      depth,
+      allowArrayResults,
+      bindings,
+      rng,
+      memo,
+      resolvingNames,
+      workbookPath,
+      aggregateMemo,
+      guard,
+      arrayRangeBounds = arrayRangeBounds,
+      passPosition = passPosition,
+      preserveInputArrays = preserveInputArrays,
+      offsetSpillRoot = Some(root)
+    )
   override private[formula] def withArrayResults: Evaluator =
     new EvaluatorWithDepth(
       depth,

@@ -380,6 +380,21 @@ class RowColumnArraySpec extends FunSuite:
     assertEquals(plain("=OFFSET(A1,ROW(A1:A3),0)"), Right(number(2)))
   }
 
+  test("#732: only a root OFFSET spills #VALUE!; one under N or SUMPRODUCT keeps main's value") {
+    // A plain cell evaluates SUMPRODUCT's arguments in array mode, and reads the first offset
+    // there, as main does. Excel for Mac 16.115 gives 1 for the SUM form and 6 for the SUMPRODUCT
+    // form, where N dereferences each offset (A1+A2+A3); xl does not do that yet (#1116). SUBTOTAL
+    // is not in xl's registry.
+    assertEquals(plain("=SUMPRODUCT(N(OFFSET(A1,ROW(A1:A3)-1,0)))"), Right(number(1)))
+    assertEquals(plain("=SUM(N(OFFSET(A1,ROW(A1:A3)-1,0)))"), Right(number(1)))
+    assertEquals(array("=SUMPRODUCT(N(OFFSET(A1,ROW(A1:A3)-1,0)))"), Right(number(1)))
+    // the root case is unchanged
+    assertEquals(
+      spill("=OFFSET(A1,ROW(A1:A3),0)"),
+      Right(Vector.fill(3)(CellValue.Error(CellError.Value)))
+    )
+  }
+
   test("typed integer slots over ROW's array under evala: LEFT lifts, SEQUENCE keeps the first") {
     // LEFT lifts its count (a ToInt slot), so each row number is its own count, as in Excel 365
     assertEquals(evala("=LEFT(\"abc\",ROW(A1:A2))"), Right(column(text("a"), text("ab"))))
