@@ -35,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `NPV(rate, value1, [value2], ...)` takes up to 254 value arguments: numbers, references, ranges and array constants, discounted as one series (#972). Direct arguments read as `SUM`'s do: a reference as its cells, another expression as one value (intersected with the formula's row in a plain cell, whole in an array formula), and an error inside a computed array is returned. **Behaviour change:** `=NPV(0.1,50,60)` was refused, now ≈ 95.04.
+- `NPV` at a rate of -1 is `#DIV/0!`, as in Excel (#1094). **Behaviour change:** `=NPV(-1,100,200)` was `#NUM!`, now `#DIV/0!`.
+- `XIRR` is `#NUM!` where its terms overflow in double precision near the guess (#1007). **Behaviour change:** `=XIRR(A1:A3,B1:B3,-0.95)` on the issue's flows was 0.009858, now `#NUM!`.
+
 - **#975:** `CELL("width")` uses the workbook's Normal font digit width (Calibri 11's 7 px when unknown) and unsized columns follow `baseColWidth`. **Behaviour change:** widths reported for workbooks whose Normal font is not Calibri 11 (when the host has the font), and for sheets with a `baseColWidth` other than 8, change.
 - **#976:** reading a workbook by a relative path records the absolute path, and the writer's same-file check compares absolute normalized paths. **Behaviour change:** library `CELL("filename")` gains the directory (the CLI already passed absolute paths).
 - **#978:** `=CELL("row",)` and `=CELL("row",1+1)` evaluate to `#VALUE!`. **Behaviour change:** a `#VALUE!` cell value instead of a host `FORMULA_ERROR` or an uncached formula.
