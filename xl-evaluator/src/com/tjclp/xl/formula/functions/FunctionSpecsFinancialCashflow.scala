@@ -787,7 +787,10 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
                   lazy val yfDouble: Array[Double] = yearFractions.map(_.toDouble).toArray
                   def xnpvDouble(rate: Double): Double =
                     cfDouble.indices.foldLeft(0.0) { (acc, i) =>
-                      acc + cfDouble(i) / math.pow(1.0 + rate, yfDouble(i))
+                      // a zero amount adds nothing: 0.0 / 0.0 would be a NaN that #1007's
+                      // stop-at-NaN reads as overflow
+                      if cfDouble(i) == 0.0 then acc
+                      else acc + cfDouble(i) / math.pow(1.0 + rate, yfDouble(i))
                     }
 
                   val usage = "XIRR(values, dates[, guess])"

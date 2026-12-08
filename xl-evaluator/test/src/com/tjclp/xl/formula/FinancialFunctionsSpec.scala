@@ -457,6 +457,15 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
         case other => fail(s"guess $guess: expected #NUM!, got $other")
   }
 
+  test("#1007: a zero-amount row on a placeholder date does not stop the scan") {
+    // the zero row's year fraction is about -123, so its discount factor underflows to 0.0 at high
+    // rates; 0.0 / 0.0 is a NaN that is not an overflow. Without the zero row the rate is the same.
+    val withZero = datedColumn(("-10000", 45000), ("50", 45365), ("0", 0))
+    val without = datedColumn(("-10000", 45000), ("50", 45365))
+    val expected = evalNumeric("=XIRR(A1:A2,B1:B2,1)", without)
+    assertApprox(evalNumeric("=XIRR(A1:A3,B1:B3,1)", withZero), expected, 1e-7)
+  }
+
   test("#1007: the same flows from the default guess still find 0.009858") {
     assertApprox(evalNumeric("=XIRR(A1:A3,B1:B3)", overflowFlows), 0.009858242, 1e-7)
   }
