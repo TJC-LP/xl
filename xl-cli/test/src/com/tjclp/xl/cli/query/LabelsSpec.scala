@@ -71,3 +71,23 @@ class LabelsSpec extends FunSuite:
     assertEquals(Labels.tokenMatch("ebit", "ebitda"), 0.0)
     assertEquals(Labels.tokenMatch("capex", "capex"), 1.0)
   }
+
+  test("numbers: one token with trailing zeros dropped; numbers never meet by one edit") {
+    assertEquals(Labels.tokens("9.0x Exit Multiple"), Vector("9x", "exit", "multiple"))
+    assertEquals(Labels.tokens("9.00x"), Vector("9x"))
+    assertEquals(Labels.tokens("10.0x"), Vector("10x"))
+    assertEquals(Labels.tokens("7.50%"), Vector("7.5", "%"))
+    assertEquals(Labels.tokens("R-4000"), Vector("r4000"))
+    assertEquals(Labels.tokenMatch("10x", "9x"), 0.0)
+    assertEquals(Labels.tokenMatch("12.5x", "12.6x"), 0.0)
+    assertEquals(Labels.tokenMatch("revenue", "revenus"), 0.9)
+  }
+
+  test("synonyms: end and closing, opening, ex and excl, last year") {
+    assertEquals(Labels.tokens("Closing balance"), Vector("ending", "balance"))
+    assertEquals(Labels.tokens("Opening cash"), Vector("beginning", "cash"))
+    assertEquals(Labels.tokens("Overall (ex Halberd)"), Vector("overall", "excluding", "halberd"))
+    assertEquals(Labels.tokens("Revenue excl. Halberd"), Vector("revenue", "excluding", "halberd"))
+    assertEquals(Labels.tokens("Revenue last year"), Vector("revenue", "prioryear"))
+    assertEquals(Labels.tokens("Var vs PY"), Vector("variance", "vs", "prioryear"))
+  }

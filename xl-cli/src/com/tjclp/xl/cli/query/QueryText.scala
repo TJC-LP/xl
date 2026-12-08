@@ -6,20 +6,65 @@ import java.util.Locale
  * A question split into what to look for: label `terms` (canonical tokens), at most one `period`,
  * the `entity` words that pick workbooks, and a `sheetHint` (`… in Summary`) that becomes a hard
  * sheet filter when a candidate workbook has such a sheet (otherwise the question is parsed again
- * with `allowHint = false`, so the words count as ordinary text).
+ * with `allowHint = false`, so the words count as ordinary text). `optional` holds the free words
+ * (`by`, `per`, `on`): no label has to match them, and a label that holds them is not charged for
+ * them.
  */
 final case class ParsedQuery(
   text: String,
   terms: Vector[String],
   period: Option[Period],
   entity: Vector[String],
-  sheetHint: Option[String]
-) derives CanEqual
+  sheetHint: Option[String],
+  optional: Vector[String] = Vector.empty
+) derives CanEqual:
+
+  /** What a label is scored against: the terms and the free words. */
+  def scored: Vector[String] = terms ++ optional
 
 /** Question text to [[ParsedQuery]]: deterministic rules, no model. Pure. */
 object QueryText:
 
   private val sheetHintRx = "(?i)^(.*\\S)\\s+(?:in|sheet)\\s+(\\S.*)$".r
+
+  /** Words of the question form (`which`, `how much`, `did`): dropped, they are not labels. */
+  val questionWords: Set[String] = Set(
+    "which",
+    "who",
+    "whom",
+    "how",
+    "much",
+    "many",
+    "did",
+    "does",
+    "do",
+    "had",
+    "has",
+    "have",
+    "are",
+    "were",
+    "be",
+    "been",
+    "will",
+    "would",
+    "can",
+    "could",
+    "show",
+    "tell",
+    "give",
+    "find",
+    "get",
+    "me",
+    "please",
+    "there",
+    "their",
+    "our",
+    "my",
+    "your"
+  )
+
+  /** Free words: no label has to hold them (`revenue by segment`, `return on equity`). */
+  val freeWords: Set[String] = Set("by", "on", "as", "from", "with", "per", "during", "across")
   private val entityRx = "(?i)\\b(for|of)\\s+(.+)$".r
   private val hintThenEntityRx = "(?i)^(.*?\\S)\\s+((for|of)\\s+(\\S.*))$".r
 
@@ -51,7 +96,7 @@ object QueryText:
       case sheetHintRx(before, sheet) if allowHint => (before, Some(sheet.trim))
       case _ => (trimmed, None)
     val (period, rest) = Period.extract(Labels.clean(body))
-    val words = Labels.tokensOfCleaned(rest)
+    val words = Labels.tokensOfCleaned(rest).filterNot(questionWords.contains)
     val explicit = entityRx
       .findFirstMatchIn(body)
       .toList
@@ -63,10 +108,12 @@ object QueryText:
       .filterNot(Labels.lexicon.contains)
     val implicitEntity = words.filter(w => !Labels.lexicon.contains(w) && vocabulary.contains(w))
     val entity = (explicit ++ implicitEntity).distinct
+    val (free, terms) = words.filterNot(entity.contains).partition(freeWords.contains)
     ParsedQuery(
       text = trimmed,
-      terms = words.filterNot(entity.contains),
+      terms = terms,
       period = period,
       entity = entity,
-      sheetHint = hint
+      sheetHint = hint,
+      optional = free
     )
