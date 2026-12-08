@@ -3,6 +3,7 @@ package com.tjclp.xl.formula.eval
 import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.addressing.{ARef, CellRange}
 import com.tjclp.xl.cells.{CellError, CellValue}
+import com.tjclp.xl.formula.ast.BindingCoercion
 import com.tjclp.xl.sheets.Sheet
 
 /**
@@ -656,6 +657,27 @@ object ArrayArithmetic:
           conditionTruthy("IF condition", condCV) match
             case Right(truthy) =>
               Right(elements.lift(if truthy then 1 else 2).getOrElse(CellValue.Empty))
+            case Left(e) => toErrorElement(e)
+    }
+
+  /**
+   * #732: CHOOSE over an array index — `operands` is the index followed by the values. Each
+   * position's index element picks the value at that position: an error index is that error, a
+   * number (or numeric text, or a logical) truncates to a 1-based position, and a position outside
+   * the values (or a non-numeric index) is #VALUE!, as in Excel.
+   */
+  def broadcastChoose(operands: Vector[ArrayResult])(using
+    xlDateSystem: DateSystem = DateSystem.Excel1900
+  ): Either[EvalError, ArrayResult] =
+    broadcastN(operands) { elements =>
+      val index = elements.headOption.getOrElse(CellValue.Empty)
+      carriedError(index) match
+        case Some(err) => Right(CellValue.Error(err))
+        case None =>
+          ScalarCoercion.coerce("CHOOSE index", index, BindingCoercion.Numeric) match
+            case Right(n: BigDecimal) if n >= 1 && n < elements.size =>
+              Right(elements.lift(n.toInt).getOrElse(CellValue.Empty))
+            case Right(_) => Right(CellValue.Error(CellError.Value))
             case Left(e) => toErrorElement(e)
     }
 

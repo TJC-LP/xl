@@ -99,6 +99,30 @@ class LegacyArrayMembersSpec extends FunSuite:
       }
   }
 
+  test("an array that evaluates downstream of a failure blocks the readers of its other cells") {
+    // U1 has no spec in xl and fails; {=IFERROR(U1,0)+A1:A2} over B2:B3 still evaluates and writes
+    // B3 during the pass, but is invalidated by U1. C1 read that uncertified B3: it is blocked too,
+    // and B3 keeps its saved 40
+    val wb = Workbook(
+      Vector(
+        Sheet(S)
+          .put(ref"A1", num(10))
+          .put(ref"A2", num(20))
+          .put(ref"U1", CellValue.Formula("LINEST(A1:A2,A1:A2)", Some(num(0))))
+          .put(ref"B2", cse("IFERROR(U1,0)+A1:A2", CellRange(ref"B2", ref"B3"), 10))
+          .put(ref"B3", num(40))
+          .put(ref"C1", CellValue.Formula("B3+1", Some(num(41))))
+      )
+    )
+    val edited = Workbook(Vector(wb.sheets.head.put(ref"A2", num(30))))
+    List(wb.recalculate(), edited.recalculateAfterEdit(S, Set(ref"A2"), RecalcOptions()))
+      .foreach { result =>
+        val failed = result.errors.map(_.ref).toSet
+        assert(Set(ref"U1", ref"B2", ref"C1").subsetOf(failed), result.errors)
+        assertEquals(value(result.workbook, ref"B3"), Some(num(40)))
+      }
+  }
+
   test("a lookup whose column index is an array cell keeps its whole table (no stale fold)") {
     // {=A1:A2+1} over B2:B3; A5 looks up column B3 of D10:F10, where F10 computes from A2. The
     // edit moves B3 from 2 to 3, so A5 must order after F10 (below it), not fold on the stale 2.

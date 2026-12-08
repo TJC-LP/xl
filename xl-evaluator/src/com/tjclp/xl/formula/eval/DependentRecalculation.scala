@@ -135,7 +135,8 @@ object DependentRecalculation:
             graph.valueDependents,
             Vector.empty,
             Map.empty,
-            graph.parses
+            graph.parses,
+            graph.dependents
           )
         case Right(sorted) =>
           // GH-274/GH-301: dynamic readers and every static dependent of one evaluate last. A
@@ -206,6 +207,7 @@ object DependentRecalculation:
               graph.valueDependents,
               Vector.empty,
               reasons,
-              graph.parses
+              graph.parses,
+              graph.dependents
             )
           )

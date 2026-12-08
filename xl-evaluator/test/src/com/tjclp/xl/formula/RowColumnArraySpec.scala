@@ -299,16 +299,100 @@ class RowColumnArraySpec extends FunSuite:
     assertEquals(plain("=LET(r,INDEX(A1:A3,2),-ROW(r))"), Right(number(-2)))
   }
 
-  // ===== Consumers that do not lift over ROW's array =====
+  // ===== Consumers that lift over ROW's array (#732) =====
 
-  test("ADDRESS, CHOOSE and OFFSET over ROW's array under evala keep its first number") {
-    // Excel 365 lifts ADDRESS and CHOOSE over the array ({"$A$1";"$A$2";"$A$3"}, {"a";"b";"c"})
-    // and spills #VALUE! for OFFSET's array of references; xl reads the array's top-left (1),
-    // the typed collapse of a non-lifted scalar slot, and never fails internally.
-    assertEquals(spill("=ADDRESS(ROW(A1:A3),1)"), Right(Vector(text("$A$1"))))
-    assertEquals(spill("=CHOOSE(ROW(A1:A3),\"a\",\"b\",\"c\")"), Right(Vector(text("a"))))
-    assertEquals(spill("=OFFSET(A1,ROW(A1:A3),0)"), Right(Vector(number(2))))
-    assertEquals(spill("=CHOOSE(COLUMN(A1:C1),\"a\",\"b\",\"c\")"), Right(Vector(text("a"))))
+  test("#732: ADDRESS and CHOOSE's index lift over ROW's array under evala") {
+    // Excel 365 (the issue's table): {"$A$1";"$A$2";"$A$3"} and {"a";"b";"c"}
+    assertEquals(
+      spill("=ADDRESS(ROW(A1:A3),1)"),
+      Right(Vector(text("$A$1"), text("$A$2"), text("$A$3")))
+    )
+    assertEquals(
+      spill("=CHOOSE(ROW(A1:A3),\"a\",\"b\",\"c\")"),
+      Right(Vector(text("a"), text("b"), text("c")))
+    )
+    assertEquals(
+      spill("=CHOOSE(COLUMN(A1:C1),\"a\",\"b\",\"c\")"),
+      Right(Vector(text("a"), text("b"), text("c")))
+    )
+    assertEquals(
+      spill("=ADDRESS(1,COLUMN(A1:C1))"),
+      Right(Vector(text("$A$1"), text("$B$1"), text("$C$1")))
+    )
+  }
+
+  test("#732: CHOOSE over an array index picks element by element, broadcasting its values") {
+    // {1,2} against two columns is the two columns side by side (3x2)
+    assertEquals(
+      spill("=CHOOSE({1,2},A1:A3,B1:B3)"),
+      Right(Vector(1, 10, 2, 20, 3, 30).map(number))
+    )
+    assertEquals(array("=SUM(CHOOSE({1,2},A1:A3,B1:B3))"), Right(number(66)))
+    // a scalar value repeats; an index past the values, or below 1, is #VALUE! at its position
+    assertEquals(
+      spill("=CHOOSE({1;2;3},\"x\",A1:A3)"),
+      Right(Vector(text("x"), number(2), CellValue.Error(CellError.Value)))
+    )
+    assertEquals(
+      spill("=CHOOSE({0;1.9},\"a\",\"b\")"),
+      Right(Vector(CellValue.Error(CellError.Value), text("a")))
+    )
+    // an error index is that error; a 1x1 index selects lazily as before
+    assertEquals(
+      spill("=CHOOSE({1;#N/A},\"a\",\"b\")"),
+      Right(Vector(text("a"), CellValue.Error(CellError.NA)))
+    )
+    assertEquals(spill("=CHOOSE({2},\"a\",\"b\")"), Right(Vector(text("b"))))
+    // a plain cell keeps one value (the formula's legacy reading)
+    assertEquals(plain("=CHOOSE(ROW(A1:A3),\"a\",\"b\",\"c\")"), Right(text("a")))
+  }
+
+  test("#732: an array formula's scalar CHOOSE index is evaluated once") {
+    final class CountingRng extends Rng:
+      @SuppressWarnings(Array("org.wartremover.warts.Var"))
+      var draws: Int = 0
+      def nextDouble(): Double =
+        draws += 1
+        0.5
+    val rng = CountingRng()
+    val result: Either[EvalError, Any] = Evaluator
+      .arrayInstance(rng)
+      .eval(parse("=CHOOSE(INT(RAND()*2)+1,\"a\",\"b\")"), sheet, Clock.system, None, None)
+    assertEquals(result, Right("b"))
+    assertEquals(rng.draws, 1)
+    // a fractional index truncates and an error index is that error, as in the scalar path
+    assertEquals(evala("=CHOOSE(1.9,\"a\",\"b\")"), Right("a"))
+    assertEquals(
+      spill("=CHOOSE(NA(),\"a\",\"b\")"),
+      Right(Vector(CellValue.Error(CellError.NA)))
+    )
+  }
+
+  test("#732: OFFSET over an array of offsets is #VALUE! under evala, as in Excel 365") {
+    // Excel spills #VALUE! over the inputs' shape (Excel for Mac 16.115: three cells)
+    val value = CellValue.Error(CellError.Value)
+    assertEquals(spill("=OFFSET(A1,ROW(A1:A3),0)"), Right(Vector(value, value, value)))
+    assertEquals(spill("=OFFSET(A1,0,0,{1;2})"), Right(Vector(value, value)))
+    // an error input keeps its own code
+    assertEquals(spill("=OFFSET(A1,NA(),0)"), Right(Vector(CellValue.Error(CellError.NA))))
+    // scalar inputs are unchanged, and a plain cell reads one value as before
+    assertEquals(spill("=OFFSET(A1,ROW(A2),0)"), Right(Vector(number(3))))
+    assertEquals(plain("=OFFSET(A1,ROW(A1:A3),0)"), Right(number(2)))
+  }
+
+  test("#732: only a root OFFSET spills #VALUE!; one under N or SUMPRODUCT keeps main's value") {
+    // A plain cell evaluates SUMPRODUCT's arguments in array mode, and reads the first offset
+    // there, as main does. Excel for Mac 16.115 gives 1 for the SUM form and 6 for the SUMPRODUCT
+    // form, where N dereferences each offset (A1+A2+A3); xl does not do that yet (#1116). SUBTOTAL
+    // is not in xl's registry.
+    assertEquals(plain("=SUMPRODUCT(N(OFFSET(A1,ROW(A1:A3)-1,0)))"), Right(number(1)))
+    assertEquals(plain("=SUM(N(OFFSET(A1,ROW(A1:A3)-1,0)))"), Right(number(1)))
+    assertEquals(array("=SUMPRODUCT(N(OFFSET(A1,ROW(A1:A3)-1,0)))"), Right(number(1)))
+    // the root case is unchanged
+    assertEquals(
+      spill("=OFFSET(A1,ROW(A1:A3),0)"),
+      Right(Vector.fill(3)(CellValue.Error(CellError.Value)))
+    )
   }
 
   test("typed integer slots over ROW's array under evala: LEFT lifts, SEQUENCE keeps the first") {

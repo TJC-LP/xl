@@ -608,6 +608,11 @@ object RecalcResult:
    * formula reachable from `failed` through readers, the failed cells excluded, never passing
    * through a pinned cell (#767: the compact graph answers it without a reverse map). The pin check
    * reuses `parses`, the pass's graph build (#790).
+   *
+   * #949: `dependentsOf` does not follow the edge that orders a reader of a legacy array's other
+   * cell after the anchor, since a failed anchor writes none of its cells and the reader reads the
+   * saved value. An anchor that evaluated but is invalidated did write them, so everything
+   * downstream of it, by every edge (`orderedDependentsOf`), is invalidated too.
    */
   private[eval] def cacheResultsWith(
     wb: Workbook,
@@ -616,7 +621,9 @@ object RecalcResult:
     dependentsOf: (Set[QualifiedRef], Set[QualifiedRef]) => Set[QualifiedRef],
     cycleReports: Vector[SccReport],
     reasons: Map[QualifiedRef, String],
-    parses: FormulaParses = FormulaParses.none
+    parses: FormulaParses = FormulaParses.none,
+    orderedDependentsOf: (Set[QualifiedRef], Set[QualifiedRef]) => Set[QualifiedRef] = (_, _) =>
+      Set.empty
   ): RecalcResult =
     def formulaText(q: QualifiedRef): String =
       wb(q.sheet).toOption.fold(CellValue.Empty)(_.cells.valueAt(q.ref)) match
@@ -624,6 +631,13 @@ object RecalcResult:
         case _ => q.ref.toA1
 
     val failedRefs = failures.iterator.map(e => QualifiedRef(e.sheet, e.ref)).toSet
+    def legacyRange(q: QualifiedRef): Option[CellRange] =
+      wb(q.sheet).toOption.map(_.cells.valueAt(q.ref)) match
+        case Some(
+              CellValue.Formula(_, _, FormulaKind.ArrayFormula(range, _, _, ArrayMode.Legacy))
+            ) =>
+          Some(range)
+        case _ => None
     // A guarded fallback is not a certified result when an upstream formula could not run.
     // Pinned external/table caches remain explicit boundaries of the recalculation contract.
     val invalid =
@@ -638,7 +652,10 @@ object RecalcResult:
               QualifiedRef(sheet.name, ref)
           }
         }.toSet
-        failedRefs ++ dependentsOf(failedRefs, pinned)
+        val reached = failedRefs ++ dependentsOf(failedRefs, pinned)
+        val evaluatedArrays = (reached -- failedRefs).filter(legacyRange(_).isDefined)
+        if evaluatedArrays.isEmpty then reached
+        else reached ++ orderedDependentsOf(evaluatedArrays, pinned)
     val additionalErrors = (invalid -- failedRefs).toVector
       .sortBy(q => (q.sheet.value, q.ref.row.index0, q.ref.col.index0))
       .map(q =>
@@ -651,13 +668,6 @@ object RecalcResult:
       )
     val invalidBySheet = invalid.groupMap(_.sheet)(_.ref)
     // #949: an invalidated legacy array's other cells keep their saved values too
-    def legacyRange(q: QualifiedRef): Option[CellRange] =
-      wb(q.sheet).toOption.map(_.cells.valueAt(q.ref)) match
-        case Some(
-              CellValue.Formula(_, _, FormulaKind.ArrayFormula(range, _, _, ArrayMode.Legacy))
-            ) =>
-          Some(range)
-        case _ => None
     val invalidArrays = invalid.toVector.flatMap(q => legacyRange(q).map(q.sheet -> _).toList)
     val evaluated =
       if invalid.isEmpty then successful

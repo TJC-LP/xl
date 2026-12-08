@@ -1253,7 +1253,8 @@ object WorkbookEvaluator:
             graph.valueDependents,
             cycleReports,
             reasons,
-            parsesOf(generationMemo)
+            parsesOf(generationMemo),
+            graph.dependents
           )
         )
 
