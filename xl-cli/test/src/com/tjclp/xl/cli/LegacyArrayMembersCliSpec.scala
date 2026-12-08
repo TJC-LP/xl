@@ -1,0 +1,127 @@
+package com.tjclp.xl.cli
+
+import java.nio.file.{Files, Path}
+
+import cats.effect.IO
+import munit.CatsEffectSuite
+
+import com.tjclp.xl.{*, given}
+import com.tjclp.xl.addressing.SheetName
+import com.tjclp.xl.cells.{CellValue, FormulaKind}
+import com.tjclp.xl.cli.contract.{CliHarness, CliRun}
+import com.tjclp.xl.io.ExcelIO
+import com.tjclp.xl.macros.ref
+import com.tjclp.xl.workbooks.CalcPr
+
+/**
+ * #949 end to end: a cone-scoped write (`put`, `batch`, a structural edit) rewrites the constant
+ * cells of a legacy (CSE) array whose anchor it recomputes, not only the anchor and the readers.
+ */
+class LegacyArrayMembersCliSpec extends CatsEffectSuite:
+
+  private def num(n: Double): CellValue = CellValue.Number(BigDecimal(n))
+
+  /**
+   * A1=10, A2=20; {=A1:A2*2} over B2:B3 as Excel saves it (B3 a constant holding `b3`); C1 reads
+   * B3.
+   */
+  private def book(b3: Double = 40, calcPr: Option[CalcPr] = None): Workbook =
+    val wb = Workbook(
+      Vector(
+        Sheet(SheetName.unsafe("S"))
+          .put(ref"A1", num(10))
+          .put(ref"A2", num(20))
+          .put(
+            ref"B2",
+            CellValue.Formula(
+              "A1:A2*2",
+              Some(num(20)),
+              FormulaKind.ArrayFormula(CellRange(ref"B2", ref"B3"))
+            )
+          )
+          .put(ref"B3", num(b3))
+          .put(ref"C1", CellValue.Formula("B3+1", Some(num(b3 + 1))))
+      )
+    )
+    calcPr.fold(wb)(wb.withCalcPr)
+
+  private def source(wb: Workbook): IO[Path] =
+    IO.blocking(Files.createTempFile("xl-949-src-", ".xlsx"))
+      .flatTap(p => ExcelIO.instance[IO].write(wb, p))
+
+  private def outPath(): IO[Path] = IO.blocking {
+    val p = Files.createTempFile("xl-949-out-", ".xlsx")
+    Files.delete(p)
+    p
+  }
+
+  private def value(p: Path, at: ARef): IO[Option[CellValue]] =
+    ExcelIO.instance[IO].read(p).map { wb =>
+      wb.sheets.headOption.flatMap(_.cells.get(at)).map(_.value).map {
+        case CellValue.Formula(_, Some(cached), _) => cached
+        case other => other
+      }
+    }
+
+  private def ok(run: CliRun): Unit = assertEquals(run.exit, 0, run.toString)
+
+  test("put on an iterative book rewrites the array's other cell and its reader") {
+    val iterative = CalcPr(iterativeCalculation = true, Some(100), None)
+    for
+      src <- source(book(calcPr = Some(iterative)))
+      out <- outPath()
+      run <- CliHarness.run("-f", src.toString, "-o", out.toString, "put", "A2", "30")
+      b3 <- value(out, ref"B3")
+      c1 <- value(out, ref"C1")
+    yield
+      ok(run)
+      assertEquals(b3, Some(num(60)))
+      assertEquals(c1, Some(num(61)))
+  }
+
+  test("batch rewrites the array's other cell and its reader") {
+    for
+      src <- source(book())
+      out <- outPath()
+      run <- CliHarness.run(
+        List("-f", src.toString, "-o", out.toString, "batch", "-"),
+        """[{"op":"put","ref":"A2","value":30}]"""
+      )
+      b3 <- value(out, ref"B3")
+      c1 <- value(out, ref"C1")
+    yield
+      ok(run)
+      assertEquals(b3, Some(num(60)))
+      assertEquals(c1, Some(num(61)))
+  }
+
+  test("a structural edit rewrites a stale array cell whose anchor it recomputes") {
+    // {=D1:D2*2} over B2:B3 with B3 stale; inserting column C moves the inputs, not the array
+    val wb = Workbook(
+      Vector(
+        Sheet(SheetName.unsafe("S"))
+          .put(ref"D1", num(10))
+          .put(ref"D2", num(20))
+          .put(
+            ref"B2",
+            CellValue.Formula(
+              "D1:D2*2",
+              Some(num(20)),
+              FormulaKind.ArrayFormula(CellRange(ref"B2", ref"B3"))
+            )
+          )
+          .put(ref"B3", num(99))
+          .put(ref"A1", CellValue.Formula("B3+1", Some(num(100))))
+      )
+    )
+    for
+      src <- source(wb)
+      out <- outPath()
+      run <- CliHarness.run("-f", src.toString, "-o", out.toString, "insert-cols", "C")
+      b3 <- value(out, ref"B3")
+      a1 <- value(out, ref"A1")
+    yield
+      ok(run)
+      assertEquals(b3, Some(num(40)))
+      assertEquals(a1, Some(num(41)))
+  }

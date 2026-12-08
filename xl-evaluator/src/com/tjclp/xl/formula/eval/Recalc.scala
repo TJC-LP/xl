@@ -681,7 +681,7 @@ object RecalcResult:
     // uncached (Excel recalculates them on open). Track per sheet whether any recomputed
     // value actually differs from the pre-existing cache (a newly cached cell — prior
     // cache None — counts as a change).
-    val cachedSheets: Vector[(Sheet, Boolean)] = wb.sheets.map { orig =>
+    val cachedSheets: Vector[(Sheet, Boolean, Set[ARef])] = wb.sheets.map { orig =>
       val toClear = invalidBySheet.getOrElse(orig.name, Set.empty)
       val cleared = SheetEvaluator.stripFormulaCaches(orig, toClear)
       val invalidated = toClear.exists(ref =>
@@ -692,6 +692,7 @@ object RecalcResult:
       // one store rebuild per sheet (#891): collect the rewritten records, then write them at once
       val refs = IArray.newBuilder[ARef]
       val values = IArray.newBuilder[CellValue]
+      val members = Set.newBuilder[ARef]
       evaluated.getOrElse(orig.name, Map.empty).foreach { (ref, computed) =>
         cleared.cells.valueAt(ref) match
           // GH-430: a data-table cache is never rewritten by recalculation — pinned
@@ -703,13 +704,18 @@ object RecalcResult:
             values += f.copy(cachedValue = Some(computed))
           case _: CellValue.Formula => ()
           // #949: a legacy array's other cell, the only constant a pass computes
-          case existing if existing != computed =>
-            refs += ref
-            values += computed
-          case _ => ()
+          case existing =>
+            members += ref
+            if existing != computed then
+              refs += ref
+              values += computed
       }
       val rewritten = refs.result()
-      (cleared.withValues(rewritten, values.result()), invalidated || rewritten.nonEmpty)
+      (
+        cleared.withValues(rewritten, values.result()),
+        invalidated || rewritten.nonEmpty,
+        members.result()
+      )
     }
 
     // Reinstall changed sheets via Workbook.put — not copy — so the surgical-write
@@ -721,17 +727,27 @@ object RecalcResult:
     // any unparsed parts (pivot tables, slicers, ctrlProps) that can only survive via
     // byte-for-byte preservation.
     val workbookWithCaches =
-      cachedSheets.foldLeft(wb) { case (acc, (cached, changed)) =>
+      cachedSheets.foldLeft(wb) { case (acc, (cached, changed, _)) =>
         if changed then acc.put(cached) else acc
       }
 
+    // #949: a legacy array's other cells are written, but they are constants, not formulas: the
+    // result (its formula count, its error values) is the formulas'
+    val formulas = wb.sheets
+      .zip(cachedSheets)
+      .map { case (s, (_, _, members)) =>
+        val cells = evaluated.getOrElse(s.name, Map.empty)
+        s.name -> (if members.isEmpty then cells else cells -- members)
+      }
+      .toMap
+
     RecalcResult(
       workbook = workbookWithCaches,
-      evaluated = wb.sheets.map(s => s.name -> evaluated.getOrElse(s.name, Map.empty)).toMap,
+      evaluated = formulas,
       errors = failures ++ additionalErrors,
       converged = converged,
       iterationsUsed = iterationsUsed,
       cycles = cycles,
       // a reason outlives neither its cell's value nor the invalidation above
-      errorReasons = reasons.filter((q, _) => evaluated.get(q.sheet).exists(_.contains(q.ref)))
+      errorReasons = reasons.filter((q, _) => formulas.get(q.sheet).exists(_.contains(q.ref)))
     )

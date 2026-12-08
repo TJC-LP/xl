@@ -73,6 +73,47 @@ class LegacyArrayMembersSpec extends FunSuite:
     assertEquals(value(result.workbook, ref"C2"), Some(num(60)))
   }
 
+  test("a lookup whose column index is an array cell keeps its whole table (no stale fold)") {
+    // {=A1:A2+1} over B2:B3; A5 looks up column B3 of D10:F10, where F10 computes from A2. The
+    // edit moves B3 from 2 to 3, so A5 must order after F10 (below it), not fold on the stale 2.
+    val wb = Workbook(
+      Vector(
+        Sheet(S)
+          .put(ref"A1", num(1))
+          .put(ref"A2", num(1))
+          .put(ref"B2", cse("A1:A2+1", CellRange(ref"B2", ref"B3"), 2))
+          .put(ref"B3", num(2))
+          .put(ref"A5", CellValue.Formula("VLOOKUP(\"k\",D10:F10,B3,FALSE)", Some(num(50))))
+          .put(ref"D10", CellValue.Text("k"))
+          .put(ref"E10", num(50))
+          .put(ref"F10", CellValue.Formula("A2*100", Some(num(100))))
+      )
+    )
+    val edited = wb.update(S, _.put(ref"A2", num(2))).fold(e => fail(e.toString), identity)
+    val result = edited.recalculateAfterEdit(S, Set(ref"A2"), RecalcOptions())
+    assertEquals(value(result.workbook, ref"B3"), Some(num(3)))
+    assertEquals(value(result.workbook, ref"F10"), Some(num(200)))
+    assertEquals(value(result.workbook, ref"A5"), Some(num(200)))
+  }
+
+  test("the graph's row index finds exactly the arrays touching a band of rows") {
+    val arrays = graph.CompactGraph.LegacyArrays(
+      Vector(
+        (CellRange(ref"F7", ref"F8"), 3),
+        (CellRange(ref"B1", ref"B10"), 1),
+        (CellRange(ref"D3", ref"D4"), 2)
+      )
+    )
+    def touching(row1: Int, row2: Int): Set[Int] =
+      val found = Vector.newBuilder[Int]
+      arrays.foreachTouching(row1 - 1, row2 - 1)((_, anchor) => found += anchor)
+      found.result().toSet
+    assertEquals(touching(5, 5), Set(1))
+    assertEquals(touching(3, 7), Set(1, 2, 3))
+    assertEquals(touching(8, 8), Set(1, 3))
+    assertEquals(touching(11, 12), Set.empty[Int])
+  }
+
   test("the fill rule: one row repeats down, one column across, past the result is #N/A") {
     val range = CellRange(ref"E1", ref"G2")
     val wb = Workbook(
@@ -115,8 +156,12 @@ class LegacyArrayMembersSpec extends FunSuite:
           .put(ref"B2", num(0))
       )
     )
-    val out = wb.recalculate().workbook
-    assertEquals(value(out, ref"B2"), Some(CellValue.Error(CellError.Div0)))
+    val result = wb.recalculate()
+    assertEquals(value(result.workbook, ref"B2"), Some(CellValue.Error(CellError.Div0)))
+    // the summary counts the formula and its error, not the array's constant cell
+    assertEquals(result.evaluated.getOrElse(S, Map.empty).keySet, Set(ref"B1"))
+    assertEquals(result.excelErrors.map(_._2), Vector(ref"B1"))
+    assert(result.summary.startsWith("Recalculated 1 formula ("), result.summary)
   }
 
   test("a dynamic-array anchor leaves its spill cells to #737") {

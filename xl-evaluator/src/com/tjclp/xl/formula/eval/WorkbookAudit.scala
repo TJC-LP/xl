@@ -411,32 +411,36 @@ object WorkbookAudit:
             ) if range.cellCount > 1L =>
           ref
       }.toVector
-      anchors.flatMap { anchor =>
-        val q = QualifiedRef(sheet.name, anchor)
-        val readsVolatile =
-          volatile.nonEmpty && (volatile(q) || graph.precedents(Set(q), Set.empty).exists(volatile))
-        if readsVolatile then Vector.empty
-        else
-          SheetEvaluator.evaluateCellOutcome(
-            sheet,
-            anchor,
-            Evaluator.instance,
-            clock,
-            Some(wb)
-          ) match
-            case Left(_) => Vector.empty
-            case Right(outcome) =>
-              outcome.members.flatMap { (member, computed) =>
-                val saved = sheet.cells.valueAt(member)
-                if saved != CellValue.Empty && sameValue(saved, computed) then Vector.empty
-                else
-                  Vector(
-                    QualifiedRef(sheet.name, member) ->
-                      (s"cached ${showSaved(saved)}, the array at ${anchor.toA1} computes " +
-                        s"${StaleDataTable.show(computed)} — run xl recalc")
-                  )
-              }
-      }
+      anchors
+        .flatMap { anchor =>
+          val q = QualifiedRef(sheet.name, anchor)
+          val readsVolatile =
+            volatile.nonEmpty && (volatile(q) || graph
+              .precedents(Set(q), Set.empty)
+              .exists(volatile))
+          if readsVolatile then Vector.empty
+          else
+            SheetEvaluator.evaluateCellOutcome(
+              sheet,
+              anchor,
+              Evaluator.instance,
+              clock,
+              Some(wb)
+            ) match
+              case Left(_) => Vector.empty
+              case Right(outcome) =>
+                outcome.members.flatMap { (member, computed) =>
+                  val saved = sheet.cells.valueAt(member)
+                  if saved != CellValue.Empty && sameValue(saved, computed) then Vector.empty
+                  else
+                    Vector(
+                      QualifiedRef(sheet.name, member) ->
+                        (s"cached ${showSaved(saved)}, the array at ${anchor.toA1} computes " +
+                          s"${StaleDataTable.show(computed)} — run xl recalc")
+                    )
+                }
+        }
+        .sortBy((q, _) => (q.ref.row.index0, q.ref.col.index0)) // grid order, not hash order
     }
 
   private def showSaved(value: CellValue): String = value match
