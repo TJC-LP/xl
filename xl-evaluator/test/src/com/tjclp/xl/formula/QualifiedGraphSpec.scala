@@ -572,3 +572,19 @@ class QualifiedGraphSpec extends FunSuite:
     val shuffled = Vector(7, 2, 5, 0, 6, 3, 1, 4).flatMap(expected.lift)
     assertEquals(shuffled.sorted(using QualifiedGraph.nodeOrder), expected)
   }
+
+  test("#1009: dependentsOf and declaredPrecedentsOf never expand the running ranges") {
+    // B_n = SUM($A$2:A_n): 20,000 distinct ranges, about 200 million cells if each were expanded
+    val rows = 20000
+    val sheet = (2 to rows + 1).foldLeft(Sheet(SheetName.unsafe("Run"))) { (s, r) =>
+      s.put(a1(s"A$r"), num(r)).put(a1(s"B$r"), formula(s"=SUM($$A$$2:A$r)"))
+    }
+    val graph = QualifiedGraph.of(Workbook(sheet))
+    // A cell reads one range, as declared; A100 is read by the 19,901 running totals from B100 down
+    assertEquals(
+      graph.declaredPrecedentsOf(q("Run", "B100")),
+      Vector(rangeNode("Run", "A2", "A100"))
+    )
+    assertEquals(graph.dependentsOf(q("Run", "A100")).size, rows + 1 - 100 + 1)
+    assertEquals(graph.dependentsOf(q("Run", "B100")), Set.empty[QualifiedRef])
+  }

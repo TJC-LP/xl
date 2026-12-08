@@ -257,6 +257,7 @@ class InspectCommandsSpec extends CatsEffectSuite:
           "inconsistentFormulas",
           "formulasOmittingCells",
           "numbersAsText",
+          "sumproductTails",
           "staleArrayMembers"
         )
       )

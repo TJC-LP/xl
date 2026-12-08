@@ -652,7 +652,8 @@ object Evaluator:
     resolvingNames: NameTrail,
     bindings: Map[String, Any],
     evalName: (String, Option[SheetName]) => Either[EvalError, Any],
-    memo: Option[AggregateMemo] = None
+    memo: Option[AggregateMemo] = None,
+    evalComputed: Option[TExpr[Any] => Either[EvalError, Any]] = None
   ): Either[EvalError, (Sheet, CellRange)] =
     resolveRangeSlotTraced(
       location,
@@ -661,15 +662,24 @@ object Evaluator:
       resolvingNames,
       bindings,
       evalName,
-      memo
+      memo,
+      evalComputed
     )
       .map((target, range, _) => (target, range))
 
   /**
    * [[resolveRangeSlot]], also saying whether the slot resolved statically (#767): a written range
    * or cell, or a name bound to one, which a pass may serve from a [[ColumnSlice]]. A name that
-   * computes its reference and a LET name are not static.
+   * computes its reference, a LET name and a computed reference are not static.
+   *
+   * @param evalComputed
+   *   #863: evaluates a [[TExpr.RangeLocation.Computed]] slot's expression for the reference it
+   *   denotes, in the reference operand class (the evaluator's `referenceArgument`, which a
+   *   function's `EvalContext.evalReference` also is), so the typed [[TExpr.Aggregate]] node and a
+   *   function's range slot resolve a computed reference one way. None resolves it statically: a
+   *   table column reference resolves, anything else is `#VALUE!`.
    */
+  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
   private[formula] def resolveRangeSlotTraced(
     location: TExpr.RangeLocation,
     currentSheet: Sheet,
@@ -677,7 +687,8 @@ object Evaluator:
     resolvingNames: NameTrail,
     bindings: Map[String, Any],
     evalName: (String, Option[SheetName]) => Either[EvalError, Any],
-    memo: Option[AggregateMemo]
+    memo: Option[AggregateMemo],
+    evalComputed: Option[TExpr[Any] => Either[EvalError, Any]] = None
   ): Either[EvalError, (Sheet, CellRange, Boolean)] =
     def referenceOf(value: Any, notARange: EvalError): Either[EvalError, (Sheet, CellRange)] =
       value match
@@ -710,9 +721,40 @@ object Evaluator:
           // and evalLet binds every name before its body runs. A hand-built AST can still get here.
           case None => Left(EvalError.EvalFailed(s"LET name '$name' is not in scope", None))
         bound.map((target, range) => (target, range, false))
+      case TExpr.RangeLocation.Computed(expr) if evalComputed.nonEmpty =>
+        evalComputed.toRight(EvalError.ErrorValue(CellError.Value)).flatMap { evaluate =>
+          // TExpr's result type is erased at this heterogeneous reference boundary
+          evaluate(expr.asInstanceOf[TExpr[Any]])
+            .flatMap(computedReference)
+            .map((target, range) => (target, range, false))
+        }
       case _ =>
         resolveRangeLocation(location, currentSheet, workbook, resolvingNames, memo)
           .map((target, range) => (target, range, true))
+
+  /**
+   * #723/#863: the (sheet, range) a computed range slot's evaluated expression denotes. A reference
+   * is the slot and an error value is the slot's error. An array (a 1×1 error array excepted) names
+   * no range, so an array-valued input fails rather than collapse to its first element; any other
+   * value is `#VALUE!`.
+   */
+  private[formula] def computedReference(value: Any): Either[EvalError, (Sheet, CellRange)] =
+    value match
+      case RangeOperand(target, range) => Right((target, range))
+      case CellValue.Error(error) => Left(EvalError.ErrorValue(error))
+      case array: ArrayResult =>
+        def unsupported = Left(
+          EvalError.EvalFailed(
+            "Computed range argument returned values; array-valued range arguments are unsupported",
+            None
+          )
+        )
+        if array.rows == 1 && array.cols == 1 then
+          array(0, 0) match
+            case CellValue.Error(error) => Left(EvalError.ErrorValue(error))
+            case _ => unsupported
+        else unsupported
+      case _ => Left(EvalError.ErrorValue(CellError.Value))
 
   // ===== GH-384: defined-name resolution =====
 
@@ -1027,6 +1069,8 @@ object Evaluator:
       case TExpr.Aggregate(_, location) =>
         location match
           case TExpr.RangeLocation.Binding(_) => true
+          // #863: as in a function's range slot, a computed reference reads what it computes from
+          case TExpr.RangeLocation.Computed(inner) => readsBindingAsRange(inner)
           case _ => false
       case TExpr.Coerced(inner, _) => readsBindingAsRange(inner)
       case TExpr.UnaryPlus(inner) => readsBindingAsRange(inner)
@@ -1798,7 +1842,11 @@ private class EvaluatorImpl(
   // formula keep it, a precedent evaluated on demand (a deeper evaluator) does not
   passPosition: EvalPosition = EvalPosition.None,
   // Only while evaluating a reference producer's scalar input; plain references still intersect.
-  preserveInputArrays: Boolean = false
+  preserveInputArrays: Boolean = false,
+  // #940: set on the array evaluator of a plain cell's array-typed argument (arrayTypedOperands):
+  // its operators evaluate whole while a function called inside evaluates as this plain evaluator
+  // calls it, keeping its own parameters' typing
+  plainCalls: Option[EvaluatorImpl] = None
 ) extends Evaluator:
   /** Current recursion depth for cross-sheet formula evaluation. */
   protected def currentDepth: Int = 0
@@ -1862,6 +1910,27 @@ private class EvaluatorImpl(
       )
 
   private lazy val shapePreservingInputs: EvaluatorImpl = inputArrayPolicy(true)
+
+  /**
+   * #940: the evaluator of a plain cell's array-typed argument (ROWS', COLUMNS'): an array
+   * evaluator whose operators evaluate whole, and which hands every function call back to this
+   * plain evaluator (`plainCalls`), so the call keeps its own parameters' typing.
+   */
+  private lazy val arrayTypedOperands: EvaluatorImpl =
+    new EvaluatorWithDepth(
+      currentDepth,
+      allowArrayResults = true,
+      bindings,
+      rng,
+      memoOpt,
+      resolvingNames,
+      workbookPath,
+      aggregateMemoOpt,
+      placementGuard,
+      arrayRangeBounds = arrayRangeBounds,
+      passPosition = passPosition,
+      plainCalls = Some(this)
+    )
   private lazy val ordinaryScalarInputs: EvaluatorImpl = inputArrayPolicy(false)
 
   // Suppress asInstanceOf warning for GADT type handling (required for type parameter erasure)
@@ -2160,7 +2229,9 @@ private class EvaluatorImpl(
               resolvingNames,
               bindings,
               evalNameRef(_, _, sheet, clock, workbook, currentCell, asReference = true),
-              aggregateMemo
+              aggregateMemo,
+              // #863: a computed reference resolves as in a function's range slot
+              Some(referenceArgument(_, sheet, clock, workbook, currentCell))
             ) match
               // GH-630: a slot that IS an error value (`COUNT(#REF!)`, a name bound to `#N/A`)
               // follows the aggregate's error-argument policy, exactly as the Call form does
@@ -2177,6 +2248,20 @@ private class EvaluatorImpl(
                       evalAggregateNode(agg, range, targetSheet, clock, workbook)
                     }
                   case None => evalAggregateNode(agg, range, targetSheet, clock, workbook)
+
+      // #940: inside a plain cell's array-typed argument, a call evaluates as the plain cell calls
+      // it (IF's condition intersects), and the reference it returns reads whole
+      case call: TExpr.Call[?] if plainCalls.isDefined =>
+        plainCalls
+          .fold[Either[EvalError, Any]](Left(EvalError.EvalFailed("unreachable", None)))(
+            _.referenceArgument(call.asInstanceOf[TExpr[Any]], sheet, clock, workbook, currentCell)
+          )
+          .flatMap {
+            case RangeOperand(target, range) =>
+              derefRange(range, target, clock, workbook, currentCell)
+            case value => Right(value)
+          }
+          .asInstanceOf[Either[EvalError, A]]
 
       case call: TExpr.Call[?] =>
         evalCall(
@@ -2437,7 +2522,12 @@ private class EvaluatorImpl(
           Some(evalNameRef(_, _, sheet, clock, workbook, currentCell, asReference = true)),
         arrayRangeBounds = arrayRangeBounds,
         boundedArrayArg = Some((expr, bound) => evalArrayArg(expr, Some(bound))),
-        passPosition = passPosition
+        passPosition = passPosition,
+        // only a plain cell's array-typed argument differs from evalReference: no closure for an
+        // array-mode call
+        arrayTypedArg =
+          if allowArrayResults then None
+          else Some(referenceArgument(_, sheet, clock, workbook, currentCell, arrayTyped = true))
       )
     )
     // a reference position asks a function that returns a reference (`FunctionSpec.reference`)
@@ -2472,7 +2562,8 @@ private class EvaluatorImpl(
     sheet: Sheet,
     clock: Clock,
     workbook: Option[Workbook],
-    currentCell: Option[ARef]
+    currentCell: Option[ARef],
+    arrayTyped: Boolean = false
   )(using DateSystem): Either[EvalError, Any] =
     def whole(location: TExpr.RangeLocation)(using DateSystem): Either[EvalError, Any] =
       Evaluator
@@ -2524,14 +2615,35 @@ private class EvaluatorImpl(
           asReference = true
         )
       case TExpr.Let(letBindings, body) =>
-        evalLet(letBindings, body, sheet, clock, workbook, currentCell, referenceBody = true)
+        evalLet(
+          letBindings,
+          body,
+          sheet,
+          clock,
+          workbook,
+          currentCell,
+          referenceBody = true,
+          arrayTypedBody = arrayTyped
+        )
       // the slot's coercion is the consumer's: a reference, an array or a value reaches it as is,
       // and the consumer applies Excel's rule for each (an aggregate's rule for a value typed
       // into its argument list: `SUM("5")` is 5, `SUM("x")` is #VALUE!)
       case TExpr.Coerced(inner, _) =>
-        referenceArgument(inner.asInstanceOf[TExpr[Any]], sheet, clock, workbook, currentCell)
+        referenceArgument(
+          inner.asInstanceOf[TExpr[Any]],
+          sheet,
+          clock,
+          workbook,
+          currentCell,
+          arrayTyped
+        )
       case call: TExpr.Call[?] if Evaluator.referenceFunctions.contains(call.spec.name) =>
         evalCall(call, sheet, clock, workbook, currentCell, selectsReference = true)
+      case call: TExpr.Call[?] =>
+        eval(call.asInstanceOf[TExpr[Any]], sheet, clock, workbook, currentCell)
+      // #940: an operator expression in a plain cell's array-typed argument evaluates whole
+      case other if arrayTyped && !allowArrayResults =>
+        arrayTypedOperands.eval(other.asInstanceOf[TExpr[Any]], sheet, clock, workbook, currentCell)
       // `+range` is an operator with a value operand, not a reference (the ToolPak rule relies on
       // it): in a plain cell it is intersected like any operand
       case other => eval(other.asInstanceOf[TExpr[Any]], sheet, clock, workbook, currentCell)
@@ -2762,7 +2874,9 @@ private class EvaluatorImpl(
     clock: Clock,
     workbook: Option[Workbook],
     currentCell: Option[ARef],
-    referenceBody: Boolean = false
+    referenceBody: Boolean = false,
+    // #940: the body sits in a plain cell's array-typed argument (ROWS(LET(x,A1:C1,x*1)))
+    arrayTypedBody: Boolean = false
   )(using DateSystem): Either[EvalError, Any] =
     def scoped(env: Map[String, Any])(using DateSystem): EvaluatorImpl =
       new EvaluatorWithDepth(
@@ -2842,7 +2956,8 @@ private class EvaluatorImpl(
           sheet,
           clock,
           workbook,
-          currentCell
+          currentCell,
+          arrayTypedBody
         )
       else
         scoped(env).eval(
@@ -3631,7 +3746,8 @@ private class EvaluatorWithDepth(
   arrayRangeBounds: Option[CellRange => CellRange] = None,
   passPosition: EvalPosition = EvalPosition.None,
   // Only while evaluating a reference producer's scalar input; plain references still intersect.
-  preserveInputArrays: Boolean = false
+  preserveInputArrays: Boolean = false,
+  plainCalls: Option[EvaluatorImpl] = None
 ) extends EvaluatorImpl(
       allowArrayResults,
       bindings,
@@ -3641,7 +3757,8 @@ private class EvaluatorWithDepth(
       aggregateMemo,
       arrayRangeBounds = arrayRangeBounds,
       passPosition = passPosition,
-      preserveInputArrays = preserveInputArrays
+      preserveInputArrays = preserveInputArrays,
+      plainCalls = plainCalls
     ):
   override protected def currentDepth: Int = depth
   override protected def memoOpt: Option[Evaluator.EvalMemo] = memo

@@ -171,13 +171,46 @@ class DynamicCycleSpec extends FunSuite:
     messages(result).values.foreach(m => assert(m.contains(Prefix), m))
   }
 
-  test("#829: COUNTBLANK over a range holding its own cell reads it as the cycle's value") {
-    // a cyclic cell is not blank to COUNTBLANK (as a cyclic key is a non-match to a lookup): the
-    // re-entry failure is read as the cycle's value, the count completes, and no error is reported
-    val sheet = Sheet(S).put(ref"A1", formula("=COUNTBLANK(INDIRECT(\"A1:A2\"))"))
+  test(
+    "#916: COUNTBLANK and COUNTA over a range holding their own cell are the circular reference"
+  ) {
+    // the counts decide on the stored record alone, so the read of the evaluating cell used to
+    // pass them by: COUNTA counted the formula's own cell, COUNTBLANK read it as the cycle's value
+    List("COUNTBLANK", "COUNTA").foreach { fn =>
+      val text = s"=$fn(INDIRECT(\"A1:A2\"))"
+      val sheet = Sheet(S).put(ref"A1", formula(text)).put(ref"A2", num(7))
+      val result = assertStackIndependent(sheet)
+      assertEquals(
+        messages(result),
+        Map(ref"A1" -> s"Formula error in '$text': ${through(ref"A1")}")
+      )
+      assertEquals(valueAt(result, ref"A1"), None)
+    }
+  }
+
+  test("#916: a counted dynamic range that does not hold the formula's own cell still counts") {
+    val sheet = Sheet(S)
+      .put(ref"A1", num(1))
+      .put(ref"A2", CellValue.Text(""))
+      .put(ref"B1", formula("=COUNTA(INDIRECT(\"A1:A3\"))"))
+      .put(ref"B2", formula("=COUNTBLANK(INDIRECT(\"A1:A3\"))"))
+      .put(ref"B3", formula("=COUNT(INDIRECT(\"A1:A3\"))"))
     val result = assertStackIndependent(sheet)
     assertEquals(result.errors, Vector.empty)
-    assertEquals(valueAt(result, ref"A1"), Some(num(1)))
+    assertEquals(valueAt(result, ref"B1"), Some(num(2)))
+    assertEquals(valueAt(result, ref"B2"), Some(num(2)))
+    assertEquals(valueAt(result, ref"B3"), Some(num(1)))
+  }
+
+  test("#916: COUNTIF and COUNTIFS over a range holding their own cell are circular too") {
+    List("COUNTIF(INDIRECT(\"A1:A2\"),\">0\")", "COUNTIFS(INDIRECT(\"A1:A2\"),\"<>x\")").foreach {
+      body =>
+        val text = s"=$body"
+        val result =
+          assertStackIndependent(Sheet(S).put(ref"A1", formula(text)).put(ref"A2", num(7)))
+        assertEquals(result.errors.map(_.ref), Vector(ref"A1"), text)
+        assert(messages(result)(ref"A1").contains(through(ref"A1")), text)
+    }
   }
 
   test("#829: a direct evaluation meets the same circular reference") {

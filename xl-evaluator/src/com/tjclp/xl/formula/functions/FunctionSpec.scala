@@ -77,8 +77,8 @@ final case class FunctionFlags(
   /**
    * GH-935: the parameters Excel types as ARRAYS (SUMPRODUCT's, INDEX's first, ROWS' and COLUMNS'):
    * Excel evaluates an expression there whole in a plain cell too, so it depends on every cell of
-   * the ranges it holds. (xl's SUMPRODUCT and INDEX evaluate it whole; ROWS and COLUMNS still
-   * evaluate it in the formula's mode, a known difference.) Read by the cut rule's dependency gate
+   * the ranges it holds. (SUMPRODUCT and INDEX evaluate it as an array; ROWS and COLUMNS through
+   * `EvalContext.evalArrayTypedArg`, #940.) Read by the cut rule's dependency gate
    * (`CutReferences`), which decides whether a merge rewrites a formula.
    */
   arrayArguments: ArrayArguments = ArrayArguments.Off
@@ -249,6 +249,19 @@ final case class EvalContext(
     evalReference(expr)
 
   /**
+   * #940: an argument Excel types as an ARRAY (ROWS', COLUMNS': `FunctionFlags.arrayArguments`). A
+   * reference reads as [[evalReference]] does; an operator expression evaluates whole in either
+   * mode, so `ROWS(A1:C1*1)` in a plain cell is 1, not the intersection's `#VALUE!`. A function
+   * called inside it is evaluated as the plain cell evaluates it: IF's condition is a value,
+   * intersected (as in Excel), and the reference INDEX or OFFSET returns reads whole. Known gap
+   * (#940): Excel carries the array context into an array-accepting parameter of the nested call,
+   * so `ROWS(SUM(A1:A10*1))` off the range is 1 there and `#VALUE!` here; that needs per-parameter
+   * kinds.
+   */
+  private[formula] def evalArrayTypedArg(expr: TExpr[Any]): Either[EvalError, Any] =
+    operands.arrayTypedArg.fold(evalReference(expr))(_(expr))
+
+  /**
    * The reference an expression denotes, in either mode, as a
    * [[com.tjclp.xl.formula.eval.RangeOperand]] — a cell or range, a name or LET name bound to one,
    * the reference IF, IFS, CHOOSE or SWITCH select, the one OFFSET, INDIRECT or INDEX return — for
@@ -285,40 +298,22 @@ final case class EvalContext(
   private[formula] def resolveRangeTraced(
     location: TExpr.RangeLocation
   ): Either[EvalError, (Sheet, CellRange, Boolean)] =
-    location match
-      case TExpr.RangeLocation.Computed(expr) =>
-        // TExpr's result type is erased at this heterogeneous reference boundary.
-        evalReference(expr.asInstanceOf[TExpr[Any]]).flatMap {
-          case RangeOperand(target, range) => Right((target, range, false))
-          case CellValue.Error(error) => Left(EvalError.ErrorValue(error))
-          case array: ArrayResult =>
-            def unsupported = Left(
-              EvalError.EvalFailed(
-                "Computed range argument returned values; array-valued range arguments are unsupported",
-                None
-              )
-            )
-            if array.rows == 1 && array.cols == 1 then
-              array(0, 0) match
-                case CellValue.Error(error) => Left(EvalError.ErrorValue(error))
-                case _ => unsupported
-            else unsupported
-          case _ => Left(EvalError.ErrorValue(CellError.Value))
-        }
-      case _ =>
-        Evaluator.resolveRangeSlotTraced(
-          location,
-          sheet,
-          workbook,
-          operands.nameTrail,
-          bindings,
-          operands.nameReference.getOrElse { (name, scope) =>
-            // a context built outside the evaluator: the generic reference path
-            val named = scope.fold[TExpr[?]](TExpr.NameRef(name))(TExpr.SheetNameRef(_, name))
-            evalReference(named.asInstanceOf[TExpr[Any]])
-          },
-          aggregateMemo
-        )
+    Evaluator.resolveRangeSlotTraced(
+      location,
+      sheet,
+      workbook,
+      operands.nameTrail,
+      bindings,
+      operands.nameReference.getOrElse { (name, scope) =>
+        // a context built outside the evaluator: the generic reference path
+        val named = scope.fold[TExpr[?]](TExpr.NameRef(name))(TExpr.SheetNameRef(_, name))
+        evalReference(named.asInstanceOf[TExpr[Any]])
+      },
+      aggregateMemo,
+      // #723/#863: a computed reference evaluates in the reference class, as the typed Aggregate
+      // node's does (Evaluator.computedReference)
+      Some(evalReference)
+    )
 
   /**
    * #767: the slot of the pass this call's formula evaluates at, defined only for a top-level
@@ -365,7 +360,8 @@ object EvalContext:
     nameReference: Option[(String, Option[SheetName]) => Either[EvalError, Any]] = None,
     arrayRangeBounds: Option[CellRange => CellRange] = None,
     boundedArrayArg: Option[(TExpr[Any], CellRange => CellRange) => Either[EvalError, Any]] = None,
-    passPosition: EvalPosition = EvalPosition.None
+    passPosition: EvalPosition = EvalPosition.None,
+    arrayTypedArg: Option[TExpr[Any] => Either[EvalError, Any]] = None
   )
 
   private[formula] object Operands:
