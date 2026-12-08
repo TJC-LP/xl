@@ -257,6 +257,24 @@ class LegacyArrayMembersSpec extends FunSuite:
     }
   }
 
+  test("a range read that touches only formula cells of an array's range orders nothing") {
+    // B3, inside {=A1:A2*2} over B2:B3, holds a formula of its own; A2 reads B3:B4. The real
+    // dependencies (B3 <- A1, A2 <- B3, B2 <- A1:A2) have no cycle, so nothing is circular
+    val wb = Workbook(
+      Vector(
+        Sheet(S)
+          .put(ref"A1", num(10))
+          .put(ref"A2", CellValue.Formula("SUM(B3:B4)", Some(num(0))))
+          .put(ref"B2", cse("A1:A2*2", CellRange(ref"B2", ref"B3"), 20))
+          .put(ref"B3", CellValue.Formula("A1*5", Some(num(0))))
+      )
+    )
+    val result = wb.recalculate()
+    assertEquals(result.errors, Vector.empty)
+    assertEquals(value(result.workbook, ref"A2"), Some(num(50)))
+    assertEquals(value(result.workbook, ref"B2"), Some(num(20)))
+  }
+
   test("the fill rule: one row repeats down, one column across, past the result is #N/A") {
     val range = CellRange(ref"E1", ref"G2")
     val wb = Workbook(

@@ -181,7 +181,7 @@ object WriteCommands:
     clock: Option[Clock] = None,
     widen: Boolean = false
   ): IO[String] =
-    refuseXlsbArrayEdit(wb0, outputPath, Map(sheetName -> modifiedRefs0)) *>
+    refuseXlsbArrayEdit(wb0(_).toOption, outputPath, Map(sheetName -> modifiedRefs0)) *>
       writeRefreshed(
         wb0,
         sheetName,
@@ -1592,29 +1592,50 @@ object WriteCommands:
    * states of the same workbook. Sheets that did not exist before are dirty in full.
    */
   private def changedRefs(before: Workbook, after: Workbook): Map[SheetName, Set[ARef]] =
-    diffRefs(before, after, renamed = false)
+    diffRefs(before, after, None)
 
   /**
    * #949: the cells an edit wrote, which keep their values through the recalculation: as
-   * [[changedRefs]], but a sheet renamed in place (its old name gone, at the same position) is
-   * compared with its old self, so a rename does not pin every cell on it.
+   * [[changedRefs]], but a renamed sheet is compared with its old self ([[oldSelf]]), so a rename
+   * does not pin every cell on it.
    */
-  private def writtenRefs(before: Workbook, after: Workbook): Map[SheetName, Set[ARef]] =
-    diffRefs(before, after, renamed = true)
+  private def writtenRefs(
+    before: Workbook,
+    after: Workbook,
+    renames: Map[String, String]
+  ): Map[SheetName, Set[ARef]] =
+    diffRefs(before, after, Some(renames))
+
+  /**
+   * #949: a sheet of `after` as it was in `before`: by name; else through `renames` (new name to
+   * old, as a batch's rename ops give it); else, with no renames known, a sheet renamed in place
+   * (its old name gone, at the same position).
+   */
+  private def oldSelf(
+    before: Workbook,
+    after: Workbook,
+    renames: Map[String, String]
+  ): (Sheet, Int) => Option[Sheet] =
+    val previous = before.sheets.map(s => s.name -> s).toMap
+    val current = after.sheets.iterator.map(_.name).toSet
+    def named(name: String) = before.sheets.find(_.name.value.equalsIgnoreCase(name))
+    (sheet, index) =>
+      previous.get(sheet.name).orElse {
+        if renames.nonEmpty then
+          renames.find(_._1.equalsIgnoreCase(sheet.name.value)).flatMap(e => named(e._2))
+        else before.sheets.lift(index).filterNot(s => current.contains(s.name))
+      }
 
   private def diffRefs(
     before: Workbook,
     after: Workbook,
-    renamed: Boolean
+    renames: Option[Map[String, String]]
   ): Map[SheetName, Set[ARef]] =
     val previous = before.sheets.map(s => s.name -> s).toMap
-    val current = after.sheets.iterator.map(_.name).toSet
+    val matched = renames.map(oldSelf(before, after, _))
     after.sheets.iterator.zipWithIndex
       .map { (sheet, index) =>
-        val old = previous.get(sheet.name).orElse {
-          if renamed then before.sheets.lift(index).filterNot(s => current.contains(s.name))
-          else None
-        }
+        val old = matched.fold(previous.get(sheet.name))(_(sheet, index))
         old match
           case None => sheet.name -> sheet.cells.refs.toSet
           case Some(old) =>
@@ -1813,7 +1834,8 @@ object WriteCommands:
     before: Workbook,
     editedRaw: Workbook,
     clock: Clock = Clock.system,
-    pinWrites: Boolean = false
+    pinWrites: Boolean = false,
+    renames: Map[String, String] = Map.empty
   ): (Workbook, RecalcResult) =
     // GH-935 review 3: a dynamic array a merge truncated spills again once nothing blocks it (an
     // unmerge, a styles clear); its new cells are changes like any other
@@ -1834,7 +1856,7 @@ object WriteCommands:
         edited,
         seeds,
         clock,
-        if pinWrites then writtenRefs(before, edited) else Map.empty
+        if pinWrites then writtenRefs(before, edited, renames) else Map.empty
       )
     val written = applyConeCaches(edited, result.workbook, cone)
     (written, scopeToCone(result, cone, written))
@@ -1861,12 +1883,18 @@ object WriteCommands:
     mutating: Boolean,
     outputPath: Path,
     policy: WritePolicy,
-    clock: Clock = Clock.system
+    clock: Clock = Clock.system,
+    renames: Map[String, String] = Map.empty
   ): IO[(Workbook, Option[RecalcResult], Option[String])] =
-    refuseXlsbArrayEdit(before, outputPath, changedRefs(before, edited)) *> {
+    // #949: a renamed sheet's arrays are found on its old self
+    val old = oldSelf(before, edited, renames)
+    val oldByName = edited.sheets.zipWithIndex.flatMap((s, i) => old(s, i).map(s.name -> _)).toMap
+    refuseXlsbArrayEdit(oldByName.get, outputPath, writtenRefs(before, edited, renames)) *> {
       if mutating && !policy.noRecalc then
         MemoryGuard
-          .blocking(outputPath, "recalc")(scopedRecalc(before, edited, clock, pinWrites = true))
+          .blocking(outputPath, "recalc")(
+            scopedRecalc(before, edited, clock, pinWrites = true, renames = renames)
+          )
           .map { (written, result) =>
             (written, Some(result), Some(formatRecalcSummary(result)))
           }
@@ -1879,15 +1907,14 @@ object WriteCommands:
    * writer saves only the values recalculation gives them.
    */
   private def refuseXlsbArrayEdit(
-    wb: Workbook,
+    sheetBefore: SheetName => Option[Sheet],
     outputPath: Path,
     targets: Map[SheetName, Set[ARef]]
   ): IO[Unit] =
     val xlsb = outputPath.getFileName.toString.toLowerCase(java.util.Locale.ROOT).endsWith(".xlsb")
     // One scan per edited sheet, and only for an .xlsb output.
     def arrays(sheet: SheetName): Vector[(ARef, CellRange)] =
-      wb(sheet).fold(
-        _ => Vector.empty,
+      sheetBefore(sheet).fold(Vector.empty)(
         _.cells.iterator
           .map(c => c.ref -> c.value)
           .collect {
@@ -2128,8 +2155,15 @@ object WriteCommands:
               val mutating =
                 result.scoped.map(_.op).exists(isCellMutating) || nameEdit || unmerged ||
                   MetadataChanges.readers(wb, updatedWb).nonEmpty
-              refreshDependents(wb, updatedWb, mutating, outputPath, policy, clock).flatMap {
-                (refreshedWb, recalcOpt, refreshLine) =>
+              // #949: each renamed sheet's name now, to its name before the batch
+              val renames = result.scoped.map(_.op).foldLeft(Map.empty[String, String]) {
+                case (m, BatchParser.BatchOp.RenameSheet(from, to)) =>
+                  val was = m.find(_._1.equalsIgnoreCase(from))
+                  m.filterNot(_._1.equalsIgnoreCase(from)) + (to -> was.fold(from)(_._2))
+                case (m, _) => m
+              }
+              refreshDependents(wb, updatedWb, mutating, outputPath, policy, clock, renames)
+                .flatMap { (refreshedWb, recalcOpt, refreshLine) =>
                   // GH-869: widen the never-sized columns a put/putf number would overflow
                   val written0 = BatchParser
                     .putTargets(refreshedWb, sheetOpt, result.scoped)
@@ -2166,7 +2200,7 @@ object WriteCommands:
                       }
                     }
                   }
-              }
+                }
             }
         }
       }

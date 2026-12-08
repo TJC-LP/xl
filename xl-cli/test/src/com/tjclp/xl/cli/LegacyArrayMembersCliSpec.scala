@@ -176,6 +176,46 @@ class LegacyArrayMembersCliSpec extends CatsEffectSuite:
       assertEquals(c1Xlsx, Some(num(141)))
   }
 
+  test(
+    "a renamed sheet is matched to its old self: .xlsb refuses, and an added tab moves nothing"
+  ) {
+    val renamePut =
+      """[{"op":"rename-sheet","from":"S","to":"Model"},""" +
+        """{"op":"put","sheet":"Model","ref":"B3","value":99}]"""
+    // [S0, S]; a tab added between them shifts S's position before the rename
+    val twoTabs =
+      Workbook(Vector(Sheet(SheetName.unsafe("S0")).put(ref"A1", num(1))) ++ book().sheets)
+    def cell(p: Path, at: ARef): IO[Option[CellValue]] =
+      ExcelIO.instance[IO].read(p).map { wb =>
+        wb.sheets.find(_.name.value == "Model").flatMap(_.cells.get(at)).map(_.value).map {
+          case CellValue.Formula(_, Some(cached), _) => cached
+          case other => other
+        }
+      }
+    for
+      src <- xlsbSource(book())
+      out <- xlsbOut()
+      run <- CliHarness.run(List("-f", src.toString, "-o", out.toString, "batch", "-"), renamePut)
+      written <- IO.blocking(Files.exists(out))
+      src2 <- source(twoTabs)
+      out2 <- outPath()
+      run2 <- CliHarness.run(
+        List("-f", src2.toString, "-o", out2.toString, "batch", "-"),
+        """[{"op":"add-sheet","name":"New","after":"S0"},""" +
+          """{"op":"rename-sheet","from":"S","to":"Model"},""" +
+          """{"op":"put","sheet":"Model","ref":"A2","value":30}]"""
+      )
+      b3 <- cell(out2, ref"B3")
+      c1 <- cell(out2, ref"C1")
+    yield
+      assertNotEquals(run.exit, 0, run.toString)
+      assert(run.toString.contains("edit XLSB formula group"), run.toString)
+      assert(!written, "nothing is written")
+      ok(run2)
+      assertEquals(b3, Some(num(60)))
+      assertEquals(c1, Some(num(61)))
+  }
+
   test("an .xlsb book with a CSE array saves after put and recalc, the array intact") {
     for
       src <- xlsbSource(book())
