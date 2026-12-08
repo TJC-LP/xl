@@ -290,7 +290,15 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     ctx: EvalContext,
     acc: A
   ): Either[EvalError, A] =
-    if agg.countsNonEmpty then
+    // #916: the counts decide on the record alone and never resolve the cell, so a read of the cell
+    // a pass is evaluating (a range computed at run time that holds the formula's own cell) must
+    // reach its guard here, as a numeric fold's read does through the cell reader
+    val reentry =
+      if agg.countsNonEmpty || agg.countsEmpty then
+        ctx.placementGuard.filter(!_.positioned).flatMap(_.check(targetSheet, at))
+      else None
+    if reentry.nonEmpty then Left(reentry.getOrElse(notAReference(agg)))
+    else if agg.countsNonEmpty then
       // COUNTA mode: count any non-empty cell
       cellValue match
         case CellValue.Empty => Right(acc)

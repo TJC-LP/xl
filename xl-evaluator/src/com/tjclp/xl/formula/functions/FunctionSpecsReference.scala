@@ -232,8 +232,10 @@ trait FunctionSpecsReference extends FunctionSpecsBase:
    * ROWS' and COLUMNS' argument is Excel's reference class: a reference it evaluates to — one IF or
    * CHOOSE select, the one OFFSET, INDIRECT or INDEX return, a name bound to one — is counted
    * without reading it (`ROWS(OFFSET(A:A,0,1))` is 1048576), an array by its shape, a scalar as
-   * 1x1. In a plain cell the argument's value positions intersect as everywhere else
-   * (`ROWS(IF(A1:A10>2,A1:A10,A1:A3))` in a row where the condition fails is 3).
+   * 1x1. The argument is array-typed (#940): an operator expression evaluates whole in a plain cell
+   * too (`ROWS(A1:C1*1)` is 1), while a function called inside it keeps its own parameters' typing,
+   * so IF's condition still intersects (`ROWS(IF(A1:A10>2,A1:A10,A1:A3))` in a row where the
+   * condition fails is 3).
    *
    * #725: an argument that evaluates to an error value is that error, as in Excel: the `#REF!` an
    * OFFSET off the grid or an INDIRECT to a missing sheet computes instead of a reference
@@ -243,7 +245,8 @@ trait FunctionSpecsReference extends FunctionSpecsBase:
    */
   @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
   private def dimensions(ctx: EvalContext, expr: TExpr[?]): Either[EvalError, (Int, Int)] =
-    ctx.evalReference(expr.asInstanceOf[TExpr[Any]]).flatMap {
+    // #940: the argument is array-typed, so an operator expression counts whole in a plain cell
+    ctx.evalArrayTypedArg(expr.asInstanceOf[TExpr[Any]]).flatMap {
       case RangeOperand(_, range) => Right((range.height, range.width))
       case ar: ArrayResult => Right((ar.rows, ar.cols))
       case cell: CellValue =>
