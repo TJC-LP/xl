@@ -407,7 +407,7 @@ private[xl] object ValueDependencies:
 
     private def fold(sheet: SheetName): String = sheet.value.toLowerCase(java.util.Locale.ROOT)
 
-  private def referenceDefinition(expr: TExpr[?]): Boolean = expr match
+  private[graph] def referenceDefinition(expr: TExpr[?]): Boolean = expr match
     // Literal range bindings are substituted by the parser and skipped by LET evaluation.
     case _: TExpr.RangeRef | _: TExpr.SheetRange => true
     case _ => Evaluator.denotesReference(expr)

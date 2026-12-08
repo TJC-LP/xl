@@ -1147,6 +1147,26 @@ object DependencyGraph:
     (sheet, range) => range.cells.map(ref => QualifiedRef(sheet, ref)).toSet
 
   /**
+   * #1006: a plain-reference LET binding in scope: its reads as a value and for its address alone,
+   * each walked once, at its definition, however many uses read it (bindings chained through
+   * `IF(c, a, a)` would otherwise re-walk one another exponentially).
+   */
+  private final class LetBound(read: Boolean => Set[QualifiedRef]):
+    lazy val asValue: Set[QualifiedRef] = read(false)
+    lazy val asAddress: Set[QualifiedRef] = read(true)
+    def apply(referenceOnly: Boolean): Set[QualifiedRef] =
+      if referenceOnly then asAddress else asValue
+  private type LetScope = Map[String, LetBound]
+  private val NoBindings: LetScope = Map.empty
+
+  /** #1006: a LET node of one formula's tree, by identity (the same text twice is two nodes). */
+  private final class LetNode(val expr: TExpr[?]):
+    override def equals(other: Any): Boolean = other match
+      case node: LetNode => node.expr eq expr
+      case _ => false
+    override def hashCode: Int = System.identityHashCode(expr)
+
+  /**
    * GH-522: set union that iterates the smaller side into the larger — `Set(oneRef) ++ rangeSet`
    * walks all 5,000 range elements today, once per operator node above a range reference. Union is
    * commutative, and any result with more than 4 elements is a CHAMP HashSet whose iteration order
@@ -1345,7 +1365,7 @@ object DependencyGraph:
             resolve
           )
         case _ => resolve
-    def locCells(location: TExpr.RangeLocation): Set[QualifiedRef] =
+    def locCells(location: TExpr.RangeLocation, env: LetScope = NoBindings): Set[QualifiedRef] =
       location match
         case TExpr.RangeLocation.Local(range, _) => cellsFor(currentSheet, range)
         case TExpr.RangeLocation.CrossSheet(sheet, range, _) =>
@@ -1362,9 +1382,11 @@ object DependencyGraph:
             case Some(qualifier) => go(TExpr.SheetNameRef(canonicalSheet(qualifier), name))
         // GH-612: an error in a range slot has no cells
         case TExpr.RangeLocation.Error(_, _) => Set.empty
-        // GH-710: a LET name — its binding's value expression contributes the edges
-        case TExpr.RangeLocation.Binding(_) => Set.empty
-        case TExpr.RangeLocation.Computed(expr) => go(expr)
+        // GH-710: a LET name — its binding's value expression contributes the edges, read where
+        // the binding is defined unless it is a plain reference (#1006), read here instead
+        case TExpr.RangeLocation.Binding(name) =>
+          env.get(name).fold(Set.empty[QualifiedRef])(_(false))
+        case TExpr.RangeLocation.Computed(expr) => walk(reader, false, env)(expr)
 
     def fixedIndex(expr: TExpr[?]): Option[Int] =
       def number(value: Any): Option[Int] = value match
@@ -1440,13 +1462,15 @@ object DependencyGraph:
 
     // #941: a range argument read for its address alone (ROWS(A1:A2)) adds no ordering edge; a
     // computed one still reads its selectors, and a defined name stays conservative
-    def addressCells(at: Option[ARef])(location: TExpr.RangeLocation): Set[QualifiedRef] =
+    def addressCells(at: Option[ARef], env: LetScope)(
+      location: TExpr.RangeLocation
+    ): Set[QualifiedRef] =
       location match
         case TExpr.RangeLocation.Local(_, _) | TExpr.RangeLocation.CrossSheet(_, _, _) |
             TExpr.RangeLocation.External(_, _, _, _) | TExpr.RangeLocation.Error(_, _) |
             TExpr.RangeLocation.Binding(_) =>
           Set.empty
-        case TExpr.RangeLocation.Computed(expr) => walk(at, referenceOnly = true)(expr)
+        case TExpr.RangeLocation.Computed(expr) => walk(at, referenceOnly = true, env)(expr)
         case named: TExpr.RangeLocation.Name =>
           if staticName(named) then Set.empty else locCells(named)
 
@@ -1459,8 +1483,35 @@ object DependencyGraph:
     // #941: `referenceOnly`, set only when ordering (`preciseLookups`): `e` sits where its
     // reference's address or shape is read, never its value (ROW(A1), ROWS(IF(…, A1:A3, …))), so a
     // plain reference there is no edge. Whatever computes the reference is still a value read.
-    def walk(at: Option[ARef], referenceOnly: Boolean = false)(e: TExpr[?]): Set[QualifiedRef] =
-      def go(child: TExpr[?]): Set[QualifiedRef] = walk(at)(child)
+    // #1006: `env`, the plain-reference LET bindings in scope (only when ordering), each read
+    // where it is used, in that use's mode, as ValueDependencies.Reader reads them
+    // #1006: each LET node's reads, per mode and position. A node's bindings and body sit in one
+    // lexical scope wherever the walk reaches it, so a LET nested in a binding value, which its
+    // enclosing binding reads once for its address and once as a value, is walked once per mode
+    // however deep the nesting, not 2^depth times
+    lazy val letReads =
+      scala.collection.mutable.HashMap.empty[(LetNode, Boolean, Option[ARef]), Set[QualifiedRef]]
+    def walk(at: Option[ARef], referenceOnly: Boolean = false, env: LetScope = NoBindings)(
+      e: TExpr[?]
+    ): Set[QualifiedRef] =
+      def go(child: TExpr[?]): Set[QualifiedRef] = walk(at, false, env)(child)
+      def bound(name: String): Set[QualifiedRef] =
+        env.get(name).fold(Set.empty[QualifiedRef])(_(referenceOnly))
+      // GH-193: LET — union of binding-value and body dependencies
+      def letCells(let: TExpr.Let[?]): Set[QualifiedRef] =
+        // #941: the body keeps its position. A binding is read as a value where it is defined
+        // (conservative) — except, when ordering, a plain reference (#1006): binding one reads
+        // nothing, so it is read at each use instead, in that use's mode, and
+        // `ROWS(LET(x,A1:A3,x))` in A1 is no cycle while `LET(x,A1:A3,SUM(x))` still reads
+        val (scoped, reads) = let.bindings.foldLeft((env, Set.empty[QualifiedRef])) {
+          case ((scope, acc), (name, value)) =>
+            if preciseLookups && ValueDependencies.referenceDefinition(value) then
+              // the reference's own selectors (OFFSET's base and offsets) are still read
+              val binding = LetBound(walk(at, _, scope)(value))
+              (scope.updated(name, binding), union(acc, binding.asAddress))
+            else (scope - name, union(acc, walk(at, false, scope)(value)))
+        }
+        union(reads, walk(at, referenceOnly, scoped)(let.body))
       def point(sheet: SheetName, ref: ARef): Set[QualifiedRef] =
         if referenceOnly then Set.empty else Set(QualifiedRef(sheet, ref))
       def area(sheet: SheetName, range: CellRange): Set[QualifiedRef] =
@@ -1491,7 +1542,7 @@ object DependencyGraph:
         case TExpr.Percent(x) => go(x)
 
         // Reference functions
-        case TExpr.Aggregate(_, location) => locCells(location)
+        case TExpr.Aggregate(_, location) => locCells(location, env)
 
         case TableColumnReferences.Ref(_) if referenceOnly => Set.empty
         case TableColumnReferences.Ref(column) =>
@@ -1551,21 +1602,25 @@ object DependencyGraph:
                 ValueDependencies.cellPositionOnlyInfoTypes
               )
             value match
-              case ArgValue.Expr(expr) => union(acc, walk(inner, addressOnly)(expr))
-              case ArgValue.Range(range) if addressOnly => union(acc, addressCells(inner)(range))
+              case ArgValue.Expr(expr) => union(acc, walk(inner, addressOnly, env)(expr))
+              case ArgValue.Range(range) if addressOnly =>
+                union(acc, addressCells(inner, env)(range))
               case ArgValue.Range(_) if index == 1 && selected.isDefined =>
                 union(acc, selected.getOrElse(Set.empty))
-              case ArgValue.Range(range) => union(acc, locCells(range))
+              case ArgValue.Range(range) => union(acc, locCells(range, env))
           }
 
-        // GH-193: LET — union of binding-value and body dependencies; BindingRef has none
-        case TExpr.Let(bindings, body) =>
-          // #941: the body keeps its position; a binding is read as a value (conservative)
-          bindings.foldLeft(walk(at, referenceOnly)(body)) { case (acc, (_, value)) =>
-            union(acc, go(value))
-          }
-        case TExpr.BindingRef(_) => Set.empty
-        case TExpr.CoercedBindingRef(_, _) => Set.empty
+        case let @ TExpr.Let(_, _) if preciseLookups =>
+          val key = (LetNode(let), referenceOnly, at)
+          letReads.get(key) match
+            case Some(reads) => reads
+            case None =>
+              val reads = letCells(let)
+              letReads.update(key, reads)
+              reads
+        case let @ TExpr.Let(_, _) => letCells(let)
+        case TExpr.BindingRef(name) => bound(name)
+        case TExpr.CoercedBindingRef(name, _) => bound(name)
 
         // GH-384: resolve the defined name and recurse into its refersTo, qualifying its
         // same-sheet refs to the DEFINING sheet — =IF(case=2, ...) contributes an edge to the
@@ -1586,7 +1641,7 @@ object DependencyGraph:
           expandName(Some(canonicalSheet(qualifier)), name)
 
         // GH-306: runtime coercion wrapper — transparent for analysis
-        case TExpr.Coerced(inner, _) => walk(at, referenceOnly)(inner)
+        case TExpr.Coerced(inner, _) => walk(at, referenceOnly, env)(inner)
 
         // Literals and nullary functions (no dependencies)
         case TExpr.Lit(_) => Set.empty

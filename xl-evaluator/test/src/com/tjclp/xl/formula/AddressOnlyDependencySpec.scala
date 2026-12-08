@@ -130,13 +130,73 @@ class AddressOnlyDependencySpec extends FunSuite:
     assertEquals(circular(recalc(wb)), Set("A3"))
   }
 
-  // Pending (#1006): the graph reads every LET binding as a value (BindingRef adds no edge of its own), so
-  // a plain-reference binding counted by ROWS is still a false cycle; the eval --at placement
-  // check (ValueDependencies) already accepts it. A conservative over-report, never a stale value.
-  test("#941 PENDING: a LET-bound reference counted by ROWS is not circular".fail) {
-    val result = recalc(book("A1" -> "ROWS(LET(x,A1:A3,x))"))
-    assertEquals(circular(result), Set.empty[String])
+  // #1006: a LET binding that is a plain reference reads nothing where it is bound; each use reads
+  // it in its own mode, as the eval --at placement check (ValueDependencies) does
+  List(
+    ("A1", "ROWS(LET(x,A1:A3,x))", 3),
+    ("A1", "LET(x,A1:A3,ROWS(x))", 3),
+    ("A2", "LET(x,A1:A3,y,x,COLUMNS(y)+ROW(x))", 2),
+    ("A1", "LET(x,A1,ROW(x))", 1),
+    ("A1", "LET(x,OFFSET(A1,0,0,3,1),ROWS(x))", 3)
+  ).foreach { (at, formula, expected) =>
+    test(s"#1006: $formula in $at reads its bound reference for its address only") {
+      val result = recalc(book(at -> formula))
+      assertEquals(circular(result), Set.empty[String], formula)
+      assertEquals(cached(result, at), number(expected), formula)
+    }
+  }
+
+  test("#1006: a bound reference read as a value is still circular, at every use site") {
+    List(
+      "LET(x,A1:A3,SUM(x))",
+      "LET(x,A1:A3,ROWS(x)+SUM(x))",
+      "LET(x,A1,x+1)",
+      "LET(x,A1:A3,y,x,SUM(y))",
+      "LET(x,A1:A3,SUMIF(x,\">0\"))",
+      "LET(x,A1:A3,ROWS(x)+LET(x,5,x))+LET(y,A1,y)"
+    ).foreach { formula =>
+      assertEquals(circular(recalc(book("A1" -> formula))), Set("A1"), formula)
+    }
+  }
+
+  test("#1006: a bound reference read as a value still orders its precedent first") {
+    // B1..B3 are formulas the reader must follow; written after it so insertion order is wrong
+    val wb = book(
+      "A1" -> "LET(x,B1:B3,SUM(x))",
+      "A2" -> "LET(x,B1:B3,SUMIF(x,\">1\"))",
+      "A3" -> "LET(x,B2,y,x,y*10)",
+      "B1" -> "C1+1",
+      "B2" -> "C1+2",
+      "B3" -> "C1+3",
+      "C1" -> "1"
+    )
+    val result = recalc(wb)
+    assertEquals(result.errors, Vector.empty)
+    assertEquals(cached(result, "A1"), number(9))
+    assertEquals(cached(result, "A2"), number(9))
+    assertEquals(cached(result, "A3"), number(30))
+  }
+
+  test("#1006: bindings chained through IF(c, a, a) are walked once each, not exponentially") {
+    val depth = sys.props.get("xl.test.letChainDepth").flatMap(_.toIntOption).getOrElse(40)
+    val chain = (1 until depth).map(i => s"v_$i,IF(C1,v_${i - 1},v_${i - 1})").mkString(",")
+    val wb = book("A1" -> s"LET(v_0,B1:B3,$chain,ROWS(v_${depth - 1}))", "C1" -> "TRUE")
+    val result = recalc(wb)
+    assertEquals(result.errors, Vector.empty)
     assertEquals(cached(result, "A1"), number(3))
+  }
+
+  test("#1006: LETs nested through binding values are walked once per level, not exponentially") {
+    // LET(v_1,LET(v_2,…LET(v_30,B1:B3,v_30)…,v_2+0),v_1+0): each binding is itself a LET, read
+    // both for its address (where it is bound) and as a value (in its body)
+    val depth = 30
+    val nested = (1 to depth).foldRight("B1:B3") { (i, inner) =>
+      if i == depth then s"LET(v_$i,$inner,v_$i)" else s"LET(v_$i,$inner,SUM(v_$i)+0)"
+    }
+    val wb = book("A1" -> nested, "B1" -> "C1+1", "B2" -> "C1+2", "B3" -> "C1+3", "C1" -> "1")
+    val result = recalc(wb)
+    assertEquals(result.errors, Vector.empty)
+    assertEquals(cached(result, "A1"), number(9))
   }
 
   test("#941: the dependency index (deps, structural edits) still records the address read") {
