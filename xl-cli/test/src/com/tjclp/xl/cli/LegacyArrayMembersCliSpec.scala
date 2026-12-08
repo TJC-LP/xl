@@ -216,6 +216,56 @@ class LegacyArrayMembersCliSpec extends CatsEffectSuite:
       assertEquals(c1, Some(num(61)))
   }
 
+  test("a sheet name reused in a batch is matched by the sheet it now names, not the old one") {
+    // S holds the array, P is plain. A swap S <-> P through T leaves the array on "P"; a rename
+    // S -> X then add-sheet S leaves a new, empty "S". Neither new sheet is its namesake's old self
+    val twoTabs =
+      Workbook(book().sheets :+ Sheet(SheetName.unsafe("P")).put(ref"A1", num(1)))
+    val swap =
+      """{"op":"rename-sheet","from":"S","to":"T"},{"op":"rename-sheet","from":"P","to":"S"},""" +
+        """{"op":"rename-sheet","from":"T","to":"P"}"""
+    val reuse = """{"op":"rename-sheet","from":"S","to":"X"},{"op":"add-sheet","name":"S"}"""
+    def cell(p: Path, sheet: String, at: ARef): IO[Option[CellValue]] =
+      ExcelIO.instance[IO].read(p).map { wb =>
+        wb.sheets.find(_.name.value == sheet).flatMap(_.cells.get(at)).map(_.value).map {
+          case CellValue.Formula(_, Some(cached), _) => cached
+          case other => other
+        }
+      }
+    def run(src: Path, out: Path, ops: String) =
+      CliHarness.run(List("-f", src.toString, "-o", out.toString, "batch", "-"), s"[$ops]")
+    for
+      xlsx <- source(twoTabs)
+      xlsb <- xlsbSource(twoTabs)
+      swapOut <- outPath()
+      swapRun <- run(xlsx, swapOut, swap + """,{"op":"put","sheet":"P","ref":"A2","value":30}""")
+      _ = ok(swapRun)
+      swapB3 <- cell(swapOut, "P", ref"B3")
+      swapXlsb <- xlsbOut()
+      swapRefused <- run(
+        xlsb,
+        swapXlsb,
+        swap + """,{"op":"put","sheet":"P","ref":"B3","value":99}"""
+      )
+      reuseOut <- xlsbOut()
+      reuseRun <- run(
+        xlsb,
+        reuseOut,
+        reuse + """,{"op":"put","sheet":"X","ref":"A2","value":30}"""
+      )
+      _ = ok(reuseRun)
+      reuseB3 <- cell(reuseOut, "X", ref"B3")
+      reuseC1 <- cell(reuseOut, "X", ref"C1")
+    yield
+      ok(swapRun)
+      assertEquals(swapB3, Some(num(60)))
+      assertNotEquals(swapRefused.exit, 0, swapRefused.toString)
+      assert(swapRefused.toString.contains("edit XLSB formula group"), swapRefused.toString)
+      ok(reuseRun) // the new, empty "S" is no edit to the old S's array
+      assertEquals(reuseB3, Some(num(60)))
+      assertEquals(reuseC1, Some(num(61)))
+  }
+
   test("an .xlsb book with a CSE array saves after put and recalc, the array intact") {
     for
       src <- xlsbSource(book())

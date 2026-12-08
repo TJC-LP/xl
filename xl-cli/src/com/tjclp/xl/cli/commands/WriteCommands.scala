@@ -1602,37 +1602,56 @@ object WriteCommands:
   private def writtenRefs(
     before: Workbook,
     after: Workbook,
-    renames: Map[String, String]
+    origins: Map[String, Option[String]]
   ): Map[SheetName, Set[ARef]] =
-    diffRefs(before, after, Some(renames))
+    diffRefs(before, after, Some(origins))
 
   /**
-   * #949: a sheet of `after` as it was in `before`: by name; else through `renames` (new name to
-   * old, as a batch's rename ops give it); else, with no renames known, a sheet renamed in place
-   * (its old name gone, at the same position).
+   * #949: a sheet of `after` as it was in `before`. `origins` ([[sheetOrigins]]) wins: a name a
+   * batch renamed to or added names that sheet's origin (`None` for a new one), even when an old
+   * sheet had the same name. Any other sheet is its namesake; with no origins known, a sheet
+   * renamed in place (its old name gone, at the same position) is matched by position.
    */
   private def oldSelf(
     before: Workbook,
     after: Workbook,
-    renames: Map[String, String]
+    origins: Map[String, Option[String]]
   ): (Sheet, Int) => Option[Sheet] =
     val previous = before.sheets.map(s => s.name -> s).toMap
     val current = after.sheets.iterator.map(_.name).toSet
     def named(name: String) = before.sheets.find(_.name.value.equalsIgnoreCase(name))
     (sheet, index) =>
-      previous.get(sheet.name).orElse {
-        if renames.nonEmpty then
-          renames.find(_._1.equalsIgnoreCase(sheet.name.value)).flatMap(e => named(e._2))
-        else before.sheets.lift(index).filterNot(s => current.contains(s.name))
-      }
+      origins.get(sheetKey(sheet.name.value)) match
+        case Some(origin) => origin.flatMap(named)
+        case None =>
+          previous.get(sheet.name).orElse {
+            if origins.nonEmpty then None
+            else before.sheets.lift(index).filterNot(s => current.contains(s.name))
+          }
+
+  private def sheetKey(name: String): String = name.toLowerCase(java.util.Locale.ROOT)
+
+  /**
+   * #949: where each sheet a batch renamed or added came from, by its name now (lower-cased): the
+   * name it had before the batch, or `None` for a sheet the batch added. Sheet names are
+   * case-insensitive, as in Excel.
+   */
+  private def sheetOrigins(ops: Vector[BatchParser.BatchOp]): Map[String, Option[String]] =
+    ops.foldLeft(Map.empty[String, Option[String]]) {
+      case (m, BatchParser.BatchOp.RenameSheet(from, to)) =>
+        val key = sheetKey(from)
+        (m - key) + (sheetKey(to) -> m.getOrElse(key, Some(from)))
+      case (m, BatchParser.BatchOp.AddSheet(name, _)) => m + (sheetKey(name) -> None)
+      case (m, _) => m
+    }
 
   private def diffRefs(
     before: Workbook,
     after: Workbook,
-    renames: Option[Map[String, String]]
+    origins: Option[Map[String, Option[String]]]
   ): Map[SheetName, Set[ARef]] =
     val previous = before.sheets.map(s => s.name -> s).toMap
-    val matched = renames.map(oldSelf(before, after, _))
+    val matched = origins.map(oldSelf(before, after, _))
     after.sheets.iterator.zipWithIndex
       .map { (sheet, index) =>
         val old = matched.fold(previous.get(sheet.name))(_(sheet, index))
@@ -1835,7 +1854,7 @@ object WriteCommands:
     editedRaw: Workbook,
     clock: Clock = Clock.system,
     pinWrites: Boolean = false,
-    renames: Map[String, String] = Map.empty
+    origins: Map[String, Option[String]] = Map.empty
   ): (Workbook, RecalcResult) =
     // GH-935 review 3: a dynamic array a merge truncated spills again once nothing blocks it (an
     // unmerge, a styles clear); its new cells are changes like any other
@@ -1856,7 +1875,7 @@ object WriteCommands:
         edited,
         seeds,
         clock,
-        if pinWrites then writtenRefs(before, edited, renames) else Map.empty
+        if pinWrites then writtenRefs(before, edited, origins) else Map.empty
       )
     val written = applyConeCaches(edited, result.workbook, cone)
     (written, scopeToCone(result, cone, written))
@@ -1884,16 +1903,16 @@ object WriteCommands:
     outputPath: Path,
     policy: WritePolicy,
     clock: Clock = Clock.system,
-    renames: Map[String, String] = Map.empty
+    origins: Map[String, Option[String]] = Map.empty
   ): IO[(Workbook, Option[RecalcResult], Option[String])] =
     // #949: a renamed sheet's arrays are found on its old self
-    val old = oldSelf(before, edited, renames)
+    val old = oldSelf(before, edited, origins)
     val oldByName = edited.sheets.zipWithIndex.flatMap((s, i) => old(s, i).map(s.name -> _)).toMap
-    refuseXlsbArrayEdit(oldByName.get, outputPath, writtenRefs(before, edited, renames)) *> {
+    refuseXlsbArrayEdit(oldByName.get, outputPath, writtenRefs(before, edited, origins)) *> {
       if mutating && !policy.noRecalc then
         MemoryGuard
           .blocking(outputPath, "recalc")(
-            scopedRecalc(before, edited, clock, pinWrites = true, renames = renames)
+            scopedRecalc(before, edited, clock, pinWrites = true, origins = origins)
           )
           .map { (written, result) =>
             (written, Some(result), Some(formatRecalcSummary(result)))
@@ -2155,14 +2174,8 @@ object WriteCommands:
               val mutating =
                 result.scoped.map(_.op).exists(isCellMutating) || nameEdit || unmerged ||
                   MetadataChanges.readers(wb, updatedWb).nonEmpty
-              // #949: each renamed sheet's name now, to its name before the batch
-              val renames = result.scoped.map(_.op).foldLeft(Map.empty[String, String]) {
-                case (m, BatchParser.BatchOp.RenameSheet(from, to)) =>
-                  val was = m.find(_._1.equalsIgnoreCase(from))
-                  m.filterNot(_._1.equalsIgnoreCase(from)) + (to -> was.fold(from)(_._2))
-                case (m, _) => m
-              }
-              refreshDependents(wb, updatedWb, mutating, outputPath, policy, clock, renames)
+              val origins = sheetOrigins(result.scoped.map(_.op))
+              refreshDependents(wb, updatedWb, mutating, outputPath, policy, clock, origins)
                 .flatMap { (refreshedWb, recalcOpt, refreshLine) =>
                   // GH-869: widen the never-sized columns a put/putf number would overflow
                   val written0 = BatchParser
