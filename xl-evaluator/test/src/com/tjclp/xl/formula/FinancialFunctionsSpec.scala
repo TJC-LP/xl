@@ -189,6 +189,25 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
     )
   }
 
+  test("#972: an error element of a computed array is the result; a returned cell is a reference") {
+    val s = sheetWith(
+      ARef.from0(0, 0) -> CellValue.Number(BigDecimal("50")),
+      ARef.from0(0, 1) -> CellValue.Number(BigDecimal("60")),
+      ARef.from0(0, 2) -> CellValue.Number(BigDecimal("70")),
+      ARef.from0(1, 0) -> CellValue.Number(BigDecimal("1")),
+      ARef.from0(1, 1) -> CellValue.Number(BigDecimal("0")),
+      ARef.from0(1, 2) -> CellValue.Number(BigDecimal("1")),
+      ARef.from0(2, 0) -> CellValue.Text("abc")
+    )
+    FormulaParser.parse("=NPV(0.1,A1:A3/B1:B3)").flatMap(evaluator.eval(_, s)) match
+      case Left(EvalError.ErrorValue(CellError.Div0, _)) => ()
+      case other => fail(s"expected #DIV/0!, got $other")
+    // IF(TRUE,A1) is a reference to A1: a blank or text cell is skipped, a number counts
+    assertApprox(evalNumeric("=NPV(0.1,IF(TRUE,A1),60)", s), npvTwo, 1e-9)
+    assertApprox(evalNumeric("=NPV(0.1,IF(TRUE,C1),50,60)", s), npvTwo, 1e-9)
+    // a BLANK cell returned by IF/CHOOSE reads as 0 and counts as a period (Excel skips it): #1104
+  }
+
   test("#972: a LET name holding a number is one value, as a number typed directly") {
     assertApprox(evalNumeric("=LET(cf,50,NPV(0.1,cf,60))"), npvTwo, 1e-9)
     assertApprox(evalNumeric("=LET(cf,TRUE,NPV(0.1,cf))"), 1 / 1.1, 1e-9)

@@ -288,11 +288,16 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
     ctx: EvalContext
   ): Either[EvalError, List[BigDecimal]] =
     import ctx.given
-    flowCells(arg, ctx).flatMap(numbersFromCells(function, _))
+    flowCells(arg, ctx).flatMap(numbersFromCells(function, _, skipErrors = function == "NPV"))
 
+  /**
+   * `skipErrors`: NPV's range policy skips Excel error VALUES (#1102: desktop Excel returns them);
+   * a computed array (#972) propagates them, as Excel does.
+   */
   private def numbersFromCells(
     function: String,
-    cells: Vector[(Cell, FlowAt)]
+    cells: Vector[(Cell, FlowAt)],
+    skipErrors: Boolean
   )(using DateSystem): Either[EvalError, List[BigDecimal]] =
     Right(cells).flatMap { cells =>
       cells
@@ -302,7 +307,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
               case CellValue.Empty | CellValue.Text(_) | CellValue.RichText(_) |
                   CellValue.Bool(_) =>
                 Right(values)
-              case CellValue.Error(_) if function == "NPV" => Right(values)
+              case CellValue.Error(_) if skipErrors => Right(values)
               case CellValue.Error(error) => Left(EvalError.ErrorValue(error, Some(function)))
               case _ =>
                 TExpr
@@ -336,7 +341,15 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
   ): Either[EvalError, List[BigDecimal]] =
     import ctx.given
     ctx.evalArrayExpr(expr).flatMap {
-      case array: ArrayResult => numbersFromCells("NPV", arrayCells(array))
+      case array: ArrayResult =>
+        numbersFromCells("NPV", arrayCells(array), skipErrors = false)
+      // a cell an expression returned (IF(TRUE,A1)) is a reference: blank, text and logicals skip
+      case cell: CellValue =>
+        numbersFromCells(
+          "NPV",
+          Vector((Cell(ARef.from0(0, 0), cell), FlowAt.Element(1))),
+          skipErrors = false
+        )
       case scalar =>
         ScalarCoercion.coerce("NPV value", scalar, BindingCoercion.Numeric).flatMap {
           case n: BigDecimal => Right(List(n))
