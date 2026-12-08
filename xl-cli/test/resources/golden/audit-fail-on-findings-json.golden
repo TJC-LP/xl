@@ -64,7 +64,8 @@ audit
     "dataTableStale": [],
     "inconsistentFormulas": [],
     "formulasOmittingCells": [],
-    "numbersAsText": []
+    "numbersAsText": [],
+    "staleArrayMembers": []
   },
   "warnings": [],
   "error": {

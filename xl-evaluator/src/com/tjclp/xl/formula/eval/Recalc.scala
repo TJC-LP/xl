@@ -2,8 +2,8 @@ package com.tjclp.xl.formula.eval
 
 import java.util.regex.Pattern
 
-import com.tjclp.xl.addressing.{ARef, SheetName}
-import com.tjclp.xl.cells.{Cell, CellError, CellValue, FormulaKind}
+import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
+import com.tjclp.xl.cells.{ArrayMode, Cell, CellError, CellValue, FormulaKind}
 import com.tjclp.xl.error.XLError
 import com.tjclp.xl.formula.graph.{DependencyGraph, FormulaParses}
 import com.tjclp.xl.formula.graph.DependencyGraph.QualifiedRef
@@ -650,12 +650,24 @@ object RecalcResult:
         )
       )
     val invalidBySheet = invalid.groupMap(_.sheet)(_.ref)
+    // #949: an invalidated legacy array's other cells keep their saved values too
+    def legacyRange(q: QualifiedRef): Option[CellRange] =
+      wb(q.sheet).toOption.map(_.cells.valueAt(q.ref)) match
+        case Some(
+              CellValue.Formula(_, _, FormulaKind.ArrayFormula(range, _, _, ArrayMode.Legacy))
+            ) =>
+          Some(range)
+        case _ => None
+    val invalidArrays = invalid.toVector.flatMap(q => legacyRange(q).map(q.sheet -> _).toList)
     val evaluated =
       if invalid.isEmpty then successful
       else
         successful.map { (name, cells) =>
           val toClear = invalidBySheet.getOrElse(name, Set.empty)
-          name -> cells.filterNot((ref, _) => toClear.contains(ref))
+          val arrays = invalidArrays.collect { case (`name`, range) => range }
+          name -> cells.filterNot((ref, _) =>
+            toClear.contains(ref) || arrays.exists(_.contains(ref))
+          )
         }
     // The components' canonical (grid) key: the same order `DependencyGraph.Scc` lists them in.
     val cycles =

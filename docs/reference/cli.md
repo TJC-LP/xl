@@ -843,6 +843,13 @@ noted. The book's `<ignoredErrors>` (cells the author told Excel to ignore) are 
 still noted, and the Unlocked-formula rule is not checked (xl does not model cell protection).
 JSON keys `inconsistentFormulas`, `formulasOmittingCells`, `numbersAsText`, each `[{ref, message}]`.
 
+**Stale array cells** (#949, a note): a legacy (CSE) array formula is saved as an anchor holding
+the formula and constants holding its other cells. `audit` evaluates each anchor once from the
+book's saved values and notes every other cell whose value differs from its element, or is blank
+(`cached 40, the array at B2 computes 60 — run xl recalc`); an anchor whose cone reads a volatile
+function is not checked. `recalc` and every write's recalculation rewrite those cells. JSON key
+`staleArrayMembers`, `[{ref, message}]`.
+
 Text mode prints the headline, then one section per non-empty bucket, findings before notes, every
 list in workbook order (sheet, row, column). `-s <sheet>` restricts the cell buckets to one sheet (a
 cycle stays when any member is on it). Exit 0 regardless of findings; `--fail-on-findings` exits 1
@@ -884,7 +891,7 @@ A clean book prints `Audit: clean`.
 **JSON** (`--json`): `data` = `{clean, findings, errorCells: [{ref, error}], uncachedFormulas: [ref],
 unparseable: [{ref, message}], volatile: [ref], dynamic: [ref], cycles: [[ref]], externalRefs: [ref],
 unresolvedReaders: [ref], calcPr, inconsistentFormulas: [{ref, message}], formulasOmittingCells:
-[{ref, message}], numbersAsText: [{ref, message}]}` — refs as `Sheet!A1` (quoted when the name needs it).
+[{ref, message}], numbersAsText: [{ref, message}], staleArrayMembers: [{ref, message}]}` — refs as `Sheet!A1` (quoted when the name needs it).
 
 ---
 
@@ -2643,7 +2650,7 @@ otherwise:
   [`xl schema`](#xl-schema---json)); `describe` → `{sheets, definedNames, date1904}` (`--full`
   adds per-sheet counts and `calcPr`); `audit` → `{clean, findings, errorCells,
   uncachedFormulas, unparseable, volatile, dynamic, cycles, externalRefs, unresolvedReaders,
-  calcPr, inconsistentFormulas, formulasOmittingCells, numbersAsText}`; `deps` → `{ref, formula, value, direction, depth, expand, precedents, dependents}`.
+  calcPr, inconsistentFormulas, formulasOmittingCells, numbersAsText, staleArrayMembers}`; `deps` → `{ref, formula, value, direction, depth, expand, precedents, dependents}`.
 - The record-based reads are typed too (since 0.21.0): `cell` → the cell record with `style`,
   `comment`, `hyperlink`, `dependencies`, `dependents`; `search` → `{pattern, sheets, count,
   total, totalExact, matches}`; `stats` → `{sheet, range, count, sum, min, max, mean}` — every

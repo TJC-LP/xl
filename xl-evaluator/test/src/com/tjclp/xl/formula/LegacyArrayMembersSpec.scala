@@ -47,6 +47,18 @@ class LegacyArrayMembersSpec extends FunSuite:
     assertEquals(value(result.workbook, ref"B3"), Some(num(60)))
   }
 
+  test("a blank array cell (an xl-built book) gets its element") {
+    val wb = Workbook(
+      Vector(
+        Sheet(S)
+          .put(ref"A1", num(10))
+          .put(ref"A2", num(20))
+          .put(ref"B2", cse("A1:A2*2", CellRange(ref"B2", ref"B3"), 20))
+      )
+    )
+    assertEquals(value(wb.recalculate().workbook, ref"B3"), Some(num(40)))
+  }
+
   test("a reader of a non-anchor element orders after the anchor (point and range reads)") {
     val result = book(a2 = 30).recalculate()
     assertEquals(value(result.workbook, ref"C1"), Some(num(61)))
