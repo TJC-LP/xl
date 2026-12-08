@@ -558,8 +558,8 @@ class GridSearchSpec extends CatsEffectSuite:
     yield
       assertEquals(exact.head.ref.toA1, "D8")
       assert(math.abs(exact.head.score - 0.95) < 1e-9, scores(exact).toString)
-      // two of the five heading words were not asked: 0.95 x (1 - 0.6 x 2/5)
-      assertEquals(exact.find(_.ref.toA1 == "D12").map(c => math.round(c.score * 1000)), Some(722L))
+      // two of the five heading words were not asked: 0.95 x (1 - 0.4 x 2/5)
+      assertEquals(exact.find(_.ref.toA1 == "D12").map(c => math.round(c.score * 1000)), Some(798L))
       assertEquals(longer.head.ref.toA1, "D12")
       assertEquals(longer.head.score, 0.95)
       assertEquals(none, Vector.empty)

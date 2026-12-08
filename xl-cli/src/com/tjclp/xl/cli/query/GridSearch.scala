@@ -110,7 +110,7 @@ object GridSearch:
   val ContextFactor: Double = 0.95
 
   /** ...times `1 − ContextExtraCost × hard extras / tokens` of the context label. */
-  val ContextExtraCost: Double = 0.6
+  val ContextExtraCost: Double = 0.4
 
   /** Each weak word left unmatched multiplies the score by this (at most `MaxUnmatched`). */
   val UnmatchedFactor: Double = 0.8
