@@ -1929,7 +1929,13 @@ object WriteCommands:
             "left uncached (see the recalculation summary; --strict makes this exit 1)"
         )
       }
-      (OffGridHit.warning(offGrid).toList ++ advisory ++ extraWarnings).traverse_(warn).as(summary)
+      // #950: a cycle that ran out of rounds (or stalled) is one NOT_CONVERGED warning on every
+      // verb that recalculates — put, putf, batch and the rest as well as recalc (#933) — in the
+      // words `view --eval` uses (#917); under --strict it is the gate's reason above instead
+      val convergence = recalc.flatMap(r => notConvergedWarning(r.unconverged))
+      (convergence.toList ++ OffGridHit.warning(offGrid).toList ++ advisory ++ extraWarnings)
+        .traverse_(warn)
+        .as(summary)
 
   /**
    * One-line recalculation summary: formula count plus the first few failing refs (GH-352). Formula
@@ -2125,15 +2131,11 @@ object WriteCommands:
             val rendered =
               s"${formatRecalcSummary(result)}$tableNote$advisory$warningLines\n${Format.saveSuffix(outputPath, stream)}"
             val facts = recalcFacts(result)
-            // #933: a cycle that ran out of rounds (or stalled) is one NOT_CONVERGED warning, in
-            // the words `view --eval` uses (#917); under --strict it is the gate's reason instead
-            val convergence =
-              if policy.strict then IO.unit
-              else notConvergedWarning(result.unconverged).traverse_(warn)
-            // #962: informational on both paths — never a --strict reason
+            // #962: informational on both paths — never a --strict reason. #933: the gate raises
+            // the NOT_CONVERGED warning (or, under --strict, makes it its reason)
             val addins =
               addinCacheWarning(SheetEvaluator.addinCachedCells(workbook)).traverse_(warn)
-            addins *> convergence *> strictGate(policy, rendered, Some(result), warnings, warn)
+            addins *> strictGate(policy, rendered, Some(result), warnings, warn)
               .adaptError { case strict: StrictFailure => new StrictFailure(strict.summary, facts) }
               .map(_ -> facts)
           }

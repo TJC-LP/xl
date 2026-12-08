@@ -35,7 +35,18 @@ class ViewEvalConvergenceSpec extends CatsEffectSuite:
     ),
     "converging.xlsx" -> iterating(
       Sheet("Sheet1").put(ref"A1", f("B1/2+1")).put(ref"B1", f("A1/2"))
-    )
+    ),
+    // #950: a diverging pair under 5 rounds, its caches written by `recalc` before each test reads
+    "doubling.xlsx" -> {
+      val wb = Workbook(
+        Vector(Sheet("Sheet1").put(ref"A1", f("B1+1")).put(ref"B1", f("A1*2")).put(ref"C1", 1))
+      )
+      wb.copy(metadata =
+        wb.metadata.copy(calcPr =
+          Some(CalcPr(iterativeCalculation = true, maxIterations = Some(5)))
+        )
+      )
+    }
   )
 
   private val fixtures = ResourceSuiteLocalFixture(
@@ -136,4 +147,50 @@ class ViewEvalConvergenceSpec extends CatsEffectSuite:
       assert(notConverged(run.stderr).exists(_.contains("stalled after")), run.stderr)
       assertEquals(strict.exit, 1, strict.stderr)
       assert(strict.stderr.contains("Formula evaluation failed"), strict.stderr)
+  }
+
+  test("#950: a book saved with an unconverged cycle's caches warns over them, as audit does") {
+    val saved = fixtures().resolve("doubling-saved.xlsx").toString
+    for
+      recalc <- CliHarness.run("-f", file("doubling.xlsx"), "-o", saved, "recalc")
+      cached <- CliHarness.run("-f", saved, "--json", "view", "A1:B1")
+      run <- CliHarness.run("-f", saved, "--json", "view", "A1:B1", "--eval")
+      strict <- CliHarness.run("-f", saved, "view", "A1:B1", "--eval", "--strict")
+      apart <- CliHarness.run("-f", saved, "view", "C1:C1", "--eval", "--strict")
+    yield
+      assertEquals(recalc.exit, 0, recalc.stderr)
+      assertEquals(run.exit, 0, run.stderr)
+      val e = ujson.read(run.stdout)
+      // the window shows the file's values (the members are pinned), and says they did not settle
+      assertEquals(e("data")("rows"), ujson.read(cached.stdout)("data")("rows"))
+      val coded = e("warnings").arr.filter(_("code").str == "NOT_CONVERGED")
+      assertEquals(coded.size, 1, e("warnings").toString)
+      assert(coded(0)("message").str.contains("exhausted 5 round(s)"), coded.toString)
+      assertEquals(strict.exit, 1, strict.stderr)
+      assert(strict.stderr.contains("  code: RECALC_GATE"), strict.stderr)
+      // a window that reads no cycle asks nothing
+      assertEquals(apart.exit, 0, apart.stderr)
+  }
+
+  test("#950: put and batch raise NOT_CONVERGED in warnings[], and --strict gates on it") {
+    val putOut = fixtures().resolve("doubling-put.xlsx").toString
+    val batchOut = fixtures().resolve("doubling-batch.xlsx").toString
+    val strictOut = fixtures().resolve("doubling-strict.xlsx").toString
+    val ops = fixtures().resolve("doubling-ops.json")
+    for
+      _ <- IO.blocking(Files.writeString(ops, """[{"op":"put","ref":"C1","value":2}]"""))
+      put <- CliHarness.run("-f", file("doubling.xlsx"), "-o", putOut, "--json", "put", "C1", "2")
+      batch <- CliHarness
+        .run("-f", file("doubling.xlsx"), "-o", batchOut, "--json", "batch", ops.toString)
+      putf <- CliHarness
+        .run("-f", file("doubling.xlsx"), "-o", strictOut, "putf", "D1", "=A1", "--strict")
+    yield
+      List("put" -> put, "batch" -> batch).foreach { (verb, run) =>
+        assertEquals(run.exit, 0, s"$verb: ${run.stderr}")
+        val coded = ujson.read(run.stdout)("warnings").arr.filter(_("code").str == "NOT_CONVERGED")
+        assertEquals(coded.size, 1, s"$verb: ${run.stdout}")
+        assert(coded(0)("message").str.contains("exhausted 5 round(s)"), coded.toString)
+      }
+      assertEquals(putf.exit, 1, putf.stdout + putf.stderr)
+      assert(!putf.stderr.contains("Warning[NOT_CONVERGED]"), "under --strict it is the reason")
   }

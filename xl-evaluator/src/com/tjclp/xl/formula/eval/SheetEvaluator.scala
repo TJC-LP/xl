@@ -376,10 +376,12 @@ object SheetEvaluator:
    * `sheet`'s first and in row-major order, then other sheets' in grid order; and the blocked cells
    * of that closure on `sheet`. With dynamic references more formulas are targets, but one that
    * feeds the range only through a dynamic read makes that reader — in the closure — fail on its
-   * own, so an unrelated failure elsewhere stays silent. A cycle's members are listed when they lie
-   * on `sheet`; a reader of a cycle that lies wholly on another sheet is blocked. In a book whose
-   * calcPr iterates, cycle members keep their caches and are not failures; when one of them holds
-   * no cache, the result is projected from an iterative `recalculate` of the book.
+   * own, so an unrelated failure elsewhere stays silent. A cycle's members in the closure are
+   * listed on whichever sheet they lie (#906), so a reader blocked by a cycle wholly on another
+   * sheet is never blocked silently. In a book whose calcPr iterates, cycle members keep their
+   * caches and are not failures; the cycles the range reaches are iterated from those caches and
+   * reported in `unconverged` when they do not converge (#950). When a member holds no cache, the
+   * result is projected from an iterative `recalculate` of the book.
    *
    * #891: the graph questions go to the workbook's recalculation graph (cross-sheet cycles, defined
    * names, #504's precise lookups); the sheet-level graph and its hash-map Tarjan and Kahn are
@@ -503,8 +505,9 @@ object SheetEvaluator:
           (
             stripped(book.sheets, cyclic ++ cycleBlocked),
             Map.empty,
-            // a cycle's members are listed on the range's own sheet (as before #891)
-            cyclic.toVector.filter(_.sheet == sheet.name).map(failure(_, "Circular reference")),
+            // a cycle's members are listed wherever they lie (#906): a cycle wholly on another
+            // sheet would otherwise leave its blocked reader with no failure to name why
+            cyclic.toVector.map(failure(_, "Circular reference")),
             cycleBlocked
           )
         // GH-695: record spill anchors' arrays only for a book that has `x#` readers
@@ -586,8 +589,34 @@ object SheetEvaluator:
             .filter(q => q.sheet == sheet.name && closure(q))
             .map(_.ref)
             .toVector
-            .sortBy(rowMajor)
+            .sortBy(rowMajor),
+          unconvergedAtCaches
         )
+      // #950: the pinned cycles of an iterating book show the values the file holds; when those
+      // values do not converge (a book saved mid-divergence), the window says so as `audit` and
+      // `recalc` would, iterating each cycle the range reaches from its caches
+      // ([[WorkbookEvaluator.convergenceAtCaches]]: the members' rounds, not a recalculation). A
+      // dynamic reader in the closure may reach any cycle, so then every cycle is asked, as in
+      // the iterated path below. Nothing runs unless the range reaches a pinned cycle.
+      def unconvergedAtCaches: Vector[SccReport] =
+        if pinned.isEmpty then Vector.empty
+        else
+          val anyCycle = (closure & dynamic).nonEmpty
+          val reached =
+            graph.components.filter(scc => scc.cyclic && (anyCycle || scc.members.exists(closure)))
+          book.metadata.calcPr.filter(_ => reached.nonEmpty) match
+            case None => Vector.empty
+            case Some(calcPr) =>
+              WorkbookEvaluator
+                .convergenceAtCaches(
+                  book,
+                  clock,
+                  IterativeCalc.fromCalcPr(calcPr),
+                  reached.map(_.members),
+                  graph,
+                  counters
+                )
+                .filterNot(_.converged)
       def iterated(calc: IterativeCalc): RangeEvalResult =
         val full = WorkbookEvaluator.recalculate(book)(clock, calc)
         val errored = full.errors.iterator.map(e => QualifiedRef(e.sheet, e.ref)).toSet

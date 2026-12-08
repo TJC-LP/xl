@@ -290,7 +290,8 @@ interiors). The summary names the first error-valued cells with the evaluator's 
 (`Recalculated 3 formulas (1 error value: Data!D1 #N/A — VLOOKUP exact match not found: …)`);
 `recalc --json` lists up to ten as `errorCells` (`{ref, error, reason}`) beside
 `errorValuedCycles` and `unconvergedCycles` (`{cells, verdict, rounds, maxChange, stalled}`; a
-non-empty list also raises one `NOT_CONVERGED` warning).
+non-empty list also raises one `NOT_CONVERGED` warning; `put`, `putf` and `batch` raise the same
+warning when their recalculation leaves a cycle unconverged).
 
 ---
 

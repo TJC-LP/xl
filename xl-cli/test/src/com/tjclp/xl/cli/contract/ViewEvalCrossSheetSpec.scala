@@ -73,3 +73,41 @@ class ViewEvalCrossSheetSpec extends CatsEffectSuite:
       assertEquals(h1(after.stdout), h1(live.stdout))
       assert(!live.stdout.contains("EVAL_FAILED"), live.stdout)
   }
+
+  test("a cycle wholly on another sheet: `view --eval` warns, naming its cells (#906)") {
+    val cyclic = Workbook(
+      Vector(
+        Sheet("Main")
+          .put(ref"A1", CellValue.Formula("=Other!A1*2", None))
+          .put(ref"A2", cached("Other!B1*2", 10)),
+        Sheet("Other")
+          .put(ref"B1", 5)
+          .put(ref"A1", CellValue.Formula("=A2+1", None))
+          .put(ref"A2", CellValue.Formula("=A1+1", None))
+      )
+    )
+    val path = fixtures().resolve("other-cycle.xlsx")
+    for
+      _ <- ExcelIO.instance[IO].write(cyclic, path)
+      run <- CliHarness.run("-f", path.toString, "-s", "Main", "--json", "view", "A1:A2", "--eval")
+      strict <- CliHarness.run(
+        "-f",
+        path.toString,
+        "-s",
+        "Main",
+        "view",
+        "A1:A2",
+        "--eval",
+        "--strict"
+      )
+    yield
+      assertEquals(run.exit, 0, run.stderr)
+      val warnings = ujson.read(run.stdout)("warnings").arr
+      val failed = warnings.find(_("code").str == "EVAL_FAILED").getOrElse(fail(run.stdout))
+      val message = failed("message").str
+      assert(message.contains("Other!A1") && message.contains("Other!A2"), message)
+      assert(message.contains("Circular reference"), message)
+      assert(message.contains("1 dependent formula not evaluated (A1)"), message)
+      // --strict gates on it, as on a cycle inside the window's sheet
+      assertEquals(strict.exit, 1, strict.stdout + strict.stderr)
+  }
