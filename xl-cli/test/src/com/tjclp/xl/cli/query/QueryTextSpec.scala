@@ -143,3 +143,15 @@ class QueryTextSpec extends FunSuite:
     val sheetOf = QueryText.parse("Q3 EBITDA in Summary of Acme", vocabulary)
     assertEquals((sheetOf.sheetHint, sheetOf.entity), (Some("Summary"), Vector("acme")))
   }
+
+  test("question words are dropped; free words are optional; `US` and `IT` stay") {
+    val which = QueryText.parse("Which segment had the highest revenue for Acme?", Set("acme"))
+    assertEquals(which.terms, Vector("segment", "highest", "revenue"))
+    assertEquals(which.entity, Vector("acme"))
+    val by = QueryText.parse("How much revenue did we book by region", Set.empty)
+    assertEquals(by.terms, Vector("revenue", "we", "book", "region"))
+    assertEquals(by.optional, Vector("by"))
+    assertEquals(by.scored, Vector("revenue", "we", "book", "region", "by"))
+    assertEquals(QueryText.parse("US revenue", Set.empty).terms, Vector("us", "revenue"))
+    assertEquals(QueryText.parse("IT costs", Set.empty).terms, Vector("it", "cost"))
+  }

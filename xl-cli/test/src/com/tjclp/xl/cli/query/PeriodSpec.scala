@@ -72,3 +72,16 @@ class PeriodSpec extends FunSuite:
     assertEquals(Period.compat(q3_25, sepQ3)._1, 1.0)
     assertEquals(Period.compat(q3_25.copy(quarter = Some(2)), sepQ3)._1, 0.0)
   }
+
+  test("year headers with a scenario suffix (`F` is forecast); a text that is only a year") {
+    assertEquals(parse("FY2018B"), year(2018, Some('B')))
+    assertEquals(parse("FY'18B"), year(2018, Some('B')))
+    assertEquals(parse("2018E"), year(2018, Some('E')))
+    assertEquals(parse("FY18A"), year(2018, Some('A')))
+    assertEquals(parse("FY18F"), year(2018, Some('E')))
+    assertEquals(Period.shownYear("FY2018B"), year(2018, Some('B')))
+    assertEquals(Period.shownYear("FY'19E"), year(2019, Some('E')))
+    assertEquals(Period.shownYear("Dec 2018"), None)
+    assertEquals(Period.shownYear("2,018.0"), None)
+    assertEquals(Period.shownYear("FY2018 Revenue"), None)
+  }

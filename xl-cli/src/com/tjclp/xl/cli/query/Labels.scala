@@ -20,6 +20,27 @@ object Labels:
   val stopWords: Set[String] =
     Set("the", "a", "an", "for", "of", "at", "to", "in", "what", "is", "was", "and")
 
+  /**
+   * Words a question may hold that no label is asked to match (`balance`, `total`, `year end`): one
+   * or two of them may go unmatched, but only when no cell matches every word (see [[GridSearch]]).
+   */
+  val weakTerms: Set[String] = Set(
+    "balance",
+    "amount",
+    "value",
+    "figure",
+    "number",
+    "level",
+    "total",
+    "ending",
+    "year",
+    "quarter",
+    "month",
+    "fiscal",
+    "full",
+    "period"
+  )
+
   /** Canonical token to the phrases that mean it. Phrase rules apply before token rules. */
   private val synonymTable: Map[String, Vector[String]] = Map(
     "revenue" -> Vector("rev", "revs", "sales", "net sales", "turnover", "top line"),
@@ -44,7 +65,11 @@ object Labels:
     "adjusted" -> Vector("adj"),
     "variance" -> Vector("var"),
     "%" -> Vector("pct", "percent"),
-    "ltm" -> Vector("ttm")
+    "ltm" -> Vector("ttm"),
+    "ending" -> Vector("end", "ended", "closing", "eop"),
+    "beginning" -> Vector("opening", "bop"),
+    "excluding" -> Vector("ex", "excl", "exclude", "excludes", "excluded"),
+    "prioryear" -> Vector("prior year", "last year", "previous year", "py", "ly")
   )
 
   /** The canonical tokens: fixed points of [[tokens]] (`cogs` is never folded to `cog`). */
@@ -127,7 +152,24 @@ object Labels:
 
   private val innerAmp = "(?<=[\\p{L}\\p{N}])&(?=[\\p{L}\\p{N}])".r
   private val innerHyphen = "(?<=[\\p{L}\\p{N}])-(?=[\\p{L}\\p{N}])".r
-  private val splitter = "[^\\p{L}\\p{N}%]+".r
+
+  /**
+   * A token: a number standing alone (`9.0x`, `7.50`; a trailing `x` is part of it), a run of
+   * letters and digits, or `%`.
+   */
+  private val tokenRx =
+    "(?<![\\p{L}\\p{N}.])(\\d+(?:\\.\\d+)?x?)(?![\\p{L}\\p{N}])|[\\p{L}\\p{N}]+|%".r
+
+  /** `9.0x`, `9.00x` and `9x` are `9x`; `7.50` is `7.5`; integers are kept as they are. */
+  private def canonicalNumber(n: String): String =
+    val (digits, x) = if n.endsWith("x") then (n.dropRight(1), "x") else (n, "")
+    val trimmed =
+      if digits.contains('.') then digits.reverse.dropWhile(_ == '0').dropWhile(_ == '.').reverse
+      else digits
+    trimmed + x
+
+  /** Whether a token is a number term (`9x`, `7.5`, `2030`): only an equal label token meets it. */
+  def isNumber(token: String): Boolean = token.headOption.exists(_.isDigit)
 
   /**
    * Fold an English plural (`expenses` → `expense`, `taxes` → `tax`); short words and canonical
@@ -141,11 +183,15 @@ object Labels:
     else if Vector("xes", "ches", "shes", "sses").exists(token.endsWith) then token.dropRight(2)
     else token.dropRight(1)
 
-  /** Raw tokens of cleaned text: `&`/hyphens in words deleted, split, `%` kept, plurals folded. */
+  /**
+   * Raw tokens of cleaned text: `&`/hyphens in words deleted, numbers canonical (`9.0x` = `9x`),
+   * `%` kept, plurals folded.
+   */
   private def rawTokens(cleaned: String): Vector[String] =
     val joined = innerHyphen.replaceAllIn(innerAmp.replaceAllIn(cleaned, ""), "")
-    splitter
-      .split(joined.replace("%", " % "))
+    tokenRx
+      .findAllMatchIn(joined)
+      .map(m => Option(m.group(1)).fold(m.matched)(canonicalNumber))
       .toVector
       .filter(t => t.nonEmpty && t != "and")
       .map(singular)
@@ -197,11 +243,17 @@ object Labels:
       if s.length == t.length then s.substring(i + 1) == t.substring(i + 1)
       else s.substring(i) == t.substring(i + 1)
 
-  /** 1.0 for an exact match, 0.9 for one edit between tokens of 5+ letters, else 0. */
+  /** 1.0 for an exact match, 0.9 for one edit between words of 5+ letters (no number), else 0. */
   def tokenMatch(query: String, label: String): Double =
     if query == label then 1.0
-    else if query.length >= 5 && label.length >= 5 && withinOneEdit(query, label) then 0.9
+    else if query.length >= 5 && label.length >= 5 && !query.exists(_.isDigit) &&
+      !label.exists(_.isDigit) && withinOneEdit(query, label)
+    then 0.9
     else 0.0
+
+  /** The label tokens that match no query token and are not soft. */
+  def hardExtras(query: Vector[String], label: Vector[String]): Vector[String] =
+    label.filter(l => !softTokens.contains(l) && query.forall(q => tokenMatch(q, l) == 0.0))
 
   /** The best match factor of `query` among `label`'s tokens (0 when absent). */
   def matchIn(query: String, label: Vector[String]): Double =

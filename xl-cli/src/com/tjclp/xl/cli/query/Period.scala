@@ -69,6 +69,18 @@ object Period:
   /** An integer cell value that reads as a year header. */
   def isYear(n: BigDecimal): Boolean = n.isWhole && n >= 1990 && n <= 2100
 
+  /**
+   * The period a header's shown text is when the text is nothing but a year (`2025`, `2025E`,
+   * `FY2018B`, `FY'18B`, `CY2018`): a year and maybe a flavor; no month, quarter, half or span, and
+   * no other word or number.
+   */
+  def shownYear(text: String): Option[Period] =
+    val (p, rest) = extract(Labels.clean(text))
+    p.filter(pp =>
+      pp.year.isDefined && pp.month.isEmpty && pp.quarter.isEmpty && pp.half.isEmpty &&
+        pp.special.isEmpty
+    ).filter(_ => !rest.exists(_.isLetterOrDigit))
+
   private def fullYear(digits: String): Int =
     val n = digits.toInt
     if digits.length == 2 then 2000 + n else n
@@ -85,7 +97,7 @@ object Period:
 
   private val yearPart = "(?:\\s*['’-]?\\s*(?:fy|cy)?\\s*(\\d{4}|\\d{2}))?"
   private val quarterRx: Regex =
-    s"\\b(?:q([1-4])|([1-4])q)(?:\\s*(?:fy|cy))?$yearPart([abep])?\\b".r
+    s"\\b(?:q([1-4])|([1-4])q)(?:\\s*(?:fy|cy))?$yearPart([abepf])?\\b".r
   private val halfRx: Regex = s"\\bh([12])$yearPart\\b".r
   private val monthRx: Regex =
     ("\\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|" +
@@ -93,8 +105,8 @@ object Period:
       "(?:\\s*(\\d{4})|\\s*['’-]\\s*(\\d{2}))?\\b").r
   private val isoMonthRx: Regex = "\\b((?:19|20)\\d{2})-(0?[1-9]|1[0-2])\\b".r
   private val fiscalYearRx: Regex =
-    "\\b(?:fiscal\\s+year|fy|cy)\\s*['’]?\\s*(\\d{4}|\\d{2})([abep])?\\b".r
-  private val bareYearRx: Regex = "\\b((?:19|20)\\d{2}|2100)([abep])?\\b".r
+    "\\b(?:fiscal\\s+year|fy|cy)\\s*['’]?\\s*(\\d{4}|\\d{2})([abepf])?\\b".r
+  private val bareYearRx: Regex = "\\b((?:19|20)\\d{2}|2100)([abepf])?\\b".r
   private val specialRx: Regex = "\\b(ltm|ttm|ytd)\\b".r
   private val scenarioRx: Regex =
     "\\b(actuals?|budget(?:ed)?|plan|forecast|estimates?|estimated|projected)\\b".r
