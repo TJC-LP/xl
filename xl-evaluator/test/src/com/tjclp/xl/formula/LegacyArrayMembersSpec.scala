@@ -1,0 +1,252 @@
+package com.tjclp.xl.formula
+
+import com.tjclp.xl.{*, given}
+import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
+import com.tjclp.xl.cells.{ArrayMode, CellError, CellValue, FormulaKind}
+import com.tjclp.xl.sheets.Sheet
+import com.tjclp.xl.workbooks.Workbook
+import munit.FunSuite
+
+/**
+ * #949: a legacy (CSE) array formula over several cells is stored as an anchor holding the formula
+ * and constants holding the other elements, as Excel saves it. Recalculation rewrites every
+ * element, a reader of a non-anchor element orders after the anchor, and a book without such arrays
+ * is unchanged.
+ */
+class LegacyArrayMembersSpec extends FunSuite:
+
+  private def num(n: Double): CellValue = CellValue.Number(BigDecimal(n))
+  private val S = SheetName.unsafe("S")
+
+  private def cse(text: String, range: CellRange, cached: Double): CellValue =
+    CellValue.Formula(text, Some(num(cached)), FormulaKind.ArrayFormula(range))
+
+  /** A1=10, A2=20; {=A1:A2*2} over B2:B3 as Excel saves it (B3 a constant); C1 reads B3. */
+  private def book(a2: Double = 20): Workbook =
+    Workbook(
+      Vector(
+        Sheet(S)
+          .put(ref"A1", num(10))
+          .put(ref"A2", num(a2))
+          .put(ref"B2", cse("A1:A2*2", CellRange(ref"B2", ref"B3"), 20))
+          .put(ref"B3", num(40))
+          .put(ref"C1", CellValue.Formula("B3+1", Some(num(41))))
+          .put(ref"C2", CellValue.Formula("SUM(B3:B4)", Some(num(40))))
+      )
+    )
+
+  private def value(wb: Workbook, at: ARef): Option[CellValue] =
+    wb.sheets.headOption.flatMap(_.cells.get(at)).map(_.value).map {
+      case CellValue.Formula(_, Some(cached), _) => cached
+      case other => other
+    }
+
+  test("a full recalculation rewrites the array's other cells") {
+    val result = book(a2 = 30).recalculate()
+    assertEquals(value(result.workbook, ref"B2"), Some(num(20)))
+    assertEquals(value(result.workbook, ref"B3"), Some(num(60)))
+  }
+
+  test("a blank array cell (an xl-built book) gets its element") {
+    val wb = Workbook(
+      Vector(
+        Sheet(S)
+          .put(ref"A1", num(10))
+          .put(ref"A2", num(20))
+          .put(ref"B2", cse("A1:A2*2", CellRange(ref"B2", ref"B3"), 20))
+      )
+    )
+    assertEquals(value(wb.recalculate().workbook, ref"B3"), Some(num(40)))
+  }
+
+  test("a reader of a non-anchor element orders after the anchor (point and range reads)") {
+    val result = book(a2 = 30).recalculate()
+    assertEquals(value(result.workbook, ref"C1"), Some(num(61)))
+    assertEquals(value(result.workbook, ref"C2"), Some(num(60)))
+  }
+
+  test("an edit upstream of the anchor reaches the elements and their readers") {
+    // A2 already holds the edit; the targeted pass recalculates only its cone
+    val result = book(a2 = 30).recalculateAfterEdit(S, Set(ref"A2"), RecalcOptions())
+    assertEquals(value(result.workbook, ref"B3"), Some(num(60)))
+    assertEquals(value(result.workbook, ref"C1"), Some(num(61)))
+    assertEquals(value(result.workbook, ref"C2"), Some(num(60)))
+  }
+
+  test("an anchor xl cannot evaluate blocks its own readers, not readers of its other cells") {
+    // {=LINEST(A1:A2,A1:A2)} over B2:C2 has no spec in xl, so the anchor fails. C2 keeps its saved
+    // 7, D1 reads it and computes 14; D2 reads the anchor itself and is blocked.
+    val wb = Workbook(
+      Vector(
+        Sheet(S)
+          .put(ref"A1", num(1))
+          .put(ref"A2", num(2))
+          .put(ref"B2", cse("LINEST(A1:A2,A1:A2)", CellRange(ref"B2", ref"C2"), 1))
+          .put(ref"C2", num(7))
+          .put(ref"D1", CellValue.Formula("C2*2", Some(num(14))))
+          .put(ref"D2", CellValue.Formula("B2*2", Some(num(2))))
+      )
+    )
+    val edited = Workbook(Vector(wb.sheets.head.put(ref"A1", num(3))))
+    List(wb.recalculate(), edited.recalculateAfterEdit(S, Set(ref"A1"), RecalcOptions()))
+      .foreach { result =>
+        val failed = result.errors.map(_.ref).toSet
+        assert(failed.contains(ref"B2"), result.errors)
+        assert(failed.contains(ref"D2"), result.errors)
+        assert(!failed.contains(ref"D1"), result.errors)
+        assertEquals(value(result.workbook, ref"C2"), Some(num(7)))
+        assertEquals(value(result.workbook, ref"D1"), Some(num(14)))
+      }
+  }
+
+  test("an array that evaluates downstream of a failure blocks the readers of its other cells") {
+    // U1 has no spec in xl and fails; {=IFERROR(U1,0)+A1:A2} over B2:B3 still evaluates and writes
+    // B3 during the pass, but is invalidated by U1. C1 read that uncertified B3: it is blocked too,
+    // and B3 keeps its saved 40
+    val wb = Workbook(
+      Vector(
+        Sheet(S)
+          .put(ref"A1", num(10))
+          .put(ref"A2", num(20))
+          .put(ref"U1", CellValue.Formula("LINEST(A1:A2,A1:A2)", Some(num(0))))
+          .put(ref"B2", cse("IFERROR(U1,0)+A1:A2", CellRange(ref"B2", ref"B3"), 10))
+          .put(ref"B3", num(40))
+          .put(ref"C1", CellValue.Formula("B3+1", Some(num(41))))
+      )
+    )
+    val edited = Workbook(Vector(wb.sheets.head.put(ref"A2", num(30))))
+    List(wb.recalculate(), edited.recalculateAfterEdit(S, Set(ref"A2"), RecalcOptions()))
+      .foreach { result =>
+        val failed = result.errors.map(_.ref).toSet
+        assert(Set(ref"U1", ref"B2", ref"C1").subsetOf(failed), result.errors)
+        assertEquals(value(result.workbook, ref"B3"), Some(num(40)))
+      }
+  }
+
+  test("a lookup whose column index is an array cell keeps its whole table (no stale fold)") {
+    // {=A1:A2+1} over B2:B3; A5 looks up column B3 of D10:F10, where F10 computes from A2. The
+    // edit moves B3 from 2 to 3, so A5 must order after F10 (below it), not fold on the stale 2.
+    val wb = Workbook(
+      Vector(
+        Sheet(S)
+          .put(ref"A1", num(1))
+          .put(ref"A2", num(1))
+          .put(ref"B2", cse("A1:A2+1", CellRange(ref"B2", ref"B3"), 2))
+          .put(ref"B3", num(2))
+          .put(ref"A5", CellValue.Formula("VLOOKUP(\"k\",D10:F10,B3,FALSE)", Some(num(50))))
+          .put(ref"D10", CellValue.Text("k"))
+          .put(ref"E10", num(50))
+          .put(ref"F10", CellValue.Formula("A2*100", Some(num(100))))
+      )
+    )
+    val edited = wb.update(S, _.put(ref"A2", num(2))).fold(e => fail(e.toString), identity)
+    val result = edited.recalculateAfterEdit(S, Set(ref"A2"), RecalcOptions())
+    assertEquals(value(result.workbook, ref"B3"), Some(num(3)))
+    assertEquals(value(result.workbook, ref"F10"), Some(num(200)))
+    assertEquals(value(result.workbook, ref"A5"), Some(num(200)))
+  }
+
+  test("the graph's row index finds exactly the arrays touching a band of rows") {
+    val arrays = graph.CompactGraph.LegacyArrays(
+      Vector(
+        (CellRange(ref"F7", ref"F8"), 3),
+        (CellRange(ref"B1", ref"B10"), 1),
+        (CellRange(ref"D3", ref"D4"), 2)
+      )
+    )
+    def touching(row1: Int, row2: Int): Set[Int] =
+      val found = Vector.newBuilder[Int]
+      arrays.foreachTouching(row1 - 1, row2 - 1)((_, anchor) => found += anchor)
+      found.result().toSet
+    assertEquals(touching(5, 5), Set(1))
+    assertEquals(touching(3, 7), Set(1, 2, 3))
+    assertEquals(touching(8, 8), Set(1, 3))
+    assertEquals(touching(11, 12), Set.empty[Int])
+  }
+
+  test("the fill rule: one row repeats down, one column across, past the result is #N/A") {
+    val range = CellRange(ref"E1", ref"G2")
+    val wb = Workbook(
+      Vector(
+        Sheet(S)
+          .put(ref"A1", num(1))
+          .put(ref"A2", num(2))
+          .put(ref"E1", cse("A1:A2*10", range, 0))
+          .put(ref"H1", cse("{1,2}", CellRange(ref"H1", ref"J2"), 0))
+          .put(ref"K1", cse("{1,2;3,4}", CellRange(ref"K1", ref"M3"), 0))
+          .put(ref"N1", cse("A1*5", CellRange(ref"N1", ref"O2"), 0))
+      )
+    )
+    val out = wb.recalculate().workbook
+    // one column: repeats across
+    List(ref"E1" -> 10, ref"F1" -> 10, ref"G1" -> 10, ref"E2" -> 20, ref"F2" -> 20, ref"G2" -> 20)
+      .foreach((at, n) => assertEquals(value(out, at), Some(num(n)), at.toA1))
+    // one row: repeats down; past its two columns, #N/A
+    List(ref"H1" -> 1, ref"I1" -> 2, ref"H2" -> 1, ref"I2" -> 2)
+      .foreach((at, n) => assertEquals(value(out, at), Some(num(n)), at.toA1))
+    List(ref"J1", ref"J2").foreach(at =>
+      assertEquals(value(out, at), Some(CellValue.Error(CellError.NA)), at.toA1)
+    )
+    // 2x2 in 3x3: the third row and column are #N/A
+    assertEquals(value(out, ref"L2"), Some(num(4)))
+    List(ref"M1", ref"K3", ref"M3").foreach(at =>
+      assertEquals(value(out, at), Some(CellValue.Error(CellError.NA)), at.toA1)
+    )
+    // a single value fills every cell
+    List(ref"N1", ref"O1", ref"N2", ref"O2")
+      .foreach(at => assertEquals(value(out, at), Some(num(5)), at.toA1))
+  }
+
+  test("an error result fills every cell of the array") {
+    val wb = Workbook(
+      Vector(
+        Sheet(S)
+          .put(ref"A1", num(1))
+          .put(ref"B1", cse("A1:A2/0", CellRange(ref"B1", ref"B2"), 0))
+          .put(ref"B2", num(0))
+      )
+    )
+    val result = wb.recalculate()
+    assertEquals(value(result.workbook, ref"B2"), Some(CellValue.Error(CellError.Div0)))
+    // the summary counts the formula and its error, not the array's constant cell
+    assertEquals(result.evaluated.getOrElse(S, Map.empty).keySet, Set(ref"B1"))
+    assertEquals(result.excelErrors.map(_._2), Vector(ref"B1"))
+    assert(result.summary.startsWith("Recalculated 1 formula ("), result.summary)
+  }
+
+  test("a dynamic-array anchor leaves its spill cells to #737") {
+    val wb = Workbook(
+      Vector(
+        Sheet(S)
+          .put(ref"A1", num(1))
+          .put(ref"A2", num(5))
+          .put(
+            ref"B1",
+            CellValue.Formula(
+              "A1:A2*2",
+              Some(num(2)),
+              FormulaKind.ArrayFormula(CellRange(ref"B1", ref"B2"), mode = ArrayMode.Dynamic())
+            )
+          )
+          .put(ref"B2", num(4))
+      )
+    )
+    assertEquals(value(wb.recalculate().workbook, ref"B2"), Some(num(4)))
+  }
+
+  test("a plain-cell book recalculates exactly as before") {
+    val plain = Workbook(
+      Vector(
+        Sheet(S)
+          .put(ref"A1", num(10))
+          .put(ref"A2", num(30))
+          .put(ref"B2", CellValue.Formula("A1*2", Some(num(0))))
+          .put(ref"B3", num(40))
+          .put(ref"C1", CellValue.Formula("B3+1", Some(num(0))))
+      )
+    )
+    val result = plain.recalculate()
+    assertEquals(value(result.workbook, ref"B3"), Some(num(40)))
+    assertEquals(value(result.workbook, ref"C1"), Some(num(41)))
+    assertEquals(result.evaluated.getOrElse(S, Map.empty).keySet, Set(ref"B2", ref"C1"))
+  }

@@ -2,8 +2,8 @@ package com.tjclp.xl.formula.eval
 
 import java.util.regex.Pattern
 
-import com.tjclp.xl.addressing.{ARef, SheetName}
-import com.tjclp.xl.cells.{Cell, CellError, CellValue, FormulaKind}
+import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
+import com.tjclp.xl.cells.{ArrayMode, Cell, CellError, CellValue, FormulaKind}
 import com.tjclp.xl.error.XLError
 import com.tjclp.xl.formula.graph.{DependencyGraph, FormulaParses}
 import com.tjclp.xl.formula.graph.DependencyGraph.QualifiedRef
@@ -608,6 +608,11 @@ object RecalcResult:
    * formula reachable from `failed` through readers, the failed cells excluded, never passing
    * through a pinned cell (#767: the compact graph answers it without a reverse map). The pin check
    * reuses `parses`, the pass's graph build (#790).
+   *
+   * #949: `dependentsOf` does not follow the edge that orders a reader of a legacy array's other
+   * cell after the anchor, since a failed anchor writes none of its cells and the reader reads the
+   * saved value. An anchor that evaluated but is invalidated did write them, so everything
+   * downstream of it, by every edge (`orderedDependentsOf`), is invalidated too.
    */
   private[eval] def cacheResultsWith(
     wb: Workbook,
@@ -616,7 +621,9 @@ object RecalcResult:
     dependentsOf: (Set[QualifiedRef], Set[QualifiedRef]) => Set[QualifiedRef],
     cycleReports: Vector[SccReport],
     reasons: Map[QualifiedRef, String],
-    parses: FormulaParses = FormulaParses.none
+    parses: FormulaParses = FormulaParses.none,
+    orderedDependentsOf: (Set[QualifiedRef], Set[QualifiedRef]) => Set[QualifiedRef] = (_, _) =>
+      Set.empty
   ): RecalcResult =
     def formulaText(q: QualifiedRef): String =
       wb(q.sheet).toOption.fold(CellValue.Empty)(_.cells.valueAt(q.ref)) match
@@ -624,6 +631,13 @@ object RecalcResult:
         case _ => q.ref.toA1
 
     val failedRefs = failures.iterator.map(e => QualifiedRef(e.sheet, e.ref)).toSet
+    def legacyRange(q: QualifiedRef): Option[CellRange] =
+      wb(q.sheet).toOption.map(_.cells.valueAt(q.ref)) match
+        case Some(
+              CellValue.Formula(_, _, FormulaKind.ArrayFormula(range, _, _, ArrayMode.Legacy))
+            ) =>
+          Some(range)
+        case _ => None
     // A guarded fallback is not a certified result when an upstream formula could not run.
     // Pinned external/table caches remain explicit boundaries of the recalculation contract.
     val invalid =
@@ -638,7 +652,10 @@ object RecalcResult:
               QualifiedRef(sheet.name, ref)
           }
         }.toSet
-        failedRefs ++ dependentsOf(failedRefs, pinned)
+        val reached = failedRefs ++ dependentsOf(failedRefs, pinned)
+        val evaluatedArrays = (reached -- failedRefs).filter(legacyRange(_).isDefined)
+        if evaluatedArrays.isEmpty then reached
+        else reached ++ orderedDependentsOf(evaluatedArrays, pinned)
     val additionalErrors = (invalid -- failedRefs).toVector
       .sortBy(q => (q.sheet.value, q.ref.row.index0, q.ref.col.index0))
       .map(q =>
@@ -650,12 +667,17 @@ object RecalcResult:
         )
       )
     val invalidBySheet = invalid.groupMap(_.sheet)(_.ref)
+    // #949: an invalidated legacy array's other cells keep their saved values too
+    val invalidArrays = invalid.toVector.flatMap(q => legacyRange(q).map(q.sheet -> _).toList)
     val evaluated =
       if invalid.isEmpty then successful
       else
         successful.map { (name, cells) =>
           val toClear = invalidBySheet.getOrElse(name, Set.empty)
-          name -> cells.filterNot((ref, _) => toClear.contains(ref))
+          val arrays = invalidArrays.collect { case (`name`, range) => range }
+          name -> cells.filterNot((ref, _) =>
+            toClear.contains(ref) || arrays.exists(_.contains(ref))
+          )
         }
     // The components' canonical (grid) key: the same order `DependencyGraph.Scc` lists them in.
     val cycles =
@@ -669,7 +691,7 @@ object RecalcResult:
     // uncached (Excel recalculates them on open). Track per sheet whether any recomputed
     // value actually differs from the pre-existing cache (a newly cached cell — prior
     // cache None — counts as a change).
-    val cachedSheets: Vector[(Sheet, Boolean)] = wb.sheets.map { orig =>
+    val cachedSheets: Vector[(Sheet, Boolean, Set[ARef])] = wb.sheets.map { orig =>
       val toClear = invalidBySheet.getOrElse(orig.name, Set.empty)
       val cleared = SheetEvaluator.stripFormulaCaches(orig, toClear)
       val invalidated = toClear.exists(ref =>
@@ -680,6 +702,7 @@ object RecalcResult:
       // one store rebuild per sheet (#891): collect the rewritten records, then write them at once
       val refs = IArray.newBuilder[ARef]
       val values = IArray.newBuilder[CellValue]
+      val members = Set.newBuilder[ARef]
       evaluated.getOrElse(orig.name, Map.empty).foreach { (ref, computed) =>
         cleared.cells.valueAt(ref) match
           // GH-430: a data-table cache is never rewritten by recalculation — pinned
@@ -689,10 +712,20 @@ object RecalcResult:
           case f @ CellValue.Formula(_, cached, _) if !cached.contains(computed) =>
             refs += ref
             values += f.copy(cachedValue = Some(computed))
-          case _ => ()
+          case _: CellValue.Formula => ()
+          // #949: a legacy array's other cell, the only constant a pass computes
+          case existing =>
+            members += ref
+            if existing != computed then
+              refs += ref
+              values += computed
       }
       val rewritten = refs.result()
-      (cleared.withValues(rewritten, values.result()), invalidated || rewritten.nonEmpty)
+      (
+        cleared.withValues(rewritten, values.result()),
+        invalidated || rewritten.nonEmpty,
+        members.result()
+      )
     }
 
     // Reinstall changed sheets via Workbook.put — not copy — so the surgical-write
@@ -704,17 +737,27 @@ object RecalcResult:
     // any unparsed parts (pivot tables, slicers, ctrlProps) that can only survive via
     // byte-for-byte preservation.
     val workbookWithCaches =
-      cachedSheets.foldLeft(wb) { case (acc, (cached, changed)) =>
+      cachedSheets.foldLeft(wb) { case (acc, (cached, changed, _)) =>
         if changed then acc.put(cached) else acc
       }
 
+    // #949: a legacy array's other cells are written, but they are constants, not formulas: the
+    // result (its formula count, its error values) is the formulas'
+    val formulas = wb.sheets
+      .zip(cachedSheets)
+      .map { case (s, (_, _, members)) =>
+        val cells = evaluated.getOrElse(s.name, Map.empty)
+        s.name -> (if members.isEmpty then cells else cells -- members)
+      }
+      .toMap
+
     RecalcResult(
       workbook = workbookWithCaches,
-      evaluated = wb.sheets.map(s => s.name -> evaluated.getOrElse(s.name, Map.empty)).toMap,
+      evaluated = formulas,
       errors = failures ++ additionalErrors,
       converged = converged,
       iterationsUsed = iterationsUsed,
       cycles = cycles,
       // a reason outlives neither its cell's value nor the invalidation above
-      errorReasons = reasons.filter((q, _) => evaluated.get(q.sheet).exists(_.contains(q.ref)))
+      errorReasons = reasons.filter((q, _) => formulas.get(q.sheet).exists(_.contains(q.ref)))
     )

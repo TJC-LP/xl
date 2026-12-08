@@ -12,6 +12,18 @@ private[xl] object XlsbEditedCell:
       case _ => false
 
   /**
+   * #949: an edit that changes one known plain value into another, neither a formula. Inside a
+   * legacy array's area that is the cached element of a member cell (a PtgExp record), which the
+   * anchor's recalculation rewrites: a cache update, the array untouched.
+   */
+  def valueOnly(before: Option[CellValue], after: Option[CellValue]): Boolean =
+    (before, after) match
+      case (Some(_: CellValue.Formula), _) | (_, Some(_: CellValue.Formula)) => false
+      // both known: an edit with no previous value (a streamed patch) is not a member update
+      case (Some(_), Some(_)) => true
+      case _ => false
+
+  /**
    * Change only the cached result. A shared/array dependent's PtgExp and any tokens XL cannot
    * author retain exactly their source bytes. A what-if table anchor can carry a scalar record.
    */
@@ -81,6 +93,11 @@ private[xl] object XlsbEditedCell:
           cell.value match
             case f: CellValue.Formula => updateCache(r, f, h, date1904)
             case _ => Left(r.invalid("invalid formula cache edit"))
+        // #949: a legacy array member, a formula record (PtgExp) holding a plain value in the
+        // model: its new element is the record's cache, its tokens kept
+        case Some(r)
+            if r.kind >= 8 && r.kind <= 11 && valueOnly(previous.map(_.value), Some(cell.value)) =>
+          updateCache(r, CellValue.Formula("", Some(cell.value)), h, date1904)
         case _ =>
           cell.value match
             case f: CellValue.Formula =>

@@ -61,6 +61,12 @@ private[formula] final class CompactGraph private (
   constReaders: IArray[Int],
   val parses: FormulaParses,
   /**
+   * #949: point edges (packed `src << 32 | dst`) that only order a reader of a legacy array's other
+   * cell after the array's anchor. The reader reads the cell's saved value when the anchor fails,
+   * so a failure walk ([[reach]] with `valueOnly`) does not follow them.
+   */
+  orderingOnly: Set[Long],
+  /**
    * A VLOOKUP/HLOOKUP was narrowed to the strip picked by a selector cell that a data table
    * substitutes. Right for recalculation (the cell holds that value); a what-if pass over that
    * input needs the graph built `whatIfSafe`.
@@ -154,9 +160,11 @@ private[formula] final class CompactGraph private (
   /**
    * Every formula reachable from `seeds` (formula ids) along the edges, the seeds excluded, never
    * entering a formula of `skip`. The legacy `qualifiedTransitiveDependents` over formula edges.
+   * With `valueOnly`, the ordering-only edges ([[orderingOnly]]) are not followed.
    */
   @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-  def reach(seeds: BitSet, skip: BitSet): Reach =
+  def reach(seeds: BitSet, skip: BitSet, valueOnly: Boolean = false): Reach =
+    val filtered = valueOnly && orderingOnly.nonEmpty
     val n = nodeCount
     val f = formulaCount
     val visited = new Array[Boolean](n)
@@ -179,7 +187,9 @@ private[formula] final class CompactGraph private (
       while e < end do
         val s = succDst(e)
         work += 1
-        if !visited(s) && !(s < f && skip.contains(s)) then
+        if !visited(s) && !(s < f && skip.contains(s)) &&
+          !(filtered && u < f && orderingOnly.contains((u.toLong << 32) | s.toLong))
+        then
           visited(s) = true
           queue(tail) = s
           tail += 1
@@ -486,6 +496,40 @@ private[formula] final class CompactGraph private (
 
 private[formula] object CompactGraph:
 
+  /**
+   * #949: one sheet's multi-cell legacy arrays (range, anchor id), sorted by first row, with the
+   * running maximum of their last rows, so the arrays touching a band of rows are found by a binary
+   * search and a backward scan that stops once no earlier array reaches the band.
+   */
+  final class LegacyArrays private (
+    ranges: Array[CellRange],
+    anchors: Array[Int],
+    reach: Array[Int]
+  ):
+    /** `f(range, anchor)` for each array with a row in `[row0, row1]`. */
+    @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
+    def foreachTouching(row0: Int, row1: Int)(f: (CellRange, Int) => Unit): Unit =
+      // the last array starting at or above row1
+      var lo = 0
+      var hi = ranges.length
+      while lo < hi do
+        val mid = (lo + hi) >>> 1
+        if ranges(mid).start.row.index0 <= row1 then lo = mid + 1 else hi = mid
+      var k = lo - 1
+      while k >= 0 && reach(k) >= row0 do
+        if ranges(k).end.row.index0 >= row0 then f(ranges(k), anchors(k))
+        k -= 1
+
+  object LegacyArrays:
+    def apply(arrays: Vector[(CellRange, Int)]): LegacyArrays =
+      val sorted = arrays.sortBy(_._1.start.row.index0)
+      val reach = sorted.iterator
+        .map(_._1.end.row.index0)
+        .scanLeft(-1)(math.max)
+        .drop(1)
+        .toArray
+      new LegacyArrays(sorted.map(_._1).toArray, sorted.map(_._2).toArray, reach)
+
   /** Tarjan's result: component per node, whether each is cyclic, and the cyclic formulas. */
   final case class Components(
     compOf: IArray[Int],
@@ -549,6 +593,28 @@ private[formula] object CompactGraph:
           if nodes.whatIfInputs.contains(q) then narrowed = true
           false
         }
+    // #949: a legacy array's other cells are constants its anchor's evaluation writes, indexed by
+    // row per sheet. Empty, and never consulted, in a book without such arrays.
+    val legacyBySheet: Map[Int, CompactGraph.LegacyArrays] =
+      nodes.legacyArrays
+        .groupMap(_._1)((_, range, anchor) => (range, anchor))
+        .map((s, arrays) => s -> CompactGraph.LegacyArrays(arrays))
+    def isLegacyMember(q: QualifiedRef): Boolean =
+      legacyBySheet.get(nodes.sheetOf(q.sheet)).exists { arrays =>
+        val row = q.ref.row.index0
+        val col = q.ref.col.index0
+        var member = false
+        arrays.foreachTouching(row, row) { (array, anchor) =>
+          if array.contains(q.ref) && (nodes.row(anchor) != row || nodes.col(anchor) != col) then
+            member = true
+        }
+        member
+      }
+    // a selector cell the graph must not fold: a data-table input (above) or a legacy array's
+    // non-anchor cell, which holds last generation's element until its anchor recomputes
+    val foldGuard: Option[QualifiedRef => Boolean] =
+      if legacyBySheet.isEmpty then whatIfSelector
+      else Some(q => whatIfSelector.exists(_(q)) || isLegacyMember(q))
     val f = nodes.formulaCount
 
     // ---- 1. reads of every formula -----------------------------------------------------------
@@ -560,6 +626,7 @@ private[formula] object CompactGraph:
     val rangeIds = mutable.HashMap.empty[(Int, Long, Long), Int]
     val rSheet, rRow0, rCol0, rRow1, rCol1 = new IntBuf()
     val pointSrc, pointDst = new IntBuf()
+    val orderSrc, orderDst = new IntBuf()
     val readerRange, readerDst = new IntBuf()
     val constKeys = new LongBuf()
     val constReaders = new IntBuf()
@@ -587,13 +654,29 @@ private[formula] object CompactGraph:
         }
       )
 
+    // #949: a read of a legacy array's other cell (point or range) that misses the anchor gets a
+    // point read of the anchor, so it orders after it and an edit upstream of the anchor reaches it
+    var i = 0
+    def readLegacyAnchors(s: Int, range: CellRange): Unit =
+      legacyBySheet
+        .get(s)
+        .foreach(_.foreachTouching(range.start.row.index0, range.end.row.index0) {
+          (array, anchor) =>
+            if anchor != i && array.intersects(range) &&
+              !range.contains(ARef.from0(nodes.col(anchor), nodes.row(anchor)))
+            then
+              orderSrc += anchor
+              orderDst += i
+        })
+
     val record: (SheetName, CellRange) => Set[QualifiedRef] = (target, range) =>
       val s = nodes.sheetOf(target)
       // a range on a sheet the workbook lacks holds no cell, so it orders nothing
-      if s >= 0 then scratch += intern(s, range)
+      if s >= 0 then
+        scratch += intern(s, range)
+        if legacyBySheet.nonEmpty then readLegacyAnchors(s, range)
       Set.empty
 
-    var i = 0
     while i < f do
       val sheetName = nodes.sheetNames(nodes.sheet(i))
       scratch.clear()
@@ -608,7 +691,7 @@ private[formula] object CompactGraph:
             record,
             Some(wb),
             preciseLookups = true,
-            whatIfSelector = whatIfSelector,
+            whatIfSelector = foldGuard,
             canonicalSheet = canonicalSheet,
             nameRanges = nameRanges,
             parseName = parseName,
@@ -631,6 +714,7 @@ private[formula] object CompactGraph:
                 if key >= 0L then
                   constKeys += key
                   constReaders += reader
+                if legacyBySheet.nonEmpty then readLegacyAnchors(s, CellRange(p.ref, p.ref))
           }
           scratch.sortDistinct()
           var k = 0
@@ -710,6 +794,21 @@ private[formula] object CompactGraph:
     while i < pointSrc.length do
       edge(pointSrc(i), pointDst(i))
       i += 1
+    // #949: ordering edges join the CSR; the pairs no real read also makes are ordering-only
+    val orderingOnly =
+      if orderSrc.length == 0 then Set.empty[Long]
+      else
+        val pairs = mutable.HashSet.empty[Long]
+        i = 0
+        while i < orderSrc.length do
+          edge(orderSrc(i), orderDst(i))
+          pairs += (orderSrc(i).toLong << 32) | orderDst(i).toLong
+          i += 1
+        i = 0
+        while i < pointSrc.length do
+          pairs -= (pointSrc(i).toLong << 32) | pointDst(i).toLong
+          i += 1
+        pairs.toSet
     coveredKeys.foreach { key =>
       val ids = idsOf.getOrElse(key, Array.emptyIntArray)
       val m = ids.length
@@ -816,6 +915,7 @@ private[formula] object CompactGraph:
       IArray.unsafeFromArray(constKeys.toArray),
       IArray.unsafeFromArray(constReaders.toArray),
       FormulaParses.of(nodes, texts, IArray.unsafeFromArray(parsed)),
+      orderingOnly,
       narrowed
     )
 
