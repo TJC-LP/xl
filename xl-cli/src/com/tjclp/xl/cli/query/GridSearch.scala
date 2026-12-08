@@ -1,0 +1,374 @@
+package com.tjclp.xl.cli.query
+
+import java.time.LocalDate
+
+import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
+import com.tjclp.xl.cells.CellValue
+import com.tjclp.xl.cli.read.{CellKind, CellRecord, RecordGrid}
+import com.tjclp.xl.styles.numfmt.NumFmt
+
+/** A label cell as an answer reports it. */
+final case class LabelRef(text: String, cell: String) derives CanEqual
+
+/** The column side of an answer: the header hit, its period and the cells stacked with it. */
+final case class ColumnLabel(
+  text: String,
+  cell: String,
+  period: Option[String],
+  parents: Vector[LabelRef]
+) derives CanEqual
+
+/** Where a sheet sits and the words its names contribute as context. */
+final case class SheetContext(
+  file: String,
+  sheet: SheetName,
+  sheetIndex: Int,
+  sheetTokens: Vector[String],
+  fileTokens: Vector[String],
+  mergesKnown: Boolean,
+  hiddenKnown: Boolean
+) derives CanEqual
+
+/** Hard limits a request puts on where answers and their labels may be. */
+final case class SearchLimits(range: Option[CellRange] = None, headerRow: Option[Int] = None)
+    derives CanEqual
+
+/**
+ * One cell that may answer the question. `period` is the period its labels resolve to;
+ * `underspecified` marks a cell found only because the question left the period (or its year) open.
+ */
+final case class Candidate(
+  file: String,
+  sheet: SheetName,
+  sheetIndex: Int,
+  ref: ARef,
+  record: CellRecord,
+  score: Double,
+  rowLabel: Option[LabelRef],
+  columnLabel: Option[ColumnLabel],
+  period: Option[Period],
+  underspecified: Boolean,
+  hidden: Option[Boolean]
+) derives CanEqual:
+
+  /** `Summary!E18`, `'P&L'!E42`. */
+  def qualified: String = s"${SheetName.quoteForFormula(sheet.value)}!${ref.toA1}"
+
+  /** The ranking order after the score: file, sheet index, row, column. */
+  def position: (String, Int, Int, Int) = (file, sheetIndex, ref.row.index0, ref.col.index0)
+
+/**
+ * The cell finder for one sheet (pure): label cells that cover a term of the question are seeds; a
+ * row seed paired with a header seed above and to its right names the cell where they cross. Also
+ * key-value rows (a label with its value to the right) and, when the question gives no period, one
+ * candidate per period column of a matching row.
+ */
+object GridSearch:
+
+  /** A label cell of the sheet: its normalised tokens and the period it names. */
+  final private case class Lab(
+    row: Int,
+    col: Int,
+    text: String,
+    tokens: Vector[String],
+    period: Option[Period],
+    textual: Boolean
+  ):
+    def ref: ARef = ARef.from0(col, row)
+    def key: String = tokens.mkString(" ") + "|" + period.fold("")(_.show)
+    def labelRef: LabelRef = LabelRef(text, ref.toA1)
+    def flavorOnly: Boolean = tokens.isEmpty && period.exists(p => !p.hasTime && p.flavor.isDefined)
+
+  /** A header hit with the cells stacked on it, as one label. */
+  final private case class Stack(
+    head: Lab,
+    others: Vector[Lab],
+    period: Period,
+    tokens: Vector[String]
+  )
+
+  /** The analysis of one text: tokens and period, or `None` when it is not label-like. */
+  private def analyse(text: String): Option[(Vector[String], Option[Period])] =
+    val cleaned = Labels.clean(text)
+    Option
+      .when(cleaned.nonEmpty && cleaned.length <= Labels.MaxChars) {
+        val (period, rest) = Period.extract(cleaned)
+        (Labels.tokensOfCleaned(rest), period)
+      }
+      .filter { (tokens, period) =>
+        tokens.size <= Labels.MaxTokens && (tokens.nonEmpty || period.isDefined)
+      }
+
+  private val quoted = "\"[^\"]*\"|\\[[^\\]]*\\]".r
+
+  /** Whether a number format shows a date (a `y` or `d` outside quotes and brackets). */
+  private def isDateFormat(fmt: NumFmt): Boolean = fmt match
+    case NumFmt.Date | NumFmt.DateTime => true
+    case NumFmt.Custom(code) =>
+      val bare = quoted.replaceAllIn(code, "").toLowerCase
+      bare.contains('y') || bare.contains('d')
+    case _ => false
+
+  /** The date a cell shows, when it is a date cell. */
+  private def dateOf(r: CellRecord): Option[LocalDate] = r.value match
+    case CellValue.DateTime(dt) => Some(dt.toLocalDate)
+    case CellValue.Number(n) if r.style.exists(s => isDateFormat(s.numFmt)) && n > 0 =>
+      Some(CellValue.excelSerialToDateTime(n.toDouble).toLocalDate)
+    case _ => None
+
+  private def isNumeric(r: CellRecord): Boolean = r.value match
+    case CellValue.Number(_) => true
+    case _ => false
+
+  private def isText(r: CellRecord): Boolean = r.value match
+    case CellValue.Text(_) | CellValue.RichText(_) => true
+    case _ => false
+
+  /** Label cells of the grid: text (label-like), year numbers and dates; formulas never. */
+  private def labels(grid: RecordGrid): Map[(Int, Int), Lab] =
+    val cells = for
+      (row, i) <- grid.rows.iterator.zipWithIndex
+      r <- row.iterator
+      if r.formula.isEmpty && !r.isEmpty
+    yield (r, grid.range.start.row.index0 + i)
+    val records = cells.toVector
+    val analysed = records
+      .collect { case (r, _) if isText(r) => r.raw }
+      .distinct
+      .map(t => t -> analyse(t))
+      .toMap
+    records.flatMap { (r, row) =>
+      val col = r.ref.col.index0
+      val lab =
+        if isText(r) then
+          analysed
+            .get(r.raw)
+            .flatten
+            .map((tokens, period) => Lab(row, col, r.raw.trim, tokens, period, textual = true))
+        else
+          dateOf(r)
+            .map(d =>
+              Lab(row, col, r.formatted, Vector.empty, Some(Period.ofDate(d)), textual = false)
+            )
+            .orElse(r.value match
+              case CellValue.Number(n) if Period.isYear(n) =>
+                Some(
+                  Lab(row, col, r.raw, Vector.empty, Some(Period.ofYear(n.toInt)), textual = false)
+                )
+              case _ => None)
+      lab.map(l => (row, col) -> l)
+    }.toMap
+
+  /** Candidates for `query` on one sheet's grid. */
+  def search(
+    grid: RecordGrid,
+    query: ParsedQuery,
+    ctx: SheetContext,
+    limits: SearchLimits = SearchLimits()
+  ): Vector[Candidate] =
+    val labs = labels(grid)
+    val terms = query.terms
+    val qPeriod = query.period.filterNot(_.isEmpty)
+    val top = grid.range.start.row.index0
+    val lastCol = grid.range.end.col.index0
+    def inLimits(row: Int, col: Int): Boolean =
+      limits.range.forall(_.contains(ARef.from0(col, row)))
+
+    def record(row: Int, col: Int): Option[CellRecord] = grid.at(row, col).filterNot(_.isEmpty)
+
+    /** The label at a position, or the label anchoring the merge that covers it. */
+    def effective(row: Int, col: Int): Option[Lab] =
+      labs.get((row, col)).orElse {
+        if !ctx.mergesKnown then None
+        else
+          grid
+            .at(row, col)
+            .flatMap(_.mergedInto)
+            .flatMap(m => labs.get((m.start.row.index0, m.start.col.index0)))
+      }
+
+    def covered(l: Lab): Vector[String] = terms.filter(t => Labels.matchIn(t, l.tokens) > 0.0)
+    def periodHit(l: Lab): Boolean =
+      qPeriod.exists { qp =>
+        (qp.hasTime && l.period.exists(lp => lp.hasTime && Period.compat(qp, lp)._1 > 0.0)) ||
+        (qp.flavor.isDefined && l.flavorOnly && l.period.exists(_.flavor == qp.flavor))
+      }
+    val hits = labs.values
+      .filter(l => covered(l).nonEmpty || periodHit(l))
+      .toVector
+      .sortBy(l => (l.row, l.col))
+    val hitAt: Set[(Int, Int)] = hits.map(l => (l.row, l.col)).toSet
+    def isHit(l: Lab): Boolean = hitAt.contains((l.row, l.col))
+
+    // How often each label text repeats in its column (a data column, not a label column)
+    val repeats: Map[(Int, String), Int] =
+      labs.values.groupBy(l => (l.col, l.key)).view.mapValues(_.size).toMap
+    def repeatFactor(l: Lab): Double =
+      1.0 / math.sqrt(repeats.getOrElse((l.col, l.key), 1).toDouble)
+
+    def hiddenAt(row: Int, col: Int): Option[Boolean] =
+      Option.when(ctx.hiddenKnown)(grid.hiddenRows.contains(row) || grid.hiddenCols.contains(col))
+
+    /** A text cell between a row label and its value that is a label of its own. */
+    def blocks(row: Int, col: Int): Boolean =
+      record(row, col).exists(r => isText(r) && !hiddenAt(row, col).contains(true)) &&
+        labs.get((row, col)).forall { l =>
+          l.tokens.exists(t => t.length >= 2 && t.forall(_.isLetter)) && !isHit(l)
+        }
+
+    /** The columns right of a row label up to the first blocking label. */
+    def columnsRightOf(l: Lab): Vector[Int] =
+      ((l.col + 1) to lastCol).takeWhile(c => !blocks(l.row, c)).toVector
+
+    // Header hits per column: the effective label of each row above, if it is a hit and its
+    // text does not repeat down the column (a data column is not a header)
+    val headerRows: Vector[Int] = limits.headerRow.fold(grid.rowIndices)(n => Vector(n - 1))
+    val headerHitsByCol: Map[Int, Vector[(Int, Lab)]] =
+      grid.colIndices.map { col =>
+        col -> headerRows
+          .filter(r => inLimits(r, col))
+          .flatMap(r => effective(r, col).filter(isHit).map(r -> _))
+          .filter((_, l) => repeats.getOrElse((l.col, l.key), 1) <= 2)
+      }.toMap
+    def headerHits(col: Int, belowRow: Int): Vector[(Int, Lab)] =
+      headerHitsByCol.getOrElse(col, Vector.empty).takeWhile(_._1 < belowRow)
+
+    def fillRight(row: Int, col: Int, labelCol: Int): Option[Lab] =
+      (col until labelCol by -1).iterator
+        .find(c => record(row, c).isDefined)
+        .flatMap(c => labs.get((row, c)))
+
+    def stackFor(hitRow: Int, head: Lab, col: Int, labelCol: Int, xRow: Int): Option[Stack] =
+      val below = ((hitRow + 1) to math.min(hitRow + 2, xRow - 1)).iterator
+        .map(r => effective(r, col))
+        .takeWhile(_.exists(_.textual))
+        .flatten
+        .toVector
+      val parents = ((hitRow - 1) to math.max(hitRow - 3, top) by -1).toVector.flatMap { r =>
+        (if ctx.mergesKnown then effective(r, col) else fillRight(r, col, labelCol))
+          .filter(_.col > labelCol)
+      }
+      val core = (head +: below).foldLeft(Option(Period.empty)) { (acc, l) =>
+        acc.flatMap(p => l.period.fold(Option(p))(p.merge))
+      }
+      core.map { corePeriod =>
+        val period = parents.foldLeft(corePeriod)((p, l) => l.period.flatMap(p.merge).getOrElse(p))
+        val all = head +: (below ++ parents)
+        Stack(head, below ++ parents, period, all.flatMap(_.tokens).distinct)
+      }
+
+    def candidate(
+      row: Lab,
+      stack: Option[Stack],
+      x: CellRecord,
+      forcedUnder: Boolean
+    ): Option[Candidate] =
+      val stackTokens = stack.fold(Vector.empty[String])(_.tokens)
+      val uncovered = terms.filter(t =>
+        Labels.matchIn(t, row.tokens) == 0.0 && Labels.matchIn(t, stackTokens) == 0.0
+      )
+      val bySheet = uncovered.filter(t => Labels.matchIn(t, ctx.sheetTokens) > 0.0)
+      val byFile =
+        uncovered.filterNot(bySheet.contains).filter(t => Labels.matchIn(t, ctx.fileTokens) > 0.0)
+      val merged = stack.fold(Option(row.period.getOrElse(Period.empty)))(s =>
+        row.period.fold(Option(s.period))(s.period.merge)
+      )
+      val xRow = x.ref.row.index0
+      val xCol = x.ref.col.index0
+      for
+        period <- merged
+        if uncovered.size == bySheet.size + byFile.size
+        (periodFactor, under) <- qPeriod match
+          case Some(qp) =>
+            if qp.hasTime && !period.hasTime then None
+            else Some(Period.compat(qp, period)).filter(_._1 > 0.0)
+          case None => Some(if period.hasTime then (0.9, true) else (1.0, false))
+      yield
+        val hidden = hiddenAt(xRow, xCol)
+        val structure = (if isText(x) then 0.5 else 1.0) *
+          (if hidden.contains(true) then 0.7 else 1.0) * repeatFactor(row)
+        val context =
+          (if bySheet.nonEmpty then 0.95 else 1.0) * (if byFile.nonEmpty then 0.8 else 1.0)
+        val score = Labels.score(terms, row.tokens) *
+          stack.fold(1.0)(s => Labels.score(terms, s.tokens)) * periodFactor * structure * context
+        Candidate(
+          file = ctx.file,
+          sheet = ctx.sheet,
+          sheetIndex = ctx.sheetIndex,
+          ref = x.ref,
+          record = x,
+          score = score,
+          rowLabel = Some(row.labelRef),
+          columnLabel = stack.map(s =>
+            ColumnLabel(
+              s.head.text,
+              s.head.ref.toA1,
+              Option.when(s.period.hasTime)(s.period.show),
+              s.others.map(_.labelRef)
+            )
+          ),
+          period = Option.unless(period.isEmpty)(period),
+          underspecified = under || forcedUnder,
+          hidden = hidden
+        )
+
+    // 1. Row hit x header hit
+    val paired = for
+      row <- hits
+      if inLimits(row.row, row.col)
+      col <- columnsRightOf(row)
+      x <- record(row.row, col).toList
+      if inLimits(row.row, col)
+      (hitRow, head) <- headerHits(col, row.row)
+      stack <- stackFor(hitRow, head, col, row.col, row.row).toList
+      c <- candidate(row, Some(stack), x, forcedUnder = false).toList
+    yield c
+
+    // 2. Rows whose label alone covers every term: key-value, or one cell per period column
+    val fullRows = hits.filter(l => terms.nonEmpty && covered(l).size == terms.size)
+    val rowOnly = fullRows.flatMap { row =>
+      val rowPeriodOk = qPeriod.forall(qp =>
+        !qp.hasTime || row.period.exists(rp => rp.hasTime && Period.compat(qp, rp)._1 > 0.0)
+      )
+      val periodCells =
+        if qPeriod.exists(_.hasTime) then Vector.empty
+        else
+          columnsRightOf(row).flatMap { col =>
+            record(row.row, col).filter(isNumeric).toList.flatMap { x =>
+              headerRows.reverse
+                .filter(r => r < row.row)
+                .iterator
+                .flatMap(r => effective(r, col).filter(_.period.exists(_.hasTime)).map(r -> _))
+                .nextOption()
+                .flatMap((r, head) => stackFor(r, head, col, row.col, row.row))
+                .filter(_.period.hasTime)
+                .map(x -> _)
+                .toList
+            }
+          }
+      val distinctPeriods = periodCells.map(_._2.period.resolved).distinct
+      if distinctPeriods.size >= 2 then
+        periodCells.flatMap((x, stack) =>
+          candidate(row, Some(stack), x, forcedUnder = true).map(c => c.copy(score = c.score * 0.9))
+        )
+      else if !rowPeriodOk then Vector.empty
+      else
+        val value = ((row.col + 1) to math.min(row.col + 6, lastCol)).iterator
+          .map(col => record(row.row, col).map(col -> _))
+          .collect { case Some(found) => found }
+          .takeWhile((col, r) => !(isText(r) && !hiddenAt(row.row, col).contains(true)))
+          .find((_, r) => isNumeric(r))
+        value.toList.flatMap((col, x) =>
+          Option
+            .when(inLimits(row.row, col))(x)
+            .flatMap(candidate(row, None, _, forcedUnder = false))
+        )
+    }
+
+    // Several labels reaching one cell: keep the best
+    (paired ++ rowOnly)
+      .groupBy(_.ref)
+      .values
+      .flatMap(_.sortBy(c => -c.score).headOption)
+      .toVector
+      .sortBy(c => (-c.score, c.ref.row.index0, c.ref.col.index0))

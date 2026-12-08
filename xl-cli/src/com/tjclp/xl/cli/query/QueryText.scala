@@ -1,0 +1,57 @@
+package com.tjclp.xl.cli.query
+
+import java.util.Locale
+
+/**
+ * A question split into what to look for: label `terms` (canonical tokens), at most one `period`,
+ * the `entity` words that pick workbooks, and a `sheetHint` (`… in Summary`) that becomes a hard
+ * sheet filter when a candidate workbook has such a sheet (otherwise the question is parsed again
+ * with `allowHint = false`, so the words count as ordinary text).
+ */
+final case class ParsedQuery(
+  text: String,
+  terms: Vector[String],
+  period: Option[Period],
+  entity: Vector[String],
+  sheetHint: Option[String]
+) derives CanEqual
+
+/** Question text to [[ParsedQuery]]: deterministic rules, no model. Pure. */
+object QueryText:
+
+  private val sheetHintRx = "(?i)^(.*\\S)\\s+(?:in|sheet)\\s+(\\S.*)$".r
+  private val entityRx = "(?i)\\b(?:for|of)\\s+(.+)$".r
+
+  /** Lowercase tokens of a file name, split on `_ - . space` (the extension dropped). */
+  def fileTokens(fileName: String): Vector[String] =
+    val base = fileName.lastIndexOf('.') match
+      case i if i > 0 => fileName.substring(0, i)
+      case _ => fileName
+    base.toLowerCase(Locale.ROOT).split("[_\\-. ]+").toVector.filter(_.nonEmpty)
+
+  /**
+   * Parse `text`. `vocabulary` holds the file-name tokens of the catalogue: a term outside the
+   * finance lexicon that is one of them is an implicit entity (`Acme`, `LBO`).
+   */
+  def parse(text: String, vocabulary: Set[String], allowHint: Boolean = true): ParsedQuery =
+    val trimmed = text.trim
+    val (body, hint) = trimmed match
+      case sheetHintRx(before, sheet) if allowHint => (before, Some(sheet.trim))
+      case _ => (trimmed, None)
+    val (period, rest) = Period.extract(Labels.clean(body))
+    val words = Labels.tokensOfCleaned(rest)
+    val explicit = entityRx
+      .findFirstMatchIn(body)
+      .toList
+      .toVector
+      .flatMap(m => Labels.tokensOfCleaned(Period.extract(Labels.clean(m.group(1)))._2))
+      .filterNot(Labels.lexicon.contains)
+    val implicitEntity = words.filter(w => !Labels.lexicon.contains(w) && vocabulary.contains(w))
+    val entity = (explicit ++ implicitEntity).distinct
+    ParsedQuery(
+      text = trimmed,
+      terms = words.filterNot(entity.contains),
+      period = period,
+      entity = entity,
+      sheetHint = hint
+    )
