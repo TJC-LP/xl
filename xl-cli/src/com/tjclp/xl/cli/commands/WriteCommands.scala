@@ -6,7 +6,8 @@ import cats.effect.IO
 import cats.implicits.*
 import com.tjclp.xl.{*, given}
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row, SheetName}
-import com.tjclp.xl.cells.CellValue
+import com.tjclp.xl.cells.{ArrayMode, CellValue, FormulaKind}
+import com.tjclp.xl.error.{XLError, XLException}
 import com.tjclp.xl.cli.helpers.{
   AppearanceOps,
   BatchParser,
@@ -179,6 +180,38 @@ object WriteCommands:
     advisories: Workbook => Vector[Warning] = _ => Vector.empty,
     clock: Option[Clock] = None,
     widen: Boolean = false
+  ): IO[String] =
+    refuseXlsbArrayEdit(wb0, outputPath, Map(sheetName -> modifiedRefs0)) *>
+      writeRefreshed(
+        wb0,
+        sheetName,
+        modifiedRefs0,
+        message,
+        outputPath,
+        config,
+        stream,
+        policy,
+        warn,
+        offGrid,
+        advisories,
+        clock,
+        widen
+      )
+
+  private def writeRefreshed(
+    wb0: Workbook,
+    sheetName: SheetName,
+    modifiedRefs0: Set[ARef],
+    message: String,
+    outputPath: Path,
+    config: WriterConfig,
+    stream: Boolean,
+    policy: WritePolicy,
+    warn: Warning => IO[Unit],
+    offGrid: Vector[OffGridHit],
+    advisories: Workbook => Vector[Warning],
+    clock: Option[Clock],
+    widen: Boolean
   ): IO[String] =
     val calculation: IO[Option[RecalcResult]] =
       if policy.noRecalc then IO.pure(None)
@@ -1830,13 +1863,59 @@ object WriteCommands:
     policy: WritePolicy,
     clock: Clock = Clock.system
   ): IO[(Workbook, Option[RecalcResult], Option[String])] =
-    if mutating && !policy.noRecalc then
-      MemoryGuard
-        .blocking(outputPath, "recalc")(scopedRecalc(before, edited, clock, pinWrites = true))
-        .map { (written, result) =>
-          (written, Some(result), Some(formatRecalcSummary(result)))
-        }
-    else IO.pure((edited, None, Option.when(mutating)(noRecalcNote)))
+    refuseXlsbArrayEdit(before, outputPath, changedRefs(before, edited)) *> {
+      if mutating && !policy.noRecalc then
+        MemoryGuard
+          .blocking(outputPath, "recalc")(scopedRecalc(before, edited, clock, pinWrites = true))
+          .map { (written, result) =>
+            (written, Some(result), Some(formatRecalcSummary(result)))
+          }
+      else IO.pure((edited, None, Option.when(mutating)(noRecalcNote)))
+    }
+
+  /**
+   * #949: an .xlsb array's other cells are formula records of the array, so a value written into
+   * one is refused as it always was ("edit XLSB formula group"): Excel would recompute it away. The
+   * writer saves only the values recalculation gives them.
+   */
+  private def refuseXlsbArrayEdit(
+    wb: Workbook,
+    outputPath: Path,
+    targets: Map[SheetName, Set[ARef]]
+  ): IO[Unit] =
+    val xlsb = outputPath.getFileName.toString.toLowerCase(java.util.Locale.ROOT).endsWith(".xlsb")
+    // One scan per edited sheet, and only for an .xlsb output.
+    def arrays(sheet: SheetName): Vector[(ARef, CellRange)] =
+      wb(sheet).fold(
+        _ => Vector.empty,
+        _.cells.iterator
+          .map(c => c.ref -> c.value)
+          .collect {
+            case (
+                  at,
+                  CellValue.Formula(_, _, FormulaKind.ArrayFormula(range, _, _, ArrayMode.Legacy))
+                ) =>
+              at -> range
+          }
+          .toVector
+      )
+    val hit = xlsb && targets.exists { (sheet, refs) =>
+      val ranges = if refs.isEmpty then Vector.empty else arrays(sheet)
+      ranges.nonEmpty && refs.exists(ref =>
+        ranges.exists((anchor, range) => anchor != ref && range.contains(ref))
+      )
+    }
+    if hit then
+      IO.raiseError(
+        XLException(
+          XLError.UnsupportedCapability(
+            "edit XLSB formula group",
+            "shared, array or data-table range",
+            "replace the formula group as a unit"
+          )
+        )
+      )
+    else IO.unit
 
   /**
    * #1001: the write tail of a verb that changes only styles or column properties: the CELL

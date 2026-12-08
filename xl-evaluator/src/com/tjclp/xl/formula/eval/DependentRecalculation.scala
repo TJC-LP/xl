@@ -96,7 +96,7 @@ object DependentRecalculation:
       val seeds = modifiedRefs.map(QualifiedRef(sheet, _))
       val affected = coneOf(wb, graph, seeds, dynamic).filter(graph.isFormula)
       val allCyclic = graph.cyclicCore
-      val allBlocked = graph.dependents(allCyclic, Set.empty)
+      val allBlocked = graph.valueDependents(allCyclic, Set.empty)
       val cyclic = allCyclic.intersect(affected)
       val skipped = cyclic ++ allBlocked.intersect(affected)
 
@@ -136,7 +136,7 @@ object DependentRecalculation:
             Vector.empty,
             Map.empty,
             graph.parses,
-            graph.dependents
+            graph.orderedDependents
           )
         case Right(sorted) =>
           // GH-274/GH-301: dynamic readers and every static dependent of one evaluate last. A
@@ -144,7 +144,9 @@ object DependentRecalculation:
           // when the dynamic chain crosses sheets.
           val dynamicClosure =
             if dynamic.isEmpty then Set.empty[QualifiedRef]
-            else (dynamic ++ graph.dependents(dynamic, Set.empty)).intersect(affected) -- skipped
+            else
+              (dynamic ++ graph.orderedDependents(dynamic, Set.empty))
+                .intersect(affected) -- skipped
           val order = sorted.order.filter(affected.contains)
           val ordered =
             order.filterNot(dynamicClosure.contains) ++ order.filter(dynamicClosure.contains)
@@ -208,6 +210,6 @@ object DependentRecalculation:
               Vector.empty,
               reasons,
               graph.parses,
-              graph.dependents
+              graph.orderedDependents
             )
           )

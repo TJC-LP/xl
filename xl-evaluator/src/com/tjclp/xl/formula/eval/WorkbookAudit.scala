@@ -406,7 +406,8 @@ object WorkbookAudit:
   ): Vector[(QualifiedRef, String)] =
     // the volatile cells and everything downstream of them, walked once for every anchor
     lazy val volatileCone: Set[QualifiedRef] =
-      if volatile.isEmpty then Set.empty else volatile ++ graph.dependents(volatile, Set.empty)
+      if volatile.isEmpty then Set.empty
+      else volatile ++ graph.orderedDependents(volatile, Set.empty)
     wb.sheets.flatMap { sheet =>
       val anchors = sheet.cells.iterator.collect {
         case Cell(

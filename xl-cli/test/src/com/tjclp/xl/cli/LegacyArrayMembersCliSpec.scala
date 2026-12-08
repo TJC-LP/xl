@@ -193,6 +193,21 @@ class LegacyArrayMembersCliSpec extends CatsEffectSuite:
       }
     }
 
+  test("an .xlsb output refuses a value typed into an array's other cell, as the reader does") {
+    for
+      src <- xlsbSource(book())
+      out <- xlsbOut()
+      run <- CliHarness.run("-f", src.toString, "-o", out.toString, "put", "B3", "99")
+      written <- IO.blocking(Files.exists(out))
+      xlsx <- outPath()
+      runXlsx <- CliHarness.run("-f", src.toString, "-o", xlsx.toString, "put", "B3", "99")
+    yield
+      assertNotEquals(run.exit, 0, run.toString)
+      assert(run.toString.contains("edit XLSB formula group"), run.toString)
+      assert(!written, "nothing is written")
+      ok(runXlsx) // .xlsx stores the cell as a plain value: Excel keeps it
+  }
+
   test("an .xlsb book with a CSE array saves after put and recalc, the array intact") {
     for
       src <- xlsbSource(book())

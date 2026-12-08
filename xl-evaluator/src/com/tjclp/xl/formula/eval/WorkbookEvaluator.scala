@@ -602,7 +602,7 @@ object WorkbookEvaluator:
 
       val (cyclicCore, blocked) = counters.time(RecalcCounters.Phase.Tarjan) {
         val core = graph.cyclicCore
-        (core, graph.dependents(core, Set.empty))
+        (core, graph.valueDependents(core, Set.empty))
       }
       val skipped = cyclicCore ++ blocked
       // #891: listed as the full pass lists them — circular cells, then the cells they block, each
@@ -636,7 +636,7 @@ object WorkbookEvaluator:
           val bucket = counters.time(RecalcCounters.Phase.Dynamic) {
             val dynamic = DependencyGraph.dynamicCells(wb, parsesOf(memo)) -- skipped
             if dynamic.isEmpty then Set.empty[QualifiedRef]
-            else dynamic ++ graph.dependents(dynamic, skipped)
+            else dynamic ++ graph.orderedDependents(dynamic, skipped)
           }
           val targets = order.filter(uncached.contains)
           val ordered = targets.filterNot(bucket.contains) ++ targets.filter(bucket.contains)
@@ -769,7 +769,7 @@ object WorkbookEvaluator:
     // off the converged values, AFTER the iteration (see the pre/post partition below).
     val iterating = iterativeOpt.isDefined && cyclicCore.nonEmpty
     val coreDependents = counters.time(RecalcCounters.Phase.Tarjan)(
-      graph.dependents(cyclicCore, Set.empty)
+      graph.valueDependents(cyclicCore, Set.empty)
     )
     val blocked = if iterating then Set.empty[QualifiedRef] else coreDependents
 
@@ -825,7 +825,7 @@ object WorkbookEvaluator:
         val dynamic: Set[QualifiedRef] = dynamicAll -- removed
         val bucket = counters.time(RecalcCounters.Phase.Dynamic) {
           if dynamic.isEmpty then Set.empty[QualifiedRef]
-          else dynamic ++ graph.dependents(dynamic, removed)
+          else dynamic ++ graph.orderedDependents(dynamic, removed)
         }
         val orderedMain =
           if bucket.isEmpty then evalOrder else evalOrder.filterNot(bucket.contains)
@@ -840,7 +840,7 @@ object WorkbookEvaluator:
         val bucketIter =
           if !iterating then bucket
           else if dynamicAll.isEmpty then Set.empty[QualifiedRef]
-          else dynamicAll ++ graph.dependents(dynamicAll, Set.empty)
+          else dynamicAll ++ graph.orderedDependents(dynamicAll, Set.empty)
 
         val blockedCaches = if iterating then Set.empty[QualifiedRef] else removed
         val stripBySheet: Map[SheetName, Set[ARef]] =
@@ -1254,7 +1254,7 @@ object WorkbookEvaluator:
             cycleReports,
             reasons,
             parsesOf(generationMemo),
-            graph.dependents
+            graph.orderedDependents
           )
         )
 
