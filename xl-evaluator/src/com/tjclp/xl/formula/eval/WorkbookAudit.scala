@@ -4,7 +4,14 @@ import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
 import com.tjclp.xl.cells.{Cell, CellError, CellValue, FormulaKind}
 import com.tjclp.xl.formula.Clock
 import com.tjclp.xl.formula.ast.{BinarySpine, TExpr}
-import com.tjclp.xl.formula.functions.{ArgValue, FunctionRegistry}
+import com.tjclp.xl.formula.functions.{
+  ArgSpec,
+  ArgValue,
+  FunctionRegistry,
+  FunctionSpecs,
+  SumProductTail
+}
+import com.tjclp.xl.formula.printer.FormulaPrinter
 import com.tjclp.xl.formula.graph.DependencyGraph
 import com.tjclp.xl.formula.graph.DependencyGraph.{QualifiedRef, Scc}
 import com.tjclp.xl.formula.parser.{FormulaParser, ParseError}
@@ -115,7 +122,8 @@ final case class WorkbookAudit(
   unconvergedCycles: Vector[SccReport] = Vector.empty,
   inconsistentFormulas: Vector[(QualifiedRef, String)] = Vector.empty,
   formulasOmittingCells: Vector[(QualifiedRef, String)] = Vector.empty,
-  numbersAsText: Vector[(QualifiedRef, String)] = Vector.empty
+  numbersAsText: Vector[(QualifiedRef, String)] = Vector.empty,
+  sumproductTails: Vector[(QualifiedRef, String)] = Vector.empty
 ) derives CanEqual:
 
   /**
@@ -157,7 +165,8 @@ final case class WorkbookAudit(
       unconvergedCycles = unconvergedCycles.filter(_.members.exists(_._1 == sheet)),
       inconsistentFormulas = inconsistentFormulas.filter(_._1.sheet == sheet),
       formulasOmittingCells = formulasOmittingCells.filter(_._1.sheet == sheet),
-      numbersAsText = numbersAsText.filter(_._1.sheet == sheet)
+      numbersAsText = numbersAsText.filter(_._1.sheet == sheet),
+      sumproductTails = sumproductTails.filter(_._1.sheet == sheet)
     )
 
 object WorkbookAudit:
@@ -293,8 +302,84 @@ object WorkbookAudit:
       unconvergedCycles = unconverged.sortBy(_.members.map((s, r) => QualifiedRef(s, r)).minOption),
       inconsistentFormulas = checks.flatMap(_.inconsistent),
       formulasOmittingCells = checks.flatMap(_.omitsAdjacent),
-      numbersAsText = checks.flatMap(_.numbersAsText)
+      numbersAsText = checks.flatMap(_.numbersAsText),
+      sumproductTails = sumproductTailsOf(wb, clock, parses, counters)
     )
+
+  /**
+   * #740: the SUMPRODUCT calls with whole-column (whole-row) arguments whose blank rows are not
+   * counted the way Excel counts them, one note each (cell, what the call does). Two kinds: the
+   * call reads no blank tail ([[SumProductTail.diagnose]], the reason the evaluator's plan declines
+   * on, so the evaluator and this note cannot drift), so it sums only the rows up to the data; or
+   * the tail is counted and its one blank row's product is an error (`B:B/C:C`), which the call
+   * then returns. Read off the formulas and the defined names alone, except the second kind, which
+   * evaluates the call once over the sheet's last row. Both are notes: the results can be exactly
+   * what the author means, and the remedy (a bounded range) is the author's to choose.
+   */
+  private def sumproductTailsOf(
+    wb: Workbook,
+    clock: Clock,
+    parses: com.tjclp.xl.formula.graph.FormulaParses,
+    counters: RecalcCounters
+  ): Vector[(QualifiedRef, String)] =
+    val index = wb.metadata.definedNameIndex
+    val sheetIndex: Map[SheetName, Int] =
+      wb.sheets.zipWithIndex.reverseIterator.map((sheet, i) => sheet.name -> i).toMap
+    def nameRange(from: SheetName)(scope: Option[SheetName], name: String): Option[CellRange] =
+      val at = scope.orElse(Some(from)).flatMap(sheetIndex.get)
+      index.resolve(name, at).flatMap(d => FormulaParser.parse(d.formula).toOption).collect {
+        case TExpr.RangeRef(range, _) => range
+        case TExpr.SheetRange(_, range, _) => range
+      }
+    wb.sheets.iterator.flatMap { sheet =>
+      sheet.cells.iterator.flatMap { cell =>
+        cell.value match
+          case CellValue.Formula(text, _, kind) if !kind.isInstanceOf[FormulaKind.DataTable] =>
+            val q = QualifiedRef(sheet.name, cell.ref)
+            parses.parse(sheet.name, cell.ref, text, counters).toOption.toList.flatMap { expr =>
+              val calls = Vector.newBuilder[TExpr.Call[?]]
+              hasCallWhere(
+                expr,
+                (_, _) => false,
+                call =>
+                  if call.spec.name == "SUMPRODUCT" then calls += call
+                  false
+              )
+              calls.result().flatMap { call =>
+                val args = call.args.asInstanceOf[List[ArgSpec.SumProductArg]]
+                SumProductTail.diagnose(args, nameRange(sheet.name)) match
+                  case Left(Some(reason)) =>
+                    Some(
+                      q -> s"no blank tail: ${reason.describe}; the sum stops at the last row with data, short of Excel's whole column"
+                    )
+                  case Left(None) => None
+                  case Right((tail, lines)) =>
+                    blankTailError(wb, sheet.name, clock, tail, lines).map(e =>
+                      q -> s"the blank rows' product is $e, so the call returns it; Excel returns it too, use a bounded range to ignore the blank tail"
+                    )
+              }
+            }
+          case _ => Nil
+      }
+    }.toVector
+
+  /**
+   * #740: the error the planned SUMPRODUCT returns over the one blank row (column) its tail counts,
+   * None when it is a value. The call is printed over the blank line and evaluated on its sheet.
+   */
+  private def blankTailError(
+    wb: Workbook,
+    on: SheetName,
+    clock: Clock,
+    tail: SumProductTail.Tail,
+    lines: List[ArgSpec.SumProductArg]
+  ): Option[String] =
+    import com.tjclp.xl.formula.eval.WorkbookEvaluator.evaluateFormula
+    val text = FormulaPrinter.print(TExpr.Call(FunctionSpecs.sumproduct, lines))
+    wb.evaluateFormula(text, on.value, clock) match
+      case Right(CellValue.Error(e)) => Some(e.toExcel)
+      case Left(err) => Some(err.message)
+      case Right(_) => None
 
   /**
    * #934: the components of `cyclic` that do not converge under `wb`'s iteration settings, each
