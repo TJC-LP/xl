@@ -86,14 +86,15 @@ class AfterEditRecalculationSpec extends FunSuite:
   }
 
   test("GH-508/GH-606: an unresolved named reader is invalidated only by edits inside its reach") {
-    // `Multi` is a union the parser rejects, so the graph has no edge for B2. GH-606 bounds the
+    // `Multi` is a malformed union (a dangling `,`; #942 made the well-formed bare union parse)
+    // the parser rejects, so the graph has no edge for B2. GH-606 bounds the
     // reader by the TEXT of the definition (Other!A1:A3 and Other!A8:A10): an edit on Data cannot
     // change what it reads and leaves the cache alone; an edit inside an area withdraws it.
     val wb = Workbook(
       Sheet("Data").put(ref"A1", num(2)),
       Sheet("Other").put(ref"B2", CellValue.Formula("SUM(Multi)", Some(num(33))))
     )
-      .withDefinedName("Multi", "Other!$A$1:$A$3,Other!$A$8:$A$10")
+      .withDefinedName("Multi", "Other!$A$1:$A$3,Other!$A$8:$A$10,")
     val unrelated =
       DependentRecalculation.recalculateAfterEdit(wb, data, Set(ref"A1"), Clock.system)
     assertEquals(cached(unrelated.workbook, "Other", ref"B2"), Some(num(33)))

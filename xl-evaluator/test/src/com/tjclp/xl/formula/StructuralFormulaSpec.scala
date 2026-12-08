@@ -410,7 +410,8 @@ class StructuralFormulaSpec extends FunSuite:
   ) {
     // The GH-507 closure is the one exception to the carry: a cache the static graph cannot
     // justify at all is withdrawn under every policy, so default and --no-recalc agree on it.
-    // `Outer -> Blind` parses, but resolving it needs Blind's union definition, which does not.
+    // `Outer -> Blind` parses, but resolving it needs Blind's malformed union definition (a
+    // dangling `,`), which does not.
     val data = (1 to 10).foldLeft(Sheet("Data")) { (sh, i) =>
       sh.put(ARef.from0(0, i - 1), CellValue.Number(BigDecimal(i)))
     }
@@ -421,7 +422,7 @@ class StructuralFormulaSpec extends FunSuite:
       .put(ref"B5", CellValue.Formula("1+1", cachedNum(2))) // independent, resolvable
       .put(ref"B6", CellValue.Formula("SUM(Data!A1:A10)", cachedNum(55))) // resolvable reader
     val wb = Workbook(data, other)
-      .withDefinedName("Blind", "Data!$A$1:$A$3,Data!$A$8:$A$10")
+      .withDefinedName("Blind", "Data!$A$1:$A$3,Data!$A$8:$A$10,")
       .withDefinedName("Outer", "Blind")
     val r =
       StructuralEditor
@@ -446,7 +447,7 @@ class StructuralFormulaSpec extends FunSuite:
       .put(ref"C30", CellValue.Formula("SUM(Blind)", cachedNum(33))) // blind, relocates to C31
       .put(ref"D30", CellValue.Formula("C30*2", cachedNum(66))) // its dependent, relocates too
       .put(ref"E30", CellValue.Formula("A1*2", cachedNum(777))) // resolvable, relocates, carried
-    val wb = Workbook(data).withDefinedName("Blind", "Data!$A$1:$A$3,Data!$A$8:$A$10")
+    val wb = Workbook(data).withDefinedName("Blind", "Data!$A$1:$A$3,Data!$A$8:$A$10,")
     val r =
       StructuralEditor
         .insertRowsChecked(wb, SheetName.unsafe("Data"), at = 5, count = 1, policy = carry)

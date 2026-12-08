@@ -367,7 +367,7 @@ class StrictWriteIntegritySpec extends FunSuite:
       withOutput { out =>
         val sheet = Sheet("Data").put(ref"A1", num(1))
         val wb = Workbook(sheet, Sheet("Other").put(ref"B2", CellValue.Formula(expression)))
-          .withDefinedName("Multi", "Other!$A$1:$A$3,Other!$A$8:$A$10")
+          .withDefinedName("Multi", "Other!$A$1:$A$3,Other!$A$8:$A$10,")
         val summary = failure(
           WriteCommands.deleteRows(
             wb,
