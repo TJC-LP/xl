@@ -194,7 +194,12 @@ object WriteCommands:
           val result =
             if wb.metadata.calcPr.exists(_.iterativeCalculation) then
               val (full, cone) =
-                recalcWithCone(wb, Map(sheetName -> modifiedRefs), clock.getOrElse(Clock.system))
+                recalcWithCone(
+                  wb,
+                  Map(sheetName -> modifiedRefs),
+                  clock.getOrElse(Clock.system),
+                  pinned = Map(sheetName -> modifiedRefs0)
+                )
               val written = applyConeCaches(wb, full.workbook, cone)
               scopeToCone(full, cone, written).copy(workbook = written)
             else
@@ -1584,13 +1589,20 @@ object WriteCommands:
   private def recalcWithCone(
     wb: Workbook,
     seeds: Map[SheetName, Set[ARef]],
-    clock: Clock
+    clock: Clock,
+    pinned: Map[SheetName, Set[ARef]] = Map.empty
   ): (RecalcResult, Map[SheetName, Set[ARef]]) =
     import DependencyGraph.QualifiedRef
-    val seeded: Set[QualifiedRef] =
-      seeds.iterator.flatMap((name, refs) => refs.iterator.map(QualifiedRef(name, _))).toSet
-    val (result, cone) =
-      WorkbookEvaluator.recalculateWithEditCone(wb, clock, declaredIterative(wb), seeded)
+    def qualified(refs: Map[SheetName, Set[ARef]]): Set[QualifiedRef] =
+      refs.iterator.flatMap((name, rs) => rs.iterator.map(QualifiedRef(name, _))).toSet
+    // #949: a legacy array member the edit wrote keeps the written value (`pinned`)
+    val (result, cone) = WorkbookEvaluator.recalculateWithEditCone(
+      wb,
+      clock,
+      declaredIterative(wb),
+      qualified(seeds),
+      qualified(pinned)
+    )
     (result, cone.groupMap(_.sheet)(_.ref))
 
   /**
@@ -1747,7 +1759,8 @@ object WriteCommands:
   private def scopedRecalc(
     before: Workbook,
     editedRaw: Workbook,
-    clock: Clock = Clock.system
+    clock: Clock = Clock.system,
+    pinWrites: Boolean = false
   ): (Workbook, RecalcResult) =
     // GH-935 review 3: a dynamic array a merge truncated spills again once nothing blocks it (an
     // unmerge, a styles clear); its new cells are changes like any other
@@ -1762,7 +1775,9 @@ object WriteCommands:
     val seeds = (changed.keySet ++ nameReaders.keySet).iterator.map { sheet =>
       sheet -> (changed.getOrElse(sheet, Set.empty) ++ nameReaders.getOrElse(sheet, Set.empty))
     }.toMap
-    val (result, cone) = recalcWithCone(edited, seeds, clock)
+    // #949: cells a content edit wrote keep their values; a structural edit moves cells, writes none
+    val (result, cone) =
+      recalcWithCone(edited, seeds, clock, if pinWrites then changed else Map.empty)
     val written = applyConeCaches(edited, result.workbook, cone)
     (written, scopeToCone(result, cone, written))
 
@@ -1791,9 +1806,11 @@ object WriteCommands:
     clock: Clock = Clock.system
   ): IO[(Workbook, Option[RecalcResult], Option[String])] =
     if mutating && !policy.noRecalc then
-      MemoryGuard.blocking(outputPath, "recalc")(scopedRecalc(before, edited, clock)).map {
-        (written, result) => (written, Some(result), Some(formatRecalcSummary(result)))
-      }
+      MemoryGuard
+        .blocking(outputPath, "recalc")(scopedRecalc(before, edited, clock, pinWrites = true))
+        .map { (written, result) =>
+          (written, Some(result), Some(formatRecalcSummary(result)))
+        }
     else IO.pure((edited, None, Option.when(mutating)(noRecalcNote)))
 
   /**

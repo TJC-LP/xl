@@ -466,9 +466,10 @@ object WorkbookEvaluator:
     wb: Workbook,
     clock: Clock,
     iterative: Option[IterativeCalc],
-    seeds: Set[QualifiedRef]
+    seeds: Set[QualifiedRef],
+    pinned: Set[QualifiedRef] = Set.empty
   ): (RecalcResult, Set[QualifiedRef]) =
-    recalculateWithEditConeCounted(wb, clock, iterative, seeds, RecalcCounters.disabled)
+    recalculateWithEditConeCounted(wb, clock, iterative, seeds, RecalcCounters.disabled, pinned)
 
   /** [[recalculateWithEditCone]] with `counters`, for the parse-count laws. */
   private[formula] def recalculateWithEditConeCounted(
@@ -476,12 +477,20 @@ object WorkbookEvaluator:
     clock: Clock,
     iterative: Option[IterativeCalc],
     seeds: Set[QualifiedRef],
-    counters: RecalcCounters
+    counters: RecalcCounters,
+    pinned: Set[QualifiedRef] = Set.empty
   ): (RecalcResult, Set[QualifiedRef]) =
     val memo = new Evaluator.AggregateMemo(counters = counters)
     val graph = buildGraph(wb, counters)
-    val result =
-      recalculateImpl(wb, clock, None, iterative, generationMemo = memo, built = Some(graph))
+    val result = recalculateImpl(
+      wb,
+      clock,
+      None,
+      iterative,
+      generationMemo = memo,
+      built = Some(graph),
+      pinned = pinned
+    )
     (result, DependentRecalculation.editConeOn(wb, graph, seeds))
 
   /**
@@ -645,7 +654,7 @@ object WorkbookEvaluator:
               Some((q.sheet, q.ref))
             )
           val initial = PassState(wb.sheets, Map.empty, skippedErrors)
-          val PassState(_, values, errors, reasons) = counters.time(RecalcCounters.Phase.Eval) {
+          val PassState(_, values, errors, reasons, _) = counters.time(RecalcCounters.Phase.Eval) {
             ordered.foldLeft(initial) { (state, q) =>
               sheetIndex.get(q.sheet) match
                 case None => state
@@ -711,7 +720,8 @@ object WorkbookEvaluator:
     iterativeOpt: Option[IterativeCalc],
     parallelism: Int = 1,
     generationMemo: Evaluator.AggregateMemo = new Evaluator.AggregateMemo,
-    built: Option[RecalcGraph] = None
+    built: Option[RecalcGraph] = None,
+    pinned: Set[QualifiedRef] = Set.empty
   ): RecalcResult =
     // One recalculate call is one volatile calculation generation. The lazy snapshot preserves
     // the old no-volatile fast path (the supplied clock is never touched), while ensuring an
@@ -1205,7 +1215,7 @@ object WorkbookEvaluator:
               (next, reports :+ report)
           }
 
-        val initState = PassState(initialSheets, Map.empty, Vector.empty)
+        val initState = PassState(initialSheets, Map.empty, Vector.empty, pinned = pinned)
 
         // GH-492: iterative mode walks the SCC condensation ONCE in dependency-first order — a run
         // of acyclic components is one `evalPass`, each cyclic component is one `jacobiFixpoint`
@@ -1233,7 +1243,7 @@ object WorkbookEvaluator:
               (completedState, Vector.empty[SccReport])
         )
 
-        val PassState(_, successful, evalErrors, reasons) = finalState
+        val PassState(_, successful, evalErrors, reasons, _) = finalState
         val failures = cycleErrors ++ blockedErrors ++ evalErrors
         counters.time(RecalcCounters.Phase.Finalize)(
           RecalcResult.cacheResultsWith(
@@ -1267,7 +1277,12 @@ object WorkbookEvaluator:
     sheets: Vector[Sheet],
     values: Map[SheetName, Map[ARef, CellValue]],
     errors: Vector[CellEvalError],
-    reasons: Map[QualifiedRef, String] = Map.empty
+    reasons: Map[QualifiedRef, String] = Map.empty,
+    /**
+     * #949: the cells an edit wrote. A legacy array member among them keeps the written value, as a
+     * plain `put` that does not reach the anchor keeps it: every edit path behaves the same.
+     */
+    pinned: Set[QualifiedRef] = Set.empty
   ):
     /**
      * A computed cell: threaded onto its sheet and recorded, with its reason when it has one. #767:
@@ -1290,11 +1305,14 @@ object WorkbookEvaluator:
       val (sheet, recorded) =
         if outcome.members.isEmpty then (threaded, sheetValues)
         else
-          val changed = outcome.members.filter((ref, v) => threaded.cells.valueAt(ref) != v)
+          val members =
+            if pinned.isEmpty then outcome.members
+            else outcome.members.filterNot((ref, _) => pinned.contains(QualifiedRef(q.sheet, ref)))
+          val changed = members.filter((ref, v) => threaded.cells.valueAt(ref) != v)
           if changed.nonEmpty then cache.foreach(_.structureChanged(q.sheet))
           (
             changed.foldLeft(threaded)((acc, member) => acc.put(member._1, member._2)),
-            sheetValues ++ outcome.members
+            sheetValues ++ members
           )
       copy(
         sheets = sheets.updated(idx, sheet),

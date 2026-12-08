@@ -10,6 +10,7 @@ import com.tjclp.xl.addressing.SheetName
 import com.tjclp.xl.cells.{CellValue, FormulaKind}
 import com.tjclp.xl.cli.contract.{CliHarness, CliRun}
 import com.tjclp.xl.io.ExcelIO
+import com.tjclp.xl.ooxml.xlsb.XlsbWriter
 import com.tjclp.xl.macros.ref
 import com.tjclp.xl.workbooks.CalcPr
 
@@ -124,4 +125,83 @@ class LegacyArrayMembersCliSpec extends CatsEffectSuite:
       ok(run)
       assertEquals(b3, Some(num(40)))
       assertEquals(a1, Some(num(41)))
+  }
+
+  test("a value written into an array cell is kept the same way by put, batch and iterative put") {
+    val iterative = CalcPr(iterativeCalculation = true, Some(100), None)
+    def written(
+      wb: Workbook,
+      args: List[String],
+      stdin: String = ""
+    ): IO[(Option[CellValue], Option[CellValue])] =
+      for
+        src <- source(wb)
+        out <- outPath()
+        run <- CliHarness.run(List("-f", src.toString, "-o", out.toString) ++ args, stdin)
+        _ = ok(run)
+        b3 <- value(out, ref"B3")
+        c1 <- value(out, ref"C1")
+      yield (b3, c1)
+    for
+      plain <- written(book(), List("put", "B3", "99"))
+      batch <- written(
+        book(),
+        List("batch", "-"),
+        """[{"op":"put","ref":"B3","value":99},{"op":"put","ref":"A2","value":30}]"""
+      )
+      iter <- written(book(calcPr = Some(iterative)), List("put", "B3", "99"))
+    yield
+      val kept = (Some(num(99)), Some(num(100)))
+      assertEquals(plain, kept)
+      assertEquals(batch, kept)
+      assertEquals(iter, kept)
+  }
+
+  private def xlsbSource(wb: Workbook): IO[Path] = IO.blocking {
+    val p = Files.createTempFile("xl-949-src-", ".xlsb")
+    Files.write(p, XlsbWriter.writeToBytes(wb).fold(e => fail(e.message), identity))
+    p
+  }
+
+  private def xlsbOut(): IO[Path] = IO.blocking {
+    val p = Files.createTempFile("xl-949-out-", ".xlsb")
+    Files.delete(p)
+    p
+  }
+
+  private def kindAt(p: Path, at: ARef): IO[Option[FormulaKind]] =
+    ExcelIO.instance[IO].read(p).map { wb =>
+      wb.sheets.headOption.flatMap(_.cells.get(at)).map(_.value).collect {
+        case CellValue.Formula(_, _, kind) => kind
+      }
+    }
+
+  test("an .xlsb book with a CSE array saves after put and recalc, the array intact") {
+    for
+      src <- xlsbSource(book())
+      before <- value(src, ref"B3")
+      put <- xlsbOut()
+      run1 <- CliHarness.run("-f", src.toString, "-o", put.toString, "put", "A2", "30")
+      _ = ok(run1)
+      b3 <- value(put, ref"B3")
+      c1 <- value(put, ref"C1")
+      kind <- kindAt(put, ref"B2")
+      member <- kindAt(put, ref"B3")
+      again <- xlsbOut()
+      run2 <- CliHarness.run("-f", put.toString, "-o", again.toString, "put", "A1", "5")
+      b3Again <- value(again, ref"B3")
+      recalced <- xlsbOut()
+      run3 <- CliHarness.run("-f", again.toString, "-o", recalced.toString, "recalc")
+      b2Recalced <- value(recalced, ref"B2")
+    yield
+      assertEquals(before, Some(num(40)))
+      ok(run1)
+      assertEquals(b3, Some(num(60)))
+      assertEquals(c1, Some(num(61)))
+      assertEquals(kind, Some(FormulaKind.ArrayFormula(CellRange(ref"B2", ref"B3"))))
+      assertEquals(member, None) // still the array's constant cell, not a formula of its own
+      ok(run2)
+      assertEquals(b3Again, Some(num(60)))
+      ok(run3)
+      assertEquals(b2Recalced, Some(num(10)))
   }

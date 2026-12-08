@@ -401,6 +401,9 @@ object WorkbookAudit:
     graph: RecalcGraph,
     volatile: Set[QualifiedRef]
   ): Vector[(QualifiedRef, String)] =
+    // the volatile cells and everything downstream of them, walked once for every anchor
+    lazy val volatileCone: Set[QualifiedRef] =
+      if volatile.isEmpty then Set.empty else volatile ++ graph.dependents(volatile, Set.empty)
     wb.sheets.flatMap { sheet =>
       val anchors = sheet.cells.iterator.collect {
         case Cell(
@@ -414,11 +417,7 @@ object WorkbookAudit:
       anchors
         .flatMap { anchor =>
           val q = QualifiedRef(sheet.name, anchor)
-          val readsVolatile =
-            volatile.nonEmpty && (volatile(q) || graph
-              .precedents(Set(q), Set.empty)
-              .exists(volatile))
-          if readsVolatile then Vector.empty
+          if volatileCone(q) then Vector.empty
           else
             SheetEvaluator.evaluateCellOutcome(
               sheet,
@@ -431,7 +430,8 @@ object WorkbookAudit:
               case Right(outcome) =>
                 outcome.members.flatMap { (member, computed) =>
                   val saved = sheet.cells.valueAt(member)
-                  if saved != CellValue.Empty && sameValue(saved, computed) then Vector.empty
+                  if saved != CellValue.Empty && sameValue(saved, computed, wb.metadata.date1904)
+                  then Vector.empty
                   else
                     Vector(
                       QualifiedRef(sheet.name, member) ->
@@ -520,7 +520,8 @@ object WorkbookAudit:
         val recomputedSheet = after.getOrElse(sheet.name, sheet)
         val stale = sampled.flatMap { ref =>
           (interiorCache(sheet, ref), interiorCache(recomputedSheet, ref)) match
-            case (Some(cached), Some(recomputed)) if !sameValue(cached, recomputed) =>
+            case (Some(cached), Some(recomputed))
+                if !sameValue(cached, recomputed, wb.metadata.date1904) =>
               Vector((ref, cached, recomputed))
             case _ => Vector.empty
         }
@@ -578,10 +579,19 @@ object WorkbookAudit:
    * Equal as a grid reader sees them: numbers within a relative 1e-9 (Excel's cache and xl's
    * re-evaluation may differ in the last binary digits — `0.1+0.2`), everything else exactly.
    */
-  private def sameValue(a: CellValue, b: CellValue): Boolean = (a, b) match
-    case (CellValue.Number(x), CellValue.Number(y)) =>
-      (x - y).abs <= RelativeTolerance * (BigDecimal(1).max(x.abs).max(y.abs))
-    case _ => a == b
+  /**
+   * Whether a saved value and a recomputed one agree. A date-time computes as a date but is saved
+   * (and read back) as its serial in the book's date system, so dates compare as serials.
+   */
+  private def sameValue(a: CellValue, b: CellValue, date1904: Boolean): Boolean =
+    def serial(v: CellValue): CellValue = v match
+      case CellValue.DateTime(dt) =>
+        CellValue.Number(BigDecimal(CellValue.dateTimeToExcelSerial(dt, date1904)))
+      case other => other
+    (serial(a), serial(b)) match
+      case (CellValue.Number(x), CellValue.Number(y)) =>
+        (x - y).abs <= RelativeTolerance * (BigDecimal(1).max(x.abs).max(y.abs))
+      case (x, y) => x == y
 
   private val RelativeTolerance = BigDecimal("1E-9")
 

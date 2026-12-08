@@ -174,8 +174,10 @@ object DependentRecalculation:
               WorkbookEvaluator.callerPosition(slots, dynamicClosure, q),
               Some((q.sheet, q.ref))
             )
-          val initial = WorkbookEvaluator.PassState(initialSheets, Map.empty, cycleErrors)
-          val WorkbookEvaluator.PassState(_, values, errors, reasons) =
+          // #949: a legacy array member the edit wrote keeps the written value
+          val initial =
+            WorkbookEvaluator.PassState(initialSheets, Map.empty, cycleErrors, pinned = seeds)
+          val WorkbookEvaluator.PassState(_, values, errors, reasons, _) =
             counters.time(RecalcCounters.Phase.Eval) {
               ordered.foldLeft(initial) { (state, q) =>
                 positions.get(q.sheet) match
