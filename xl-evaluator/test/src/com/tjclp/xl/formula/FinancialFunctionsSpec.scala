@@ -117,7 +117,7 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
     assertEquals((result - expected).abs < BigDecimal("0.01"), true)
   }
 
-  test("NPV: rate = -1 is the #NUM! error value (#670(h), LibreOffice #NUM!)") {
+  test("NPV: rate = -1 is the #DIV/0! error value (#1094; Excel, not LibreOffice's #NUM!)") {
     val sheet = sheetWith(
       ARef.from0(0, 0) -> CellValue.Number(BigDecimal("100"))
     )
@@ -129,9 +129,159 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
 
     val err = evalErr(expr, sheet)
     err match
-      case EvalError.ErrorValue(CellError.Num, Some(ctx)) =>
+      case EvalError.ErrorValue(CellError.Div0, Some(ctx)) =>
         assert(ctx.contains("division by zero"), ctx)
-      case other => fail(s"Expected ErrorValue(Num, ctx), got $other")
+      case other => fail(s"Expected ErrorValue(Div0, ctx), got $other")
+  }
+
+  // ==================== NPV(rate, value1, [value2], ...) (#972, #1094) ====================
+  // Expected values from the issue (made-up flows): 50/1.1 + 60/1.21 = 95.0413...
+
+  private val npvTwo = 50 / 1.1 + 60 / 1.21
+
+  test("#972: NPV takes values written directly, like the array it is equivalent to") {
+    assertApprox(evalNumeric("=NPV(0.1,50)"), 50 / 1.1, 1e-9)
+    assertApprox(evalNumeric("=NPV(0.1,50,60)"), npvTwo, 1e-9)
+    assertApprox(evalNumeric("=NPV(0.1,{50,60})"), npvTwo, 1e-9)
+  }
+
+  test("#972: several arguments are one series in argument order") {
+    val s = column("50", "60", "70")
+    val expected = npvTwo + 70 / math.pow(1.1, 3)
+    assertApprox(evalNumeric("=NPV(0.1,A1:A2,A3)", s), expected, 1e-9)
+    assertApprox(evalNumeric("=NPV(0.1,A1,A2,A3)", s), expected, 1e-9)
+    assertApprox(evalNumeric("=NPV(0.1,A1:A2,70)", s), expected, 1e-9)
+    assertApprox(evalNumeric("=NPV(0.1,50,{60,70})"), expected, 1e-9)
+    assertApprox(evalNumeric("=NPV(0.1,A1*1,A2+0,A3)", s), expected, 1e-9)
+  }
+
+  test("#972: a blank or text cell reference is skipped, a value typed directly is counted") {
+    val s = sheetWith(
+      ARef.from0(0, 0) -> CellValue.Number(BigDecimal("50")),
+      ARef.from0(0, 2) -> CellValue.Text("abc"),
+      ARef.from0(0, 3) -> CellValue.Number(BigDecimal("60"))
+    )
+    // A2 blank and A3 text: only A1 and A4 count, as periods 1 and 2
+    assertApprox(evalNumeric("=NPV(0.1,A1:A4)", s), npvTwo, 1e-9)
+    assertApprox(evalNumeric("=NPV(0.1,A1,A2,A3,A4)", s), npvTwo, 1e-9)
+    // typed directly: TRUE is 1 and numeric text is its number
+    assertApprox(evalNumeric("=NPV(0.1,TRUE,\"60\")"), 1 / 1.1 + 60 / 1.21, 1e-9)
+  }
+
+  test("#972: a value typed directly that is not numeric is #VALUE!") {
+    FormulaParser.parse("=NPV(0.1,50,\"abc\")").flatMap(evaluator.eval(_, sheetWith())) match
+      case Left(EvalError.ErrorValue(CellError.Value, _)) => ()
+      case Left(EvalError.TypeMismatch(_, _, _)) => ()
+      case other => fail(s"Expected #VALUE!, got $other")
+  }
+
+  test("#972: an expression returning an array or a range is discounted element by element") {
+    val s = column("50", "60", "70")
+    val three = 1 / 1.1 + 2 / 1.21 + 3 / math.pow(1.1, 3)
+    val expected = npvTwo + 70 / math.pow(1.1, 3)
+    assertApprox(evalNumeric("=NPV(0.1,SEQUENCE(3))", s), three, 1e-9)
+    assertApprox(evalNumeric("=NPV(0.1,CHOOSE(1,A1:A3,B1:B3))", s), expected, 1e-9)
+    assertApprox(evalNumeric("=NPV(0.1,IF(TRUE,A1:A3,0))", s), expected, 1e-9)
+    assertApprox(
+      evalNumeric("=NPV(0.1,SEQUENCE(2),9)", s),
+      1 / 1.1 + 2 / 1.21 + 9 / math.pow(1.1, 3),
+      1e-9
+    )
+  }
+
+  test("#972: an error element of a computed array is the result; a returned cell is a reference") {
+    val s = sheetWith(
+      ARef.from0(0, 0) -> CellValue.Number(BigDecimal("50")),
+      ARef.from0(0, 1) -> CellValue.Number(BigDecimal("60")),
+      ARef.from0(0, 2) -> CellValue.Number(BigDecimal("70")),
+      ARef.from0(1, 0) -> CellValue.Number(BigDecimal("1")),
+      ARef.from0(1, 1) -> CellValue.Number(BigDecimal("0")),
+      ARef.from0(1, 2) -> CellValue.Number(BigDecimal("1")),
+      ARef.from0(2, 0) -> CellValue.Text("abc")
+    )
+    // in an array formula the computed array is whole, and its error element is the result
+    s.evaluateArrayFormula("=NPV(0.1,A1:A3/B1:B3)", ARef.from0(5, 0)) match
+      case Right((out, _)) =>
+        assertEquals(out(ARef.from0(5, 0)).value, CellValue.Error(CellError.Div0))
+      case Left(error) => fail(s"array formula: $error")
+    // IF(TRUE,A1) is a reference to A1: a blank or text cell is skipped, a number counts
+    assertApprox(evalNumeric("=NPV(0.1,IF(TRUE,A1),60)", s), npvTwo, 1e-9)
+    assertApprox(evalNumeric("=NPV(0.1,IF(TRUE,C1),50,60)", s), npvTwo, 1e-9)
+    // a BLANK cell an IF returns is a reference too: skipped (#1104)
+    assertApprox(evalNumeric("=NPV(0.1,IF(TRUE,D1),50,60)", s), npvTwo, 1e-9)
+  }
+
+  test(
+    "#972: one rule for direct arguments: a reference is a range, any other expression a value"
+  ) {
+    val s = sheetWith(
+      ARef.from0(0, 0) -> CellValue.Number(BigDecimal("50")),
+      ARef.from0(0, 1) -> CellValue.Number(BigDecimal("60")),
+      ARef.from0(0, 2) -> CellValue.Number(BigDecimal("70")),
+      ARef.from0(1, 0) -> CellValue.Text("x"),
+      ARef.from0(2, 0) -> CellValue.Text("x"),
+      ARef.from0(3, 0) -> CellValue.Text("50"),
+      ARef.from0(3, 1) -> CellValue.Bool(true)
+    )
+    def plain(formula: String, at: ARef): Either[Any, CellValue] =
+      s.evaluateFormula(formula, currentCell = Some(at))
+    def num(v: Double): Either[Any, CellValue] = Right(CellValue.Number(BigDecimal(v)))
+    def near(r: Either[Any, CellValue], expected: Double) = r match
+      case Right(CellValue.Number(n)) => assertApprox(n.toDouble, expected, 1e-9)
+      case other => fail(s"expected $expected, got $other")
+    // a plain cell intersects a computed range with the formula's row, as xl's SUM does
+    near(plain("=NPV(0.1,A1:A3*2)", ARef.from0(5, 0)), 100 / 1.1)
+    near(plain("=NPV(0.1,A1:A3*2)", ARef.from0(5, 1)), 120 / 1.1)
+    assertEquals(
+      plain("=NPV(0.1,A1:A3*2)", ARef.from0(5, 4)),
+      Right(CellValue.Error(CellError.Value))
+    )
+    // an array formula keeps it whole
+    s.evaluateArrayFormula("=NPV(0.1,A1:A3*2)", ARef.from0(5, 0)) match
+      case Right((out, _)) =>
+        out(ARef.from0(5, 0)).value match
+          case CellValue.Number(n) =>
+            assertApprox(n.toDouble, 100 / 1.1 + 120 / 1.21 + 140 / math.pow(1.1, 3), 1e-9)
+          case other => fail(s"array formula: $other")
+      case Left(error) => fail(s"array formula: $error")
+    // an array-returning call is whole in both modes
+    near(
+      plain("=NPV(0.1,SEQUENCE(3))", ARef.from0(5, 0)),
+      1 / 1.1 + 2 / 1.21 + 3 / math.pow(1.1, 3)
+    )
+    // a value-returning call is a value: numeric text and TRUE count (D1 = "50", D2 = TRUE)
+    near(plain("=NPV(0.1,VLOOKUP(\"x\",B1:D2,3,FALSE),60)", ARef.from0(5, 0)), npvTwo)
+    // a reference IF selects: its blank, text and logical cells are skipped
+    near(plain("=NPV(0.1,IF(TRUE,B1),50,60)", ARef.from0(5, 0)), npvTwo)
+    near(plain("=NPV(0.1,IF(TRUE,E1),50,60)", ARef.from0(5, 0)), npvTwo)
+    near(plain("=NPV(0.1,IF(TRUE,D1:D2),60)", ARef.from0(5, 0)), 60 / 1.1)
+  }
+
+  test("#972: a LET name holding a number is one value, as a number typed directly") {
+    assertApprox(evalNumeric("=LET(cf,50,NPV(0.1,cf,60))"), npvTwo, 1e-9)
+    assertApprox(evalNumeric("=LET(cf,TRUE,NPV(0.1,cf))"), 1 / 1.1, 1e-9)
+    assertApprox(
+      evalNumeric("=LET(r,A1:A2,NPV(0.1,r,70))", column("50", "60")),
+      npvTwo + 70 / math.pow(1.1, 3),
+      1e-9
+    )
+  }
+
+  test("#972: NPV needs a rate and at least one value") {
+    assert(FormulaParser.parse("=NPV(0.1)").isLeft)
+    assert(FormulaParser.parse("=NPV()").isLeft)
+  }
+
+  test("#972: NPV with direct values parses and prints back") {
+    val parsed = FormulaParser.parse("=NPV(0.1,A1:A2,50,{60,70})").getOrElse(fail("Parse failed"))
+    assertEquals(FormulaPrinter.print(parsed), "=NPV(0.1, A1:A2, 50, {60,70})")
+  }
+
+  test("#1094: NPV is #DIV/0! whenever 1 + rate is 0, whatever the values") {
+    for formula <- List("=NPV(-1,100,200)", "=NPV(-1,{100,200})", "=NPV(-1,A1:A2)") do
+      FormulaParser.parse(formula).flatMap(evaluator.eval(_, column("100", "200"))) match
+        case Left(EvalError.ErrorValue(CellError.Div0, _)) => ()
+        case other => fail(s"$formula: expected #DIV/0!, got $other")
   }
 
   test("NPV: parse and print round-trip") {
@@ -340,6 +490,33 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
   test("#954: XIRR with guess 2 finds 0.174329") {
     val s = datedColumn(("-1000", 43831), ("300", 43890), ("900", 44377))
     assertApprox(evalNumeric("=XIRR(A1:A3, B1:B3, 2)", s), 0.174329, 1e-6)
+  }
+
+  // #1007: terms that overflow in Double near the guess. NPV = -1 + 20·x^300.2 - x^301.2 with
+  // x = 1/(1 + rate): roots near -0.95 and 0.00986. Desktop Excel 16.115 (Mac), from the issue:
+  // #NUM! for guesses -0.95 and -0.9, 0.009858242 with no guess.
+  private val overflowFlows = datedColumn(("-1", 36526), ("20", 146099), ("-1", 146464))
+
+  test("#1007: XIRR whose terms overflow near the guess is #NUM!, not the far rate") {
+    for guess <- List("-0.95", "-0.9") do
+      FormulaParser
+        .parse(s"=XIRR(A1:A3,B1:B3,$guess)")
+        .flatMap(evaluator.eval(_, overflowFlows)) match
+        case Left(EvalError.ErrorValue(CellError.Num, _)) => ()
+        case other => fail(s"guess $guess: expected #NUM!, got $other")
+  }
+
+  test("#1007: a zero-amount row on a placeholder date does not stop the scan") {
+    // the zero row's year fraction is about -123, so its discount factor underflows to 0.0 at high
+    // rates; 0.0 / 0.0 is a NaN that is not an overflow. Without the zero row the rate is the same.
+    val withZero = datedColumn(("-10000", 45000), ("50", 45365), ("0", 0))
+    val without = datedColumn(("-10000", 45000), ("50", 45365))
+    val expected = evalNumeric("=XIRR(A1:A2,B1:B2,1)", without)
+    assertApprox(evalNumeric("=XIRR(A1:A3,B1:B3,1)", withZero), expected, 1e-7)
+  }
+
+  test("#1007: the same flows from the default guess still find 0.009858") {
+    assertApprox(evalNumeric("=XIRR(A1:A3,B1:B3)", overflowFlows), 0.009858242, 1e-7)
   }
 
   test("#954: XIRR with guess 1 finds about 0.25003") {
@@ -1240,7 +1417,11 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
   test("#670(h): NumericGuard blowups and RATE non-convergence are #NUM!") {
     numError("=NPER(0,0,100)")
     numError("=RATE(10,0,100,100)")
-    numError("=NPV(-1,A1:A3)")
+    // #1094: NPV at a rate of -1 is #DIV/0!, Excel's answer, no longer #NUM!
+    assertEquals(
+      cashflows.evaluateFormula("=NPV(-1,A1:A3)"),
+      Right(CellValue.Error(CellError.Div0))
+    )
   }
 
   test("#670(h): the #NUM! is visible to ERROR.TYPE and IFERROR") {

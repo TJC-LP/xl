@@ -89,7 +89,7 @@ it are hand-written semantics worth knowing.
 | `NOT` | 1 | boolean | — |
 | `NOW` | 0 | — | time, volatile |
 | `NPER` | 3–5 | number, number, number, optional number, optional number | — |
-| `NPV` | 2 | number, range | — |
+| `NPV` | 2–255 | number, value, value... | — |
 | `OFFSET` | 3–5 | value, integer, integer, optional integer, optional integer | dynamic deps |
 | `OR` | 1+ | boolean... | — |
 | `PERCENTILE` | 2 | range, number | — |

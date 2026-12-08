@@ -1,8 +1,8 @@
 package com.tjclp.xl.formula.functions
 
 import com.tjclp.xl.cells.DateSystem
-import com.tjclp.xl.formula.ast.{TExpr, ExprValue}
-import com.tjclp.xl.formula.eval.{ArrayResult, DateText, EvalError, ScalarCoercion}
+import com.tjclp.xl.formula.ast.{BindingCoercion, TExpr, ExprValue}
+import com.tjclp.xl.formula.eval.{ArrayResult, DateText, EvalError, RangeOperand, ScalarCoercion}
 import com.tjclp.xl.formula.parser.ParseError
 import com.tjclp.xl.formula.{Clock, Arity}
 
@@ -68,9 +68,10 @@ private[functions] object RateSolver:
     fDouble: Double => Double,
     f: BigDecimal => BigDecimal,
     df: BigDecimal => BigDecimal,
-    tolerance: BigDecimal
+    tolerance: BigDecimal,
+    stopAtNaN: Boolean = false
   ): Option[BigDecimal] =
-    brackets(guess.toDouble, fDouble)
+    brackets(guess.toDouble, fDouble, stopAtNaN)
       .flatMap { case (lo, hi) => refine(BigDecimal(lo), BigDecimal(hi), f, df, tolerance) }
       .nextOption()
 
@@ -83,7 +84,11 @@ private[functions] object RateSolver:
    * point is still bracketed by the signed samples either side of it. An overflowed sample keeps
    * its sign (with 1 + rate > 0 the dominant term decides it), so ±Infinity counts.
    */
-  def brackets(guess: Double, f: Double => Double): Iterator[(Double, Double)] =
+  def brackets(
+    guess: Double,
+    f: Double => Double,
+    stopAtNaN: Boolean = false
+  ): Iterator[(Double, Double)] =
     val center = math.log1p(guess)
     if guess <= -1.0 || !center.isFinite then Iterator.empty
     else
@@ -100,14 +105,19 @@ private[functions] object RateSolver:
       // evaluates one point on each side and yields the crossings it closes.
       Iterator
         .unfold((1, start, start)) { case (k, above, below) =>
-          if k > MaxSteps then None
+          // #1007: with `stopAtNaN`, a NaN sample (two overflowed terms of opposite sign) ends the
+          // scan: the NPV cannot be evaluated there, and desktop Excel answers #NUM! rather than
+          // reading past it to a rate far from the guess
+          if k > MaxSteps || (stopAtNaN && fCenter.isNaN) then None
           else
             val fUp = f(rateAt(k))
             val fDown = f(rateAt(-k))
-            val up = changes(above, fUp).map(j => (rateAt(j), rateAt(k)))
-            // `below` stores its grid index as -k (j ≤ 0), so its sample is rateAt(j)
-            val down = changes(below, fDown).map(j => (rateAt(-k), rateAt(j)))
-            Some((up.toList ++ down.toList, (k + 1, keep(above, k, fUp), keep(below, -k, fDown))))
+            if stopAtNaN && (fUp.isNaN || fDown.isNaN) then None
+            else
+              val up = changes(above, fUp).map(j => (rateAt(j), rateAt(k)))
+              // `below` stores its grid index as -k (j ≤ 0), so its sample is rateAt(j)
+              val down = changes(below, fDown).map(j => (rateAt(-k), rateAt(j)))
+              Some((up.toList ++ down.toList, (k + 1, keep(above, k, fUp), keep(below, -k, fDown))))
         }
         .flatten
 
@@ -245,17 +255,23 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
           case Some(array) => Right(arrayCells(array))
           case None =>
             ctx.resolveRange(location).flatMap { case (targetSheet, range) =>
-              val readCell = rangeCellReader(targetSheet, ctx)
-              range.cellsRowMajor.foldLeft[Either[EvalError, Vector[(Cell, FlowAt)]]](
-                Right(Vector.empty)
-              ) { (result, at) =>
-                result.flatMap(cells =>
-                  readCell(at).map(value => cells :+ (Cell(at, value), FlowAt.At(at)))
-                )
-              }
+              rangeCells(targetSheet, range, ctx)
             }
       case ArgSpec.ValuesArg.Constant(expr) =>
         ctx.evalArrayExpr(expr).map(value => arrayCells(toCellArray(value)))
+
+  /** A resolved range's cells in row-major order, each named by its address. */
+  private def rangeCells(
+    targetSheet: com.tjclp.xl.sheets.Sheet,
+    range: CellRange,
+    ctx: EvalContext
+  ): Either[EvalError, Vector[(Cell, FlowAt)]] =
+    val readCell = rangeCellReader(targetSheet, ctx)
+    range.cellsRowMajor.foldLeft[Either[EvalError, Vector[(Cell, FlowAt)]]](
+      Right(Vector.empty)
+    ) { (result, at) =>
+      result.flatMap(cells => readCell(at).map(value => cells :+ (Cell(at, value), FlowAt.At(at))))
+    }
 
   /** An array's elements as cells at their offset in it, row-major, named "array element n". */
   private def arrayCells(array: ArrayResult)(using DateSystem): Vector[(Cell, FlowAt)] =
@@ -278,7 +294,18 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
     ctx: EvalContext
   ): Either[EvalError, List[BigDecimal]] =
     import ctx.given
-    flowCells(arg, ctx).flatMap { cells =>
+    flowCells(arg, ctx).flatMap(numbersFromCells(function, _, skipErrors = function == "NPV"))
+
+  /**
+   * `skipErrors`: NPV's range policy skips Excel error VALUES (#1102: desktop Excel returns them);
+   * a computed array (#972) propagates them, as Excel does.
+   */
+  private def numbersFromCells(
+    function: String,
+    cells: Vector[(Cell, FlowAt)],
+    skipErrors: Boolean
+  )(using DateSystem): Either[EvalError, List[BigDecimal]] =
+    Right(cells).flatMap { cells =>
       cells
         .foldLeft[Either[EvalError, List[BigDecimal]]](Right(Nil)) { case (result, (cell, at)) =>
           result.flatMap { values =>
@@ -286,7 +313,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
               case CellValue.Empty | CellValue.Text(_) | CellValue.RichText(_) |
                   CellValue.Bool(_) =>
                 Right(values)
-              case CellValue.Error(_) if function == "NPV" => Right(values)
+              case CellValue.Error(_) if skipErrors => Right(values)
               case CellValue.Error(error) => Left(EvalError.ErrorValue(error, Some(function)))
               case _ =>
                 TExpr
@@ -307,6 +334,57 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
         }
         .map(_.reverse)
     }
+
+  /**
+   * #972: a value argument written as an expression. An array result (`SEQUENCE(3)`, a CHOOSE or IF
+   * returning a range) contributes its numbers as a reference does; a scalar is one period and is
+   * coerced as a value typed directly: a number, a logical, numeric text; anything else is #VALUE!,
+   * an error value is that error.
+   */
+  private def directNumbers(
+    expr: TExpr[Any],
+    ctx: EvalContext
+  ): Either[EvalError, List[BigDecimal]] =
+    import ctx.given
+    // an argument in Excel's reference class, as SUM's: a reference (a range name, a LET name, a
+    // cell or range IF/CHOOSE selects) is read as a written range; any other expression is a
+    // value: intersected with the formula's row in a plain cell, whole in an array formula
+    ctx.evalReferenceArg(expr).flatMap {
+      case RangeOperand(targetSheet, range) =>
+        rangeCells(targetSheet, range, ctx).flatMap(
+          numbersFromCells("NPV", _, skipErrors = true)
+        )
+      case array: ArrayResult =>
+        numbersFromCells("NPV", arrayCells(array), skipErrors = false)
+      case scalar =>
+        ScalarCoercion.coerce("NPV value", scalar, BindingCoercion.Numeric).flatMap {
+          case n: BigDecimal => Right(List(n))
+          case other => Left(EvalError.TypeMismatch("NPV value", "number", s"$other"))
+        }
+    }
+
+  /**
+   * NPV's value argument: a reference or array, else (a LET or defined name holding a number)
+   * direct.
+   */
+  private def npvNumbers(
+    value: ArgSpec.NpvValue,
+    ctx: EvalContext
+  ): Either[EvalError, List[BigDecimal]] =
+    value match
+      case ArgSpec.NpvValue.Direct(expr) => directNumbers(expr, ctx)
+      case ArgSpec.NpvValue.Flows(values) =>
+        val asValue: Option[TExpr[?]] = values match
+          case ArgSpec.ValuesArg.Range(TExpr.RangeLocation.Binding(name)) =>
+            Some(TExpr.BindingRef(name))
+          case ArgSpec.ValuesArg.Range(TExpr.RangeLocation.Name(name, scope)) =>
+            Some(scope.fold[TExpr[?]](TExpr.NameRef(name))(TExpr.SheetNameRef(_, name)))
+          case _ => None
+        numericValues("NPV", values, ctx).left.flatMap(error =>
+          asValue.fold[Either[EvalError, List[BigDecimal]]](Left(error))(expr =>
+            directNumbers(expr.asInstanceOf[TExpr[Any]], ctx)
+          )
+        )
 
   /**
    * GH-499: validate each original pair before filtering unused rows. The Boolean: the first row's
@@ -446,23 +524,36 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
   val npv: FunctionSpec[BigDecimal] { type Args = NpvArgs } =
     FunctionSpec.simple[BigDecimal, NpvArgs](
       "NPV",
-      Arity.two,
+      Arity.Range(2, 255),
       flags = FunctionFlags(returnsNumeric = true, lift = ArrayLift.all)
     ) { (args, ctx) =>
-      val (rateExpr, range) = args
+      val (rateExpr, first, rest) = args
+      val usage = "NPV(rate, value1, [value2], ...)"
       ctx.evalExpr(rateExpr).flatMap { rate =>
         val onePlusR = BigDecimal(1) + rate
-        if onePlusR == BigDecimal(0) then
-          // #670(h): #NUM!, a cached error value (LibreOffice: NPV(-1,…) is #NUM!)
-          Left(numError("NPV: rate = -1 would require division by zero", "NPV(rate, values)"))
-        else
-          NumericGuard.contained("NPV", "NPV(rate, values)") {
-            numericValues("NPV", range, ctx).map { cashFlows =>
-              cashFlows.zipWithIndex.foldLeft(BigDecimal(0)) { case (acc, (cf, idx)) =>
-                val period = idx + 1
-                acc + cf / onePlusR.pow(period)
-              }
+        // #972: every value argument, in order, is one series: a reference or array contributes
+        // its numbers, a value written directly is one period (#1094 below)
+        (first :: rest)
+          .foldLeft[Either[EvalError, Vector[BigDecimal]]](Right(Vector.empty)) { (result, value) =>
+            result.flatMap { cashFlows =>
+              npvNumbers(value, ctx).map(cashFlows ++ _)
             }
+          }
+          .flatMap { cashFlows =>
+            if onePlusR == BigDecimal(0) then
+              // #1094: Excel divides by (1 + rate)^i, so a rate of -1 is #DIV/0!
+              Left(
+                EvalError.ErrorValue(
+                  CellError.Div0,
+                  Some(s"NPV: rate = -1 would require division by zero: $usage")
+                )
+              )
+            else
+              NumericGuard.contained("NPV", usage) {
+                Right(cashFlows.zipWithIndex.foldLeft(BigDecimal(0)) { case (acc, (cf, idx)) =>
+                  acc + cf / onePlusR.pow(idx + 1)
+                })
+              }
           }
       }
     }
@@ -702,7 +793,10 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
                   lazy val yfDouble: Array[Double] = yearFractions.map(_.toDouble).toArray
                   def xnpvDouble(rate: Double): Double =
                     cfDouble.indices.foldLeft(0.0) { (acc, i) =>
-                      acc + cfDouble(i) / math.pow(1.0 + rate, yfDouble(i))
+                      // a zero amount adds nothing: 0.0 / 0.0 would be a NaN that #1007's
+                      // stop-at-NaN reads as overflow
+                      if cfDouble(i) == 0.0 then acc
+                      else acc + cfDouble(i) / math.pow(1.0 + rate, yfDouble(i))
                     }
 
                   val usage = "XIRR(values, dates[, guess])"
@@ -711,7 +805,14 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
                     newtonError =>
                       NumericGuard.contained("XIRR", usage)(
                         RateSolver
-                          .fallback(guess0, xnpvDouble, xnpvAt, dXnpvAt, tolerance)
+                          .fallback(
+                            guess0,
+                            xnpvDouble,
+                            xnpvAt,
+                            dXnpvAt,
+                            tolerance,
+                            stopAtNaN = true
+                          )
                           .toRight(newtonError)
                       )
                   }
