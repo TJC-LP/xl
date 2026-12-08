@@ -67,9 +67,25 @@ object CellQuery:
   /** Worksheet XML above this is read by streaming (no merges, hidden lines or precedents). */
   val streamingThreshold: Long = 8L * 1024 * 1024
 
-  /** Rows and columns of a sheet's used range that are searched. */
+  /**
+   * What of a sheet's used range is searched: its first `maxRows` rows and, within a budget of
+   * `maxCells` cells, as many columns as fit (never fewer than `minCols`).
+   */
   val maxRows: Int = 5000
-  val maxCols: Int = 200
+  val maxCells: Int = 1500000
+  val minCols: Int = 200
+
+  /** Links followed from a link cell to the cell it reads from. */
+  val MaxLinkHops: Int = 8
+
+  /** The part of `used` that is searched (all of it unless the sheet is over the budget). */
+  def clip(used: CellRange): CellRange =
+    val rows = math.min(used.height, maxRows)
+    val cols = math.min(used.width, math.max(minCols, maxCells / math.max(rows, 1)))
+    CellRange(
+      used.start,
+      ARef.from0(used.start.col.index0 + cols - 1, used.start.row.index0 + rows - 1)
+    )
 
   /**
    * Run a request. A workbook under `roots` that cannot be read is skipped with a warning; an
@@ -217,7 +233,7 @@ object CellQuery:
               )
             // With matching workbooks left unopened the best cell is a guess (list it instead) and
             // no match is not known
-            val ranking =
+            val capped =
               if unsearched > 0 && ranked.status == QueryStatus.Ok then
                 Ranking(
                   QueryStatus.Ambiguous,
@@ -229,6 +245,9 @@ object CellQuery:
                   .exists(r => r == QueryReason.NoLabel || r == QueryReason.CloseScores)
               then ranked.copy(reason = Some(QueryReason.Unsearched))
               else ranked
+            // A link answers with the cell it reads from, unless the request pins a place
+            val pinned = request.sheet.isDefined || request.range.isDefined || hinted.isDefined
+            val ranking = if pinned then capped else atOrigins(capped)
             val byFile = opened.map(o => o.file -> o).toMap
             // The graph is built only for workbooks that contribute a listed formula cell
             val graphs: Map[String, (Workbook, QualifiedGraph)] =
@@ -285,13 +304,7 @@ object CellQuery:
         o.source.usedRange(sheet).flatMap {
           case None => IO.pure((Vector.empty[Candidate], Vector.empty[String]))
           case Some(used) =>
-            val clipped = CellRange(
-              used.start,
-              ARef.from0(
-                math.min(used.end.col.index0, used.start.col.index0 + maxCols - 1),
-                math.min(used.end.row.index0, used.start.row.index0 + maxRows - 1)
-              )
-            )
+            val clipped = clip(used)
             val ctx = SheetContext(
               file = o.file,
               sheet = sheet,
@@ -301,15 +314,90 @@ object CellQuery:
               mergesKnown = o.source.capabilities.contains(Capability.Merges),
               hiddenKnown = o.source.capabilities.contains(Capability.Hidden)
             )
-            o.source.grid(sheet, clipped).map { grid =>
+            o.source.grid(sheet, clipped).flatMap { grid =>
               val found =
                 GridSearch.search(grid, query, ctx, SearchLimits(request.range, request.headerRow))
               val cut = Option.when(clipped != used)(s"${o.file}:${sheet.value}").toList.toVector
-              (found, cut)
+              found
+                .traverse(c =>
+                  if o.workbook.isEmpty then IO.pure(c)
+                  else originOf(o, c).map(or => c.copy(origin = or))
+                )
+                .map(_ -> cut)
             }
         }
       }
       .map(rs => (rs.flatMap(_._1), rs.flatMap(_._2)))
+
+  /**
+   * Each ranked link reported at the cell it reads from: that cell's sheet, address, value and
+   * formula, `matchedAt` naming the link (whose labels matched), the link and the links between in
+   * `alsoAt`. Entries that become the same cell are listed once.
+   */
+  private def atOrigins(r: Ranking): Ranking =
+    def moved(x: Ranked): Ranked = x.candidate.origin.fold(x) { o =>
+      val c = x.candidate
+      val at = c.copy(
+        sheet = o.sheet,
+        sheetIndex = o.sheetIndex,
+        ref = o.ref,
+        record = o.record,
+        origin = None,
+        matchedAt = Some(c.qualified)
+      )
+      Ranked(at, ((c.qualified +: o.via) ++ x.alsoAt).filterNot(_ == at.qualified).distinct)
+    }
+    def key(x: Ranked) = (x.candidate.file, x.candidate.sheet, x.candidate.ref)
+    val answer = r.answer.map(moved)
+    val listed = r.candidates
+      .map(moved)
+      .foldLeft(Vector.empty[Ranked]) { (acc, x) =>
+        acc.indexWhere(key(_) == key(x)) match
+          case -1 => acc :+ x
+          case i => acc.updated(i, acc(i).copy(alsoAt = (acc(i).alsoAt ++ x.alsoAt).distinct))
+      }
+      .filterNot(x => answer.exists(key(_) == key(x)))
+    r.copy(answer = answer, candidates = listed)
+
+  /**
+   * The cell a link candidate reads from: its bare reference followed through further bare
+   * references (at most [[MaxLinkHops]], no cycle) to the first cell that is not one. Kept only
+   * when that cell is on another sheet than the link, is not empty and holds the link's value (a
+   * stale cache, an external or broken reference keeps the link as it is).
+   */
+  private def originOf(o: Opened, c: Candidate): IO[Option[LinkOrigin]] =
+    def recordAt(sheet: SheetName, ref: ARef): IO[Option[CellRecord]] =
+      if !o.sheets.contains(sheet) then IO.pure(None)
+      else o.source.grid(sheet, CellRange(ref, ref)).map(_.at(ref.row.index0, ref.col.index0))
+    def follow(
+      at: (SheetName, ARef),
+      via: Vector[(SheetName, ARef)]
+    ): IO[Option[LinkOrigin]] =
+      val (sheet, ref) = at
+      recordAt(sheet, ref).flatMap {
+        case None => IO.pure(None)
+        case Some(r) =>
+          r.formula.flatMap(f => Ranking.bareTarget(f.text, sheet)) match
+            case Some(next) =>
+              val seen = next == (c.sheet -> c.ref) || via.contains(next) || next == at
+              if seen || via.size + 1 >= MaxLinkHops then IO.pure(None)
+              else follow(next, via :+ at)
+            case None =>
+              IO.pure(
+                Option.when(
+                  sheet != c.sheet && !r.isEmpty && Ranking.sameValue(r.value, c.record.value)
+                )(
+                  LinkOrigin(
+                    sheet,
+                    o.sheets.indexOf(sheet),
+                    ref,
+                    r,
+                    via.map((s, a) => s"${SheetName.quoteForFormula(s.value)}!${a.toA1}")
+                  )
+                )
+              )
+      }
+    Ranking.bareReference(c).fold(IO.pure(Option.empty[LinkOrigin]))(follow(_, Vector.empty))
 
   private def precedentsOf(
     wb: Workbook,

@@ -511,3 +511,285 @@ class GridSearchSpec extends CatsEffectSuite:
       assertEquals(cs.map(_.score).distinct, Vector(1.0))
     }
   }
+
+  // --- layouts: block headings, weak words, cadence, year groups, year formats, data tables ----
+
+  private val monthYear = CellStyle.default.withNumFmt(NumFmt.Custom("mmm-yy"))
+  private def styled(s: Sheet, a1: String, v: Double, code: String): Sheet =
+    s.put(
+      at(a1),
+      CellValue.Number(BigDecimal(v)),
+      CellStyle.default.withNumFmt(NumFmt.Custom(code))
+    )
+  private def dates(s: Sheet, row: Int, firstCol: Int, ds: Vector[LocalDate], code: String) =
+    val st = CellStyle.default.withNumFmt(NumFmt.Custom(code))
+    ds.zipWithIndex.foldLeft(s)((acc, d) => acc.put(ARef.from1(firstCol + d._2, row), d._1, st))
+  private def eom(y: Int, m: Int) = java.time.YearMonth.of(y, m).atEndOfMonth
+  private def scores(cs: Vector[Candidate]) = cs.map(c => (c.ref.toA1, c.score))
+
+  private val debtBlocks = Sheet("Debt")
+    .t("B1", "Pembroke Packaging")
+    .t("C4", "FY2025")
+    .t("D4", "FY2026")
+    .t("B6", "First Lien Debt")
+    .t("B7", "Beginning")
+    .n("C7", 400)
+    .n("D7", 380)
+    .t("B8", "Ending")
+    .n("C8", 380)
+    .n("D8", 355)
+    .t("B10", "First Lien Debt, Net of Cash")
+    .t("B11", "Less: Cash")
+    .n("C11", 45)
+    .n("D11", 52)
+    .t("B12", "Ending")
+    .n("C12", 335)
+    .n("D12", 303)
+    .t("B14", "Second Lien Notes")
+    .t("B15", "Ending")
+    .n("C15", 150)
+    .n("D15", 150)
+
+  test("a section heading covers words the row label leaves open; the exact heading wins") {
+    for
+      exact <- search(debtBlocks, "first lien debt ending FY2026")
+      longer <- search(debtBlocks, "first lien debt net of cash ending FY2026")
+      none <- search(debtBlocks, "third lien ending FY2026")
+    yield
+      assertEquals(exact.head.ref.toA1, "D8")
+      assert(math.abs(exact.head.score - 0.95) < 1e-9, scores(exact).toString)
+      // two of the five heading words were not asked: 0.95 x (1 - 0.6 x 2/5)
+      assertEquals(exact.find(_.ref.toA1 == "D12").map(c => math.round(c.score * 1000)), Some(722L))
+      assertEquals(longer.head.ref.toA1, "D12")
+      assertEquals(longer.head.score, 0.95)
+      assertEquals(none, Vector.empty)
+  }
+
+  test("a row label under several headings is one label per heading, not a data column") {
+    search(debtBlocks, "ending FY2026").map { cs =>
+      assertEquals(scores(cs).toSet, Set(("D8", 1.0), ("D12", 1.0), ("D15", 1.0)))
+    }
+  }
+
+  test("`% Margin` reads the row above it as its parent") {
+    val sheet = Sheet("P&L")
+      .t("A1", "Acme Robotics")
+      .t("B3", "FY2025")
+      .t("A4", "Revenue")
+      .n("B4", 100)
+      .t("A5", "Gross Profit")
+      .n("B5", 40)
+      .t("A6", "% Margin")
+      .n("B6", 0.4)
+      .t("A7", "EBITDA")
+      .n("B7", 20)
+      .t("A8", "% Margin")
+      .n("B8", 0.2)
+    for
+      gross <- search(sheet, "gross profit % margin 2025")
+      both <- search(sheet, "% margin 2025")
+    yield
+      assertEquals(scores(gross), Vector(("B6", 0.95)))
+      assertEquals(both.map(_.ref.toA1).toSet, Set("B6", "B8"))
+  }
+
+  test("a heading that names LTM gives it to its rows; a plain question skips them") {
+    val months = Vector(eom(2026, 1), eom(2026, 2), eom(2026, 3))
+    val sheet = dates(Sheet("Model").t("A1", "Larkspur Supply"), 4, 2, months, "mmm-yy")
+      .t("A6", "I. Monthly Financials")
+      .t("A7", "EBITDA")
+      .n("B7", 10)
+      .n("C7", 11)
+      .n("D7", 12)
+      .t("A9", "II. Rolling LTM Financials")
+      .t("A10", "EBITDA")
+      .n("B10", 100)
+      .n("C10", 110)
+      .n("D10", 120)
+    for
+      ltm <- search(sheet, "LTM EBITDA Mar 2026")
+      plain <- search(sheet, "EBITDA Mar 2026")
+    yield
+      assertEquals(scores(ltm), Vector(("D10", 1.0)))
+      assertEquals(scores(plain), Vector(("D7", 1.0)))
+  }
+
+  test("a title row is no heading") {
+    val months = Vector(eom(2026, 1), eom(2026, 2), eom(2026, 3))
+    val sheet = dates(Sheet("Model").t("A1", "Rolling LTM summary"), 3, 2, months, "mmm-yy")
+      .t("A4", "EBITDA")
+      .n("B4", 10)
+      .n("C4", 11)
+      .n("D4", 12)
+    for
+      plain <- search(sheet, "EBITDA Mar 2026")
+      ltm <- search(sheet, "LTM EBITDA Mar 2026")
+    yield
+      assertEquals(scores(plain), Vector(("D4", 1.0)))
+      assertEquals(ltm, Vector.empty)
+  }
+
+  test("weak words: one or two may go unmatched (x0.8 each) when the labels are exact") {
+    val sheet = Sheet("Credit")
+      .t("A1", "Pembroke Packaging")
+      .t("B3", "FY2025")
+      .t("A4", "Senior Debt")
+      .n("B4", 100)
+      .t("A5", "Cash")
+      .n("B5", 20)
+    for
+      one <- search(sheet, "cash balance 2025")
+      two <- search(sheet, "cash ending balance 2025")
+      three <- search(sheet, "cash ending balance amount 2025")
+      strong <- search(sheet, "highest cash 2025")
+      extra <- search(sheet, "total debt 2025")
+    yield
+      assertEquals(scores(one), Vector(("B5", 0.8)))
+      assertEquals(one.head.unmatched, Vector("balance"))
+      assertEquals(two.map(c => math.round(c.score * 100)), Vector(64L))
+      assertEquals(three, Vector.empty)
+      assertEquals(strong, Vector.empty)
+      // `Senior` is a word the question did not ask: no near match
+      assertEquals(extra, Vector.empty)
+  }
+
+  test("quarter subtotals labelled by the quarter-end month; quarterly columns with no Q label") {
+    val subtotals =
+      dates(
+        Sheet("Monthly").t("A1", "Larkspur"),
+        4,
+        2,
+        Vector(7, 8, 9, 9).map(eom(2026, _)),
+        "mmm-yy"
+      )
+        .t("A5", "Revenue")
+        .n("B5", 10)
+        .n("C5", 20)
+        .n("D5", 30)
+        .n("E5", 60)
+    val quarterly =
+      dates(
+        Sheet("Summary").t("A1", "Marlow"),
+        4,
+        2,
+        Vector(3, 6, 9, 12).map(eom(2026, _)),
+        "mmm-yy"
+      )
+        .t("A5", "Revenue")
+        .n("B5", 1)
+        .n("C5", 2)
+        .n("D5", 3)
+        .n("E5", 4)
+    def best(cs: Vector[Candidate]) =
+      cs.filter(_.score >= Ranking.Min).map(c => (c.ref.toA1, c.score))
+    for
+      q3 <- search(subtotals, "revenue Q3 2026")
+      sep <- search(subtotals, "revenue Sep 2026")
+      qq3 <- search(quarterly, "revenue Q3 2026")
+      qsep <- search(quarterly, "revenue Sep 2026")
+      year <- search(quarterly, "revenue FY2026")
+    yield
+      assertEquals(best(q3), Vector(("E5", 1.0)))
+      assertEquals(q3.head.period.map(_.show), Some("Q3 2026"))
+      assertEquals(best(sep), Vector(("D5", 1.0)))
+      assertEquals(best(qq3), Vector(("D5", 1.0)))
+      assertEquals(best(qsep), Vector(("D5", 1.0)))
+      assertEquals(best(year), Vector.empty)
+  }
+
+  test("months under a merged year header are months; the year's own total column is the year") {
+    val sheet = dates(
+      Sheet("Monthly P&L")
+        .t("A1", "Larkspur")
+        .t("B3", "FY2025A")
+        .merge(CellRange.parse("B3:E3").toOption.get),
+      4,
+      2,
+      Vector(1, 2, 3).map(eom(2025, _)),
+      "mmm-yy"
+    ).t("E4", "FY2025A")
+      .t("A5", "Revenue")
+      .n("B5", 1)
+      .n("C5", 2)
+      .n("D5", 3)
+      .n("E5", 6)
+    search(sheet, "revenue FY2025").map { cs =>
+      assertEquals(cs.filter(_.score >= Ranking.Min).map(_.ref.toA1), Vector("E5"))
+      assertEquals(
+        cs.find(_.ref.toA1 == "B5").flatMap(_.period).map(_.show),
+        Some("Jan 2025 Actual")
+      )
+    }
+  }
+
+  test("year headers shown by a number format: FY2018B on a number, FY'19E on a date") {
+    val sheet = styled(Sheet("Financials").t("A1", "Orchid"), "B3", 2018, "\"FY\"0\"B\"")
+      .put(
+        at("C3"),
+        LocalDate.of(2019, 12, 31),
+        CellStyle.default.withNumFmt(NumFmt.Custom("\"FY'\"yy\"E\""))
+      )
+      .t("A4", "Revenue")
+      .n("B4", 100)
+      .n("C4", 112)
+    // twelve months shown as `yyyy` stay months
+    val yearly =
+      dates(Sheet("Monthly").t("A1", "Orchid"), 3, 2, (1 to 12).map(eom(2025, _)).toVector, "yyyy")
+        .t("A4", "Revenue")
+    val withValues =
+      (2 to 13).foldLeft(yearly)((s, c) => s.put(ARef.from1(c, 4), CellValue.Number(BigDecimal(c))))
+    for
+      budget <- search(sheet, "revenue FY2018 budget")
+      estimate <- search(sheet, "revenue FY2019 estimate")
+      months <- search(withValues, "revenue 2025")
+    yield
+      assertEquals(scores(budget), Vector(("B4", 1.0)))
+      assertEquals(scores(estimate), Vector(("C4", 1.0)))
+      assert(months.forall(_.score < Ranking.Min), scores(months).toString)
+  }
+
+  test("a number in the question meets only an equal number in a label (`9x` = `9.0x`)") {
+    val sheet = Sheet("Returns")
+      .t("B1", "Redwood")
+      .t("C4", "Net IRR")
+      .t("B6", "8.0x Exit Multiple")
+      .t("B7", "Fund IV")
+      .n("C7", 0.12)
+      .t("B9", "9.0x Exit Multiple")
+      .t("B10", "Fund IV")
+      .n("C10", 0.14)
+    for
+      nine <- search(sheet, "Fund IV net IRR at 9x exit multiple")
+      eleven <- search(sheet, "Fund IV net IRR at 11x exit multiple")
+      any <- search(sheet, "Fund IV net IRR")
+    yield
+      assertEquals(scores(nine), Vector(("C10", 0.95)))
+      assertEquals(eleven, Vector.empty)
+      assertEquals(any.map(_.ref.toA1).toSet, Set("C7", "C10"))
+  }
+
+  test("a cell inside a data table (TABLE()) is never a candidate") {
+    val plain =
+      Sheet("Sensitivity").t("A1", "Umber").t("B3", "Net IRR").t("A4", "Fund IV").n("B4", 0.2)
+    val table = plain.put(
+      at("B4"),
+      CellValue.Formula(
+        "TABLE(B1,)",
+        Some(CellValue.Number(BigDecimal("0.2"))),
+        com.tjclp.xl.cells.FormulaKind
+          .DataTable(
+            CellRange.parse("B4:B5").toOption.get,
+            dt2D = false,
+            dtr = true,
+            Some(at("B1")),
+            None
+          )
+      )
+    )
+    for
+      before <- search(plain, "Fund IV net IRR")
+      after <- search(table, "Fund IV net IRR")
+    yield
+      assertEquals(before.map(_.ref.toA1), Vector("B4"))
+      assertEquals(after, Vector.empty)
+  }

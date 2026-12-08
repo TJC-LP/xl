@@ -51,19 +51,30 @@ object Ranking:
 
   private def order(c: Candidate) = (-c.score, c.position)
 
-  private val sameSheetRef = "^=?\\$?([A-Za-z]{1,3})\\$?(\\d+)$".r
-  private val qualifiedRef = "^=?('(?:[^']|'')+'|[^'!]+)!\\$?([A-Za-z]{1,3})\\$?(\\d+)$".r
+  private val sameSheetRef = "^\\$?([A-Za-z]{1,3})\\$?(\\d+)$".r
+  private val qualifiedRef = "^('(?:[^']|'')+'|[^'!()+]+)!\\$?([A-Za-z]{1,3})\\$?(\\d+)$".r
+  private val wrapped = "^\\((.*)\\)$".r
 
-  /** The cell a formula that is nothing but a reference points at: `='P&L'!E42` → (P&L, E42). */
-  def bareReference(c: Candidate): Option[(SheetName, ARef)] =
-    c.record.formula.map(_.text.trim).flatMap {
-      case qualifiedRef(sheet, column, row) =>
-        val name =
-          if sheet.startsWith("'") then sheet.drop(1).dropRight(1).replace("''", "'") else sheet
-        ARef.parse(s"$column$row").toOption.map(SheetName.unsafe(name) -> _)
-      case sameSheetRef(column, row) => ARef.parse(s"$column$row").toOption.map(c.sheet -> _)
+  /**
+   * The cell a formula that is nothing but a reference points at: `='P&L'!E42` → (P&L, E42); also
+   * `=+Summary!$D$5` and `=(D5)`. `sheet` is the sheet the formula sits on.
+   */
+  def bareTarget(formula: String, sheet: SheetName): Option[(SheetName, ARef)] =
+    @scala.annotation.tailrec
+    def strip(t: String): String = t.trim match
+      case wrapped(inner) => strip(inner)
+      case other => other
+    strip(formula.trim.stripPrefix("=").trim.stripPrefix("+")) match
+      case qualifiedRef(name, column, row) =>
+        val unquoted =
+          if name.startsWith("'") then name.drop(1).dropRight(1).replace("''", "'") else name
+        ARef.parse(s"$column$row").toOption.map(SheetName.unsafe(unquoted.trim) -> _)
+      case sameSheetRef(column, row) => ARef.parse(s"$column$row").toOption.map(sheet -> _)
       case _ => None
-    }
+
+  /** [[bareTarget]] of a candidate's formula. */
+  def bareReference(c: Candidate): Option[(SheetName, ARef)] =
+    c.record.formula.flatMap(f => bareTarget(f.text, c.sheet))
 
   private def fileName(file: String): String =
     Option(Paths.get(file).getFileName).fold(file)(_.toString)
@@ -81,7 +92,11 @@ object Ranking:
       sameValue(a, b)
 
   private def sameValue(a: Candidate, b: Candidate): Boolean =
-    (a.record.value, b.record.value) match
+    sameValue(a.record.value, b.record.value)
+
+  /** Equal values (numbers within a relative 1e-9). */
+  def sameValue(a: CellValue, b: CellValue): Boolean =
+    (a, b) match
       case (CellValue.Number(x), CellValue.Number(y)) =>
         x == y || (x - y).abs <= (x.abs.max(y.abs) * BigDecimal("1e-9"))
       case (x, y) => x == y
@@ -96,7 +111,9 @@ object Ranking:
     runnersUp: Boolean,
     foldAcrossFiles: Boolean = false
   ): Ranking =
-    val pool = all.filter(_.score >= Min).sortBy(order)
+    // Near matches (a weak word left unmatched) count only when no cell matches every word
+    val full = all.filter(c => c.full && c.score >= Min)
+    val pool = (if full.nonEmpty then full else all.filter(_.score >= Min)).sortBy(order)
     pool.headOption match
       case None => Ranking(QueryStatus.NotFound, Some(QueryReason.NoLabel), None, Vector.empty)
       case Some(best) =>
@@ -104,13 +121,15 @@ object Ranking:
         val periodAmbiguous = underPeriods.size >= 2
         val band = pool.takeWhile(_.score >= best.score - Margin)
 
-        // Link collapse: a banded cell that only points at another banded cell is that cell
+        // Link collapse: a banded cell that only points at another banded cell (directly or at
+        // the end of a chain of links) is that cell
         val linkTarget: Map[Candidate, Candidate] = band.flatMap { c =>
-          bareReference(c).flatMap { (sheet, ref) =>
-            band
-              .find(o => o != c && o.file == c.file && o.sheet == sheet && o.ref == ref)
-              .map(c -> _)
-          }
+          val targets = bareReference(c).toList ++ c.origin.map(o => (o.sheet, o.ref)).toList
+          band
+            .find(o =>
+              o != c && o.file == c.file && targets.exists((s, r) => o.sheet == s && o.ref == r)
+            )
+            .map(c -> _)
         }.toMap
         val origins = band.filterNot(linkTarget.contains)
 

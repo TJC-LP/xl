@@ -89,6 +89,9 @@ object QueryRender:
       .flatten
     val tail = Vector[(String, ujson.Value)](
       "score" -> round(c.score),
+      "unmatched" -> ujson.Arr.from(c.unmatched.map(ujson.Str(_))),
+      "matchedAt" -> str(c.matchedAt),
+      "source" -> str(c.origin.map(_.qualified)),
       "hidden" -> c.hidden.fold[ujson.Value](ujson.Null)(ujson.Bool(_)),
       "alsoAt" -> ujson.Arr.from(a.ranked.alsoAt.map(ujson.Str(_)))
     )
@@ -144,7 +147,10 @@ object QueryRender:
       s"column: $stack (${cl.cell})"
     }
     val unit = c.unit.map(u => s"unit: $u").orElse(c.sheetUnit.map(u => s"sheet unit: $u"))
-    (row.toList ++ column.toList ++ unit.toList :+ f"score ${c.score}%.2f").mkString("   ")
+    val at = c.matchedAt.map(m => s"labels at: $m")
+    val missing = Option.when(c.unmatched.nonEmpty)(s"unmatched: ${c.unmatched.mkString(", ")}")
+    (row.toList ++ column.toList ++ at.toList ++ unit.toList ++ missing.toList :+
+      f"score ${c.score}%.2f").mkString("   ")
 
   /** Places the text `also at` line names; the rest are counted (`--json` lists them all). */
   val AlsoAtShown: Int = 5
@@ -153,7 +159,8 @@ object QueryRender:
     val c = a.candidate
     val r = c.record
     val head = s"${c.qualified} = ${r.formatted}    ${fileName(c.file)}"
-    val formula = r.formula.map(f => s"${indent}formula: ${f.text}").toList
+    val formula = r.formula.map(f => s"${indent}formula: ${f.text}").toList ++
+      c.origin.map(o => s"${indent}source: ${o.qualified} = ${o.record.formatted}").toList
     val also = Option.when(a.ranked.alsoAt.nonEmpty) {
       val (shown, rest) = a.ranked.alsoAt.splitAt(AlsoAtShown)
       val more = Option.when(rest.nonEmpty)(s" and ${rest.size} more").getOrElse("")

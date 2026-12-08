@@ -117,7 +117,7 @@ object QueryCommands:
                     val truncated = result.truncatedSheets.map(s =>
                       Warning(
                         WarningCode.TRUNCATED,
-                        s"$s: searched the first ${CellQuery.maxRows} rows and ${CellQuery.maxCols} columns"
+                        s"$s: searched the first ${CellQuery.maxRows} rows and ${CellQuery.maxCells} cells at most"
                       )
                     )
                     val unsearched = Option.when(result.unsearched > 0)(
