@@ -199,13 +199,62 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
       ARef.from0(1, 2) -> CellValue.Number(BigDecimal("1")),
       ARef.from0(2, 0) -> CellValue.Text("abc")
     )
-    FormulaParser.parse("=NPV(0.1,A1:A3/B1:B3)").flatMap(evaluator.eval(_, s)) match
-      case Left(EvalError.ErrorValue(CellError.Div0, _)) => ()
-      case other => fail(s"expected #DIV/0!, got $other")
+    // in an array formula the computed array is whole, and its error element is the result
+    s.evaluateArrayFormula("=NPV(0.1,A1:A3/B1:B3)", ARef.from0(5, 0)) match
+      case Right((out, _)) =>
+        assertEquals(out(ARef.from0(5, 0)).value, CellValue.Error(CellError.Div0))
+      case Left(error) => fail(s"array formula: $error")
     // IF(TRUE,A1) is a reference to A1: a blank or text cell is skipped, a number counts
     assertApprox(evalNumeric("=NPV(0.1,IF(TRUE,A1),60)", s), npvTwo, 1e-9)
     assertApprox(evalNumeric("=NPV(0.1,IF(TRUE,C1),50,60)", s), npvTwo, 1e-9)
-    // a BLANK cell returned by IF/CHOOSE reads as 0 and counts as a period (Excel skips it): #1104
+    // a BLANK cell an IF returns is a reference too: skipped (#1104)
+    assertApprox(evalNumeric("=NPV(0.1,IF(TRUE,D1),50,60)", s), npvTwo, 1e-9)
+  }
+
+  test(
+    "#972: one rule for direct arguments: a reference is a range, any other expression a value"
+  ) {
+    val s = sheetWith(
+      ARef.from0(0, 0) -> CellValue.Number(BigDecimal("50")),
+      ARef.from0(0, 1) -> CellValue.Number(BigDecimal("60")),
+      ARef.from0(0, 2) -> CellValue.Number(BigDecimal("70")),
+      ARef.from0(1, 0) -> CellValue.Text("x"),
+      ARef.from0(2, 0) -> CellValue.Text("x"),
+      ARef.from0(3, 0) -> CellValue.Text("50"),
+      ARef.from0(3, 1) -> CellValue.Bool(true)
+    )
+    def plain(formula: String, at: ARef): Either[Any, CellValue] =
+      s.evaluateFormula(formula, currentCell = Some(at))
+    def num(v: Double): Either[Any, CellValue] = Right(CellValue.Number(BigDecimal(v)))
+    def near(r: Either[Any, CellValue], expected: Double) = r match
+      case Right(CellValue.Number(n)) => assertApprox(n.toDouble, expected, 1e-9)
+      case other => fail(s"expected $expected, got $other")
+    // a plain cell intersects a computed range with the formula's row, as xl's SUM does
+    near(plain("=NPV(0.1,A1:A3*2)", ARef.from0(5, 0)), 100 / 1.1)
+    near(plain("=NPV(0.1,A1:A3*2)", ARef.from0(5, 1)), 120 / 1.1)
+    assertEquals(
+      plain("=NPV(0.1,A1:A3*2)", ARef.from0(5, 4)),
+      Right(CellValue.Error(CellError.Value))
+    )
+    // an array formula keeps it whole
+    s.evaluateArrayFormula("=NPV(0.1,A1:A3*2)", ARef.from0(5, 0)) match
+      case Right((out, _)) =>
+        out(ARef.from0(5, 0)).value match
+          case CellValue.Number(n) =>
+            assertApprox(n.toDouble, 100 / 1.1 + 120 / 1.21 + 140 / math.pow(1.1, 3), 1e-9)
+          case other => fail(s"array formula: $other")
+      case Left(error) => fail(s"array formula: $error")
+    // an array-returning call is whole in both modes
+    near(
+      plain("=NPV(0.1,SEQUENCE(3))", ARef.from0(5, 0)),
+      1 / 1.1 + 2 / 1.21 + 3 / math.pow(1.1, 3)
+    )
+    // a value-returning call is a value: numeric text and TRUE count (D1 = "50", D2 = TRUE)
+    near(plain("=NPV(0.1,VLOOKUP(\"x\",B1:D2,3,FALSE),60)", ARef.from0(5, 0)), npvTwo)
+    // a reference IF selects: its blank, text and logical cells are skipped
+    near(plain("=NPV(0.1,IF(TRUE,B1),50,60)", ARef.from0(5, 0)), npvTwo)
+    near(plain("=NPV(0.1,IF(TRUE,E1),50,60)", ARef.from0(5, 0)), npvTwo)
+    near(plain("=NPV(0.1,IF(TRUE,D1:D2),60)", ARef.from0(5, 0)), 60 / 1.1)
   }
 
   test("#972: a LET name holding a number is one value, as a number typed directly") {

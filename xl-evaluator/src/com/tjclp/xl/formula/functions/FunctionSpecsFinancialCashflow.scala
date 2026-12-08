@@ -2,7 +2,7 @@ package com.tjclp.xl.formula.functions
 
 import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.formula.ast.{BindingCoercion, TExpr, ExprValue}
-import com.tjclp.xl.formula.eval.{ArrayResult, DateText, EvalError, ScalarCoercion}
+import com.tjclp.xl.formula.eval.{ArrayResult, DateText, EvalError, RangeOperand, ScalarCoercion}
 import com.tjclp.xl.formula.parser.ParseError
 import com.tjclp.xl.formula.{Clock, Arity}
 
@@ -255,17 +255,23 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
           case Some(array) => Right(arrayCells(array))
           case None =>
             ctx.resolveRange(location).flatMap { case (targetSheet, range) =>
-              val readCell = rangeCellReader(targetSheet, ctx)
-              range.cellsRowMajor.foldLeft[Either[EvalError, Vector[(Cell, FlowAt)]]](
-                Right(Vector.empty)
-              ) { (result, at) =>
-                result.flatMap(cells =>
-                  readCell(at).map(value => cells :+ (Cell(at, value), FlowAt.At(at)))
-                )
-              }
+              rangeCells(targetSheet, range, ctx)
             }
       case ArgSpec.ValuesArg.Constant(expr) =>
         ctx.evalArrayExpr(expr).map(value => arrayCells(toCellArray(value)))
+
+  /** A resolved range's cells in row-major order, each named by its address. */
+  private def rangeCells(
+    targetSheet: com.tjclp.xl.sheets.Sheet,
+    range: CellRange,
+    ctx: EvalContext
+  ): Either[EvalError, Vector[(Cell, FlowAt)]] =
+    val readCell = rangeCellReader(targetSheet, ctx)
+    range.cellsRowMajor.foldLeft[Either[EvalError, Vector[(Cell, FlowAt)]]](
+      Right(Vector.empty)
+    ) { (result, at) =>
+      result.flatMap(cells => readCell(at).map(value => cells :+ (Cell(at, value), FlowAt.At(at))))
+    }
 
   /** An array's elements as cells at their offset in it, row-major, named "array element n". */
   private def arrayCells(array: ArrayResult)(using DateSystem): Vector[(Cell, FlowAt)] =
@@ -340,16 +346,16 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
     ctx: EvalContext
   ): Either[EvalError, List[BigDecimal]] =
     import ctx.given
-    ctx.evalArrayExpr(expr).flatMap {
+    // an argument in Excel's reference class, as SUM's: a reference (a range name, a LET name, a
+    // cell or range IF/CHOOSE selects) is read as a written range; any other expression is a
+    // value: intersected with the formula's row in a plain cell, whole in an array formula
+    ctx.evalReferenceArg(expr).flatMap {
+      case RangeOperand(targetSheet, range) =>
+        rangeCells(targetSheet, range, ctx).flatMap(
+          numbersFromCells("NPV", _, skipErrors = true)
+        )
       case array: ArrayResult =>
         numbersFromCells("NPV", arrayCells(array), skipErrors = false)
-      // a cell an expression returned (IF(TRUE,A1)) is a reference: blank, text and logicals skip
-      case cell: CellValue =>
-        numbersFromCells(
-          "NPV",
-          Vector((Cell(ARef.from0(0, 0), cell), FlowAt.Element(1))),
-          skipErrors = false
-        )
       case scalar =>
         ScalarCoercion.coerce("NPV value", scalar, BindingCoercion.Numeric).flatMap {
           case n: BigDecimal => Right(List(n))
