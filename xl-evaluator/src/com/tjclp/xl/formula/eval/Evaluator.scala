@@ -2330,8 +2330,11 @@ private class EvaluatorImpl(
     // substitutes one element before this boundary. Selector conditions retain legacy scalar rules;
     // their selected results travel through the reference callback, whole and lazily.
     // #732: OFFSET's numeric inputs are value-typed and its result one reference, so in an array
-    // formula an array of offsets or sizes is #VALUE! (Excel 365), never its first element
+    // formula an array of offsets or sizes is #VALUE! (Excel 365), never its first element, spilled
+    // over the shape of the first array input (`OFFSET(A1,ROW(A1:A3),0)` is three #VALUE! cells;
+    // arguments short-circuit there, so a second array input's shape is not seen)
     val offsetArrayInputs = allowArrayResults && !selectsReference && call.spec.name == "OFFSET"
+    val offsetArrayShape = new java.util.concurrent.atomic.AtomicReference[(Int, Int)]((1, 1))
     val referenceScalar = !call.spec.flags.selector &&
       (preserveInputArrays || offsetArrayInputs ||
         (selectsReference && ReferenceFunctionNames.computing.contains(call.spec.name)))
@@ -2376,6 +2379,7 @@ private class EvaluatorImpl(
         .flatMap {
           case ar: ArrayResult if referenceScalar =>
             if (ar.rows != 1 || ar.cols != 1) && offsetArrayInputs then
+              offsetArrayShape.getAndUpdate((r, c) => (r.max(ar.rows), c.max(ar.cols)))
               Left(EvalError.ErrorValue(CellError.Value))
             else if ar.rows != 1 || ar.cols != 1 then
               Left(
@@ -2452,7 +2456,7 @@ private class EvaluatorImpl(
       if selectsReference then call.spec.reference(args, ctx).getOrElse(call.spec.eval(args, ctx))
       else call.spec.eval(args, ctx)
     val arrayOverride = if allowArrayResults then call.spec.evalArray(call.args, ctx) else None
-    arrayOverride.getOrElse {
+    val result = arrayOverride.getOrElse {
       call.spec.flags.lift match
         case ArrayLift.Off => unlifted(call.args)
         // in array mode the result may be an ArrayResult: its consumers handle one (the
@@ -2460,6 +2464,12 @@ private class EvaluatorImpl(
         case lift @ ArrayLift.On(_, _) =>
           evalLiftedCall(call, lift, ctx, sheet, clock, workbook, currentCell)(unlifted)
     }
+    result match
+      case Left(EvalError.ErrorValue(CellError.Value, _)) if offsetArrayInputs =>
+        val (rows, cols) = offsetArrayShape.get
+        if rows == 1 && cols == 1 then result
+        else Right(ArrayResult.constant(rows, cols, CellValue.Error(CellError.Value)))
+      case _ => result
 
   /**
    * An argument in Excel's reference operand class ([[EvalContext.evalReferenceArg]]), and the

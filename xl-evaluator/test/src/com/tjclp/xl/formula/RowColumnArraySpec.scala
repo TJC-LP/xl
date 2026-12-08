@@ -369,8 +369,12 @@ class RowColumnArraySpec extends FunSuite:
   }
 
   test("#732: OFFSET over an array of offsets is #VALUE! under evala, as in Excel 365") {
-    assertEquals(spill("=OFFSET(A1,ROW(A1:A3),0)"), Right(Vector(CellValue.Error(CellError.Value))))
-    assertEquals(spill("=OFFSET(A1,0,0,{1;2})"), Right(Vector(CellValue.Error(CellError.Value))))
+    // Excel spills #VALUE! over the inputs' shape (Excel for Mac 16.115: three cells)
+    val value = CellValue.Error(CellError.Value)
+    assertEquals(spill("=OFFSET(A1,ROW(A1:A3),0)"), Right(Vector(value, value, value)))
+    assertEquals(spill("=OFFSET(A1,0,0,{1;2})"), Right(Vector(value, value)))
+    // an error input keeps its own code
+    assertEquals(spill("=OFFSET(A1,NA(),0)"), Right(Vector(CellValue.Error(CellError.NA))))
     // scalar inputs are unchanged, and a plain cell reads one value as before
     assertEquals(spill("=OFFSET(A1,ROW(A2),0)"), Right(Vector(number(3))))
     assertEquals(plain("=OFFSET(A1,ROW(A1:A3),0)"), Right(number(2)))
