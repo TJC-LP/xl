@@ -609,6 +609,12 @@ object QueryFixtures:
         Files.write(dir.resolve("~$acme_pnl_fy2025.xlsx"), Array.emptyByteArray)
       }.void
 
+  /** The layout fixtures of the second eval (`questions-layouts.json`): their own folder. */
+  def layoutBooks: Vector[(String, () => Workbook)] = LayoutFixtures.all
+
+  /** Write the layout fixtures into `dir`, apart from the 30 books. */
+  def writeLayouts(dir: Path): IO[Unit] = LayoutFixtures.writeAll(dir)
+
 /** `./mill xl-cli.test.runMain com.tjclp.xl.cli.query.QueryFixturesMain xl-query-fixtures`. */
 object QueryFixturesMain extends IOApp:
   def run(args: List[String]): IO[ExitCode] =
