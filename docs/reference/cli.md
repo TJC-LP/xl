@@ -1019,6 +1019,60 @@ sheet. No `TRUNCATED` warning accompanies a clipped `search`: the clip is in the
 
 ---
 
+### `xl query "<question>" (--dir <folder>... | -f <workbook>)`
+
+Finds the ONE cell that answers a question across workbooks, like Ctrl+F that also knows where to
+look and what to return. Two steps: a locator picks candidate workbooks from the `--dir` folders
+(depth 3; by file-name and sheet-name words, no cells read), then each workbook is searched cell by
+cell. A row label and a column header that match the question cross at the answer; a label with its
+value to the right (`MOIC | 1.67`) answers on its own. Rules only, no model call.
+
+```bash
+xl query "Q3 EBITDA for Acme" --dir models/
+xl query "Acme revenue FY2025 in P&L" --dir models/   # "in <sheet>": only sheets of that name
+xl query "Dunmore MOIC" -f models/dunmore_lbo_model.xlsx
+xl query "Everline Q3 revenue" --dir models/ --json
+```
+
+```
+'P&L'!E42 = 47.1    acme_pnl_fy2025.xlsx
+formula: =SUM(E35:E38)
+row: EBITDA (B42)   column: Q3 / Fiscal Year 2025 (E4)   score 0.90
+also at: Summary!E18
+reads: 'P&L'!E35:E38
+```
+
+- **The question**: label words (synonyms such as `sales` = `revenue`, `operating income` = `EBIT`,
+  `var` = `variance` are understood; footnote marks, unit parentheticals and indents are ignored), at
+  most one period (`FY2025`, `2025E`, `Q3 2025`, `3Q25`, `Q3 FY25`, `March 2025`, `Mar-25`, `LTM`,
+  plus `actual`/`budget`/`forecast`), and the company or model as a word of a file name (`Acme`,
+  `LBO`; `for <X>` names it explicitly). A trailing `in <Sheet>` filters to that sheet when one
+  exists.
+- **Statuses** (`data.status`): `ok` (`answer` is the cell), `ambiguous` (`reason` `period` when
+  the question leaves the year open and several periods match, `close_scores` when different cells
+  match about equally; `candidates` lists up to 5, never a guess), `not_found` (`reason`
+  `no_workbook` or `no_label`). All three exit 0.
+- **The cell object**: `file`, `sheet`, `cell`, `ref`, `value`, `formatted`, `kind`, `formula`,
+  `rowLabel`, `columnLabel` (`text`, `cell`, `period`, `parents`), `period`, `score`, `hidden`,
+  `alsoAt` (other cells holding the same fact, e.g. a summary link folded into its origin) and
+  `precedents` (what the formula reads, one step back: each cell with its value and formula, each
+  range as one entry; `null` for a streamed workbook).
+- **Options**: `-s <sheet>` (only that sheet), `--range A1:H60` (answer and labels inside it),
+  `--header-row N` (only row N may hold column headers), `--return value,formula,labels,precedents`
+  (prune the cell object), `--candidates N` (list N, beside an answer too), `--max-workbooks N`
+  (default 12), `--max-size`, `--json`. Not `--stream`: a workbook whose worksheet XML exceeds 8 MB
+  is streamed automatically; each sheet is searched in its first 5,000 rows and 200 columns
+  (`TRUNCATED` names a clipped sheet).
+- **Exit codes**: 0 for every result; 2 for a wrong command line (no `--dir` or `-f`, both, a bad
+  option); 3 when the `-f` workbook cannot be read. A workbook under `--dir` that cannot be read is
+  skipped with a `READER_WARNING`.
+
+The library behind the verb is `com.tjclp.xl.cli.query.CellQuery` (internal to `xl-cli`):
+`CellQuery.run` locates and searches; `CellQuery.search` takes the workbooks directly, the seam a
+document index plugs into in place of the folder locator.
+
+---
+
 ### `xl eval <formula> [--at <ref>] [--with overrides]`
 
 Evaluate a formula without modifying the file (what-if analysis). `-f` is optional for constant formulas (`xl eval "=PI()*2"`).

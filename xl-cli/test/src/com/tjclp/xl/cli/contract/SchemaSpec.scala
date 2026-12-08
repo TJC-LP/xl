@@ -97,7 +97,8 @@ class SchemaSpec extends CatsEffectSuite:
 
   test("needs: -f for every verb but the standalone ones; -o exactly for the writes") {
     val byPath = Schema.verbs.map(v => v.path.mkString(" ") -> v).toMap
-    val standalone = Set("rasterizers", "functions", "schema", "new", "eval")
+    // query takes -f or --dir folders, so it does not need -f
+    val standalone = Set("rasterizers", "functions", "schema", "new", "eval", "query")
     Schema.verbs.foreach { v =>
       val path = v.path.mkString(" ")
       assertEquals(v.needs.file, !standalone.contains(path), path)
@@ -134,7 +135,18 @@ class SchemaSpec extends CatsEffectSuite:
     val refused = Schema.verbs.collect { case v if v.stream.name == "refused" => v.verb }.toSet
     assertEquals(
       refused,
-      Set("rasterizers", "functions", "schema", "new", "diff", "eval", "evala", "audit", "deps")
+      Set(
+        "rasterizers",
+        "functions",
+        "schema",
+        "new",
+        "diff",
+        "eval",
+        "evala",
+        "audit",
+        "deps",
+        "query"
+      )
     )
     // every verb that reads no workbook refuses the flag; every write accepts it or streams
     Schema.verbs.filterNot(_.needs.file).filterNot(_.verb == "eval").foreach { v =>

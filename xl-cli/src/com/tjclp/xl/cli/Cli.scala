@@ -227,6 +227,13 @@ object Cli:
             case other => internal("lint", s"Unexpected lint command: $other", io, mode)
       }
 
+    // Query: one cell across workbooks (--dir folders or one -f workbook). Not --stream: the
+    // engine picks the reader per workbook
+    val queryOpts = (fileOpt.orNone, sheetOpt, maxSizeOpt, jsonOpt, queryCmd).mapN {
+      (file, sheet, maxSize, mode, args) =>
+        com.tjclp.xl.cli.commands.QueryCommands.run(args, file, sheet, maxSize, io, mode)
+    }
+
     // Info commands: no file required
     val infoOpts = (jsonOpt, functionsCmd).mapN((mode, _) => runInfo(io, mode))
     val rasterOpts = (jsonOpt, rasterizersCmd).mapN((mode, _) => runRasterizers(io, mode))
@@ -250,7 +257,7 @@ object Cli:
     // The contract itself (ADR-017 §2.13): `xl schema [--json]`, no file required
     val contractOpts = schemaOpts(io)
 
-    rasterOpts orElse infoOpts orElse contractOpts orElse standaloneOpts orElse conversionOpts orElse diffOpts orElse lintOpts orElse headlessOpts orElse sheetsOpts orElse workbookOpts orElse sheetReadOnlyOpts orElse batchDryRunOpts orElse sheetWriteOpts
+    rasterOpts orElse infoOpts orElse contractOpts orElse standaloneOpts orElse conversionOpts orElse diffOpts orElse lintOpts orElse queryOpts orElse headlessOpts orElse sheetsOpts orElse workbookOpts orElse sheetReadOnlyOpts orElse batchDryRunOpts orElse sheetWriteOpts
 
   /** The parser the binary runs: the program plus `--version`, under decline's `--help`. */
   def command(io: CliIO): Command[IO[ExitCode]] =

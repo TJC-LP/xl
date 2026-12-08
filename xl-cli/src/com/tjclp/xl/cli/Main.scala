@@ -35,6 +35,7 @@ import com.tjclp.xl.cli.commands.{
   ImportCommands,
   InspectCommands,
   LintCommands,
+  QueryArgs,
   ReadCommands,
   SheetCommands,
   StreamingReadCommands,
@@ -851,6 +852,58 @@ EXAMPLES:
       (lintFormatOpt, Opts.argument[Path]("file").orNone).mapN((format, positional) =>
         (CliCommand.Lint(format), positional)
       )
+    }
+
+  // --- Query command: one cell across workbooks ---
+
+  private val queryHelp =
+    """Find the one cell that answers a question, across workbooks.
+
+The question names what to look for (labels like EBITDA or Net Sales, one
+period like Q3 2025, FY2025, March 2025, 2025E) and which company or model
+(a word of the file name). Workbooks are picked from the --dir folders by
+file and sheet names, then searched cell by cell: a row label and a column
+header that match the question cross at the answer. Synonyms (sales =
+revenue, operating income = EBIT), footnote marks, units and merged headers
+are understood. No model call: the rules are deterministic.
+
+The answer is ONE cell: file, sheet, address, value, formula, the labels it
+matched and what the formula reads one step back. When the question leaves
+the period open or two cells match equally, the result is "ambiguous" with a
+short ranked list instead of a guess; "not_found" when nothing matches.
+
+USAGE:
+  xl query "Q3 EBITDA for Acme" --dir models/
+  xl query "Acme revenue FY2025 in P&L" --dir models/      # in <sheet>: only that sheet
+  xl query "Dunmore MOIC" -f dunmore_lbo_model.xlsx          # one workbook
+  xl query "Cobalt margin 2024" --dir models/ --json         # status, answer, candidates
+
+EXIT CODES:
+  0 = ok, ambiguous or not_found (an empty result is a result)
+  2 = usage (no --dir or -f, both, or a bad option)
+  3 = the -f workbook cannot be read (unreadable workbooks under --dir are
+      skipped with a warning)"""
+
+  val queryCmd: Opts[QueryArgs] =
+    Opts.subcommand("query", queryHelp) {
+      (
+        Opts.argument[String]("question"),
+        Opts.options[Path]("dir", "Folder of workbooks to search, depth 3 (repeatable)").orEmpty,
+        Opts.option[String]("range", "Only answers (and their labels) inside this range").orNone,
+        Opts
+          .option[Int]("header-row", "Only this row (and rows above it) may hold column headers")
+          .orNone,
+        Opts
+          .option[String](
+            "return",
+            "Fields per cell: value,formula,labels,precedents (default all)"
+          )
+          .orNone,
+        Opts
+          .option[Int]("candidates", "List up to N candidates, beside an answer too (default 5)")
+          .orNone,
+        Opts.option[Int]("max-workbooks", "Search at most N workbooks (default 12)").orNone
+      ).mapN(QueryArgs.apply)
     }
 
   // --- Info commands (no --file required) ---
