@@ -2437,7 +2437,8 @@ private class EvaluatorImpl(
           Some(evalNameRef(_, _, sheet, clock, workbook, currentCell, asReference = true)),
         arrayRangeBounds = arrayRangeBounds,
         boundedArrayArg = Some((expr, bound) => evalArrayArg(expr, Some(bound))),
-        passPosition = passPosition
+        passPosition = passPosition,
+        onDefiningSheet = Some(nameBodyOperands(_, clock, workbook, currentCell))
       )
     )
     // a reference position asks a function that returns a reference (`FunctionSpec.reference`)
@@ -2467,6 +2468,45 @@ private class EvaluatorImpl(
    * `SUM(ABS(A1:A10))` in row 5 is ABS(A5), and `SUM(SEQUENCE(3))` still folds all three.
    */
   @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
+  /**
+   * #942: the operands a defined name's body reads with on `definingSheet` — what [[evalNameBody]]
+   * evaluates a body with: array mode, a fresh binding environment (LET bindings never leak into a
+   * name's definition), the name trail, no SUMPRODUCT extent. A union name's computed areas
+   * (`OFFSET(Sheet1!$A$1,0,3)`, another name) resolve through these.
+   */
+  private def nameBodyOperands(
+    definingSheet: Sheet,
+    clock: Clock,
+    workbook: Option[Workbook],
+    currentCell: Option[ARef]
+  )(using DateSystem): EvalContext.Operands =
+    val derived: EvaluatorImpl = new EvaluatorWithDepth(
+      currentDepth,
+      allowArrayResults = true,
+      Map.empty,
+      rng,
+      memoOpt,
+      resolvingNames,
+      workbookPath,
+      aggregateMemoOpt,
+      placementGuard,
+      arrayRangeBounds = None,
+      passPosition = passPosition,
+      preserveInputArrays = preserveInputArrays
+    )
+    EvalContext.Operands(
+      arrayMode = true,
+      referenceArg =
+        Some(derived.referenceArgument(_, definingSheet, clock, workbook, currentCell)),
+      selectsReference = true,
+      nameTrail = resolvingNames,
+      nameReference = Some(
+        derived.evalNameRef(_, _, definingSheet, clock, workbook, currentCell, asReference = true)
+      ),
+      passPosition = passPosition,
+      onDefiningSheet = Some(derived.nameBodyOperands(_, clock, workbook, currentCell))
+    )
+
   private def referenceArgument(
     expr: TExpr[Any],
     sheet: Sheet,

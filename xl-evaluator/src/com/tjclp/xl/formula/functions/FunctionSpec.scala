@@ -365,7 +365,13 @@ object EvalContext:
     nameReference: Option[(String, Option[SheetName]) => Either[EvalError, Any]] = None,
     arrayRangeBounds: Option[CellRange => CellRange] = None,
     boundedArrayArg: Option[(TExpr[Any], CellRange => CellRange) => Either[EvalError, Any]] = None,
-    passPosition: EvalPosition = EvalPosition.None
+    passPosition: EvalPosition = EvalPosition.None,
+    /**
+     * #942: these operands for a defined name's body on its defining sheet — reference arguments
+     * and names evaluate there, outside the reader's LET scope, as the evaluator evaluates any name
+     * body. The evaluator sets it; a hand-built context keeps its own operands.
+     */
+    onDefiningSheet: Option[Sheet => Operands] = None
   )
 
   private[formula] object Operands:

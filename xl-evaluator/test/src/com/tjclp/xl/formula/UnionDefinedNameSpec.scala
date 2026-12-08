@@ -170,6 +170,34 @@ class UnionDefinedNameSpec extends FunSuite:
     assertEquals(plain("=SUM(Sheet2!nmS)", scoped), Right(num(120)))
   }
 
+  test("a sheet-scoped union name's computed areas evaluate on its defining sheet") {
+    val sheet2 = Sheet(SheetName.unsafe("Sheet2"))
+      .put(ARef.from0(1, 0), num(100))
+      .put(ARef.from0(3, 0), num(20))
+    def scopedTo1(names: DefinedName*) =
+      val wb = Workbook(sheet1, sheet2)
+      wb.copy(metadata = wb.metadata.copy(definedNames = wb.metadata.definedNames ++ names))
+    val local = scopedTo1(
+      DefinedName("nmC", "OFFSET(Sheet1!$A$1,0,3)", localSheetId = Some(0)),
+      DefinedName("nmU", "Sheet1!$B$1,nmC", localSheetId = Some(0)),
+      // an unqualified computed area reads the defining sheet's cells, not the reader's
+      DefinedName("nmO", "OFFSET($A$1,0,3)", localSheetId = Some(0)),
+      DefinedName("nmW", "$B$1,nmO", localSheetId = Some(0))
+    )
+    def fromSheet2(f: String, wb: Workbook) = wb.evaluateFormula(f, "Sheet2").left.map(_.message)
+    // B1 + D1 on Sheet1 = 7 + 5, read from Sheet2
+    assertEquals(fromSheet2("=SUM(Sheet1!nmU)", local), Right(num(12)))
+    assertEquals(fromSheet2("=SUM(Sheet1!nmW)", local), Right(num(12)))
+    assertEquals(fromSheet2("=AREAS(Sheet1!nmU)", local), Right(num(2)))
+    // a workbook-scoped nmC (Sheet2!B1 = 100) does not shadow the defining sheet's own nmC
+    val shadowed = scopedTo1(
+      DefinedName("nmC", "Sheet2!$B$1"),
+      DefinedName("nmC", "OFFSET(Sheet1!$A$1,0,3)", localSheetId = Some(0)),
+      DefinedName("nmU", "Sheet1!$B$1,nmC", localSheetId = Some(0))
+    )
+    assertEquals(fromSheet2("=SUM(Sheet1!nmU)", shadowed), Right(num(12)))
+  }
+
   // ===== Recalculation orders a union name's precedents first =====
 
   test("recalculate() computes a union name's formula precedents before its reader") {

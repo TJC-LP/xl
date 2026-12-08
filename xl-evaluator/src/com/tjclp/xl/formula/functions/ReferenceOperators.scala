@@ -613,8 +613,13 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
         ctx.workbook.flatMap { wb =>
           Evaluator.lookupDefinedName(wb, scope.getOrElse(ctx.sheet.name), name).flatMap { dn =>
             val definingSheet = Evaluator.definedNameScope(wb, dn).getOrElse(ctx.sheet)
-            // the body reads on its defining sheet, outside the reader's LET scope
-            val bodyCtx = ctx.copy(sheet = definingSheet, bindings = Map.empty)
+            // the body reads on its defining sheet, outside the reader's LET scope: its computed
+            // areas (OFFSET, another name) evaluate there too, not on the reader's sheet
+            val bodyCtx = ctx.copy(
+              sheet = definingSheet,
+              bindings = Map.empty,
+              operands = ctx.operands.onDefiningSheet.fold(ctx.operands)(_(definingSheet))
+            )
             val key = s"${dn.localSheetId.fold("")(_.toString)}!${dn.name.toUpperCase}"
             val revisited = expanding.contains(key) || expanding.sizeIs >= MaxNameExpansion
             def expand(body: Operand): Either[EvalError, Vector[RangeOperand]] =
