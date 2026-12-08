@@ -146,14 +146,19 @@ object QueryRender:
     val unit = c.unit.map(u => s"unit: $u").orElse(c.sheetUnit.map(u => s"sheet unit: $u"))
     (row.toList ++ column.toList ++ unit.toList :+ f"score ${c.score}%.2f").mkString("   ")
 
+  /** Places the text `also at` line names; the rest are counted (`--json` lists them all). */
+  val AlsoAtShown: Int = 5
+
   private def cellLines(a: AnswerCell, indent: String): Vector[String] =
     val c = a.candidate
     val r = c.record
     val head = s"${c.qualified} = ${r.formatted}    ${fileName(c.file)}"
     val formula = r.formula.map(f => s"${indent}formula: ${f.text}").toList
-    val also = Option.when(a.ranked.alsoAt.nonEmpty)(
-      s"${indent}also at: ${a.ranked.alsoAt.map(shortRef).mkString(", ")}"
-    )
+    val also = Option.when(a.ranked.alsoAt.nonEmpty) {
+      val (shown, rest) = a.ranked.alsoAt.splitAt(AlsoAtShown)
+      val more = Option.when(rest.nonEmpty)(s" and ${rest.size} more").getOrElse("")
+      s"${indent}also at: ${shown.map(shortRef).mkString(", ")}$more"
+    }
     val precedents = a.precedents
       .filter(_.nonEmpty)
       .map(ps => s"${indent}reads: ${ps.map(_.ref).mkString(", ")}")
@@ -182,6 +187,11 @@ object QueryRender:
           case Some(QueryReason.Period) => "the question names no year and several periods match"
           case Some(QueryReason.Unsearched) =>
             "best cells so far; not every matching workbook was searched"
+          case _
+              if result.candidates.sizeIs == 1 && result.candidates.exists(
+                _.ranked.alsoAt.nonEmpty
+              ) =>
+            "the same cell matches in several workbooks (name the company)"
           case _ => "several cells match about equally well"
         (s"ambiguous$reason: $why" +: result.candidates.zipWithIndex.flatMap((a, i) =>
           numbered(a, i)

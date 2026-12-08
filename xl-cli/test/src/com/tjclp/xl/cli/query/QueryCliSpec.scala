@@ -13,6 +13,7 @@ class QueryCliSpec extends CatsEffectSuite:
 
   private val books = Set(
     "acme_pnl_fy2025.xlsx",
+    "dunmore_board_summary_q3_2025.xlsx",
     "acme_lbo_model.xlsx",
     "dunmore_lbo_model.xlsx",
     "everline_pnl_fy2025.xlsb",
@@ -197,6 +198,30 @@ class QueryCliSpec extends CatsEffectSuite:
       assertEquals((margin("unit"), margin("sheetUnit")), (ujson.Null, ujson.Null))
       assertEquals(multiple("unit").str, "x")
       assertEquals((tax("unit"), tax("sheetUnit")), (ujson.Null, ujson.Null))
+  }
+
+  test("one cell of several workbooks with no company named: the list says so") {
+    CliHarness.run("query", "tax rate", "--dir", dir.toString).map { run =>
+      val lines = run.stdout.linesIterator.toVector
+      assertEquals(
+        lines.headOption,
+        Some(
+          "ambiguous (close_scores): the same cell matches in several workbooks (name the company)"
+        )
+      )
+      assert(
+        lines.exists(_.contains("also at: dunmore_lbo_model.xlsx:Assumptions!C12")),
+        run.stdout
+      )
+    }
+  }
+
+  test("a `YoY %` column on a `Revenue ($mm)` row has no unit") {
+    CliHarness.run("query", "Dunmore revenue YoY %", "--dir", dir.toString, "--json").map { run =>
+      val answer = ujson.read(run.stdout)("data")("answer")
+      assertEquals(answer("columnLabel")("text").str, "YoY %")
+      assertEquals((answer("unit"), answer("sheetUnit")), (ujson.Null, ujson.Null))
+    }
   }
 
   test("cost of goods sold, cost of sales and COGS find the `Total COGS` row") {

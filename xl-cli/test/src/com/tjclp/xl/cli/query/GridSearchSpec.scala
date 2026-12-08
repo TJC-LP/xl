@@ -234,6 +234,100 @@ class GridSearchSpec extends CatsEffectSuite:
     }
   }
 
+  test("unit note: a percent row or column takes no unit from the other side or the sheet") {
+    val kpis = Sheet("KPIs")
+      .t("A1", "Board KPI Summary ($ in millions)")
+      .t("B3", "FY2025 ($mm)")
+      .t("C3", "Q3 2025")
+      .t("D3", "YoY %")
+      .t("A4", "Revenue ($mm)")
+      .n("B4", 250)
+      .n("C4", 66)
+      .n("D4", 0.08)
+      .t("A5", "Revenue")
+      .n("B5", 250)
+      .t("A6", "EBITDA margin %")
+      .n("B6", 0.21)
+    def units(q: String) =
+      search(kpis, q).map(_.headOption.map(c => (c.ref.toA1, c.unit, c.sheetUnit)))
+    for
+      yoy <- units("revenue YoY %")
+      margin <- units("EBITDA margin % FY2025")
+      plain <- units("revenue FY2025")
+      quarter <- units("revenue Q3 2025")
+    yield
+      assertEquals(yoy, Some(("D4", None, None)))
+      assertEquals(margin, Some(("B6", None, None)))
+      assertEquals(plain.flatMap(_._2), Some("$mm"))
+      assertEquals(quarter, Some(("C4", Some("$mm"), None)))
+  }
+
+  test("unit note: a column header (`FY2024 ($mm)`) is never the sheet's note") {
+    val sheet = Sheet("KPIs")
+      .t("A1", "Orion KPIs")
+      .t("B3", "FY2024 ($mm)")
+      .t("C3", "YoY %")
+      .t("A4", "Revenue")
+      .n("B4", 100)
+      .n("C4", 0.1)
+      .t("A5", "Customers")
+      .n("B5", 40)
+    search(sheet, "revenue YoY %").map { cs =>
+      assertEquals(
+        cs.headOption.map(c => (c.ref.toA1, c.unit, c.sheetUnit)),
+        Some(("C4", None, None))
+      )
+    } *> search(sheet, "customers").map { cs =>
+      assertEquals(cs.headOption.map(c => (c.unit, c.sheetUnit)), Some((None, None)))
+    }
+  }
+
+  test("unit cell: the first text cell along the row, however far right") {
+    val sheet = Sheet("Credit")
+      .t("B3", "Q1 2025")
+      .t("C3", "Q2 2025")
+      .t("D3", "Q3 2025")
+      .t("A4", "Net debt / EBITDA")
+      .n("B4", 3.2)
+      .n("C4", 3.1)
+      .n("D4", 2.9)
+      .t("E4", "x")
+    search(sheet, "net debt / EBITDA Q1 2025").map { cs =>
+      assertEquals(cs.headOption.map(c => (c.ref.toA1, c.unit)), Some(("B4", Some("x"))))
+    }
+  }
+
+  test("a quarter label under a quarter-end date answers the quarter in full") {
+    val sheet = Sheet("Quarterly")
+      .put(at("B3"), CellValue.DateTime(LocalDate.of(2025, 6, 30).atStartOfDay))
+      .put(at("C3"), CellValue.DateTime(LocalDate.of(2025, 9, 30).atStartOfDay))
+      .t("B4", "Q2 2025")
+      .t("C4", "Q3 2025")
+      .t("A5", "Revenue")
+      .n("B5", 10)
+      .n("C5", 12)
+    search(sheet, "revenue Q3 2025").map { cs =>
+      assertEquals(cs.headOption.map(c => (c.ref.toA1, c.score)), Some(("C5", 1.0)))
+    }
+  }
+
+  test("a header cell (a hit, or a period such as `Actual`) is not an answer") {
+    val sheet = Sheet("Budget vs Actual")
+      .t("B3", "Q3 2026")
+      .merge(CellRange.parse("B3:D3").toOption.get)
+      .t("A4", "Variance")
+      .t("B4", "Actual")
+      .t("C4", "Budget")
+      .t("D4", "Var")
+      .t("A5", "Revenue")
+      .n("B5", 11)
+      .n("C5", 10)
+      .n("D5", 1)
+    search(sheet, "Q3 2026 budget variance").map { cs =>
+      assert(!cs.exists(_.ref.row.index0 == 3), cs.map(_.ref.toA1).toString)
+    }
+  }
+
   test("a year-like data row is not a header when its column's header names another year") {
     val sheet = Sheet("Model")
       .n("B3", 2023)
@@ -274,8 +368,14 @@ class GridSearchSpec extends CatsEffectSuite:
       true
     )
     wb.usedRange(sheet.name).flatMap(u => wb.grid(sheet.name, u.get)).map { g =>
-      val q = QueryText.parse("Q3 2026 actual revenue variance", Set.empty)
-      assertEquals(GridSearch.search(g, q, ctx).headOption.map(_.ref.toA1), Some("D5"))
+      // either scenario word fits a variance column, at the same small cost
+      Vector("actual", "budget").foreach { word =>
+        val q = QueryText.parse(s"Q3 2026 $word revenue variance", Set.empty)
+        assertEquals(
+          GridSearch.search(g, q, ctx).headOption.map(c => (c.ref.toA1, c.score)),
+          Some(("D5", 0.8))
+        )
+      }
     }
   }
 

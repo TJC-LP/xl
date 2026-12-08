@@ -43,8 +43,9 @@ final case class CatalogEntry(path: Path, fileTokens: Vector[String], sheetNames
  * lock files and dot files skipped, sorted by path). With entity words a workbook scores the share
  * of them its file name (1.0 each) or sheet names (0.8 each) contain, and only the best non-zero
  * score is kept; without, every workbook is a candidate, those whose names hold more of the terms
- * (or the question's scenario word, `budget`) first. Either way at most `maxWorkbooks` are searched
- * and the rest are counted as unsearched.
+ * (or the question's scenario word, `budget`; the very word the question used before a synonym such
+ * as `plan`) first. Either way at most `maxWorkbooks` are searched and the rest are counted as
+ * unsearched.
  */
 final class FolderLocator(val catalog: Vector[CatalogEntry], maxWorkbooks: Int)
     extends WorkbookLocator:
@@ -59,6 +60,7 @@ final class FolderLocator(val catalog: Vector[CatalogEntry], maxWorkbooks: Int)
   /** [[locate]], pure. */
   def pick(query: ParsedQuery): Located =
     if query.entity.isEmpty then
+      val asked = QueryText.fileTokens(query.text).toSet
       capped(
         catalog
           .map { e =>
@@ -67,10 +69,10 @@ final class FolderLocator(val catalog: Vector[CatalogEntry], maxWorkbooks: Int)
               e.fileTokens
                 .filter(t => Period.extract(t)._1.exists(p => !p.hasTime && p.flavor.contains(f)))
             }
-            e -> (query.terms.filter(names.contains) ++ scenario.distinct)
+            (e, query.terms.filter(names.contains) ++ scenario.distinct, scenario.exists(asked))
           }
-          .sortBy((e, hits) => (-hits.size, e.path.toString))
-          .map((e, hits) => WorkbookCandidate(e.path, 1.0, hits, e.sheetNames))
+          .sortBy((e, hits, literal) => (-hits.size, if literal then 0 else 1, e.path.toString))
+          .map((e, hits, _) => WorkbookCandidate(e.path, 1.0, hits, e.sheetNames))
       )
     else
       val scored = catalog.map { e =>

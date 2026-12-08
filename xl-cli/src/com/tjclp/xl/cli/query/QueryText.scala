@@ -20,8 +20,8 @@ final case class ParsedQuery(
 object QueryText:
 
   private val sheetHintRx = "(?i)^(.*\\S)\\s+(?:in|sheet)\\s+(\\S.*)$".r
-  private val entityRx = "(?i)\\b(?:for|of)\\s+(.+)$".r
-  private val hintThenEntityRx = "(?i)^(.*?\\S)\\s+((?:for|of)\\s+\\S.*)$".r
+  private val entityRx = "(?i)\\b(for|of)\\s+(.+)$".r
+  private val hintThenEntityRx = "(?i)^(.*?\\S)\\s+(for\\s+\\S.*)$".r
 
   /** Lowercase tokens of a file name, split on `_ - . space` (the extension dropped). */
   def fileTokens(fileName: String): Vector[String] =
@@ -32,7 +32,8 @@ object QueryText:
 
   /**
    * Parse `text`. `vocabulary` holds the file-name tokens of the catalogue: a term outside the
-   * finance lexicon that is one of them is an implicit entity (`Acme`, `LBO`).
+   * finance lexicon that is one of them is an implicit entity (`Acme`, `LBO`). Words after `for`
+   * name the entity; words after `of` only when a file name holds them (`days of inventory`).
    */
   def parse(text: String, vocabulary: Set[String], allowHint: Boolean = true): ParsedQuery =
     val trimmed = text.trim
@@ -48,7 +49,10 @@ object QueryText:
       .findFirstMatchIn(body)
       .toList
       .toVector
-      .flatMap(m => Labels.tokensOfCleaned(Period.extract(Labels.clean(m.group(1)))._2))
+      .flatMap { m =>
+        val named = Labels.tokensOfCleaned(Period.extract(Labels.clean(m.group(2)))._2)
+        if m.group(1).equalsIgnoreCase("of") then named.filter(vocabulary.contains) else named
+      }
       .filterNot(Labels.lexicon.contains)
     val implicitEntity = words.filter(w => !Labels.lexicon.contains(w) && vocabulary.contains(w))
     val entity = (explicit ++ implicitEntity).distinct
