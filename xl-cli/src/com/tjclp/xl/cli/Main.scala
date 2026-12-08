@@ -3626,39 +3626,41 @@ EXAMPLES:
             replace,
             outputPath,
             config,
-            streamWrite
+            streamWrite,
+            policy,
+            warn
           )
       }
 
     case CliCommand.RowOp(rowNum, height, hide, show) =>
       requireOutput("row", outputOpt, backendOpt, stream, policy)(
-        WriteCommands.row(wb, sheetOpt, rowNum, height, hide, show, _, _, _)
+        WriteCommands.row(wb, sheetOpt, rowNum, height, hide, show, _, _, _, policy, warn)
       )
 
     case CliCommand.ColOp(colStr, width, hide, show, autoFit) =>
       requireOutput("col", outputOpt, backendOpt, stream, policy)(
-        WriteCommands.col(wb, sheetOpt, colStr, width, hide, show, autoFit, _, _, _)
+        WriteCommands.col(wb, sheetOpt, colStr, width, hide, show, autoFit, _, _, _, policy, warn)
       )
 
     // Row/column outline grouping (GH-421)
     case CliCommand.GroupRows(rows, level, collapsed) =>
       requireOutput("group-rows", outputOpt, backendOpt, stream, policy)(
-        WriteCommands.groupRows(wb, sheetOpt, rows, level, collapsed, _, _, _)
+        WriteCommands.groupRows(wb, sheetOpt, rows, level, collapsed, _, _, _, policy, warn)
       )
 
     case CliCommand.GroupCols(cols, level, collapsed) =>
       requireOutput("group-cols", outputOpt, backendOpt, stream, policy)(
-        WriteCommands.groupCols(wb, sheetOpt, cols, level, collapsed, _, _, _)
+        WriteCommands.groupCols(wb, sheetOpt, cols, level, collapsed, _, _, _, policy, warn)
       )
 
     case CliCommand.UngroupRows(rows) =>
       requireOutput("ungroup-rows", outputOpt, backendOpt, stream, policy)(
-        WriteCommands.ungroupRows(wb, sheetOpt, rows, _, _, _)
+        WriteCommands.ungroupRows(wb, sheetOpt, rows, _, _, _, policy, warn)
       )
 
     case CliCommand.UngroupCols(cols) =>
       requireOutput("ungroup-cols", outputOpt, backendOpt, stream, policy)(
-        WriteCommands.ungroupCols(wb, sheetOpt, cols, _, _, _)
+        WriteCommands.ungroupCols(wb, sheetOpt, cols, _, _, _, policy, warn)
       )
 
     // `--dry-run` never reaches here: `execute` answers it before any dispatch
@@ -3779,7 +3781,7 @@ EXAMPLES:
 
     case CliCommand.AutoFit(columnsOpt) =>
       requireOutput("autofit", outputOpt, backendOpt, stream, policy)(
-        WriteCommands.autoFit(wb, sheetOpt, columnsOpt, _, _, _)
+        WriteCommands.autoFit(wb, sheetOpt, columnsOpt, _, _, _, policy, warn)
       )
 
     case CliCommand.Sort(rangeStr, sortKeys, hasHeader) =>

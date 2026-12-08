@@ -291,9 +291,11 @@ class RecursionGuardSpec extends FunSuite:
         )
       do
         sheet.evaluateFormula(formula) match
-          case Left(err) =>
+          case Left(err) if fn != "CELL" =>
             assert(err.message.contains(s"$fn requires a cell reference"), err.message.take(200))
             assert(!err.message.contains("Add("), err.message.take(200))
+          // #978: CELL's refusal is the cell's #VALUE! (Excel's), not a host error
+          case Right(CellValue.Error(CellError.Value)) if fn == "CELL" => ()
           case Right(v) => fail(s"$fn of a chain should refuse, got $v")
     }
   }

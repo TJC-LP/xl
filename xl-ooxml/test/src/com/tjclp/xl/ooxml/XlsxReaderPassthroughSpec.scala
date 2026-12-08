@@ -37,7 +37,7 @@ class XlsxReaderPassthroughSpec extends FunSuite:
     assert(wb.sourceContext.isDefined, "Reading from file should create SourceContext")
 
     val ctx = wb.sourceContext.get
-    assertEquals(ctx.content, SourceContent.OnDisk(path))
+    assertEquals(ctx.content, SourceContent.OnDisk(path.toAbsolutePath))
     assert(ctx.isClean, "Freshly read workbook should have clean tracker")
 
     // PartManifest should contain both known and unknown parts
@@ -47,6 +47,32 @@ class XlsxReaderPassthroughSpec extends FunSuite:
 
     // Clean up
     Files.deleteIfExists(path)
+  }
+
+  // #976: a library caller reading by a relative path gets the file's absolute path recorded, so
+  // CELL("filename") shows the directory as Excel does; an in-place write through the relative
+  // spelling is still recognised as the source (it is not copied onto itself)
+  test("read by a relative path records the absolute path; same-file write keeps the file (#976)") {
+    val cwd = Path.of("").toAbsolutePath
+    val absolute = Files.createTempFile(cwd, "xl-976-", ".xlsx")
+    try
+      Files.write(absolute, Files.readAllBytes(createMinimalWorkbookWithChart()))
+      val relative = Path.of(absolute.getFileName.toString)
+      assert(!relative.isAbsolute)
+
+      val wb = XlsxReader.read(relative).fold(err => fail(s"read failed: $err"), identity)
+      assertEquals(
+        wb.sourceContext.map(_.content),
+        Some(SourceContent.OnDisk(absolute))
+      )
+      val before = Files.readAllBytes(absolute).toSeq
+
+      XlsxWriter.write(wb, relative).fold(err => fail(s"write failed: $err"), identity)
+      assertEquals(Files.readAllBytes(absolute).toSeq, before)
+      val reread = XlsxReader.read(relative).fold(err => fail(s"reread failed: $err"), identity)
+      assertEquals(reread.sheets.map(_.name), wb.sheets.map(_.name))
+
+    finally Files.deleteIfExists(absolute): Unit
   }
 
   test("read from bytes creates an in-memory SourceContext (GH-412)") {

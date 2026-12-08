@@ -9,8 +9,9 @@ import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.cells.{CellError, CellValue}
 import com.tjclp.xl.addressing.{Column, SheetName}
 import com.tjclp.xl.context.{SourceContext, SourceFingerprint}
-import com.tjclp.xl.ooxml.PartManifest
-import com.tjclp.xl.sheets.ColumnProperties
+import com.tjclp.xl.ooxml.{PartManifest, XlsxReader, XlsxWriter}
+import com.tjclp.xl.sheets.{ColumnProperties, ColumnUnits}
+import com.tjclp.xl.styles.font.Font
 import munit.FunSuite
 
 /**
@@ -539,6 +540,20 @@ class ReferenceFunctionsSpec extends FunSuite:
     )
   }
 
+  test("#976 CELL: filename of a workbook read by a relative path has the directory") {
+    val cwd = java.nio.file.Path.of("").toAbsolutePath
+    val absolute = java.nio.file.Files.createTempFile(cwd, "xl-976-", ".xlsx")
+    try
+      XlsxWriter.write(Workbook(emptySheet), absolute).fold(e => fail(s"write: $e"), identity)
+      val relative = java.nio.file.Path.of(absolute.getFileName.toString)
+      val book = XlsxReader.read(relative).fold(e => fail(s"read: $e"), identity)
+      assertEquals(
+        emptySheet.evaluateFormula("=CELL(\"filename\",A1)", workbook = Some(book)),
+        Right(CellValue.Text(s"$cwd${java.io.File.separator}[${absolute.getFileName}]Test"))
+      )
+    finally java.nio.file.Files.deleteIfExists(absolute): Unit
+  }
+
   test("#959 CELL: filename of a workbook never read from a file is still empty") {
     assertEquals(
       emptySheet.evaluateFormula("=CELL(\"filename\",A1)", workbook = Some(Workbook(emptySheet))),
@@ -583,6 +598,34 @@ class ReferenceFunctionsSpec extends FunSuite:
       .setColumnProperties(Column.from0(2), ColumnProperties(width = Some(10.28515625)))
     assertEquals(sheet.evaluateFormula("=CELL(\"width\",B1)"), Right(CellValue.Number(9)))
     assertEquals(sheet.evaluateFormula("=CELL(\"width\",C1)"), Right(CellValue.Number(10)))
+  }
+
+  // #975: the digit width comes from the workbook's Normal font. "Dialog" is the one family every
+  // AWT host has; a font the host lacks falls back to Calibri 11's 7 px so the answer does not
+  // depend on which fonts the host installed
+  test(
+    "#975 CELL: width counts in the Normal font's digit, Calibri 11's when it cannot be measured"
+  ) {
+    val sheet = emptySheet.setColumnProperties(
+      Column.from0(2),
+      ColumnProperties(width = Some(15.0), customWidth = true)
+    )
+    def width(font: Option[Font]): Either[?, CellValue] =
+      val book = font.fold(Workbook(sheet))(Workbook(sheet).withDefaultFont)
+      sheet.evaluateFormula("=CELL(\"width\",C1)", workbook = Some(book))
+    assertEquals(width(None), Right(CellValue.Number(14)))
+    assertEquals(width(Some(Font.default)), Right(CellValue.Number(14)))
+    assertEquals(width(Some(Font("No Such Typeface 975", 10.0))), Right(CellValue.Number(14)))
+    val dialog = Font("Dialog", 10.0)
+    val digit = ColumnUnits.digitPx(Some(dialog))
+    assertEquals(width(Some(dialog)), Right(CellValue.Number(ColumnUnits.characters(15.0, digit))))
+  }
+
+  test("#975 CELL: an unsized column follows baseColWidth (#966)") {
+    val sheet = emptySheet.copy(baseColumnWidth = Some(10))
+    // Excel for Mac (baseColWidth 10) reports 10 for an untouched column
+    assertEquals(sheet.evaluateFormula("=CELL(\"width\",E1)"), Right(CellValue.Number(10)))
+    assertEquals(emptySheet.evaluateFormula("=CELL(\"width\",E1)"), Right(CellValue.Number(8)))
   }
 
   test("#959 CELL: width of a hidden column is 0") {
@@ -684,11 +727,33 @@ class ReferenceFunctionsSpec extends FunSuite:
     }
   }
 
-  test("CELL: non-reference second argument is a clean error, never a throw") {
-    assert(
-      emptySheet.evaluateFormula("=CELL(\"row\", 1+1)").isLeft,
-      "CELL over a non-reference should fail cleanly"
-    )
+  // #978: Excel shows #VALUE! in the cell (it does not fail the evaluation), as for an
+  // unsupported info_type. `=CELL("row",1+1)` is entered by Excel and shows #VALUE!.
+  test("CELL: a non-reference second argument is #VALUE! as the cell's value (#978)") {
+    for formula <- List(
+        "=CELL(\"row\", 1+1)",
+        "=CELL(\"row\",)",
+        "=CELL(\"contents\",)",
+        "=CELL(\"filename\", \"A1\")",
+        "=CELL(\"prefix\", 1+1)"
+      )
+    do
+      assertEquals(
+        emptySheet.evaluateFormula(formula),
+        Right(CellValue.Error(CellError.Value)),
+        formula
+      )
+  }
+
+  // review of #1097: a reference-returning argument is valid Excel xl does not resolve here; it
+  // stays an evaluation error rather than a confident cached #VALUE!
+  test("CELL: a name or a reference-returning function is not reported as #VALUE! (#978)") {
+    for formula <- List(
+        "=CELL(\"row\", INDEX(A1:A10, 3))",
+        "=CELL(\"row\", OFFSET(A1, 1, 0))",
+        "=CELL(\"row\", SomeName)"
+      )
+    do assert(emptySheet.evaluateFormula(formula).isLeft, formula)
   }
 
   test("CELL: parses and round-trips through print") {
