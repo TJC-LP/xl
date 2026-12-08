@@ -203,9 +203,42 @@ object Patch:
       sheet.conditionalFormat(ranges, rules)
 
     case Batch(patches) =>
-      patches.foldLeft(sheet) { (acc, p) =>
-        applyPatch(acc, p)
-      }
+      applyBatch(sheet, patches)
+
+  /** Shortest run of consecutive [[Put]]s applied as one rebuild of the cell store (#907). */
+  private val MinPutRun = 4
+
+  /**
+   * A fold of [[applyPatch]] over `patches`, where each run of consecutive [[Put]]s is written in
+   * one rebuild of the cell store ([[Sheet.withValues]], documented as the fold of `put` over the
+   * pairs in order) instead of copying a row's leaf and its path once per cell (#907). The result
+   * is the same sheet; every other patch is applied in turn, so a Put always reads the sheet the
+   * patches before it produced.
+   */
+  private def applyBatch(sheet: Sheet, patches: Vector[Patch]): Sheet =
+    @scala.annotation.tailrec
+    def go(acc: Sheet, from: Int): Sheet =
+      if from >= patches.length then acc
+      else
+        val end = putRunEnd(patches, from)
+        if end - from >= MinPutRun then
+          val run = patches.slice(from, end)
+          val refs = IArray.from(run.iterator.collect { case Put(ref, _) => ref })
+          val values = IArray.from(run.iterator.collect { case Put(_, value) => value })
+          go(acc.withValues(refs, values), end)
+        else go(applyPatch(acc, patches(from)), from + 1)
+    go(sheet, 0)
+
+  /** The index just past the run of [[Put]]s starting at `from` (`from` itself when none). */
+  private def putRunEnd(patches: Vector[Patch], from: Int): Int =
+    @scala.annotation.tailrec
+    def go(i: Int): Int =
+      if i >= patches.length then i
+      else
+        patches(i) match
+          case _: Put => go(i + 1)
+          case _ => i
+    go(from)
 
   /** Apply multiple patches in sequence */
   def applyPatches(sheet: Sheet, patches: Iterable[Patch]): Sheet =
