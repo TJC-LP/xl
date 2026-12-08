@@ -172,12 +172,12 @@ trait FunctionSpecsConditional extends FunctionSpecsBase:
   val choose: FunctionSpec[Any] { type Args = List[TExpr[Any]] } =
     FunctionSpec.simple[Any, List[TExpr[Any]]]("CHOOSE", Arity.AtLeast(2), Selects) { (args, ctx) =>
       import ctx.given
+      def select(n: BigDecimal, values: List[TExpr[Any]]): Either[EvalError, Any] =
+        values.lift(n.toInt - 1) match
+          case Some(v) => evalSelected(ctx, v)
+          case None => Right(CellValue.Error(CellError.Value))
       def scalarChoice(idxExpr: TExpr[Any], values: List[TExpr[Any]]): Either[EvalError, Any] =
-        ctx.evalExpr(TExpr.asNumericExpr(idxExpr)).flatMap { n =>
-          values.lift(n.toInt - 1) match
-            case Some(v) => evalSelected(ctx, v)
-            case None => Right(CellValue.Error(CellError.Value))
-        }
+        ctx.evalExpr(TExpr.asNumericExpr(idxExpr)).flatMap(select(_, values))
       args match
         case idxExpr :: values if ctx.arrayMode =>
           evalCondition(ctx, idxExpr).flatMap {
@@ -189,8 +189,16 @@ trait FunctionSpecsConditional extends FunctionSpecsBase:
                     evalBranchCarrying(ctx, value).map(v => acc :+ toCellArray(v))
                 }
                 .flatMap(ArrayArithmetic.broadcastChoose)
-            // a 1x1 array or a scalar index selects one value, lazily
-            case _ => scalarChoice(idxExpr, values)
+            // a 1x1 array or a scalar index selects one value, lazily, from the index already
+            // evaluated (a RAND index draws once)
+            case single =>
+              val index = single match
+                case one: ArrayResult => one(0, 0)
+                case scalar => scalar
+              ScalarCoercion.coerce("CHOOSE index", index, BindingCoercion.Numeric).flatMap {
+                case n: BigDecimal => select(n, values)
+                case _ => Right(CellValue.Error(CellError.Value))
+              }
           }
         case idxExpr :: values => scalarChoice(idxExpr, values)
         case _ => Right(CellValue.Error(CellError.Value))

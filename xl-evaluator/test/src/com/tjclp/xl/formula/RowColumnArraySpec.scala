@@ -347,6 +347,27 @@ class RowColumnArraySpec extends FunSuite:
     assertEquals(plain("=CHOOSE(ROW(A1:A3),\"a\",\"b\",\"c\")"), Right(text("a")))
   }
 
+  test("#732: an array formula's scalar CHOOSE index is evaluated once") {
+    final class CountingRng extends Rng:
+      @SuppressWarnings(Array("org.wartremover.warts.Var"))
+      var draws: Int = 0
+      def nextDouble(): Double =
+        draws += 1
+        0.5
+    val rng = CountingRng()
+    val result: Either[EvalError, Any] = Evaluator
+      .arrayInstance(rng)
+      .eval(parse("=CHOOSE(INT(RAND()*2)+1,\"a\",\"b\")"), sheet, Clock.system, None, None)
+    assertEquals(result, Right("b"))
+    assertEquals(rng.draws, 1)
+    // a fractional index truncates and an error index is that error, as in the scalar path
+    assertEquals(evala("=CHOOSE(1.9,\"a\",\"b\")"), Right("a"))
+    assertEquals(
+      spill("=CHOOSE(NA(),\"a\",\"b\")"),
+      Right(Vector(CellValue.Error(CellError.NA)))
+    )
+  }
+
   test("#732: OFFSET over an array of offsets is #VALUE! under evala, as in Excel 365") {
     assertEquals(spill("=OFFSET(A1,ROW(A1:A3),0)"), Right(Vector(CellValue.Error(CellError.Value))))
     assertEquals(spill("=OFFSET(A1,0,0,{1;2})"), Right(Vector(CellValue.Error(CellError.Value))))
