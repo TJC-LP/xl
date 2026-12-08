@@ -657,7 +657,7 @@ they fail at evaluation as `Circular reference through <cell>: …`, caught at t
 a cell whose evaluation is in progress, the same on every run and stack (#829).
 
 Also since 0.20.0, cycle members **warm-start from their loaded cached value** (a number, and
-since #910 text or TRUE/FALSE too; 0 for an error, and as the fallback), matching Excel — a book already at its fixpoint re-solves to itself in
+since #910 text, TRUE/FALSE or a date too; 0 for an error, and as the fallback), matching Excel — a book already at its fixpoint re-solves to itself in
 one round instead of being driven back through the 0-seed transient. Pass
 `IterativeCalc(maxIter, maxChange, seedFromCaches = false)` for a cold start when a book's numeric
 caches are known to be poisoned. Three consequences to keep in mind: for a circular book,
@@ -666,7 +666,8 @@ a nonlinear cycle with several fixpoints; a member whose cache is a stale **erro
 than itself, so such a cycle still heals (seeding it would wedge the cycle at its own poison, since
 arithmetic propagates errors unchanged); and a stale **text** cache in an arithmetic cycle now
 persists as `#VALUE!` (`"junk" * 0.5`), as it does in Excel, so a latch such as `=IF(B1=76,C1,A1)`
-keeps the text it holds. `seedFromCaches = false` gives the cold start that heals it.
+keeps the value it holds. `seedFromCaches = false` gives the cold start that heals it (scripting
+API only: the CLI has no switch for it).
 
 Also since 0.13.0, **defined names resolve** in formulas: `=IF(case=2,…)`,
 `=entry_mult*ltm_ebitda`, and `=SUM(rev_range)` evaluate against workbook- and sheet-scoped names

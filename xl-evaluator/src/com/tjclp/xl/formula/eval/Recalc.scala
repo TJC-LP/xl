@@ -164,14 +164,16 @@ enum IterationScheme derives CanEqual:
  *   book already at a valid fixpoint therefore re-solves to itself in one round instead of being
  *   driven back through the 0-seed transient, which on guarded topologies (mutually
  *   `IF(ISERROR(…))`-guarded pairs) silently replaced valid numeric caches with the guard's text
- *   branch — itself a fixpoint, so the run reported convergence with no error at all. Number, text
- *   and TRUE/FALSE caches seed (#910: a latch keeps the text it holds, as in Excel), so a stale
- *   text cache in an arithmetic cycle persists as `#VALUE!`, as it does in Excel. Error caches
- *   never seed: arithmetic propagates them, so one would wedge a healthy cycle at its poison and
- *   report `converged = true`. Set false for a cold start: the supported escape hatch for a book
- *   whose caches are known to be poisoned, and the pre-#910 healing of stale text caches. Members
- *   whose cache the dynamic (INDIRECT/OFFSET) bucket strips seed 0 regardless — their caches are
- *   declared stale.
+ *   branch — itself a fixpoint, so the run reported convergence with no error at all. Every cached
+ *   value but an error seeds (#910: a latch keeps the text, TRUE/FALSE or date it holds, as in
+ *   Excel), so a stale text cache in an arithmetic cycle persists as `#VALUE!`, as it does in
+ *   Excel. Error caches never seed: arithmetic propagates them, so one would wedge a healthy cycle
+ *   at its poison and report `converged = true`; nor does the `""` placeholder xl's XLSB writer
+ *   stores for an uncached formula. Set false for a cold start: the supported escape hatch for a
+ *   book whose caches are known to be poisoned, and the pre-#910 healing of stale text caches
+ *   (scripting API only: the CLI always honours the book's calcPr with this default). Members whose
+ *   cache the dynamic (INDIRECT/OFFSET) bucket strips seed 0 regardless — their caches are declared
+ *   stale.
  * @param scheme
  *   GH-482: how a component's members read each other within a round — [[IterationScheme]].
  *   Gauss–Seidel (the default, Excel's sweep) makes the evaluation ORDER observable: members are
@@ -398,8 +400,8 @@ object ErrorValueCell:
  * fixpoint reached depends on the input workbook's cached values. For a contraction that is
  * immaterial; for a genuinely multi-fixpoint nonlinear cycle it is not, and
  * `recalculate(wb) != recalculate(stripCaches(wb))` is then a real, documented property — the same
- * exposure Excel has. Number, text and TRUE/FALSE caches seed (#910); a member carrying a stale
- * error cache still heals from 0 rather than certifying its own poison.
+ * exposure Excel has. Every cached value but an error seeds (#910); a member carrying a stale error
+ * cache still heals from 0 rather than certifying its own poison.
  *
  * @param iterationsUsed
  *   GH-454/GH-492: `cycles.map(_.rounds).max` — the rounds run by the WORST component (0 when no

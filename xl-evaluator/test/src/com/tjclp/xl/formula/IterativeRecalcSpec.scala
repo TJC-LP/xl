@@ -2,7 +2,7 @@ package com.tjclp.xl.formula
 
 import com.tjclp.xl.{*, given}
 import com.tjclp.xl.addressing.{ARef, SheetName}
-import com.tjclp.xl.cells.{CellError, CellValue}
+import com.tjclp.xl.cells.{CellError, CellValue, FormulaKind}
 import com.tjclp.xl.formula.eval.{IterationScheme, IterativeCalc}
 import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.workbooks.{CalcPr, DefinedName, Workbook}
@@ -383,6 +383,29 @@ class IterativeRecalcSpec extends FunSuite:
     val result =
       latch(CellValue.Error(CellError.NA)).recalculate(IterativeCalc(100, BigDecimal("0.001")))
     assertEquals(cachedNum(result.workbook, "S", a1), Some(BigDecimal(0)))
+  }
+
+  test("#910: an XLSB placeholder cache (empty text, flagged to recalculate) is no seed") {
+    // xl's XLSB writer stores an uncached formula as "" with the recalc flag; read back, it is
+    // Some(Text("")) on a ca = true formula. It is not a value the cell holds, so it falls to 0
+    val placeholder = Some(CellValue.Text(""))
+    val kind = FormulaKind.Normal(ca = true)
+    val wb = Workbook(
+      Sheet(SheetName.unsafe("S"))
+        .put(a1, CellValue.Formula("=B1*0.5+10", placeholder, kind))
+        .put(b1, CellValue.Formula("=A1*0.5+20", placeholder, kind))
+    )
+    val result = wb.recalculate(IterativeCalc(200, BigDecimal("1E-12")))
+    val a = cachedNum(result.workbook, "S", a1).getOrElse(
+      fail(s"A1 must heal to a number, got ${cached(result.workbook, "S", a1)}")
+    )
+    assert((a - healedA).abs < BigDecimal("1E-9"), s"A1=$a, expected ~$healedA")
+  }
+
+  test("#910: a latch holding a date keeps it") {
+    val held = CellValue.DateTime(java.time.LocalDateTime.of(2026, 3, 4, 0, 0))
+    val result = latch(held).recalculate(IterativeCalc(100, BigDecimal("0.001")))
+    assertEquals(cached(result.workbook, "S", a1), Some(held))
   }
 
   test("GH-469: fromCalcPr inherits the Excel-parity warm-start default") {
