@@ -458,7 +458,7 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
     args: (Operand, Operand),
     ctx: EvalContext
   ): Either[EvalError, RangeOperand] =
-    intersect(args._1, args._2, ctx, Set.empty).flatMap {
+    intersect(args._1, args._2, ctx, Set.empty, Expansions()).flatMap {
       case Vector(one) => Right(one)
       case _ =>
         Left(
@@ -530,13 +530,32 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
     op: Operand,
     ctx: EvalContext
   ): Either[EvalError, Vector[RangeOperand]] =
-    areasWithin(op, ctx, Set.empty)
+    areasWithin(op, ctx, Set.empty, Expansions())
+
+  /**
+   * #942: the union names one resolution has expanded, by name key, so a name reached on several
+   * paths (`L1` = `L2,L2`, `L2` = `L3,L3`, …) expands once. Only successes are kept: an error
+   * depends on the names being expanded around it.
+   */
+  private final class Expansions:
+    val done: scala.collection.mutable.HashMap[String, Vector[RangeOperand]] =
+      scala.collection.mutable.HashMap.empty
+
+  /**
+   * #942: the most areas one reference may denote. A union keeps duplicates, so names that reuse
+   * one another double it per level; past this it is an error, not a hang.
+   */
+  private[formula] val MaxAreas = 65536
+
+  private def tooManyAreas: EvalError =
+    EvalError.ErrorValue(CellError.Value, Some(s"a reference of more than $MaxAreas areas"))
 
   /** [[areas]], with the defined names whose union bodies are being expanded around it (#942). */
   private def areasWithin(
     op: Operand,
     ctx: EvalContext,
-    expanding: Set[String]
+    expanding: Set[String],
+    expansions: Expansions
   ): Either[EvalError, Vector[RangeOperand]] =
     op match
       case Left(location) =>
@@ -544,13 +563,18 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
           case Right((sheet, range)) => Right(Vector(RangeOperand(sheet, range)))
           // #942: a name defined as a union is not one range; its areas are those of its body
           case Left(notOneRange) =>
-            nameAreasWithin(location, ctx, expanding).getOrElse(Left(notOneRange))
+            nameAreasWithin(location, ctx, expanding, expansions).getOrElse(Left(notOneRange))
       case Right(OperatorCall(call)) if call.spec.name == UnionName =>
         call.args
           .asInstanceOf[List[Operand]]
           .foldLeft[Either[EvalError, Vector[RangeOperand]]](Right(Vector.empty)) {
             (acc, operand) =>
-              acc.flatMap(found => areasWithin(operand, ctx, expanding).map(found ++ _))
+              acc.flatMap { found =>
+                areasWithin(operand, ctx, expanding, expansions).flatMap { more =>
+                  if found.size + more.size > MaxAreas then Left(tooManyAreas)
+                  else Right(found ++ more)
+                }
+              }
           }
           .flatMap { found =>
             if distinctSheets(found.map(_.sheet.name).toList).size <= 1 then Right(found)
@@ -561,7 +585,7 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
           }
       case Right(OperatorCall(call)) =>
         val (left, right) = binaryOperands(call)
-        intersect(left, right, ctx, expanding)
+        intersect(left, right, ctx, expanding, expansions)
       case Right(other) =>
         ctx.evalReference(other).flatMap {
           case operand: RangeOperand => Right(Vector(operand))
@@ -592,7 +616,7 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
     location: TExpr.RangeLocation,
     ctx: EvalContext
   ): Option[Either[EvalError, Vector[RangeOperand]]] =
-    nameAreasWithin(location, ctx, Set.empty)
+    nameAreasWithin(location, ctx, Set.empty, Expansions())
 
   /** #942: the range location a defined name written as an expression names (`SUM(nmU)`). */
   def namedLocation(expr: TExpr[?]): Option[TExpr.RangeLocation] = expr match
@@ -606,7 +630,8 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
   private def nameAreasWithin(
     location: TExpr.RangeLocation,
     ctx: EvalContext,
-    expanding: Set[String]
+    expanding: Set[String],
+    expansions: Expansions
   ): Option[Either[EvalError, Vector[RangeOperand]]] =
     location match
       case TExpr.RangeLocation.Name(name, scope) =>
@@ -630,7 +655,13 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
                     Some(s"defined name '$name' refers to itself")
                   )
                 )
-              else areasWithin(body, bodyCtx, expanding + key)
+              else
+                expansions.done.get(key) match
+                  case Some(found) => Right(found)
+                  case None =>
+                    val found = areasWithin(body, bodyCtx, expanding + key, expansions)
+                    found.foreach(expansions.done.update(key, _))
+                    found
             // the pass's parse of the body, shared with the evaluator's own name resolution
             Evaluator.parseNameBody(dn.formula, ctx.aggregateMemo).toOption.flatMap {
               case body @ OperatorCall(_) => Some(expand(Right(body.asInstanceOf[TExpr[Any]])))
@@ -639,13 +670,15 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
                 nameAreasWithin(
                   TExpr.RangeLocation.Name(next, None),
                   bodyCtx,
-                  expanding + key
+                  expanding + key,
+                  expansions
                 )
               case TExpr.SheetNameRef(sheet, next) if !revisited =>
                 nameAreasWithin(
                   TExpr.RangeLocation.Name(next, Some(sheet)),
                   bodyCtx,
-                  expanding + key
+                  expanding + key,
+                  expansions
                 )
               case _ => None
             }
@@ -657,11 +690,15 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
     left: Operand,
     right: Operand,
     ctx: EvalContext,
-    expanding: Set[String]
+    expanding: Set[String],
+    expansions: Expansions
   ): Either[EvalError, Vector[RangeOperand]] =
     for
-      leftAreas <- areasWithin(left, ctx, expanding)
-      rightAreas <- areasWithin(right, ctx, expanding)
+      leftAreas <- areasWithin(left, ctx, expanding, expansions)
+      rightAreas <- areasWithin(right, ctx, expanding, expansions)
+      _ <-
+        if leftAreas.size.toLong * rightAreas.size > MaxAreas then Left(tooManyAreas)
+        else Right(())
       pairs = for l <- leftAreas; r <- rightAreas yield (l, r)
       _ <-
         if pairs.forall((l, r) => sameSheetName(l.sheet.name, r.sheet.name)) then Right(())

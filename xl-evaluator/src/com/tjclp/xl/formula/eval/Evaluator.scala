@@ -2549,16 +2549,6 @@ private class EvaluatorImpl(
     }
 
   /**
-   * An argument in Excel's reference operand class ([[EvalContext.evalReferenceArg]]), and the
-   * reference an expression denotes wherever Excel needs one ([[EvalContext.evalReference]]). A
-   * reference reaches its consumer whole, unread (a [[RangeOperand]]): a cell or range, a name
-   * bound to or computing one, a LET name bound to one, a LET body that is one, the reference IF,
-   * IFS, CHOOSE or SWITCH select, and the one OFFSET, INDIRECT and INDEX return. Any other
-   * expression evaluates in this evaluator's mode, its own result not collapsed: in a plain cell
-   * `SUM(ABS(A1:A10))` in row 5 is ABS(A5), and `SUM(SEQUENCE(3))` still folds all three.
-   */
-  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
-  /**
    * #942: the operands a defined name's body reads with on `definingSheet` — what [[evalNameBody]]
    * evaluates a body with: array mode, a fresh binding environment (LET bindings never leak into a
    * name's definition), the name trail, no SUMPRODUCT extent. A union name's computed areas
@@ -2597,6 +2587,16 @@ private class EvaluatorImpl(
       onDefiningSheet = Some(derived.nameBodyOperands(_, clock, workbook, currentCell))
     )
 
+  /**
+   * An argument in Excel's reference operand class ([[EvalContext.evalReferenceArg]]), and the
+   * reference an expression denotes wherever Excel needs one ([[EvalContext.evalReference]]). A
+   * reference reaches its consumer whole, unread (a [[RangeOperand]]): a cell or range, a name
+   * bound to or computing one, a LET name bound to one, a LET body that is one, the reference IF,
+   * IFS, CHOOSE or SWITCH select, and the one OFFSET, INDIRECT and INDEX return. Any other
+   * expression evaluates in this evaluator's mode, its own result not collapsed: in a plain cell
+   * `SUM(ABS(A1:A10))` in row 5 is ABS(A5), and `SUM(SEQUENCE(3))` still folds all three.
+   */
+  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
   private def referenceArgument(
     expr: TExpr[Any],
     sheet: Sheet,

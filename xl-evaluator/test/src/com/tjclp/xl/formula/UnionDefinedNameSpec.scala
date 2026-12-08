@@ -198,6 +198,44 @@ class UnionDefinedNameSpec extends FunSuite:
     assertEquals(fromSheet2("=SUM(Sheet1!nmU)", shadowed), Right(num(12)))
   }
 
+  // ===== A name reused on several paths expands once, and the area count is bounded =====
+
+  /**
+   * Tier_1 = Tier_2,Tier_2; …; the last = Sheet1!$B$1 — Tier_1 denotes 2^(depth-1) copies of B1.
+   */
+  private def diamond(depth: Int): Workbook =
+    val names = (1 until depth).map(i => DefinedName(s"Tier_$i", s"Tier_${i + 1},Tier_${i + 1}")) :+
+      DefinedName(s"Tier_$depth", "Sheet1!$B$1")
+    val wb = Workbook(sheet1.put(ARef.from0(5, 0), formula("=SUM(Tier_1)")))
+    wb.copy(metadata = wb.metadata.copy(definedNames = wb.metadata.definedNames ++ names))
+
+  test("a diamond of union names within the area limit sums every copy") {
+    // depth 4: 8 copies of B1 (7)
+    assertEquals(plain("=SUM(Tier_1)", diamond(4)), Right(num(56)))
+    assertEquals(plain("=AREAS(Tier_1)", diamond(4)), Right(num(8)))
+  }
+
+  test("a deep diamond of union names is an error at once, not a hang") {
+    val wb = diamond(30) // 2^29 areas
+    val started = System.nanoTime()
+    val result = plain("=SUM(Tier_1)", wb)
+    val failed = result match
+      case Left(_) | Right(CellValue.Error(_)) => true
+      case _ => false
+    assert(failed, result.toString)
+    val recalc = wb.recalculate()
+    val f1 = recalc.workbook.sheets.head.cells.get(ARef.from0(5, 0)).map(_.value)
+    assert(
+      !f1.exists {
+        case CellValue.Formula(_, Some(CellValue.Number(_)), _) => true
+        case _ => false
+      },
+      f1.toString
+    )
+    val seconds = (System.nanoTime() - started) / 1e9
+    assert(seconds < 5.0, s"took $seconds s")
+  }
+
   // ===== Recalculation orders a union name's precedents first =====
 
   test("recalculate() computes a union name's formula precedents before its reader") {
