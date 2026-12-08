@@ -375,11 +375,17 @@ object WorkbookAudit:
     lines: List[ArgSpec.SumProductArg]
   ): Option[String] =
     import com.tjclp.xl.formula.eval.WorkbookEvaluator.evaluateFormula
-    val text = FormulaPrinter.print(TExpr.Call(FunctionSpecs.sumproduct, lines))
-    wb.evaluateFormula(text, on.value, clock) match
-      case Right(CellValue.Error(e)) => Some(e.toExcel)
-      case Left(err) => Some(err.message)
-      case Right(_) => None
+    // the plan reads the sheet's last row (column) as the blank line: not when data reaches it
+    val reachesEnd = wb(on).toOption.flatMap(_.usedRange).exists { used =>
+      if tail.alongRows then used.rowEnd.index0 == com.tjclp.xl.addressing.Row.MaxIndex0
+      else used.colEnd.index0 == com.tjclp.xl.addressing.Column.MaxIndex0
+    }
+    if reachesEnd then None
+    else
+      val text = FormulaPrinter.print(TExpr.Call(FunctionSpecs.sumproduct, lines))
+      wb.evaluateFormula(text, on.value, clock) match
+        case Right(CellValue.Error(e)) => Some(e.toExcel)
+        case _ => None
 
   /**
    * #934: the components of `cyclic` that do not converge under `wb`'s iteration settings, each

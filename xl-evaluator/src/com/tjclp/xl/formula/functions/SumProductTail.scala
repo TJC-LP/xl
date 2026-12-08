@@ -267,10 +267,10 @@ private[formula] object SumProductTail:
       case None => Right(lines.collect { case Right(arg) => arg })
 
   /**
-   * #740: the reason SUMPRODUCT's `args` would get no blank tail, read off the formula alone (no
-   * workbook bounds, nothing evaluated): `Left(None)` when no argument has a whole column (row) at
-   * all, so nothing is skipped; `Left(Some(reason))` when the plan declines; otherwise the tail and
-   * the planned arguments, read over the blank line ([[blankRowFormula]]). The blank row the plan
+   * #740: the reason SUMPRODUCT's `args` would get no blank tail, read off the formula and the
+   * defined names (no workbook bounds, nothing evaluated): `Left(None)` when no argument has a
+   * whole column (row) at all, so nothing is skipped; `Left(Some(reason))` when the plan declines;
+   * otherwise the tail and the planned arguments, read over the blank line. The blank row the plan
    * reads is the last one, blank unless the sheet's used range reaches it. `nameRange` is what a
    * defined name in a range slot refers to (a name in an expression is not analysed): a name that
    * stands for a whole column is [[NoTail.NamedRange]], as SUMPRODUCT reads it through the name
