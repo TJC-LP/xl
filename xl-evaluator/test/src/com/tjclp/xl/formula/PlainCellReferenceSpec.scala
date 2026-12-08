@@ -51,6 +51,43 @@ class PlainCellReferenceSpec extends FunSuite:
     assertEquals(plain("=SUM(OFFSET(Other!A1:A10,0,0))", ref"D1"), Right(num(550)))
   }
 
+  // ===== #940: ROWS' and COLUMNS' argument is array-typed =====
+
+  /** `formula` as an array formula (`evala`) on S. */
+  private def array(formula: String): XLResult[CellValue] =
+    sheetS.evaluateFormula(formula, Clock.system, Some(book), None)
+
+  test("#940: ROWS and COLUMNS count an operator expression whole in a plain cell") {
+    // the issue's Excel values: ROWS(A1:C1*1) is 1 and COLUMNS(B1:C1*1) is 2 in a plain cell
+    assertEquals(plain("=ROWS(A1:C1*1)", ref"D20"), Right(num(1)))
+    assertEquals(plain("=COLUMNS(B1:C1*1)", ref"D20"), Right(num(2)))
+    assertEquals(plain("=ROWS(A1:A10*B1:B10)", ref"D20"), Right(num(10)))
+    assertEquals(plain("=COLUMNS(A1:B1&\"x\")", ref"D20"), Right(num(2)))
+    assertEquals(plain("=ROWS(-A1:A10)", ref"D20"), Right(num(10)))
+    // a reference a name computes, or one INDEX returns, reads whole under the operator
+    assertEquals(plain("=ROWS(dyn*1)", ref"D20"), Right(num(10)))
+    assertEquals(plain("=ROWS(INDEX(A1:B10,0,1)*1)", ref"D20"), Right(num(10)))
+    // array formulas already counted these whole
+    List("=ROWS(A1:C1*1)" -> 1, "=COLUMNS(B1:C1*1)" -> 2, "=ROWS(A1:A10*B1:B10)" -> 10)
+      .foreach((formula, n) => assertEquals(array(formula), Right(num(n)), formula))
+  }
+
+  test("#940: a function inside ROWS' argument keeps its own parameters' typing") {
+    // SUM's argument is value-typed: in a plain cell off the range its expression intersects to
+    // #VALUE!, which ROWS returns; an array formula sums the array, one value
+    assertEquals(plain("=ROWS(SUM(A1:A10*1))", ref"D20"), Right(CellValue.Error(CellError.Value)))
+    assertEquals(array("=ROWS(SUM(A1:A10*1))"), Right(num(1)))
+    // IF's condition is a value: intersected in the plain cell (row 5: 5>2 selects A1:A10)
+    assertEquals(plain("=ROWS(IF(A1:A10>2,A1:A10,A1:A3)*1)", ref"D5"), Right(num(10)))
+    assertEquals(plain("=ROWS(IF(A1:A10>2,A1:A10,A1:A3)*1)", ref"D1"), Right(num(3)))
+    // and a plain reference argument is unchanged
+    assertEquals(plain("=ROWS(A1:A10)", ref"D20"), Right(num(10)))
+    assertEquals(
+      plain("=ROWS(OFFSET(A1,-1,0,2,1))", ref"D20"),
+      Right(CellValue.Error(CellError.Ref))
+    )
+  }
+
   test("a dynamic named range is a reference: intersected in a value position, whole in SUM") {
     assertEquals(plain("=dyn*2", ref"D5"), Right(num(10)))
     assertEquals(plain("=dyn*2", ref"D20"), Right(CellValue.Error(CellError.Value)))
