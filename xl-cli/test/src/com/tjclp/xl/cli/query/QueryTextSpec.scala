@@ -1,0 +1,123 @@
+package com.tjclp.xl.cli.query
+
+import munit.FunSuite
+
+class QueryTextSpec extends FunSuite:
+
+  private val vocabulary: Set[String] =
+    QueryFixtures.all.map(_._1).flatMap(QueryText.fileTokens).toSet
+
+  /** (question, terms, period, entity, sheet hint) for every eval question. */
+  private val expected
+    : Vector[(String, Vector[String], Option[String], Vector[String], Option[String])] =
+    Vector(
+      ("Q3 EBITDA for Acme", Vector("ebitda"), Some("Q3"), Vector("acme"), None),
+      (
+        "Q3 EBITDA for Acme in Summary",
+        Vector("ebitda"),
+        Some("Q3"),
+        Vector("acme"),
+        Some("Summary")
+      ),
+      (
+        "Acme revenue FY2025 in P&L",
+        Vector("revenue"),
+        Some("FY2025"),
+        Vector("acme"),
+        Some("P&L")
+      ),
+      ("Borealis revenue Q2 2025", Vector("revenue"), Some("Q2 2025"), Vector("borealis"), None),
+      ("Cobalt EBITDA 2024", Vector("ebitda"), Some("FY2024"), Vector("cobalt"), None),
+      ("Cobalt revenue 2025E", Vector("revenue"), Some("FY2025 Estimate"), Vector("cobalt"), None),
+      ("Dunmore revenue March 2025", Vector("revenue"), Some("Mar 2025"), Vector("dunmore"), None),
+      (
+        "Everline Q4 2025 gross profit",
+        Vector("grossprofit"),
+        Some("Q4 2025"),
+        Vector("everline"),
+        None
+      ),
+      (
+        "Acme entry EV/EBITDA multiple",
+        Vector("entry", "ev", "ebitda", "multiple"),
+        None,
+        Vector("acme"),
+        None
+      ),
+      ("Borealis sponsor equity", Vector("sponsor", "equity"), None, Vector("borealis"), None),
+      (
+        "Cobalt LBO 2028 free cash flow",
+        Vector("fcf"),
+        Some("FY2028"),
+        Vector("cobalt", "lbo"),
+        None
+      ),
+      ("Dunmore MOIC", Vector("moic"), None, Vector("dunmore"), None),
+      (
+        "Everline Q3 2026 budget revenue",
+        Vector("revenue"),
+        Some("Q3 2026 Budget"),
+        Vector("everline"),
+        None
+      ),
+      (
+        "Everline Q3 2026 revenue variance",
+        Vector("revenue", "variance"),
+        Some("Q3 2026"),
+        Vector("everline"),
+        None
+      ),
+      (
+        "Acme Engineering headcount Jun 2026",
+        Vector("engineering", "headcount"),
+        Some("Jun 2026"),
+        Vector("acme"),
+        None
+      ),
+      (
+        "Dunmore on-time delivery % Q3 2025",
+        Vector("ontime", "delivery", "%"),
+        Some("Q3 2025"),
+        Vector("dunmore"),
+        None
+      ),
+      ("Fjord net sales West", Vector("revenue", "west"), None, Vector("fjord"), None),
+      ("Everline Q3 revenue", Vector("revenue"), Some("Q3"), Vector("everline"), None),
+      ("Cobalt margin 2024", Vector("margin"), Some("FY2024"), Vector("cobalt"), None),
+      (
+        "Acme customer churn Q3 2025",
+        Vector("customer", "churn"),
+        Some("Q3 2025"),
+        Vector("acme"),
+        None
+      )
+    )
+
+  test("the eval's questions are the ones this table covers") {
+    import cats.effect.unsafe.implicits.global
+    val texts = QueryEval.questions.unsafeRunSync().map(_("question").str)
+    assertEquals(texts, expected.map(_._1))
+  }
+
+  expected.foreach { (text, terms, period, entity, hint) =>
+    test(s"parse: $text") {
+      val p = QueryText.parse(text, vocabulary)
+      assertEquals(p.terms, terms)
+      assertEquals(p.period.map(_.show), period)
+      assertEquals(p.entity, entity)
+      assertEquals(p.sheetHint, hint)
+    }
+  }
+
+  test("a hint that is not used parses again as ordinary words") {
+    val p = QueryText.parse("Acme change in NWC 2026", vocabulary, allowHint = false)
+    assertEquals(p.sheetHint, None)
+    assertEquals(p.terms, Vector("change", "nwc"))
+    assertEquals(p.period.map(_.show), Some("FY2026"))
+  }
+
+  test("for/of names an entity only with words outside the finance lexicon") {
+    val p = QueryText.parse("Acme cost of goods sold Q3 2025", vocabulary)
+    assertEquals(p.terms, Vector("cogs"))
+    assertEquals(p.entity, Vector("acme"))
+  }
