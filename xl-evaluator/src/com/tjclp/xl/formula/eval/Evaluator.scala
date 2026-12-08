@@ -2528,7 +2528,7 @@ private class EvaluatorImpl(
         arrayTypedArg =
           if allowArrayResults then None
           else Some(referenceArgument(_, sheet, clock, workbook, currentCell, arrayTyped = true)),
-        onDefiningSheet = Some(nameBodyOperands(_, clock, workbook, currentCell))
+        onDefiningSheet = Some(nameBodyOperands(_, _, clock, workbook, currentCell))
       )
     )
     // a reference position asks a function that returns a reference (`FunctionSpec.reference`)
@@ -2556,17 +2556,19 @@ private class EvaluatorImpl(
    */
   private def nameBodyOperands(
     definingSheet: Sheet,
+    name: NameWalk.Node,
     clock: Clock,
     workbook: Option[Workbook],
     currentCell: Option[ARef]
   )(using DateSystem): EvalContext.Operands =
+    val trail = resolvingNames.enter(name)
     val derived: EvaluatorImpl = new EvaluatorWithDepth(
       currentDepth,
       allowArrayResults = true,
       Map.empty,
       rng,
       memoOpt,
-      resolvingNames,
+      trail,
       workbookPath,
       aggregateMemoOpt,
       placementGuard,
@@ -2579,12 +2581,12 @@ private class EvaluatorImpl(
       referenceArg =
         Some(derived.referenceArgument(_, definingSheet, clock, workbook, currentCell)),
       selectsReference = true,
-      nameTrail = resolvingNames,
+      nameTrail = trail,
       nameReference = Some(
         derived.evalNameRef(_, _, definingSheet, clock, workbook, currentCell, asReference = true)
       ),
       passPosition = passPosition,
-      onDefiningSheet = Some(derived.nameBodyOperands(_, clock, workbook, currentCell))
+      onDefiningSheet = Some(derived.nameBodyOperands(_, _, clock, workbook, currentCell))
     )
 
   /**

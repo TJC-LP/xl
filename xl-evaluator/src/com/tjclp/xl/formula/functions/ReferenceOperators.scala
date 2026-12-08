@@ -2,7 +2,14 @@ package com.tjclp.xl.formula.functions
 
 import com.tjclp.xl.formula.Arity
 import com.tjclp.xl.formula.ast.{RangeForm, TExpr}
-import com.tjclp.xl.formula.eval.{ArrayArithmetic, ArrayResult, EvalError, Evaluator, RangeOperand}
+import com.tjclp.xl.formula.eval.{
+  ArrayArithmetic,
+  ArrayResult,
+  EvalError,
+  Evaluator,
+  NameWalk,
+  RangeOperand
+}
 import com.tjclp.xl.formula.parser.{ParseError, ReferenceChars}
 
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
@@ -640,15 +647,20 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
             val definingSheet = Evaluator.definedNameScope(wb, dn).getOrElse(ctx.sheet)
             // the body reads on its defining sheet, outside the reader's LET scope: its computed
             // areas (OFFSET, another name) evaluate there too, not on the reader's sheet
+            val node = NameWalk.Node(dn, definingSheet.name)
             val bodyCtx = ctx.copy(
               sheet = definingSheet,
               bindings = Map.empty,
-              operands = ctx.operands.onDefiningSheet.fold(ctx.operands)(_(definingSheet))
+              operands = ctx.operands.onDefiningSheet.fold(ctx.operands)(_(definingSheet, node))
             )
             val key = s"${dn.localSheetId.fold("")(_.toString)}!${dn.name.toUpperCase}"
+            // a workbook-scoped name reads on its reader's sheet, so one name has areas per sheet
+            val memoKey = s"${definingSheet.name.value}\u0000$key"
             val revisited = expanding.contains(key) || expanding.sizeIs >= MaxNameExpansion
+            // the name is already being evaluated: a computed area of its own body reads it again
+            val onTrail = ctx.operands.nameTrail.path.contains(node)
             def expand(body: Operand): Either[EvalError, Vector[RangeOperand]] =
-              if revisited then
+              if revisited || onTrail then
                 Left(
                   EvalError.ErrorValue(
                     CellError.Ref,
@@ -656,11 +668,11 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
                   )
                 )
               else
-                expansions.done.get(key) match
+                expansions.done.get(memoKey) match
                   case Some(found) => Right(found)
                   case None =>
                     val found = areasWithin(body, bodyCtx, expanding + key, expansions)
-                    found.foreach(expansions.done.update(key, _))
+                    found.foreach(expansions.done.update(memoKey, _))
                     found
             // the pass's parse of the body, shared with the evaluator's own name resolution
             Evaluator.parseNameBody(dn.formula, ctx.aggregateMemo).toOption.flatMap {

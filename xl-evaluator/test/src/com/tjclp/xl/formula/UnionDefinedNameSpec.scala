@@ -236,6 +236,46 @@ class UnionDefinedNameSpec extends FunSuite:
     assert(seconds < 5.0, s"took $seconds s")
   }
 
+  test("a workbook-scoped union name expands per reading sheet within one reference") {
+    // read from Sheet2: nmTop = Sheet1!nmA,nmW, Sheet1's nmA = nmW, nmW = nmX,nmX, and nmX is
+    // Sheet3!A1 on Sheet1 but Sheet3!B1 on Sheet2. nmW expands once per sheet: 2*A1 + 2*B1
+    val sheet2 = Sheet(SheetName.unsafe("Sheet2"))
+    val sheet3 = Sheet(SheetName.unsafe("Sheet3"))
+      .put(ARef.from0(0, 0), num(1))
+      .put(ARef.from0(1, 0), num(10))
+    val base = Workbook(sheet1, sheet2, sheet3)
+    val wb = base.copy(metadata =
+      base.metadata.copy(definedNames =
+        base.metadata.definedNames ++ Vector(
+          DefinedName("nmTop", "Sheet1!nmA,nmW"),
+          DefinedName("nmA", "nmW", localSheetId = Some(0)),
+          DefinedName("nmW", "nmX,nmX"),
+          DefinedName("nmX", "Sheet3!$A$1", localSheetId = Some(0)),
+          DefinedName("nmX", "Sheet3!$B$1", localSheetId = Some(1))
+        )
+      )
+    )
+    assertEquals(wb.evaluateFormula("=SUM(nmTop)", "Sheet2").left.map(_.message), Right(num(22)))
+  }
+
+  test("a union name whose computed area reads the name again is a cycle, not a stack overflow") {
+    val wb = book.withDefinedName("nmR", "Sheet1!$B$1,OFFSET(Sheet1!$A$1,0,AREAS(nmR))")
+    Vector("=SUM(nmR)", "=AREAS(nmR)").foreach { f =>
+      val result = plain(f, wb)
+      val diagnosis = result match
+        case Left(message) => message
+        case Right(other) => other.toString
+      assert(!diagnosis.toLowerCase.contains("stack"), s"$f: $diagnosis")
+      assert(
+        result.isLeft || result.exists {
+          case CellValue.Error(_) => true
+          case _ => false
+        },
+        s"$f: $diagnosis"
+      )
+    }
+  }
+
   // ===== Recalculation orders a union name's precedents first =====
 
   test("recalculate() computes a union name's formula precedents before its reader") {
