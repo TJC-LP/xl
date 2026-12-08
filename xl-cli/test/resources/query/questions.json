@@ -1,0 +1,264 @@
+{
+  "version": 1,
+  "description": "Test questions for the xl query prototype. Made-up companies and numbers.",
+  "valueTolerance": 1e-06,
+  "scoring": {
+    "answer": "status ok; file name, sheet, cell and value match; formula and every listed precedent match where given",
+    "ambiguous": "status ambiguous; answer null; every mustInclude cell is in candidates",
+    "not_found": "status not_found; answer null"
+  },
+  "passBar": {
+    "minCorrect": 18,
+    "of": 20,
+    "maxTotalSeconds": 30,
+    "maxQuestionSeconds": 5
+  },
+  "questions": [
+    {
+      "id": "q01",
+      "question": "Q3 EBITDA for Acme",
+      "expect": "answer",
+      "file": "acme_pnl_fy2025.xlsx",
+      "sheet": "P&L",
+      "cell": "E42",
+      "value": 47.1,
+      "tests": "merged two-row header, labels in column B, Adjusted EBITDA and EBITDA Margin % distractors, Summary link collapse"
+    },
+    {
+      "id": "q02",
+      "question": "Q3 EBITDA for Acme in Summary",
+      "expect": "answer",
+      "file": "acme_pnl_fy2025.xlsx",
+      "sheet": "Summary",
+      "cell": "E18",
+      "value": 47.1,
+      "formula": "='P&L'!E42",
+      "precedents": [
+        {
+          "sheet": "P&L",
+          "cell": "E42"
+        }
+      ],
+      "tests": "sheet hint, cross-sheet link, one step back"
+    },
+    {
+      "id": "q03",
+      "question": "Acme revenue FY2025 in P&L",
+      "expect": "answer",
+      "file": "acme_pnl_fy2025.xlsx",
+      "sheet": "P&L",
+      "cell": "G10",
+      "value": 536.0,
+      "tests": "Total Revenue, full-year column vs quarter columns"
+    },
+    {
+      "id": "q04",
+      "question": "Borealis revenue Q2 2025",
+      "expect": "answer",
+      "file": "borealis_pnl_fy2025.xlsx",
+      "sheet": "Income Statement",
+      "cell": "C2",
+      "value": 179.6,
+      "tests": "Net Sales synonym, 2Q25 header, labels in column A"
+    },
+    {
+      "id": "q05",
+      "question": "Cobalt EBITDA 2024",
+      "expect": "answer",
+      "file": "cobalt_financials_5yr.xlsx",
+      "sheet": "Financials",
+      "cell": "F12",
+      "value": 98.0,
+      "tests": "numeric year header, footnote mark, hidden column"
+    },
+    {
+      "id": "q06",
+      "question": "Cobalt revenue 2025E",
+      "expect": "answer",
+      "file": "cobalt_financials_5yr.xlsx",
+      "sheet": "Financials",
+      "cell": "H7",
+      "value": 400.0,
+      "tests": "estimate flavor vs 2025A in the LBO book, superscript footnote, blank spacer column"
+    },
+    {
+      "id": "q07",
+      "question": "Dunmore revenue March 2025",
+      "expect": "answer",
+      "file": "dunmore_monthly_pnl_2025.xlsx",
+      "sheet": "Monthly",
+      "cell": "B7",
+      "value": 53.0,
+      "tests": "transposed table, date cells as row labels"
+    },
+    {
+      "id": "q08",
+      "question": "Everline Q4 2025 gross profit",
+      "expect": "answer",
+      "file": "everline_pnl_fy2025.xlsb",
+      "sheet": "P&L",
+      "cell": "F18",
+      "value": 60.7,
+      "tests": "xlsb workbook"
+    },
+    {
+      "id": "q09",
+      "question": "Acme entry EV/EBITDA multiple",
+      "expect": "answer",
+      "file": "acme_lbo_model.xlsx",
+      "sheet": "Assumptions",
+      "cell": "C6",
+      "value": 9.5,
+      "tests": "key-value layout, slash in label, Exit multiple distractor"
+    },
+    {
+      "id": "q10",
+      "question": "Borealis sponsor equity",
+      "expect": "answer",
+      "file": "borealis_lbo_model.xlsx",
+      "sheet": "Sources & Uses",
+      "cell": "C6",
+      "value": 1502.4,
+      "tests": "key-value layout, Sponsor equity % distractor, side-by-side tables"
+    },
+    {
+      "id": "q11",
+      "question": "Cobalt LBO 2028 free cash flow",
+      "expect": "answer",
+      "file": "cobalt_lbo_model.xlsx",
+      "sheet": "Projections",
+      "cell": "E9",
+      "value": 108.4,
+      "tests": "file-name entity token LBO, 2028E header"
+    },
+    {
+      "id": "q12",
+      "question": "Dunmore MOIC",
+      "expect": "answer",
+      "file": "dunmore_lbo_model.xlsx",
+      "sheet": "Returns",
+      "cell": "C8",
+      "value": 1.6735918744228995,
+      "precedents": [
+        {
+          "sheet": "Returns",
+          "cell": "C7"
+        },
+        {
+          "sheet": "Sources & Uses",
+          "cell": "C6"
+        },
+        {
+          "sheet": "Sources & Uses",
+          "cell": "C7"
+        }
+      ],
+      "tests": "cross-sheet formula, one step back"
+    },
+    {
+      "id": "q13",
+      "question": "Everline Q3 2026 budget revenue",
+      "expect": "answer",
+      "file": "everline_budget_2026.xlsx",
+      "sheet": "Budget vs Actual",
+      "cell": "I5",
+      "value": 108.9,
+      "tests": "merged period header over Actual/Budget/Var"
+    },
+    {
+      "id": "q14",
+      "question": "Everline Q3 2026 revenue variance",
+      "expect": "answer",
+      "file": "everline_budget_2026.xlsx",
+      "sheet": "Budget vs Actual",
+      "cell": "J5",
+      "value": 0.7,
+      "formula": "=H5-I5",
+      "precedents": [
+        {
+          "sheet": "Budget vs Actual",
+          "cell": "H5"
+        },
+        {
+          "sheet": "Budget vs Actual",
+          "cell": "I5"
+        }
+      ],
+      "tests": "Var synonym, formula with two precedents"
+    },
+    {
+      "id": "q15",
+      "question": "Acme Engineering headcount Jun 2026",
+      "expect": "answer",
+      "file": "acme_headcount_plan_2026.xlsx",
+      "sheet": "Headcount",
+      "cell": "G4",
+      "value": 46,
+      "tests": "date headers, sheet-name context"
+    },
+    {
+      "id": "q16",
+      "question": "Dunmore on-time delivery % Q3 2025",
+      "expect": "answer",
+      "file": "dunmore_board_summary_q3_2025.xlsx",
+      "sheet": "KPIs",
+      "cell": "B8",
+      "value": 0.947,
+      "tests": "percent token, hyphenated label, sibling period columns"
+    },
+    {
+      "id": "q17",
+      "question": "Fjord net sales West",
+      "expect": "answer",
+      "file": "fjord_sales_detail_2025.xlsx",
+      "sheet": "Totals",
+      "cell": "C3",
+      "value": 749987.5,
+      "tests": "large streamed workbook, repeated-label data column"
+    },
+    {
+      "id": "q18",
+      "question": "Everline Q3 revenue",
+      "expect": "ambiguous",
+      "reason": "period",
+      "mustInclude": [
+        {
+          "file": "everline_pnl_fy2025.xlsb",
+          "sheet": "P&L",
+          "cell": "E10"
+        },
+        {
+          "file": "everline_budget_2026.xlsx",
+          "sheet": "Budget vs Actual",
+          "cell": "H5"
+        }
+      ],
+      "tests": "no year given, Q3 2025 and Q3 2026 both exist"
+    },
+    {
+      "id": "q19",
+      "question": "Cobalt margin 2024",
+      "expect": "ambiguous",
+      "reason": "close_scores",
+      "mustInclude": [
+        {
+          "file": "cobalt_financials_5yr.xlsx",
+          "sheet": "Financials",
+          "cell": "F10"
+        },
+        {
+          "file": "cobalt_financials_5yr.xlsx",
+          "sheet": "Financials",
+          "cell": "F13"
+        }
+      ],
+      "tests": "Gross Margin % and EBITDA Margin % match equally"
+    },
+    {
+      "id": "q20",
+      "question": "Acme customer churn Q3 2025",
+      "expect": "not_found",
+      "tests": "no such label anywhere"
+    }
+  ]
+}

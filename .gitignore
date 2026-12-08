@@ -78,3 +78,6 @@ xl-skill-*.zip
 # Claude Code: personal, machine-local files (shared config lives in .claude/settings.json)
 .claude/settings.local.json
 CLAUDE.local.md
+
+# xl query demo fixtures (QueryFixturesMain)
+xl-query-fixtures/
