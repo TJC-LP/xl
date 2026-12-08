@@ -1,0 +1,179 @@
+package com.tjclp.xl.cli.query
+
+import java.text.Normalizer
+import java.util.Locale
+
+/**
+ * Label text as `xl query` compares it (query words and cell text alike): footnote marks and unit
+ * parentheticals dropped, `&` and hyphens inside words deleted, plurals folded, finance synonyms
+ * mapped to one canonical token. Pure.
+ */
+object Labels:
+
+  /** A cell with more tokens or characters than this is prose, never a label. */
+  val MaxTokens: Int = 8
+  val MaxChars: Int = 80
+
+  /** Extra label tokens that cost almost nothing (`Total Revenue` is still revenue). */
+  val softTokens: Set[String] = Set("total", "consolidated", "less", "plus")
+
+  val stopWords: Set[String] =
+    Set("the", "a", "an", "for", "of", "at", "to", "in", "what", "is", "was", "and")
+
+  /** Canonical token to the phrases that mean it. Phrase rules apply before token rules. */
+  private val synonymTable: Map[String, Vector[String]] = Map(
+    "revenue" -> Vector("rev", "revs", "sales", "net sales", "turnover", "top line"),
+    "cogs" -> Vector("cost of goods sold", "cost of sales"),
+    "grossprofit" -> Vector("gross profit", "gp"),
+    "opex" -> Vector("operating expenses", "operating costs"),
+    "sga" -> Vector("sg&a", "selling general administrative"),
+    "salesmarketing" -> Vector("sales & marketing", "s&m"),
+    "da" -> Vector("d&a", "depreciation amortization", "depreciation & amortization"),
+    "ebit" -> Vector("operating income", "operating profit"),
+    "netincome" -> Vector("net income", "net profit", "net earnings", "ni"),
+    "capex" -> Vector("capital expenditure", "capital expenditures"),
+    "fcf" -> Vector("free cash flow"),
+    "nwc" -> Vector("net working capital"),
+    "ev" -> Vector("enterprise value", "tev"),
+    "headcount" -> Vector("hc", "fte", "ftes"),
+    "adjusted" -> Vector("adj"),
+    "variance" -> Vector("var"),
+    "%" -> Vector("pct", "percent"),
+    "ltm" -> Vector("ttm")
+  )
+
+  /** Finance words that are never an entity, even when a file name contains them. */
+  private val financeWords: Set[String] = Set(
+    "ebitda",
+    "margin",
+    "moic",
+    "irr",
+    "debt",
+    "equity",
+    "multiple",
+    "cash",
+    "tax",
+    "interest"
+  )
+
+  private val scenarioWords: Set[String] =
+    Set("actual", "budget", "plan", "forecast", "estimate", "projected")
+
+  // --- normalisation --------------------------------------------------------------------------
+
+  private val superscriptDigits = "[⁰¹²³⁴⁵⁶⁷⁸⁹]".r
+  private val edgeMarks = "^[\\s*†‡]+|[\\s*†‡:]+$".r
+  private val footnoteNumber = "^[(\\[]\\d{1,2}[)\\]]\\s*|\\s*[(\\[]\\d{1,2}[)\\]]$".r
+  private val parenthetical = "\\(([^()]*)\\)".r
+  private val unitWords =
+    "(?:^|[\\s;,])(?:\\$|€|£|mm|m|bn|k|000s?|usd|eur|gbp|millions?|thousands?|billions?)(?:$|[\\s;,])".r
+
+  /** Whether a parenthetical's content names a unit or scale (`$ in millions`, `000s`, `USD`). */
+  private def isUnit(content: String): Boolean =
+    content
+      .exists(c => c == '$' || c == '€' || c == '£') || unitWords.findFirstIn(content).isDefined
+
+  /**
+   * NFKC, lowercase, trimmed; footnote marks (`*`, `†`, `‡`, superscript digits, `(1)`, a trailing
+   * `:`) and unit parentheticals removed. Periods are still in the text (see [[Period.extract]]).
+   */
+  def clean(text: String): String =
+    val noSuper = superscriptDigits.replaceAllIn(text, " ")
+    val nfkc = Normalizer.normalize(noSuper, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
+    val marks = edgeMarks.replaceAllIn(footnoteNumber.replaceAllIn(nfkc.trim, ""), "")
+    val units = parenthetical.replaceAllIn(
+      marks,
+      m => if isUnit(m.group(1)) then " " else java.util.regex.Matcher.quoteReplacement(m.matched)
+    )
+    edgeMarks.replaceAllIn(footnoteNumber.replaceAllIn(units.trim, ""), "").trim
+
+  private val innerAmp = "(?<=[\\p{L}\\p{N}])&(?=[\\p{L}\\p{N}])".r
+  private val innerHyphen = "(?<=[\\p{L}\\p{N}])-(?=[\\p{L}\\p{N}])".r
+  private val splitter = "[^\\p{L}\\p{N}%]+".r
+
+  /** Fold an English plural (`expenses` → `expense`, `taxes` → `tax`); short words are kept. */
+  def singular(token: String): String =
+    if token.length <= 3 || !token.endsWith("s") || token.forall(_.isDigit) then token
+    else if token.endsWith("ss") || token.endsWith("us") || token.endsWith("is") then token
+    else if Vector("xes", "ches", "shes", "sses").exists(token.endsWith) then token.dropRight(2)
+    else token.dropRight(1)
+
+  /** Raw tokens of cleaned text: `&`/hyphens in words deleted, split, `%` kept, plurals folded. */
+  private def rawTokens(cleaned: String): Vector[String] =
+    val joined = innerHyphen.replaceAllIn(innerAmp.replaceAllIn(cleaned, ""), "")
+    splitter
+      .split(joined.replace("%", " % "))
+      .toVector
+      .filter(t => t.nonEmpty && t != "and")
+      .map(singular)
+
+  /** Phrase rules (two or more tokens), longest first, then the one-token rules. */
+  private val rules: Vector[(Vector[String], String)] =
+    synonymTable.toVector.flatMap { (canonical, variants) =>
+      variants.map(v => rawTokens(v.toLowerCase(Locale.ROOT)) -> canonical)
+    }
+  private val phraseRules: Vector[(Vector[String], String)] =
+    rules.filter(_._1.size > 1).sortBy(p => (-p._1.size, p._1.mkString(" ")))
+  private val tokenRules: Map[String, String] =
+    rules.collect { case (Vector(t), c) => t -> c }.toMap
+
+  private def applySynonyms(tokens: Vector[String]): Vector[String] =
+    @scala.annotation.tailrec
+    def loop(rest: Vector[String], acc: Vector[String]): Vector[String] =
+      if rest.isEmpty then acc
+      else
+        phraseRules.find((phrase, _) => rest.startsWith(phrase)) match
+          case Some((phrase, canonical)) => loop(rest.drop(phrase.size), acc :+ canonical)
+          case None =>
+            val t = rest.headOption.getOrElse("")
+            loop(rest.drop(1), acc :+ tokenRules.getOrElse(t, t))
+    loop(tokens, Vector.empty)
+
+  /** Canonical tokens of already-[[clean]]ed text: synonyms applied, stop words dropped, unique. */
+  def tokensOfCleaned(cleaned: String): Vector[String] =
+    applySynonyms(rawTokens(cleaned)).filterNot(stopWords.contains).distinct
+
+  /** Canonical tokens of arbitrary text. */
+  def tokens(text: String): Vector[String] = tokensOfCleaned(clean(text))
+
+  /** Every word the synonym table, the finance list and the scenario words know. */
+  val lexicon: Set[String] =
+    synonymTable.keySet ++
+      synonymTable.values.flatten.flatMap(v => rawTokens(v.toLowerCase(Locale.ROOT))) ++
+      financeWords ++ scenarioWords ++ softTokens
+
+  // --- matching -------------------------------------------------------------------------------
+
+  /** Levenshtein distance capped at 2 (all callers ask "at most one edit?"). */
+  private def withinOneEdit(a: String, b: String): Boolean =
+    if a == b then true
+    else if math.abs(a.length - b.length) > 1 then false
+    else
+      val (s, t) = if a.length <= b.length then (a, b) else (b, a)
+      val i = s.indices.find(k => s(k) != t(k)).getOrElse(s.length)
+      if s.length == t.length then s.substring(i + 1) == t.substring(i + 1)
+      else s.substring(i) == t.substring(i + 1)
+
+  /** 1.0 for an exact match, 0.9 for one edit between tokens of 5+ letters, else 0. */
+  def tokenMatch(query: String, label: String): Double =
+    if query == label then 1.0
+    else if query.length >= 5 && label.length >= 5 && withinOneEdit(query, label) then 0.9
+    else 0.0
+
+  /** The best match factor of `query` among `label`'s tokens (0 when absent). */
+  def matchIn(query: String, label: Vector[String]): Double =
+    label.foldLeft(0.0)((best, l) => math.max(best, tokenMatch(query, l)))
+
+  /**
+   * How well a label explains its share of the query: `1 − 0.5 × extra / |L|`, where `extra` counts
+   * label tokens that match no query token and are not soft (each soft extra costs 0.03), times 0.9
+   * for each query token matched only by one edit. An empty label scores 1.
+   */
+  def score(query: Vector[String], label: Vector[String]): Double =
+    if label.isEmpty then 1.0
+    else
+      val extras = label.filter(l => query.forall(q => tokenMatch(q, l) == 0.0))
+      val (soft, hard) = extras.partition(softTokens.contains)
+      val fuzzy = query.map(matchIn(_, label)).filter(m => m > 0.0 && m < 1.0)
+      val base = 1.0 - 0.5 * hard.size.toDouble / label.size - 0.03 * soft.size
+      math.max(0.0, base) * fuzzy.foldLeft(1.0)(_ * _)

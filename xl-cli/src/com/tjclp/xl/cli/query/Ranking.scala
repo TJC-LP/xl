@@ -1,0 +1,128 @@
+package com.tjclp.xl.cli.query
+
+import com.tjclp.xl.addressing.{ARef, SheetName}
+import com.tjclp.xl.cells.CellValue
+
+enum QueryStatus derives CanEqual:
+  case Ok, Ambiguous, NotFound
+
+  def name: String = this match
+    case Ok => "ok"
+    case Ambiguous => "ambiguous"
+    case NotFound => "not_found"
+
+/** Why a result is not a single answer: `period`, `close_scores`, `no_workbook`, `no_label`. */
+enum QueryReason derives CanEqual:
+  case Period, CloseScores, NoWorkbook, NoLabel
+
+  def name: String = this match
+    case Period => "period"
+    case CloseScores => "close_scores"
+    case NoWorkbook => "no_workbook"
+    case NoLabel => "no_label"
+
+/** A ranked cell with the other places holding the same fact. */
+final case class Ranked(candidate: Candidate, alsoAt: Vector[String]) derives CanEqual
+
+final case class Ranking(
+  status: QueryStatus,
+  reason: Option[QueryReason],
+  answer: Option[Ranked],
+  candidates: Vector[Ranked]
+) derives CanEqual
+
+/**
+ * Candidates from every searched workbook to one answer, or to a short ranked list when the engine
+ * would have to guess. Pure.
+ */
+object Ranking:
+
+  /** Candidates below this score are not answers. */
+  val Min: Double = 0.50
+
+  /** Candidates within this of the best are tied with it. */
+  val Margin: Double = 0.10
+
+  private def order(c: Candidate) = (-c.score, c.position)
+
+  private val sameSheetRef = "^=?\\$?([A-Za-z]{1,3})\\$?(\\d+)$".r
+  private val qualifiedRef = "^=?('(?:[^']|'')+'|[^'!]+)!\\$?([A-Za-z]{1,3})\\$?(\\d+)$".r
+
+  /** The cell a formula that is nothing but a reference points at: `='P&L'!E42` → (P&L, E42). */
+  def bareReference(c: Candidate): Option[(SheetName, ARef)] =
+    c.record.formula.map(_.text.trim).flatMap {
+      case qualifiedRef(sheet, column, row) =>
+        val name =
+          if sheet.startsWith("'") then sheet.drop(1).dropRight(1).replace("''", "'") else sheet
+        ARef.parse(s"$column$row").toOption.map(SheetName.unsafe(name) -> _)
+      case sameSheetRef(column, row) => ARef.parse(s"$column$row").toOption.map(c.sheet -> _)
+      case _ => None
+    }
+
+  private def sameValue(a: Candidate, b: Candidate): Boolean =
+    (a.record.value, b.record.value) match
+      case (CellValue.Number(x), CellValue.Number(y)) =>
+        x == y || (x - y).abs <= (x.abs.max(y.abs) * BigDecimal("1e-9"))
+      case (x, y) => x == y
+
+  /**
+   * Rank `all`. `maxCandidates` caps the list; `runnersUp` asks for that list beside an `ok` answer
+   * too.
+   */
+  def rank(all: Vector[Candidate], maxCandidates: Int, runnersUp: Boolean): Ranking =
+    val pool = all.filter(_.score >= Min).sortBy(order)
+    pool.headOption match
+      case None => Ranking(QueryStatus.NotFound, Some(QueryReason.NoLabel), None, Vector.empty)
+      case Some(best) =>
+        val underPeriods = pool.filter(_.underspecified).flatMap(_.period.map(_.resolved)).distinct
+        val periodAmbiguous = underPeriods.size >= 2
+        val band = pool.takeWhile(_.score >= best.score - Margin)
+
+        // Link collapse: a banded cell that only points at another banded cell is that cell
+        val linkTarget: Map[Candidate, Candidate] = band.flatMap { c =>
+          bareReference(c).flatMap { (sheet, ref) =>
+            band
+              .find(o => o != c && o.file == c.file && o.sheet == sheet && o.ref == ref)
+              .map(c -> _)
+          }
+        }.toMap
+        val origins = band.filterNot(linkTarget.contains)
+
+        // Agreeing duplicates: one fact, kept at the best cell (a formula before a constant)
+        val keep = origins
+          .sortBy(c => (-c.score, if c.record.formula.isDefined then 0 else 1, c.position))
+          .foldLeft(Vector.empty[(Candidate, Vector[Candidate])]) { (groups, c) =>
+            groups.indexWhere((head, _) => sameValue(head, c)) match
+              case -1 => groups :+ (c -> Vector.empty)
+              case i => groups.updated(i, groups(i)._1 -> (groups(i)._2 :+ c))
+          }
+        def alsoAt(c: Candidate, dupes: Vector[Candidate]): Vector[String] =
+          (linkTarget.collect { case (from, to) if to == c => from }.toVector ++ dupes)
+            .sortBy(_.position)
+            .map(o => if o.file == c.file then o.qualified else s"${o.file}:${o.qualified}")
+        val folded: Set[Candidate] = linkTarget.keySet ++ keep.flatMap(_._2)
+        val ranked = keep.map((c, dupes) => Ranked(c, alsoAt(c, dupes)))
+
+        /** Best of each (file, period) group first, then the rest by score. */
+        def listed(exclude: Set[Candidate]): Vector[Ranked] =
+          val rest = pool.filterNot(c => folded.contains(c) || exclude.contains(c))
+          val firsts =
+            rest
+              .groupBy(c => (c.file, c.period.map(_.resolved)))
+              .values
+              .flatMap(_.sortBy(order).headOption)
+              .toVector
+          val ordered = firsts.sortBy(order) ++ rest.filterNot(firsts.contains)
+          ordered.take(maxCandidates).map { c =>
+            ranked.find(_.candidate == c).getOrElse(Ranked(c, Vector.empty))
+          }
+
+        if periodAmbiguous then
+          Ranking(QueryStatus.Ambiguous, Some(QueryReason.Period), None, listed(Set.empty))
+        else
+          ranked match
+            case Vector(only) =>
+              val others = if runnersUp then listed(Set(only.candidate)) else Vector.empty
+              Ranking(QueryStatus.Ok, None, Some(only), others)
+            case _ =>
+              Ranking(QueryStatus.Ambiguous, Some(QueryReason.CloseScores), None, listed(Set.empty))
