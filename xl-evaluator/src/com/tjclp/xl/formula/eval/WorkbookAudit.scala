@@ -355,7 +355,7 @@ object WorkbookAudit:
                   case Left(None) => None
                   case Right((tail, lines)) =>
                     blankTailError(wb, sheet.name, clock, tail, lines).map(e =>
-                      q -> s"the blank rows' product is $e, so the call returns it; Excel returns it too, use a bounded range to ignore the blank tail"
+                      q -> s"the blank rows' product is $e, so the call returns it; a bounded range ignores the blank tail"
                     )
               }
             }
