@@ -669,7 +669,9 @@ object RecalcResult:
     val invalidBySheet = invalid.groupMap(_.sheet)(_.ref)
     // #949: an invalidated legacy array's other cells keep their saved values too. Only its
     // constant cells: a formula of its own inside the range is kept or dropped through `invalid`
-    val invalidArrays = invalid.toVector.flatMap(q => legacyRange(q).map(q.sheet -> _).toList)
+    val invalidArrays = invalid.toVector.flatMap(q =>
+      legacyRange(q).filter(_.cellCount > 1L).map(q.sheet -> _).toList
+    )
     val evaluated =
       if invalid.isEmpty then successful
       else
@@ -678,9 +680,9 @@ object RecalcResult:
           val arrays = invalidArrays.collect { case (`name`, range) => range }
           lazy val sheet = wb(name).toOption
           def isMember(ref: ARef): Boolean =
-            arrays.exists(_.contains(ref)) && !sheet.exists(_.cells.valueAt(ref) match
+            arrays.nonEmpty && !sheet.exists(_.cells.valueAt(ref) match
               case _: CellValue.Formula => true
-              case _ => false)
+              case _ => false) && arrays.exists(_.contains(ref))
           name -> cells.filterNot((ref, _) => toClear.contains(ref) || isMember(ref))
         }
     // The components' canonical (grid) key: the same order `DependencyGraph.Scc` lists them in.
