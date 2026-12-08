@@ -185,6 +185,7 @@ object Argv:
       "new" -> noWorkbook,
       "diff" -> (readGlobals - "--stream"),
       "lint" -> Set("--file", "--max-size", "--stream", "--strict", "--json"),
+      "query" -> (readGlobals - "--stream"),
       "eval" -> (readGlobals - "--stream"),
       "evala" -> (readGlobals - "--stream"),
       "sheets" ->
@@ -502,6 +503,7 @@ object Argv:
     "convert",
     "diff",
     "lint",
+    "query",
     "eval",
     "evala",
     "sheets",
