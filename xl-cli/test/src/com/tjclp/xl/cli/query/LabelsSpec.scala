@@ -40,6 +40,17 @@ class LabelsSpec extends FunSuite:
     assert(!Labels.tokens("Gross Margin %").contains("grossprofit"))
   }
 
+  test("canonical tokens are fixed points: `COGS` meets `cost of goods sold`") {
+    Labels.canonicals.foreach(c => assertEquals(Labels.tokens(c), Vector(c), c))
+    assert(Labels.tokens("Total COGS").contains("cogs"))
+    assertEquals(Labels.tokens("Cost of Sales"), Vector("cogs"))
+  }
+
+  test("a possessive 's is dropped") {
+    assertEquals(Labels.tokens("Acme's revenue"), Vector("acme", "revenue"))
+    assertEquals(Labels.tokens("Acme’s EBITDA"), Vector("acme", "ebitda"))
+  }
+
   test("plurals fold, short words and -ss endings stay") {
     assertEquals(Labels.singular("expenses"), "expense")
     assertEquals(Labels.singular("taxes"), "tax")

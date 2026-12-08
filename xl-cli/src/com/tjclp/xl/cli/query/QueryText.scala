@@ -21,6 +21,7 @@ object QueryText:
 
   private val sheetHintRx = "(?i)^(.*\\S)\\s+(?:in|sheet)\\s+(\\S.*)$".r
   private val entityRx = "(?i)\\b(?:for|of)\\s+(.+)$".r
+  private val hintThenEntityRx = "(?i)^(.*?\\S)\\s+((?:for|of)\\s+\\S.*)$".r
 
   /** Lowercase tokens of a file name, split on `_ - . space` (the extension dropped). */
   def fileTokens(fileName: String): Vector[String] =
@@ -36,6 +37,9 @@ object QueryText:
   def parse(text: String, vocabulary: Set[String], allowHint: Boolean = true): ParsedQuery =
     val trimmed = text.trim
     val (body, hint) = trimmed match
+      // `in Summary for Acme`: the sheet is the words before `for`, the entity stays in the body
+      case sheetHintRx(before, hintThenEntityRx(sheet, entity)) if allowHint =>
+        (s"$before $entity", Some(sheet.trim))
       case sheetHintRx(before, sheet) if allowHint => (before, Some(sheet.trim))
       case _ => (trimmed, None)
     val (period, rest) = Period.extract(Labels.clean(body))

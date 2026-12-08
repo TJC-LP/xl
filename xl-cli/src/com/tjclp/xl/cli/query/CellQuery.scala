@@ -215,7 +215,8 @@ object CellQuery:
                 request.runnersUp || unsearched > 0,
                 foldAcrossFiles = query.entity.nonEmpty
               )
-            // With matching workbooks left unopened the best cell is a guess: list it instead
+            // With matching workbooks left unopened the best cell is a guess (list it instead) and
+            // no match is not known
             val ranking =
               if unsearched > 0 && ranked.status == QueryStatus.Ok then
                 Ranking(
@@ -224,6 +225,9 @@ object CellQuery:
                   None,
                   (ranked.answer.toList.toVector ++ ranked.candidates).take(request.maxCandidates)
                 )
+              else if unsearched > 0 && ranked.reason
+                  .exists(r => r == QueryReason.NoLabel || r == QueryReason.CloseScores)
+              then ranked.copy(reason = Some(QueryReason.Unsearched))
               else ranked
             val byFile = opened.map(o => o.file -> o).toMap
             // The graph is built only for workbooks that contribute a listed formula cell

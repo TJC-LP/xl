@@ -43,7 +43,8 @@ final case class CatalogEntry(path: Path, fileTokens: Vector[String], sheetNames
  * lock files and dot files skipped, sorted by path). With entity words a workbook scores the share
  * of them its file name (1.0 each) or sheet names (0.8 each) contain, and only the best non-zero
  * score is kept; without, every workbook is a candidate, those whose names hold more of the terms
- * first. Either way at most `maxWorkbooks` are searched and the rest are counted as unsearched.
+ * (or the question's scenario word, `budget`) first. Either way at most `maxWorkbooks` are searched
+ * and the rest are counted as unsearched.
  */
 final class FolderLocator(val catalog: Vector[CatalogEntry], maxWorkbooks: Int)
     extends WorkbookLocator:
@@ -62,7 +63,11 @@ final class FolderLocator(val catalog: Vector[CatalogEntry], maxWorkbooks: Int)
         catalog
           .map { e =>
             val names = e.fileTokens.flatMap(Labels.tokens) ++ e.sheetNames.flatMap(Labels.tokens)
-            e -> query.terms.filter(names.contains)
+            val scenario = query.period.flatMap(_.flavor).toList.toVector.flatMap { f =>
+              e.fileTokens
+                .filter(t => Period.extract(t)._1.exists(p => !p.hasTime && p.flavor.contains(f)))
+            }
+            e -> (query.terms.filter(names.contains) ++ scenario.distinct)
           }
           .sortBy((e, hits) => (-hits.size, e.path.toString))
           .map((e, hits) => WorkbookCandidate(e.path, 1.0, hits, e.sheetNames))
