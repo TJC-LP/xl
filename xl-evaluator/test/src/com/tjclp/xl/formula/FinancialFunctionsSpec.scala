@@ -211,6 +211,34 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
     assertApprox(evalNumeric("=NPV(0.1,IF(TRUE,D1),50,60)", s), npvTwo, 1e-9)
   }
 
+  test("#1102: an error value in a referenced range is NPV's result; blank, text, logical skip") {
+    val s = sheetWith(
+      ARef.from0(0, 0) -> CellValue.Number(BigDecimal("100")),
+      ARef.from0(0, 1) -> CellValue.Error(CellError.Div0),
+      ARef.from0(1, 0) -> CellValue.Number(BigDecimal("50")),
+      ARef.from0(1, 1) -> CellValue.Error(CellError.NA),
+      ARef.from0(1, 2) -> CellValue.Text("abc"),
+      ARef.from0(2, 0) -> CellValue.Number(BigDecimal("50")),
+      ARef.from0(2, 1) -> CellValue.Bool(true)
+    )
+    def result(formula: String) = s.evaluateFormula(formula)
+    // the issue's grid: A1 = 100, A2 = 1/0
+    assertEquals(result("=NPV(0.1,A1:A2)"), Right(CellValue.Error(CellError.Div0)))
+    // the error is the result wherever the range stands among the values; the first one wins
+    assertEquals(result("=NPV(0.1,50,A1:A2)"), Right(CellValue.Error(CellError.Div0)))
+    assertEquals(result("=NPV(0.1,A2,50)"), Right(CellValue.Error(CellError.Div0)))
+    assertEquals(result("=NPV(0.1,B1:B2,A1:A2)"), Right(CellValue.Error(CellError.NA)))
+    // a single cell holding an error, and a range selected by IF
+    assertEquals(result("=NPV(0.1,B2)"), Right(CellValue.Error(CellError.NA)))
+    assertEquals(result("=NPV(0.1,IF(TRUE,A1:A2))"), Right(CellValue.Error(CellError.Div0)))
+    // a value typed directly was already its error
+    assertEquals(result("=NPV(0.1,50,#N/A)"), Right(CellValue.Error(CellError.NA)))
+    // blank, text and logical cells stay skipped
+    assertApprox(evalNumeric("=NPV(0.1,B3,C1:C2)", s), 50 / 1.1, 1e-9)
+    // IFERROR around it recovers
+    assertEquals(result("=IFERROR(NPV(0.1,A1:A2),-1)"), Right(CellValue.Number(BigDecimal(-1))))
+  }
+
   test(
     "#972: one rule for direct arguments: a reference is a range, any other expression a value"
   ) {
@@ -1503,11 +1531,14 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
     )
   }
 
-  test("#964: an error element of an array constant: NPV skips it, IRR returns it") {
-    // Excel's NPV documentation: error values in an array or reference are ignored. Its IRR
-    // documentation names only text, logicals and blanks as ignored, so IRR returning the error is
-    // inferred from it (not checked in Excel); both follow xl's range policy
-    sameAs964("=NPV(0.1,{-100,#DIV/0!,60,60})", "=NPV(0.1,A1:A3)")
+  test("#964, #1102: an error element of an array constant is the result of NPV and IRR") {
+    // #1102: desktop Excel (16.115, Mac) returns the error of a referenced cell, despite the
+    // documentation's "error values in an array or reference are ignored"; the constant follows
+    // the reference. IRR returning the error is inferred (not checked in Excel)
+    assertEquals(
+      flows964.evaluateFormula("=NPV(0.1,{-100,#DIV/0!,60,60})"),
+      Right(CellValue.Error(CellError.Div0))
+    )
     assertEquals(
       flows964.evaluateFormula("=IRR({-100,#N/A,60,60})"),
       Right(CellValue.Error(CellError.NA))
