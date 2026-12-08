@@ -79,14 +79,15 @@ object QueryRender:
               "period" -> str(cl.period),
               "parents" -> ujson.Arr.from(cl.parents.map(label))
             )
-          )
+          ),
+          "period" -> str(c.period.filter(_.hasTime).map(_.show)),
+          "unit" -> str(c.unit),
+          "sheetUnit" -> str(c.sheetUnit)
         )
       )
       .toList
       .flatten
     val tail = Vector[(String, ujson.Value)](
-      "period" -> str(c.period.filter(_.hasTime).map(_.show)),
-      "unit" -> str(c.unit),
       "score" -> round(c.score),
       "hidden" -> c.hidden.fold[ujson.Value](ujson.Null)(ujson.Bool(_)),
       "alsoAt" -> ujson.Arr.from(a.ranked.alsoAt.map(ujson.Str(_)))
@@ -131,13 +132,18 @@ object QueryRender:
   private def fileName(file: String): String =
     Option(Paths.get(file).getFileName).fold(file)(_.toString)
 
+  /** `/models/acme.xlsx:'P&L'!E10` → `acme.xlsx:'P&L'!E10` (a sheet name never holds `:`). */
+  private def shortRef(ref: String): String = ref.lastIndexOf(':') match
+    case -1 => ref
+    case i => s"${fileName(ref.substring(0, i))}:${ref.substring(i + 1)}"
+
   private def labelsLine(c: Candidate): String =
     val row = c.rowLabel.map(l => s"row: ${l.text} (${l.cell})")
     val column = c.columnLabel.map { cl =>
       val stack = (cl.text +: cl.parents.map(_.text)).mkString(" / ")
       s"column: $stack (${cl.cell})"
     }
-    val unit = c.unit.map(u => s"unit: $u")
+    val unit = c.unit.map(u => s"unit: $u").orElse(c.sheetUnit.map(u => s"sheet unit: $u"))
     (row.toList ++ column.toList ++ unit.toList :+ f"score ${c.score}%.2f").mkString("   ")
 
   private def cellLines(a: AnswerCell, indent: String): Vector[String] =
@@ -145,8 +151,9 @@ object QueryRender:
     val r = c.record
     val head = s"${c.qualified} = ${r.formatted}    ${fileName(c.file)}"
     val formula = r.formula.map(f => s"${indent}formula: ${f.text}").toList
-    val also =
-      Option.when(a.ranked.alsoAt.nonEmpty)(s"${indent}also at: ${a.ranked.alsoAt.mkString(", ")}")
+    val also = Option.when(a.ranked.alsoAt.nonEmpty)(
+      s"${indent}also at: ${a.ranked.alsoAt.map(shortRef).mkString(", ")}"
+    )
     val precedents = a.precedents
       .filter(_.nonEmpty)
       .map(ps => s"${indent}reads: ${ps.map(_.ref).mkString(", ")}")
@@ -184,6 +191,8 @@ object QueryRender:
         result.reason match
           case Some(QueryReason.NoWorkbook) =>
             s"not found (no_workbook): no workbook matches ${subject(result)}"
+          case Some(QueryReason.Unsearched) =>
+            s"not found (unsearched): no cell of the searched workbooks matches ${subject(result)}"
           case _ => s"not found (no_label): no cell matches ${subject(result)}"
 
   private def subject(result: QueryResult): String =

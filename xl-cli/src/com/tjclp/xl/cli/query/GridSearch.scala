@@ -36,7 +36,9 @@ final case class SearchLimits(range: Option[CellRange] = None, headerRow: Option
 /**
  * One cell that may answer the question. `period` is the period its labels resolve to;
  * `underspecified` marks a cell found only because the question left the period (or its year) open;
- * `unit` is the unit note of its labels or sheet title (`$ in millions`).
+ * `unit` is the unit its own row or column states (`Revenue ($mm)`, a `$mm` header, an `x` cell
+ * right of the value); `sheetUnit` is the sheet title's note (`$ in millions`), given only when the
+ * cell has no unit of its own and is not a percent or a date.
  */
 final case class Candidate(
   file: String,
@@ -50,7 +52,8 @@ final case class Candidate(
   period: Option[Period],
   underspecified: Boolean,
   hidden: Option[Boolean],
-  unit: Option[String] = None
+  unit: Option[String] = None,
+  sheetUnit: Option[String] = None
 ) derives CanEqual:
 
   /** `Summary!E18`, `'P&L'!E42`. */
@@ -67,8 +70,10 @@ final case class Candidate(
  */
 object GridSearch:
 
-  /** Rows at the top of a sheet read as its title (non-finance words, the unit note). */
+  /** Rows at the top of a sheet read as its title (non-finance words). */
   val TitleRows: Int = 2
+
+  /** Rows at the top of a sheet where a title cell may state the sheet's unit note. */
   val UnitRows: Int = 5
 
   /** A label cell of the sheet: its normalised tokens and the period it names. */
@@ -113,6 +118,12 @@ object GridSearch:
     case NumFmt.Custom(code) =>
       val bare = quoted.replaceAllIn(code, "").toLowerCase
       bare.contains('y') || bare.contains('d')
+    case _ => false
+
+  /** Whether a number format shows a percent (a `%` outside quotes and brackets). */
+  private def isPercentFormat(fmt: NumFmt): Boolean = fmt match
+    case NumFmt.Percent | NumFmt.PercentDecimal => true
+    case NumFmt.Custom(code) => quoted.replaceAllIn(code, "").contains('%')
     case _ => false
 
   /** The date a cell shows, when it is a date cell. */
@@ -265,7 +276,13 @@ object GridSearch:
       val core = (head +: below).foldLeft(Option(Period.empty)) { (acc, l) =>
         acc.flatMap(p => l.period.fold(Option(p))(p.merge))
       }
-      core.map { corePeriod =>
+      // A header whose own parent in its column names another period is data (`Units | 2025`)
+      val contradicted = core.exists(p =>
+        parents.exists(l =>
+          l.col == col && l.period.exists(lp => lp.hasTime && p.merge(lp).isEmpty)
+        )
+      )
+      core.filterNot(_ => contradicted).map { corePeriod =>
         val period = parents.foldLeft(corePeriod)((p, l) => l.period.flatMap(p.merge).getOrElse(p))
         val all = head +: (below ++ parents)
         Stack(head, below ++ parents, period, all.flatMap(_.tokens).distinct)
@@ -275,11 +292,18 @@ object GridSearch:
     val titleRecords =
       grid.rows.iterator.take(TitleRows).flatMap(_.iterator).filter(isText).toVector
     val titleTokens = titleRecords.flatMap(r => Labels.tokens(r.raw)).distinct
+    // The sheet's unit note: only from a title cell (a row with no number in it), as a
+    // parenthetical (`Income Statement ($ in millions)`) or as the leftmost cell of its row
     val sheetUnit = grid.rows.iterator
       .take(UnitRows)
-      .flatMap(_.iterator)
-      .filter(isText)
-      .flatMap(r => Labels.unitOf(r.raw))
+      .filterNot(_.exists(isNumeric))
+      .flatMap { row =>
+        val cells = row.iterator.filterNot(_.isEmpty).toVector
+        cells.zipWithIndex.collect {
+          case (r, i) if isText(r) =>
+            Labels.unitOf(r.raw).filter(u => i == 0 || r.raw.contains(s"($u"))
+        }.flatten
+      }
       .nextOption()
     // A budget or forecast workbook (by sheet or file name) flavours its unlabeled columns
     val contextFlavor: Option[Char] =
@@ -303,11 +327,13 @@ object GridSearch:
       )
       val byFile =
         uncovered.filterNot(bySheet.contains).filter(t => Labels.matchIn(t, ctx.fileTokens) > 0.0)
+      // A period column whose stack also names what it holds (`Q3 2026 / Var`) is not flavoured
+      val selfNamed = stack.exists(s => s.period.hasTime && s.tokens.nonEmpty)
       val merged = stack
         .fold(Option(row.period.getOrElse(Period.empty)))(s =>
           row.period.fold(Option(s.period))(s.period.merge)
         )
-        .map(p => if p.flavor.isEmpty then p.copy(flavor = contextFlavor) else p)
+        .map(p => if p.flavor.isEmpty && !selfNamed then p.copy(flavor = contextFlavor) else p)
       val xRow = x.ref.row.index0
       val xCol = x.ref.col.index0
       for
@@ -320,6 +346,19 @@ object GridSearch:
           case None => Some(if period.hasTime then (0.9, true) else (1.0, false))
       yield
         val hidden = hiddenAt(xRow, xCol)
+        // The unit of the cell's own row label or column stack, else a unit cell right of it
+        val ownUnit = Labels
+          .unitOf(row.text)
+          .orElse(
+            stack.flatMap(s => (s.head +: s.others).flatMap(l => Labels.unitOf(l.text)).headOption)
+          )
+          .orElse(
+            ((xCol + 1) to math.min(xCol + 2, lastCol)).iterator
+              .flatMap(c => record(xRow, c))
+              .nextOption()
+              .filter(isText)
+              .flatMap(r => Labels.unitCell(r.raw))
+          )
         val structure = (if isText(x) then 0.5 else 1.0) *
           (if hidden.contains(true) then 0.7 else 1.0) * repeatFactor(row)
         val context =
@@ -345,13 +384,13 @@ object GridSearch:
           period = Option.unless(period.isEmpty)(period),
           underspecified = under || forcedUnder,
           hidden = hidden,
-          unit = Labels
-            .unitOf(row.text)
-            .orElse(
-              stack
-                .flatMap(s => (s.head +: s.others).flatMap(l => Labels.unitOf(l.text)).headOption)
-            )
-            .orElse(sheetUnit)
+          unit = ownUnit,
+          sheetUnit = Option
+            .unless(
+              ownUnit.isDefined || row.tokens.contains("%") || dateOf(x).isDefined ||
+                x.style.exists(st => isPercentFormat(st.numFmt))
+            )(sheetUnit)
+            .flatten
         )
 
     // 1. Row hit x header hit

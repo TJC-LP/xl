@@ -3,6 +3,7 @@ package com.tjclp.xl.cli.query
 import java.nio.file.{Files, Path}
 
 import cats.effect.{IO, Resource}
+import cats.syntax.all.*
 import munit.CatsEffectSuite
 
 import com.tjclp.xl.cli.contract.{CliHarness, TestFixtures}
@@ -179,10 +180,58 @@ class QueryCliSpec extends CatsEffectSuite:
       }
   }
 
-  test("the answer carries the unit note the sheet states") {
-    CliHarness.run("query", "Q3 EBITDA for Acme", "--dir", dir.toString, "--json").map { run =>
-      assertEquals(ujson.read(run.stdout)("data")("answer")("unit").str, "$ in millions")
+  test("the answer carries the sheet title's unit apart; a percent or a multiple never gets it") {
+    def answer(q: String) =
+      CliHarness
+        .run("query", q, "--dir", dir.toString, "--json")
+        .map(r => ujson.read(r.stdout)("data")("answer"))
+    for
+      ebitda <- answer("Q3 EBITDA for Acme")
+      margin <- answer("Acme EBITDA margin Q3")
+      multiple <- answer("Acme entry EV/EBITDA multiple")
+      tax <- answer("Acme tax rate")
+    yield
+      assertEquals(ebitda("unit"), ujson.Null)
+      assertEquals(ebitda("sheetUnit").str, "$ in millions")
+      assertEquals(margin("ref").str, "'P&L'!E43")
+      assertEquals((margin("unit"), margin("sheetUnit")), (ujson.Null, ujson.Null))
+      assertEquals(multiple("unit").str, "x")
+      assertEquals((tax("unit"), tax("sheetUnit")), (ujson.Null, ujson.Null))
+  }
+
+  test("cost of goods sold, cost of sales and COGS find the `Total COGS` row") {
+    val qs = Vector("cost of goods sold", "cost of sales", "COGS").map(w => s"Everline $w Q1 2025")
+    qs.traverse(q => CliHarness.run("query", q, "--dir", dir.toString, "--json")).map { runs =>
+      runs.foreach { run =>
+        val answer = ujson.read(run.stdout)("data")("answer")
+        assertEquals(answer("ref").str, "'P&L'!C16", run.stdout)
+      }
     }
+  }
+
+  test("possessive and `in <Sheet> for <Entity>` phrasings") {
+    for
+      possessive <- CliHarness.run("query", "Acme's Q3 EBITDA", "--dir", dir.toString, "--json")
+      sheet <- CliHarness.run(
+        "query",
+        "Q3 EBITDA in Summary for Acme",
+        "--dir",
+        dir.toString,
+        "--json"
+      )
+    yield
+      assertEquals(ujson.read(possessive.stdout)("data")("answer")("ref").str, "'P&L'!E42")
+      assertEquals(ujson.read(sheet.stdout)("data")("answer")("ref").str, "Summary!E18")
+  }
+
+  test("a capped search with no match is not_found (unsearched), not no_label") {
+    CliHarness
+      .run("query", "Q3 EBITDA for Acme", "--dir", dir.toString, "--max-workbooks", "1", "--json")
+      .map { run =>
+        val data = ujson.read(run.stdout)("data")
+        assertEquals(data("reason").str, "unsearched", data.toString)
+        assertEquals(data("answer"), ujson.Null)
+      }
   }
 
   test("-f with a company the workbook does not name: answered, with a warning") {

@@ -174,7 +174,7 @@ class GridSearchSpec extends CatsEffectSuite:
     }
   }
 
-  test("unit note: from the row label, else from the sheet title") {
+  test("unit note: from the row label; the sheet title's note apart, never on a percent") {
     val sheet = Sheet("P&L")
       .t("A1", "Income Statement ($ in millions)")
       .t("B3", "FY2025")
@@ -182,10 +182,100 @@ class GridSearchSpec extends CatsEffectSuite:
       .n("B4", 10)
       .t("A5", "Shipments (000s)")
       .n("B5", 7)
+      .t("A6", "EBITDA Margin %")
+      .n("B6", 0.3)
     search(sheet, "revenue 2025").map { cs =>
-      assertEquals(cs.headOption.flatMap(_.unit), Some("$ in millions"))
+      assertEquals(cs.headOption.flatMap(_.unit), None)
+      assertEquals(cs.headOption.flatMap(_.sheetUnit), Some("$ in millions"))
     } *> search(sheet, "shipments 2025").map { cs =>
       assertEquals(cs.headOption.flatMap(_.unit), Some("000s"))
+      assertEquals(cs.headOption.flatMap(_.sheetUnit), None)
+    } *> search(sheet, "ebitda margin 2025").map { cs =>
+      assertEquals(cs.headOption.map(_.ref.toA1), Some("B6"))
+      assertEquals(cs.headOption.flatMap(_.unit), None)
+      assertEquals(cs.headOption.flatMap(_.sheetUnit), None)
+    }
+  }
+
+  test("unit note: another row's label or unit cell is never the sheet's") {
+    val kpis = Sheet("KPIs")
+      .t("A1", "Board KPI Summary")
+      .t("B4", "Q3 2025")
+      .t("A5", "Revenue ($mm)")
+      .n("B5", 250)
+      .t("A6", "On-time delivery %")
+      .n("B6", 0.947)
+    val assumptions = Sheet("Assumptions")
+      .t("B2", "Transaction Assumptions")
+      .t("B5", "LTM EBITDA")
+      .n("C5", 180)
+      .t("D5", "$mm")
+      .t("B6", "Entry EV / EBITDA multiple")
+      .n("C6", 9.5)
+      .t("D6", "x")
+      .t("B7", "Tax rate")
+      .n("C7", 0.25)
+    search(kpis, "on-time delivery % Q3 2025").map { cs =>
+      assertEquals(
+        cs.headOption.map(c => (c.ref.toA1, c.unit, c.sheetUnit)),
+        Some(("B6", None, None))
+      )
+    } *> search(kpis, "revenue Q3 2025").map { cs =>
+      assertEquals(cs.headOption.flatMap(_.unit), Some("$mm"))
+    } *> search(assumptions, "tax rate").map { cs =>
+      assertEquals(
+        cs.headOption.map(c => (c.ref.toA1, c.unit, c.sheetUnit)),
+        Some(("C7", None, None))
+      )
+    } *> search(assumptions, "entry multiple").map { cs =>
+      assertEquals(cs.headOption.flatMap(_.unit), Some("x"))
+    } *> search(assumptions, "LTM EBITDA").map { cs =>
+      assertEquals(cs.headOption.flatMap(_.unit), Some("$mm"))
+    }
+  }
+
+  test("a year-like data row is not a header when its column's header names another year") {
+    val sheet = Sheet("Model")
+      .n("B3", 2023)
+      .n("C3", 2024)
+      .n("D3", 2025)
+      .t("A4", "Units sold")
+      .n("B4", 2025)
+      .n("C4", 2040)
+      .n("D4", 2060)
+      .t("A5", "Revenue")
+      .n("B5", 100)
+      .n("C5", 110)
+      .n("D5", 121)
+    search(sheet, "revenue 2025").map { cs =>
+      assertEquals(cs.map(_.ref.toA1), Vector("D5"))
+    }
+  }
+
+  test("a period column that names what it holds (`Var`) is not flavoured by the file name") {
+    val sheet = Sheet("Budget vs Actual")
+      .t("B3", "Q3 2026")
+      .merge(CellRange.parse("B3:D3").toOption.get)
+      .t("B4", "Actual")
+      .t("C4", "Budget")
+      .t("D4", "Var")
+      .t("A5", "Revenue")
+      .n("B5", 11)
+      .n("C5", 10)
+      .n("D5", 1)
+    val wb = SheetSource.inMemory(Workbook(Vector(sheet)))
+    val ctx = SheetContext(
+      "everline_budget_2026.xlsx",
+      sheet.name,
+      0,
+      Labels.tokens(sheet.name.value),
+      Labels.tokens("everline budget 2026"),
+      true,
+      true
+    )
+    wb.usedRange(sheet.name).flatMap(u => wb.grid(sheet.name, u.get)).map { g =>
+      val q = QueryText.parse("Q3 2026 actual revenue variance", Set.empty)
+      assertEquals(GridSearch.search(g, q, ctx).headOption.map(_.ref.toA1), Some("D5"))
     }
   }
 

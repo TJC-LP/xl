@@ -47,6 +47,9 @@ object Labels:
     "ltm" -> Vector("ttm")
   )
 
+  /** The canonical tokens: fixed points of [[tokens]] (`cogs` is never folded to `cog`). */
+  val canonicals: Set[String] = synonymTable.keySet
+
   /** Finance words that are never an entity, even when a file name contains them. */
   private val financeWords: Set[String] = Set(
     "ebitda",
@@ -95,13 +98,26 @@ object Labels:
       .map(_.trim)
       .orElse(Option.when(wholeUnit.matches(t))(t))
 
+  private val bareUnit = "(?i)^(?:x|%)$".r
+
+  /** A cell that holds nothing but a unit (`$mm`, `000s`, `x`, `%`): the unit of its row. */
+  def unitCell(text: String): Option[String] =
+    val t = Normalizer.normalize(text, Normalizer.Form.NFKC).trim
+    Option.when(wholeUnit.matches(t) || bareUnit.matches(t))(t)
+
+  private val possessive = "(?<=\\p{L})['’]s\\b".r
+
   /**
-   * NFKC, lowercase, trimmed; footnote marks (`*`, `†`, `‡`, superscript digits, `(1)`, a trailing
-   * `:`) and unit parentheticals removed. Periods are still in the text (see [[Period.extract]]).
+   * NFKC, lowercase, trimmed; possessive `'s`, footnote marks (`*`, `†`, `‡`, superscript digits,
+   * `(1)`, a trailing `:`) and unit parentheticals removed. Periods are still in the text (see
+   * [[Period.extract]]).
    */
   def clean(text: String): String =
     val noSuper = superscriptDigits.replaceAllIn(text, " ")
-    val nfkc = Normalizer.normalize(noSuper, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
+    val nfkc = possessive.replaceAllIn(
+      Normalizer.normalize(noSuper, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT),
+      ""
+    )
     val marks = edgeMarks.replaceAllIn(footnoteNumber.replaceAllIn(nfkc.trim, ""), "")
     val units = parenthetical.replaceAllIn(
       marks,
@@ -113,9 +129,14 @@ object Labels:
   private val innerHyphen = "(?<=[\\p{L}\\p{N}])-(?=[\\p{L}\\p{N}])".r
   private val splitter = "[^\\p{L}\\p{N}%]+".r
 
-  /** Fold an English plural (`expenses` → `expense`, `taxes` → `tax`); short words are kept. */
+  /**
+   * Fold an English plural (`expenses` → `expense`, `taxes` → `tax`); short words and canonical
+   * tokens are kept.
+   */
   def singular(token: String): String =
-    if token.length <= 3 || !token.endsWith("s") || token.forall(_.isDigit) then token
+    if token.length <= 3 || !token.endsWith("s") || token.forall(_.isDigit) ||
+      canonicals.contains(token)
+    then token
     else if token.endsWith("ss") || token.endsWith("us") || token.endsWith("is") then token
     else if Vector("xes", "ches", "shes", "sses").exists(token.endsWith) then token.dropRight(2)
     else token.dropRight(1)

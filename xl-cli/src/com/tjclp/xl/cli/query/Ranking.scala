@@ -75,6 +75,11 @@ object Ranking:
   private def sameFact(a: Candidate, b: Candidate, acrossFiles: Boolean): Boolean =
     (acrossFiles || a.file == b.file || fileName(a.file) == fileName(b.file)) && sameValue(a, b)
 
+  /** The same cell of two copies of one workbook: same sheet, cell, row label and value. */
+  private def isCopy(a: Candidate, b: Candidate): Boolean =
+    a.sheet == b.sheet && a.ref == b.ref && a.rowLabel.map(_.text) == b.rowLabel.map(_.text) &&
+      sameValue(a, b)
+
   private def sameValue(a: Candidate, b: Candidate): Boolean =
     (a.record.value, b.record.value) match
       case (CellValue.Number(x), CellValue.Number(y)) =>
@@ -136,8 +141,20 @@ object Ranking:
             perFile ++ perPeriod ++ rest.filterNot(c =>
               perFile.contains(c) || perPeriod.contains(c)
             )
-          ordered.take(maxCandidates).map { c =>
-            ranked.find(_.candidate == c).getOrElse(Ranked(c, Vector.empty))
+          // Copies of one workbook are listed once
+          val copies = ordered
+            .foldLeft(Vector.empty[(Candidate, Vector[Candidate])]) { (groups, c) =>
+              groups.indexWhere((head, _) => isCopy(head, c)) match
+                case -1 => groups :+ (c -> Vector.empty)
+                case i => groups.updated(i, groups(i)._1 -> (groups(i)._2 :+ c))
+            }
+          copies.take(maxCandidates).map { (c, dupes) =>
+            ranked
+              .find(_.candidate == c)
+              .fold(Ranked(c, alsoAt(c, dupes)))(r =>
+                if dupes.isEmpty then r
+                else r.copy(alsoAt = (r.alsoAt ++ alsoAt(c, dupes)).distinct)
+              )
           }
 
         if periodAmbiguous then

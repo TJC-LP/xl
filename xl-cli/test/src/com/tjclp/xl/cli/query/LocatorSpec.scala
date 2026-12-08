@@ -41,6 +41,23 @@ class LocatorSpec extends CatsEffectSuite:
     assertEquals(one.pick(parse("Acme EBITDA", one)).unsearched, 1)
   }
 
+  test("pick without an entity: workbooks named for the scenario word come first") {
+    val small = new FolderLocator(catalog, 2)
+    val located = small.pick(parse("budget revenue Q3 2026", small))
+    // `plan` names a budget too
+    assertEquals(
+      located.picks.map(p => p.path.getFileName.toString -> p.matched),
+      Vector(
+        "acme_headcount_plan_2026.xlsx" -> Vector("plan"),
+        "harbor_headcount_plan_2026.xlsx" -> Vector("plan")
+      )
+    )
+    val three = new FolderLocator(catalog, 3)
+    assert(
+      names(three.pick(parse("budget revenue Q3 2026", three))).contains("zenith_budget_2026.xlsx")
+    )
+  }
+
   test(
     "locate: an unmatched `in …` keeps the entity that follows it (`… in Q3 2025 for Juniper`)"
   ) {

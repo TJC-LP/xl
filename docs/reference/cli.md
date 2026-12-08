@@ -1037,34 +1037,39 @@ xl query "Everline Q3 revenue" --dir models/ --json
 ```
 'P&L'!E42 = 47.1    acme_pnl_fy2025.xlsx
 formula: =SUM(E35:E38)
-row: EBITDA (B42)   column: Q3 / Fiscal Year 2025 (E4)   unit: $ in millions   score 0.90
+row: EBITDA (B42)   column: Q3 / Fiscal Year 2025 (E4)   sheet unit: $ in millions   score 0.90
 also at: Summary!E18
 reads: 'P&L'!E35:E38
 ```
 
 - **The question**: label words (synonyms such as `sales` = `revenue`, `operating income` = `EBIT`,
-  `var` = `variance` are understood; footnote marks, unit parentheticals and indents are ignored), at
+  `var` = `variance` are understood; footnote marks, unit parentheticals, indents and a possessive
+  `'s` are ignored), at
   most one period (`FY2025`, `2025E`, `Q3 2025`, `3Q25`, `Q3 FY25`, `March 2025`, `Mar-25`, `LTM`,
   plus `actual`/`budget`/`forecast`), and the company or model as a word of a file name (`Acme`,
-  `LBO`; `for <X>` names it explicitly). A trailing `in <Sheet>` filters to that sheet when one
-  of the located workbooks has it; otherwise its words count as ordinary text (`revenue in Q3 2025
+  `LBO`; `for <X>` names it explicitly). A trailing `in <Sheet>` (or `in <Sheet> for <X>`) filters
+  to that sheet when one of the located workbooks has it; otherwise its words count as ordinary text (`revenue in Q3 2025
   for Acme`).
 - **Statuses** (`data.status`): `ok` (`answer` is the cell), `ambiguous` (`reason` `period` when
   the question leaves the year open and several periods match, `close_scores` when different cells
   match about equally, `unsearched` when the best cell came from a capped set of workbooks;
   `candidates` lists up to 5, the best cell of each workbook first, never a guess), `not_found`
-  (`reason` `no_workbook` or `no_label`). All three exit 0. `unsearchedWorkbooks` counts workbooks
-  that matched but were left out by `--max-workbooks` (with a `TRUNCATED` warning); while it is
-  above zero the status is never `ok`.
+  (`reason` `no_workbook`, `no_label`, or `unsearched` when no searched workbook matches but some
+  were left out). All three exit 0. `unsearchedWorkbooks` counts workbooks that matched but were
+  left out by `--max-workbooks` (with a `TRUNCATED` warning); while it is above zero the status is
+  never `ok`. Without a company named, workbooks whose names hold a term or the scenario word
+  (`budget`, `plan`) are searched first.
 - **The cell object**: `file`, `sheet`, `cell`, `ref`, `value`, `formatted`, `kind`, `formula`,
-  `rowLabel`, `columnLabel` (`text`, `cell`, `period`, `parents`), `period`, `unit` (the unit note
-  of the labels or the sheet title, e.g. `$ in millions`), `score`, `hidden`,
+  `rowLabel`, `columnLabel` (`text`, `cell`, `period`, `parents`), `period`, `unit` (the unit the
+  cell's own row label or column header states, e.g. `Revenue ($mm)`, or a unit cell right of it
+  such as `x`), `sheetUnit` (the sheet title's note, e.g. `$ in millions`; only when the cell has
+  no unit of its own and is not a percent or a date), `score`, `hidden`,
   `alsoAt` (other cells holding the same fact, e.g. a summary link folded into its origin) and
   `precedents` (what the formula reads, one step back: each cell with its value and formula, each
   range as one entry; `null` for a streamed workbook).
 - **Options**: `-s <sheet>` (only that sheet), `--range A1:H60` (answer and labels inside it),
   `--header-row N` (only row N may hold column headers), `--return value,formula,labels,precedents`
-  (prune the cell object), `--candidates N` (list N, beside an answer too), `--max-workbooks N`
+  (prune the cell object; `period`, `unit` and `sheetUnit` belong to `labels`), `--candidates N` (list N, beside an answer too), `--max-workbooks N`
   (default 12), `--max-size`, `--json`. Not `--stream`: a workbook whose worksheet XML exceeds 8 MB
   is streamed automatically; each sheet is searched in its first 5,000 rows and 200 columns
   (`TRUNCATED` names a clipped sheet).
