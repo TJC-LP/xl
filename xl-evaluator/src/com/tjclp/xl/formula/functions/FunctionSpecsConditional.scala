@@ -159,15 +159,47 @@ trait FunctionSpecsConditional extends FunctionSpecsBase:
         case _ => Right(CellValue.Error(CellError.NA))
     }
 
-  /** CHOOSE(index, val1, val2, ...) — 1-based selection; out-of-range → #VALUE!. */
+  /**
+   * CHOOSE(index, val1, val2, ...) — 1-based selection; out-of-range → #VALUE!.
+   *
+   * #732: in an array formula an index that evaluates to an array
+   * (`CHOOSE(ROW(A1:A3),"a","b","c")`, `CHOOSE({1,2},A1:A3,B1:B3)`) picks element by element, as IF
+   * does over an array condition: the index and every value broadcast to one shape (an extent of 1
+   * repeats, a mismatch is #N/A) and each position takes the value its index names, so the result
+   * is {"a";"b";"c"} and a 3×2 array. A plain cell, and a scalar index, select one value lazily as
+   * before.
+   */
   val choose: FunctionSpec[Any] { type Args = List[TExpr[Any]] } =
     FunctionSpec.simple[Any, List[TExpr[Any]]]("CHOOSE", Arity.AtLeast(2), Selects) { (args, ctx) =>
+      import ctx.given
+      def select(n: BigDecimal, values: List[TExpr[Any]]): Either[EvalError, Any] =
+        values.lift(n.toInt - 1) match
+          case Some(v) => evalSelected(ctx, v)
+          case None => Right(CellValue.Error(CellError.Value))
+      def scalarChoice(idxExpr: TExpr[Any], values: List[TExpr[Any]]): Either[EvalError, Any] =
+        ctx.evalExpr(TExpr.asNumericExpr(idxExpr)).flatMap(select(_, values))
       args match
-        case idxExpr :: values =>
-          ctx.evalExpr(TExpr.asNumericExpr(idxExpr)).flatMap { n =>
-            values.lift(n.toInt - 1) match
-              case Some(v) => evalSelected(ctx, v)
-              case None => Right(CellValue.Error(CellError.Value))
+        case idxExpr :: values if ctx.arrayMode =>
+          evalCondition(ctx, idxExpr).flatMap {
+            case idxArr: ArrayResult if idxArr.rows != 1 || idxArr.cols != 1 =>
+              values
+                .foldLeft[Either[EvalError, Vector[ArrayResult]]](Right(Vector(idxArr))) {
+                  case (Left(err), _) => Left(err)
+                  case (Right(acc), value) =>
+                    evalBranchCarrying(ctx, value).map(v => acc :+ toCellArray(v))
+                }
+                .flatMap(ArrayArithmetic.broadcastChoose)
+            // a 1x1 array or a scalar index selects one value, lazily, from the index already
+            // evaluated (a RAND index draws once)
+            case single =>
+              val index = single match
+                case one: ArrayResult => one(0, 0)
+                case scalar => scalar
+              ScalarCoercion.coerce("CHOOSE index", index, BindingCoercion.Numeric).flatMap {
+                case n: BigDecimal => select(n, values)
+                case _ => Right(CellValue.Error(CellError.Value))
+              }
           }
+        case idxExpr :: values => scalarChoice(idxExpr, values)
         case _ => Right(CellValue.Error(CellError.Value))
     }
