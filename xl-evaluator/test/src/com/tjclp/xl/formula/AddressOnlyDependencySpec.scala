@@ -186,6 +186,19 @@ class AddressOnlyDependencySpec extends FunSuite:
     assertEquals(cached(result, "A1"), number(3))
   }
 
+  test("#1006: LETs nested through binding values are walked once per level, not exponentially") {
+    // LET(v_1,LET(v_2,…LET(v_30,B1:B3,v_30)…,v_2+0),v_1+0): each binding is itself a LET, read
+    // both for its address (where it is bound) and as a value (in its body)
+    val depth = 30
+    val nested = (1 to depth).foldRight("B1:B3") { (i, inner) =>
+      if i == depth then s"LET(v_$i,$inner,v_$i)" else s"LET(v_$i,$inner,SUM(v_$i)+0)"
+    }
+    val wb = book("A1" -> nested, "B1" -> "C1+1", "B2" -> "C1+2", "B3" -> "C1+3", "C1" -> "1")
+    val result = recalc(wb)
+    assertEquals(result.errors, Vector.empty)
+    assertEquals(cached(result, "A1"), number(9))
+  }
+
   test("#941: the dependency index (deps, structural edits) still records the address read") {
     val wb = book("A1" -> "ROW(B5)", "C1" -> "ROWS(D1:D3)")
     val index = DependencyGraph.fromWorkbookDependencyIndex(wb)

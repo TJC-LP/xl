@@ -1159,6 +1159,13 @@ object DependencyGraph:
   private type LetScope = Map[String, LetBound]
   private val NoBindings: LetScope = Map.empty
 
+  /** #1006: a LET node of one formula's tree, by identity (the same text twice is two nodes). */
+  private final class LetNode(val expr: TExpr[?]):
+    override def equals(other: Any): Boolean = other match
+      case node: LetNode => node.expr eq expr
+      case _ => false
+    override def hashCode: Int = System.identityHashCode(expr)
+
   /**
    * GH-522: set union that iterates the smaller side into the larger — `Set(oneRef) ++ rangeSet`
    * walks all 5,000 range elements today, once per operator node above a range reference. Union is
@@ -1478,12 +1485,33 @@ object DependencyGraph:
     // plain reference there is no edge. Whatever computes the reference is still a value read.
     // #1006: `env`, the plain-reference LET bindings in scope (only when ordering), each read
     // where it is used, in that use's mode, as ValueDependencies.Reader reads them
+    // #1006: each LET node's reads, per mode and position. A node's bindings and body sit in one
+    // lexical scope wherever the walk reaches it, so a LET nested in a binding value, which its
+    // enclosing binding reads once for its address and once as a value, is walked once per mode
+    // however deep the nesting, not 2^depth times
+    lazy val letReads =
+      scala.collection.mutable.HashMap.empty[(LetNode, Boolean, Option[ARef]), Set[QualifiedRef]]
     def walk(at: Option[ARef], referenceOnly: Boolean = false, env: LetScope = NoBindings)(
       e: TExpr[?]
     ): Set[QualifiedRef] =
       def go(child: TExpr[?]): Set[QualifiedRef] = walk(at, false, env)(child)
       def bound(name: String): Set[QualifiedRef] =
         env.get(name).fold(Set.empty[QualifiedRef])(_(referenceOnly))
+      // GH-193: LET — union of binding-value and body dependencies
+      def letCells(let: TExpr.Let[?]): Set[QualifiedRef] =
+        // #941: the body keeps its position. A binding is read as a value where it is defined
+        // (conservative) — except, when ordering, a plain reference (#1006): binding one reads
+        // nothing, so it is read at each use instead, in that use's mode, and
+        // `ROWS(LET(x,A1:A3,x))` in A1 is no cycle while `LET(x,A1:A3,SUM(x))` still reads
+        val (scoped, reads) = let.bindings.foldLeft((env, Set.empty[QualifiedRef])) {
+          case ((scope, acc), (name, value)) =>
+            if preciseLookups && ValueDependencies.referenceDefinition(value) then
+              // the reference's own selectors (OFFSET's base and offsets) are still read
+              val binding = LetBound(walk(at, _, scope)(value))
+              (scope.updated(name, binding), union(acc, binding.asAddress))
+            else (scope - name, union(acc, walk(at, false, scope)(value)))
+        }
+        union(reads, walk(at, referenceOnly, scoped)(let.body))
       def point(sheet: SheetName, ref: ARef): Set[QualifiedRef] =
         if referenceOnly then Set.empty else Set(QualifiedRef(sheet, ref))
       def area(sheet: SheetName, range: CellRange): Set[QualifiedRef] =
@@ -1582,21 +1610,15 @@ object DependencyGraph:
               case ArgValue.Range(range) => union(acc, locCells(range, env))
           }
 
-        // GH-193: LET — union of binding-value and body dependencies
-        case TExpr.Let(bindings, body) =>
-          // #941: the body keeps its position. A binding is read as a value where it is defined
-          // (conservative) — except, when ordering, a plain reference (#1006): binding one reads
-          // nothing, so it is read at each use instead, in that use's mode, and
-          // `ROWS(LET(x,A1:A3,x))` in A1 is no cycle while `LET(x,A1:A3,SUM(x))` still reads
-          val (scoped, reads) = bindings.foldLeft((env, Set.empty[QualifiedRef])) {
-            case ((scope, acc), (name, value)) =>
-              if preciseLookups && ValueDependencies.referenceDefinition(value) then
-                // the reference's own selectors (OFFSET's base and offsets) are still read
-                val binding = LetBound(walk(at, _, scope)(value))
-                (scope.updated(name, binding), union(acc, binding.asAddress))
-              else (scope - name, union(acc, walk(at, false, scope)(value)))
-          }
-          union(reads, walk(at, referenceOnly, scoped)(body))
+        case let @ TExpr.Let(_, _) if preciseLookups =>
+          val key = (LetNode(let), referenceOnly, at)
+          letReads.get(key) match
+            case Some(reads) => reads
+            case None =>
+              val reads = letCells(let)
+              letReads.update(key, reads)
+              reads
+        case let @ TExpr.Let(_, _) => letCells(let)
         case TExpr.BindingRef(name) => bound(name)
         case TExpr.CoercedBindingRef(name, _) => bound(name)
 
