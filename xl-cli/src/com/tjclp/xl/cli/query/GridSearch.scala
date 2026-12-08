@@ -36,9 +36,10 @@ final case class SearchLimits(range: Option[CellRange] = None, headerRow: Option
 /**
  * One cell that may answer the question. `period` is the period its labels resolve to;
  * `underspecified` marks a cell found only because the question left the period (or its year) open;
- * `unit` is the unit its own row or column states (`Revenue ($mm)`, a `$mm` header, an `x` cell
- * right of the value); `sheetUnit` is the sheet title's note (`$ in millions`), given only when the
- * cell has no unit of its own and is not a percent or a date.
+ * `unit` is the unit its own row or column states (`Revenue ($mm)`, a `$mm` header) or a unit cell
+ * right of the value (`x`); `sheetUnit` is the sheet title's note (`$ in millions`), given only
+ * when the cell has no unit of its own. A percent or a date (by its labels or number format) takes
+ * no unit from its labels and no `sheetUnit`.
  */
 final case class Candidate(
   file: String,
@@ -73,7 +74,7 @@ object GridSearch:
   /** Rows at the top of a sheet read as its title (non-finance words). */
   val TitleRows: Int = 2
 
-  /** Rows at the top of a sheet where a title cell may state the sheet's unit note. */
+  /** Rows at the top of a sheet where a title row may state the sheet's unit note. */
   val UnitRows: Int = 5
 
   /** A label cell of the sheet: its normalised tokens and the period it names. */
@@ -288,20 +289,31 @@ object GridSearch:
         Stack(head, below ++ parents, period, all.flatMap(_.tokens).distinct)
       }
 
-    // Title rows: they cover non-finance words (`Acme Robotics`) and carry the sheet's unit note
+    // Title rows: they cover non-finance words (`Acme Robotics`)
     val titleRecords =
       grid.rows.iterator.take(TitleRows).flatMap(_.iterator).filter(isText).toVector
     val titleTokens = titleRecords.flatMap(r => Labels.tokens(r.raw)).distinct
-    // The sheet's unit note: only from a title cell (a row with no number in it), as a
-    // parenthetical (`Income Statement ($ in millions)`) or as the leftmost cell of its row
+    // The sheet's unit note, from a row with no number: a title row (one text cell, not a bare
+    // period such as `FY2024 ($mm)`) as a parenthetical (`Income Statement ($ in millions)`) or
+    // the whole cell; in a header row only a leftmost cell that is nothing but the unit
+    def barePeriod(r: CellRecord): Boolean =
+      labs
+        .get((r.ref.row.index0, r.ref.col.index0))
+        .exists(l => l.tokens.isEmpty && l.period.exists(_.hasTime))
     val sheetUnit = grid.rows.iterator
       .take(UnitRows)
       .filterNot(_.exists(isNumeric))
       .flatMap { row =>
         val cells = row.iterator.filterNot(_.isEmpty).toVector
+        val title = cells.count(isText) == 1 && !cells.exists(barePeriod)
         cells.zipWithIndex.collect {
           case (r, i) if isText(r) =>
-            Labels.unitOf(r.raw).filter(u => i == 0 || r.raw.contains(s"($u"))
+            Labels
+              .unitOf(r.raw)
+              .filter(u =>
+                if title then i == 0 || r.raw.contains(s"($u")
+                else i == 0 && Labels.clean(r.raw).isEmpty
+              )
         }.flatten
       }
       .nextOption()
@@ -341,24 +353,38 @@ object GridSearch:
         if uncovered.size == bySheet.size + byFile.size
         (periodFactor, under) <- qPeriod match
           case Some(qp) =>
-            if qp.hasTime && !period.hasTime then None
-            else Some(Period.compat(qp, period)).filter(_._1 > 0.0)
+            // A self-named column (`Var`) is about both scenarios: either word fits it at 0.8
+            val (q, cost) =
+              if selfNamed && period.flavor.isEmpty && qp.flavor.isDefined then
+                (qp.copy(flavor = None), 0.8)
+              else (qp, 1.0)
+            if q.hasTime && !period.hasTime then None
+            else
+              Some(Period.compat(q, period))
+                .map((f, u) => (f * cost, u))
+                .filter(_._1 > 0.0)
           case None => Some(if period.hasTime then (0.9, true) else (1.0, false))
       yield
         val hidden = hiddenAt(xRow, xCol)
-        // The unit of the cell's own row label or column stack, else a unit cell right of it
-        val ownUnit = Labels
-          .unitOf(row.text)
-          .orElse(
-            stack.flatMap(s => (s.head +: s.others).flatMap(l => Labels.unitOf(l.text)).headOption)
-          )
-          .orElse(
-            ((xCol + 1) to math.min(xCol + 2, lastCol)).iterator
-              .flatMap(c => record(xRow, c))
-              .nextOption()
-              .filter(isText)
-              .flatMap(r => Labels.unitCell(r.raw))
-          )
+        // A percent (`YoY %` column, `Margin %` row, percent format) or a date has no money unit
+        val unitless = row.tokens.contains("%") || stackTokens.contains("%") ||
+          x.style.exists(st => isPercentFormat(st.numFmt)) || dateOf(x).isDefined
+        // A unit-only cell right of the value: the first text cell along the row
+        val unitCell = ((xCol + 1) to lastCol).iterator
+          .flatMap(c => record(xRow, c))
+          .find(isText)
+          .flatMap(r => Labels.unitCell(r.raw))
+        // The unit of the cell's own row label or column stack, else its unit cell
+        val labelUnit =
+          if unitless then None
+          else
+            Labels
+              .unitOf(row.text)
+              .orElse(
+                stack
+                  .flatMap(s => (s.head +: s.others).flatMap(l => Labels.unitOf(l.text)).headOption)
+              )
+        val ownUnit = labelUnit.orElse(unitCell)
         val structure = (if isText(x) then 0.5 else 1.0) *
           (if hidden.contains(true) then 0.7 else 1.0) * repeatFactor(row)
         val context =
@@ -385,13 +411,12 @@ object GridSearch:
           underspecified = under || forcedUnder,
           hidden = hidden,
           unit = ownUnit,
-          sheetUnit = Option
-            .unless(
-              ownUnit.isDefined || row.tokens.contains("%") || dateOf(x).isDefined ||
-                x.style.exists(st => isPercentFormat(st.numFmt))
-            )(sheetUnit)
-            .flatten
+          sheetUnit = Option.unless(ownUnit.isDefined || unitless)(sheetUnit).flatten
         )
+
+    // A text cell that is itself a hit or names a period (`Actual`, `Var`) is a header
+    def headerCell(row: Int, col: Int): Boolean =
+      labs.get((row, col)).exists(l => l.textual && (isHit(l) || l.period.isDefined))
 
     // 1. Row hit x header hit
     val paired = for
@@ -399,7 +424,7 @@ object GridSearch:
       if inLimits(row.row, row.col)
       col <- columnsRightOf(row)
       x <- record(row.row, col).toList
-      if inLimits(row.row, col)
+      if inLimits(row.row, col) && !headerCell(row.row, col)
       (hitRow, head) <- headerHits(col, row.row)
       stack <- stackFor(hitRow, head, col, row.col, row.row).toList
       c <- candidate(row, Some(stack), x, forcedUnder = false).toList

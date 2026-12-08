@@ -152,8 +152,9 @@ object Period:
       if q.month.isDefined then
         if h.month.isDefined then if differ(q.month, h.month) then 0.0 else 1.0 else 0.0
       else if q.quarter.isDefined then
-        if h.month.isDefined then if quarterOfMonth == q.quarter then 0.4 else 0.0
-        else if h.quarter.isDefined then if differ(q.quarter, h.quarter) then 0.0 else 1.0
+        // A quarter label (also under a quarter-end date, `Sep-25 / Q3 2025`) before a month
+        if h.quarter.isDefined then if differ(q.quarter, h.quarter) then 0.0 else 1.0
+        else if h.month.isDefined then if quarterOfMonth == q.quarter then 0.4 else 0.0
         else 0.0
       else if q.half.isDefined then
         if h.quarter.isDefined || h.month.isDefined then

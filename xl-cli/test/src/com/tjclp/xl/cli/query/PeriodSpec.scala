@@ -67,4 +67,8 @@ class PeriodSpec extends FunSuite:
     // a month inside the quarter is finer; outside it, no match
     assertEquals(Period.compat(q3_25, Period(year = Some(2025), month = Some(8)))._1, 0.4)
     assertEquals(Period.compat(q3_25, Period(year = Some(2025), month = Some(12)))._1, 0.0)
+    // a quarter-end date over its quarter label: the quarter decides
+    val sepQ3 = Period(year = Some(2025), quarter = Some(3), month = Some(9))
+    assertEquals(Period.compat(q3_25, sepQ3)._1, 1.0)
+    assertEquals(Period.compat(q3_25.copy(quarter = Some(2)), sepQ3)._1, 0.0)
   }

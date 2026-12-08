@@ -133,3 +133,11 @@ class QueryTextSpec extends FunSuite:
     assertEquals(p.terms, Vector("cogs"))
     assertEquals(p.entity, Vector("acme"))
   }
+
+  test("`of <words>` names an entity only when a file name holds them; `for` always does") {
+    val days = QueryText.parse("Acme days of inventory Q3 2025", vocabulary)
+    assertEquals((days.terms, days.entity), (Vector("day", "inventory"), Vector("acme")))
+    val of = QueryText.parse("revenue of Acme Q3 2025", vocabulary)
+    assertEquals((of.terms, of.entity), (Vector("revenue"), Vector("acme")))
+    assertEquals(QueryText.parse("revenue for Zeta", vocabulary).entity, Vector("zeta"))
+  }
