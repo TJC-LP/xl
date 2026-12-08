@@ -59,7 +59,9 @@ class PeriodSpec extends FunSuite:
     assertEquals(Period.compat(q3_25, Period(quarter = Some(3)))._1, 0.8) // q has a year, h none
     assertEquals(Period.compat(Period(quarter = Some(3)), q3_25), (0.9, true)) // underspecified
     val flavored = q3_25.copy(flavor = Some('B'))
-    assertEquals(Period.compat(flavored, q3_25)._1, 0.8)
+    // an unlabeled column is fair as an actual, not as a budget
+    assertEquals(Period.compat(flavored, q3_25)._1, 0.45)
+    assertEquals(Period.compat(q3_25.copy(flavor = Some('A')), q3_25)._1, 0.8)
     assertEquals(Period.compat(flavored, q3_25.copy(flavor = Some('A')))._1, 0.0)
     assertEquals(Period.compat(q3_25, q3_25), (1.0, false))
     // a month inside the quarter is finer; outside it, no match

@@ -86,6 +86,7 @@ object QueryRender:
       .flatten
     val tail = Vector[(String, ujson.Value)](
       "period" -> str(c.period.filter(_.hasTime).map(_.show)),
+      "unit" -> str(c.unit),
       "score" -> round(c.score),
       "hidden" -> c.hidden.fold[ujson.Value](ujson.Null)(ujson.Bool(_)),
       "alsoAt" -> ujson.Arr.from(a.ranked.alsoAt.map(ujson.Str(_)))
@@ -122,6 +123,7 @@ object QueryRender:
           "searched" -> w.searched
         )
       }),
+      "unsearchedWorkbooks" -> result.unsearched.toDouble,
       "truncatedSheets" -> ujson.Arr.from(result.truncatedSheets.map(ujson.Str(_))),
       "elapsedMs" -> result.elapsedMs.toDouble
     )
@@ -135,7 +137,8 @@ object QueryRender:
       val stack = (cl.text +: cl.parents.map(_.text)).mkString(" / ")
       s"column: $stack (${cl.cell})"
     }
-    (row.toList ++ column.toList :+ f"score ${c.score}%.2f").mkString("   ")
+    val unit = c.unit.map(u => s"unit: $u")
+    (row.toList ++ column.toList ++ unit.toList :+ f"score ${c.score}%.2f").mkString("   ")
 
   private def cellLines(a: AnswerCell, indent: String): Vector[String] =
     val c = a.candidate
@@ -151,6 +154,13 @@ object QueryRender:
 
   /** Text mode: the answer the way a person reads it, or the ranked candidates. */
   def text(result: QueryResult): String =
+    val unsearched = Option.when(result.unsearched > 0)(
+      s"searched ${result.workbooks.size} workbooks; ${result.unsearched} more match and were not " +
+        "opened (name the company or raise --max-workbooks)"
+    )
+    (body(result) +: unsearched.toList.toVector).mkString("\n")
+
+  private def body(result: QueryResult): String =
     result.status match
       case QueryStatus.Ok =>
         val answer = result.answer.toList.toVector.flatMap(cellLines(_, ""))
@@ -163,6 +173,8 @@ object QueryRender:
         val reason = result.reason.fold("")(r => s" (${r.name})")
         val why = result.reason match
           case Some(QueryReason.Period) => "the question names no year and several periods match"
+          case Some(QueryReason.Unsearched) =>
+            "best cells so far; not every matching workbook was searched"
           case _ => "several cells match about equally well"
         (s"ambiguous$reason: $why" +: result.candidates.zipWithIndex.flatMap((a, i) =>
           numbered(a, i)
@@ -171,10 +183,10 @@ object QueryRender:
       case QueryStatus.NotFound =>
         result.reason match
           case Some(QueryReason.NoWorkbook) =>
-            s"not found (no_workbook): no workbook matches ${p(result)}"
-          case _ => s"not found (no_label): no cell matches ${p(result)}"
+            s"not found (no_workbook): no workbook matches ${subject(result)}"
+          case _ => s"not found (no_label): no cell matches ${subject(result)}"
 
-  private def p(result: QueryResult): String =
+  private def subject(result: QueryResult): String =
     val entity = result.parsed.entity
     if entity.nonEmpty && result.status == QueryStatus.NotFound &&
       result.reason.contains(QueryReason.NoWorkbook)

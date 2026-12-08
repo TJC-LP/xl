@@ -6,9 +6,10 @@ import cats.effect.IO
 import munit.CatsEffectSuite
 
 import com.tjclp.xl.{*, given}
-import com.tjclp.xl.addressing.{ARef, CellRange}
+import com.tjclp.xl.addressing.{ARef, CellRange, Column}
 import com.tjclp.xl.cells.CellValue
 import com.tjclp.xl.cli.read.SheetSource
+import com.tjclp.xl.sheets.ColumnProperties
 import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.numfmt.NumFmt
 
@@ -24,9 +25,11 @@ class GridSearchSpec extends CatsEffectSuite:
   private def search(
     sheet: Sheet,
     question: String,
-    merges: Boolean = true
+    merges: Boolean = true,
+    recalc: Boolean = false
   ): IO[Vector[Candidate]] =
-    val wb = Workbook(Vector(sheet))
+    val plain = Workbook(Vector(sheet))
+    val wb = if recalc then plain.recalculate().workbook else plain
     val source = SheetSource.inMemory(wb)
     val ctx = SheetContext(
       "book.xlsx",
@@ -140,5 +143,60 @@ class GridSearchSpec extends CatsEffectSuite:
     search(sheet, "free cash flow").map { cs =>
       assertEquals(cs.map(_.ref.toA1).toSet, Set("B4", "C4"))
       assert(cs.forall(_.underspecified))
+    }
+  }
+
+  test("hidden value cell: found, flagged hidden and scored down") {
+    val sheet = Sheet("Returns")
+      .t("A2", "MOIC")
+      .n("B2", 2.5)
+      .setColumnProperties(Column.from0(1), ColumnProperties(hidden = true))
+    search(sheet, "moic").map { cs =>
+      assertEquals(cs.headOption.map(_.ref.toA1), Some("B2"))
+      assertEquals(cs.headOption.flatMap(_.hidden), Some(true))
+      assertEqualsDouble(cs.headOption.map(_.score).getOrElse(0.0), 0.7, 1e-9)
+    }
+  }
+
+  test("formula period headers count by their cached value; a year shown as 2,025.0 does not") {
+    val sheet = Sheet("Projections")
+      .n("B3", 2025)
+      .put(at("C3"), CellValue.Formula("B3+1", None))
+      .t("A4", "Revenue")
+      .n("B4", 10)
+      .n("C4", 20)
+    val money = CellStyle.default.withNumFmt(NumFmt.Custom("#,##0.0"))
+    val notYear = Sheet("Notes").t("A1", "Units").put(at("B1"), BigDecimal(2025), money)
+    search(sheet, "revenue 2026", recalc = true).map { cs =>
+      assertEquals(cs.headOption.map(_.ref.toA1), Some("C4"))
+    } *> search(notYear, "units 2025", recalc = true).map { cs =>
+      assertEquals(cs, Vector.empty)
+    }
+  }
+
+  test("unit note: from the row label, else from the sheet title") {
+    val sheet = Sheet("P&L")
+      .t("A1", "Income Statement ($ in millions)")
+      .t("B3", "FY2025")
+      .t("A4", "Revenue")
+      .n("B4", 10)
+      .t("A5", "Shipments (000s)")
+      .n("B5", 7)
+    search(sheet, "revenue 2025").map { cs =>
+      assertEquals(cs.headOption.flatMap(_.unit), Some("$ in millions"))
+    } *> search(sheet, "shipments 2025").map { cs =>
+      assertEquals(cs.headOption.flatMap(_.unit), Some("000s"))
+    }
+  }
+
+  test("a label repeated twice in its column (statement and reconciliation) is not penalised") {
+    val sheet = Sheet("P&L")
+      .t("B3", "FY2025")
+      .t("A4", "Net Income")
+      .n("B4", 10)
+      .t("A6", "Net Income")
+      .n("B6", 10)
+    search(sheet, "net income 2025").map { cs =>
+      assertEquals(cs.map(_.score).distinct, Vector(1.0))
     }
   }
