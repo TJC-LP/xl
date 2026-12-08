@@ -1284,11 +1284,21 @@ object WorkbookEvaluator:
         if SheetEvaluator.threadChangesStructure(sheets(idx), q.ref) then
           passCache.structureChanged(q.sheet)
       }
+      val threaded = SheetEvaluator.threadComputed(sheets(idx), q.ref, outcome.value)
+      val sheetValues = values.getOrElse(q.sheet, Map.empty) + (q.ref -> outcome.value)
+      // #949: a legacy array's other cells, written as the constants they are
+      val (sheet, recorded) =
+        if outcome.members.isEmpty then (threaded, sheetValues)
+        else
+          val changed = outcome.members.filter((ref, v) => threaded.cells.valueAt(ref) != v)
+          if changed.nonEmpty then cache.foreach(_.structureChanged(q.sheet))
+          (
+            changed.foldLeft(threaded)((acc, member) => acc.put(member._1, member._2)),
+            sheetValues ++ outcome.members
+          )
       copy(
-        sheets =
-          sheets.updated(idx, SheetEvaluator.threadComputed(sheets(idx), q.ref, outcome.value)),
-        values =
-          values.updated(q.sheet, values.getOrElse(q.sheet, Map.empty) + (q.ref -> outcome.value)),
+        sheets = sheets.updated(idx, sheet),
+        values = values.updated(q.sheet, recorded),
         reasons = outcome.reason.fold(reasons - q)(why => reasons + (q -> why))
       )
 

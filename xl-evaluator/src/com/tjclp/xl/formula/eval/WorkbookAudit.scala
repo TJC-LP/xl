@@ -1,7 +1,7 @@
 package com.tjclp.xl.formula.eval
 
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
-import com.tjclp.xl.cells.{Cell, CellError, CellValue, FormulaKind}
+import com.tjclp.xl.cells.{ArrayMode, Cell, CellError, CellValue, FormulaKind}
 import com.tjclp.xl.formula.Clock
 import com.tjclp.xl.formula.ast.{BinarySpine, TExpr}
 import com.tjclp.xl.formula.functions.{ArgValue, FunctionRegistry}
@@ -96,6 +96,11 @@ object StaleDataTable:
  * text"). They are likely mistakes recalculation cannot catch, and often intentional, so they are
  * never findings.
  *
+ * #949 adds `staleArrayMembers`, a note: the cells of a legacy (CSE) array other than its anchor
+ * are constants in the file, so one whose value differs from what the anchor computes from the
+ * book's saved values (or that is blank) shows an older model. Each anchor evaluates once; one
+ * whose cone reads a volatile function is not checked.
+ *
  * Every bucket is in workbook order — sheet position, then row, then column — so two runs on the
  * same file print the same report. Pure and total.
  */
@@ -115,7 +120,8 @@ final case class WorkbookAudit(
   unconvergedCycles: Vector[SccReport] = Vector.empty,
   inconsistentFormulas: Vector[(QualifiedRef, String)] = Vector.empty,
   formulasOmittingCells: Vector[(QualifiedRef, String)] = Vector.empty,
-  numbersAsText: Vector[(QualifiedRef, String)] = Vector.empty
+  numbersAsText: Vector[(QualifiedRef, String)] = Vector.empty,
+  staleArrayMembers: Vector[(QualifiedRef, String)] = Vector.empty
 ) derives CanEqual:
 
   /**
@@ -157,7 +163,8 @@ final case class WorkbookAudit(
       unconvergedCycles = unconvergedCycles.filter(_.members.exists(_._1 == sheet)),
       inconsistentFormulas = inconsistentFormulas.filter(_._1.sheet == sheet),
       formulasOmittingCells = formulasOmittingCells.filter(_._1.sheet == sheet),
-      numbersAsText = numbersAsText.filter(_._1.sheet == sheet)
+      numbersAsText = numbersAsText.filter(_._1.sheet == sheet),
+      staleArrayMembers = staleArrayMembers.filter(_._1.sheet == sheet)
     )
 
 object WorkbookAudit:
@@ -255,6 +262,10 @@ object WorkbookAudit:
     def memberPairs(scc: Scc): Set[(SheetName, ARef)] = scc.members.map(q => (q.sheet, q.ref)).toSet
     // #865: Excel's error-check rules, sheet by sheet in workbook order (row-major within each)
     val checks = wb.sheets.map(ErrorChecks.of)
+    val maybeVolatile = scanned.iterator.collect {
+      case Finding.Volatile(q) => q
+      case Finding.MaybeVolatile(q) => q
+    }.toSet
 
     WorkbookAudit(
       errorCells = scanned.collect { case Finding.ErrorValue(q, e) => (q, e) }.sortBy(_._1),
@@ -277,24 +288,70 @@ object WorkbookAudit:
       staleDataTables =
         if !checkDataTables then Vector.empty
         else
-          staleDataTablesOf(
-            wb,
-            clock,
-            recalcGraph,
-            counters,
-            // #691: a name chain too deep to resolve may be volatile, so it exempts a table too
-            scanned.iterator.collect {
-              case Finding.Volatile(q) => q
-              case Finding.MaybeVolatile(q) => q
-            }.toSet
-          )
+          // #691: a name chain too deep to resolve may be volatile, so it exempts a table too
+          staleDataTablesOf(wb, clock, recalcGraph, counters, maybeVolatile)
       ,
       dataTablesChecked = checkDataTables,
       unconvergedCycles = unconverged.sortBy(_.members.map((s, r) => QualifiedRef(s, r)).minOption),
       inconsistentFormulas = checks.flatMap(_.inconsistent),
       formulasOmittingCells = checks.flatMap(_.omitsAdjacent),
-      numbersAsText = checks.flatMap(_.numbersAsText)
+      numbersAsText = checks.flatMap(_.numbersAsText),
+      staleArrayMembers = staleArrayMembersOf(wb, clock, recalcGraph, maybeVolatile)
     )
+
+  /**
+   * #949: the non-anchor cells of every legacy (CSE) array whose value differs from the element its
+   * anchor computes from the book's saved values, or that are blank, in workbook order then
+   * row-major. An anchor whose evaluation fails, keeps its saved value (an unloaded external book)
+   * or reads a volatile function anywhere in its cone is not checked.
+   */
+  private def staleArrayMembersOf(
+    wb: Workbook,
+    clock: Clock,
+    graph: RecalcGraph,
+    volatile: Set[QualifiedRef]
+  ): Vector[(QualifiedRef, String)] =
+    wb.sheets.flatMap { sheet =>
+      val anchors = sheet.cells.iterator.collect {
+        case Cell(
+              ref,
+              CellValue.Formula(_, _, FormulaKind.ArrayFormula(range, _, _, ArrayMode.Legacy)),
+              _,
+              _
+            ) if range.cellCount > 1L =>
+          ref
+      }.toVector
+      anchors.flatMap { anchor =>
+        val q = QualifiedRef(sheet.name, anchor)
+        val readsVolatile =
+          volatile.nonEmpty && (volatile(q) || graph.precedents(Set(q), Set.empty).exists(volatile))
+        if readsVolatile then Vector.empty
+        else
+          SheetEvaluator.evaluateCellOutcome(
+            sheet,
+            anchor,
+            Evaluator.instance,
+            clock,
+            Some(wb)
+          ) match
+            case Left(_) => Vector.empty
+            case Right(outcome) =>
+              outcome.members.flatMap { (member, computed) =>
+                val saved = sheet.cells.valueAt(member)
+                if saved != CellValue.Empty && sameValue(saved, computed) then Vector.empty
+                else
+                  Vector(
+                    QualifiedRef(sheet.name, member) ->
+                      (s"cached ${showSaved(saved)}, the array at ${anchor.toA1} computes " +
+                        s"${StaleDataTable.show(computed)} — run xl recalc")
+                  )
+              }
+      }
+    }
+
+  private def showSaved(value: CellValue): String = value match
+    case CellValue.Empty => "blank"
+    case other => StaleDataTable.show(other)
 
   /**
    * #934: the components of `cyclic` that do not converge under `wb`'s iteration settings, each

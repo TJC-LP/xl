@@ -115,7 +115,15 @@ object SheetEvaluator:
    * raised with a diagnostic, the reason — what [[com.tjclp.xl.formula.eval.RecalcResult]] names
    * the cell with.
    */
-  private[formula] final case class CellOutcome(value: CellValue, reason: Option[String])
+  private[formula] final case class CellOutcome(
+    value: CellValue,
+    reason: Option[String],
+    /**
+     * #949: the values of a legacy (CSE) array's other cells, which the anchor's evaluation writes;
+     * empty for every other formula.
+     */
+    members: Vector[(ARef, CellValue)] = Vector.empty
+  )
 
   extension (sheet: Sheet)
     /**
@@ -748,7 +756,13 @@ object SheetEvaluator:
                   // no evaluated array to record.
                   if result.isRight && !mergedSpill && kept.isEmpty then
                     arrayEvaluator.generationMemo.foreach(_.recordSpill(sheet.name, ref, raw))
-                  result
+                  // #949: a legacy array's other cells take their elements now; dynamic spills
+                  // keep their cells (#737)
+                  if kept.isEmpty && arr.mode == ArrayMode.Legacy && arr.ref.cellCount > 1L then
+                    result.map(outcome =>
+                      outcome.copy(members = legacyMembers(sheet, ref, arr.ref, raw, outcome.value))
+                    )
+                  else result
                 }
               // Pass the current cell ref for ROW()/COLUMN() without arguments
               case _ =>
@@ -757,6 +771,42 @@ object SheetEvaluator:
                   externalFallback(value, raw).getOrElse(cellOutcome(expr, raw))
                 }
       case other => scala.util.Right(CellOutcome(other, None))
+
+  /**
+   * #949: the value each other cell of a legacy (CSE) array over `range` shows once its anchor at
+   * `anchor` evaluates to `raw`. Excel's fill rule: a one-row result repeats down the range, a
+   * one-column result across it, a single value (or an error) fills every cell, and a cell past the
+   * result is `#N/A`. A cell of the range that now holds a formula of its own is left alone.
+   */
+  private def legacyMembers(
+    sheet: Sheet,
+    anchor: ARef,
+    range: CellRange,
+    raw: Either[EvalError, Any],
+    anchorValue: CellValue
+  ): Vector[(ARef, CellValue)] =
+    def shown(element: CellValue): CellValue =
+      effectiveValue(EvalResult.toCellValue(element)) match
+        case CellValue.Empty => CellValue.Number(BigDecimal(0))
+        case other => other
+    val r0 = range.start.row.index0
+    val c0 = range.start.col.index0
+    range.cellsRowMajor
+      .filter(member =>
+        member != anchor && (sheet.cells.valueAt(member) match
+          case _: CellValue.Formula => false
+          case _ => true)
+      )
+      .map { member =>
+        val value = raw match
+          case scala.util.Right(ar: ArrayResult) if !ar.isEmpty =>
+            val r = if ar.rows == 1 then 0 else member.row.index0 - r0
+            val c = if ar.cols == 1 then 0 else member.col.index0 - c0
+            if r < ar.rows && c < ar.cols then shown(ar(r, c)) else CellValue.Error(CellError.NA)
+          case _ => anchorValue
+        member -> value
+      }
+      .toVector
 
   /**
    * #961: the saved value of a cached formula whose evaluation failed only because it reached a

@@ -689,6 +689,11 @@ object RecalcResult:
           case f @ CellValue.Formula(_, cached, _) if !cached.contains(computed) =>
             refs += ref
             values += f.copy(cachedValue = Some(computed))
+          case _: CellValue.Formula => ()
+          // #949: a legacy array's other cell, the only constant a pass computes
+          case existing if existing != computed =>
+            refs += ref
+            values += computed
           case _ => ()
       }
       val rewritten = refs.result()

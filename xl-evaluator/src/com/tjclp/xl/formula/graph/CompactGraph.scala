@@ -587,13 +587,32 @@ private[formula] object CompactGraph:
         }
       )
 
+    // #949: a legacy array's other cells are constants its anchor's evaluation writes. A read of
+    // one (point or range) that misses the anchor gets a point read of the anchor, so it orders
+    // after it and an edit upstream of the anchor reaches it. Per sheet, scanned only when the
+    // book has such arrays.
+    val legacyBySheet: Map[Int, Vector[(CellRange, Int)]] =
+      nodes.legacyArrays.groupMap(_._1)((_, range, anchor) => (range, anchor))
+    var i = 0
+    def readLegacyAnchors(s: Int, range: CellRange): Unit =
+      legacyBySheet
+        .get(s)
+        .foreach(_.foreach { (array, anchor) =>
+          if anchor != i && array.intersects(range) &&
+            !range.contains(ARef.from0(nodes.col(anchor), nodes.row(anchor)))
+          then
+            pointSrc += anchor
+            pointDst += i
+        })
+
     val record: (SheetName, CellRange) => Set[QualifiedRef] = (target, range) =>
       val s = nodes.sheetOf(target)
       // a range on a sheet the workbook lacks holds no cell, so it orders nothing
-      if s >= 0 then scratch += intern(s, range)
+      if s >= 0 then
+        scratch += intern(s, range)
+        if legacyBySheet.nonEmpty then readLegacyAnchors(s, range)
       Set.empty
 
-    var i = 0
     while i < f do
       val sheetName = nodes.sheetNames(nodes.sheet(i))
       scratch.clear()
@@ -631,6 +650,7 @@ private[formula] object CompactGraph:
                 if key >= 0L then
                   constKeys += key
                   constReaders += reader
+                if legacyBySheet.nonEmpty then readLegacyAnchors(s, CellRange(p.ref, p.ref))
           }
           scratch.sortDistinct()
           var k = 0
