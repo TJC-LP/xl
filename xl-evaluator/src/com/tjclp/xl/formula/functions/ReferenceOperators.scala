@@ -3,7 +3,7 @@ package com.tjclp.xl.formula.functions
 import com.tjclp.xl.formula.Arity
 import com.tjclp.xl.formula.ast.{RangeForm, TExpr}
 import com.tjclp.xl.formula.eval.{ArrayArithmetic, ArrayResult, EvalError, Evaluator, RangeOperand}
-import com.tjclp.xl.formula.parser.{FormulaParser, ParseError, ReferenceChars}
+import com.tjclp.xl.formula.parser.{ParseError, ReferenceChars}
 
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
 import com.tjclp.xl.cells.{CellError, CellValue}
@@ -613,6 +613,8 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
         ctx.workbook.flatMap { wb =>
           Evaluator.lookupDefinedName(wb, scope.getOrElse(ctx.sheet.name), name).flatMap { dn =>
             val definingSheet = Evaluator.definedNameScope(wb, dn).getOrElse(ctx.sheet)
+            // the body reads on its defining sheet, outside the reader's LET scope
+            val bodyCtx = ctx.copy(sheet = definingSheet, bindings = Map.empty)
             val key = s"${dn.localSheetId.fold("")(_.toString)}!${dn.name.toUpperCase}"
             val revisited = expanding.contains(key) || expanding.sizeIs >= MaxNameExpansion
             def expand(body: Operand): Either[EvalError, Vector[RangeOperand]] =
@@ -623,20 +625,21 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
                     Some(s"defined name '$name' refers to itself")
                   )
                 )
-              else areasWithin(body, ctx.copy(sheet = definingSheet), expanding + key)
-            FormulaParser.parseDefinition(dn.formula).toOption.flatMap {
+              else areasWithin(body, bodyCtx, expanding + key)
+            // the pass's parse of the body, shared with the evaluator's own name resolution
+            Evaluator.parseNameBody(dn.formula, ctx.aggregateMemo).toOption.flatMap {
               case body @ OperatorCall(_) => Some(expand(Right(body.asInstanceOf[TExpr[Any]])))
               // a chain that comes back to a name is a name cycle: its own diagnosis stands
               case TExpr.NameRef(next) if !revisited =>
                 nameAreasWithin(
                   TExpr.RangeLocation.Name(next, None),
-                  ctx.copy(sheet = definingSheet),
+                  bodyCtx,
                   expanding + key
                 )
               case TExpr.SheetNameRef(sheet, next) if !revisited =>
                 nameAreasWithin(
                   TExpr.RangeLocation.Name(next, Some(sheet)),
-                  ctx.copy(sheet = definingSheet),
+                  bodyCtx,
                   expanding + key
                 )
               case _ => None

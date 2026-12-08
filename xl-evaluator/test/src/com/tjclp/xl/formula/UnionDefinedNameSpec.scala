@@ -117,6 +117,19 @@ class UnionDefinedNameSpec extends FunSuite:
     bothModes("=AREAS(nmV)", num(2))
   }
 
+  test("a name whose intersection body names several areas reads them all") {
+    // (A1:B2,C1:D2) A1:D1 is A1:B1 and C1:D1: B1 + C1 + D1
+    val wb = book.withDefinedName("nmJ", "(Sheet1!$A$1:$B$2,Sheet1!$C$1:$D$2) Sheet1!$A$1:$D$1")
+    assertEquals(plain("=SUM(nmJ)", wb), Right(num(13)))
+    assertEquals(plain("=AREAS(nmJ)", wb), Right(num(2)))
+  }
+
+  test("a reader's LET names do not reach a union name's body") {
+    // inside LET, nmK's own reference to nmU still names the workbook name, not the binding
+    val wb = book.withDefinedName("nmK", "nmU,Sheet1!$C$1")
+    assertEquals(plain("=LET(nmU,100,SUM(nmK))", wb), Right(num(13)))
+  }
+
   test("in a value position a union name is #VALUE!, as a written union is") {
     bothModes("=nmU", value)
     bothModes("=nmU+1", value)
