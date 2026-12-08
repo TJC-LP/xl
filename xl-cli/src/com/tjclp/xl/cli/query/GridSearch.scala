@@ -304,6 +304,9 @@ object GridSearch:
 
     def matches(t: String, tokens: Vector[String]): Boolean = Labels.matchIn(t, tokens) > 0.0
 
+    /** A word that may go unmatched in a near match: a weak word or a free word of the question. */
+    def soft(t: String): Boolean = Labels.weakTerms.contains(t) || query.optional.contains(t)
+
     // Cells of a data table (`TABLE()`): what-if results, never answers
     val dataTables: Vector[CellRange] = grid.rows.iterator
       .flatMap(_.iterator)
@@ -336,7 +339,15 @@ object GridSearch:
           }
       })
 
-    /** The nearest heading above a row label, at or left of its column. */
+    // Rows with no cell at all: a blank row after a block's first row ends the block
+    val blankRows: Set[Int] = grid.rows.iterator.zipWithIndex.collect {
+      case (cells, i) if cells.forall(_.isEmpty) => top + i
+    }.toSet
+
+    /**
+     * The nearest heading above a row label, at or left of its column, while its block lasts: a
+     * blank row after the heading's first labelled row ends it.
+     */
     def headingOf(l: Lab): Option[Lab] =
       headings
         .range(math.max(top, l.row - HeadingRows), l.row)
@@ -344,6 +355,11 @@ object GridSearch:
         .toVector
         .reverseIterator
         .find(_.col <= l.col)
+        .filter { h =>
+          ((h.row + 1) until l.row)
+            .dropWhile(blankRows.contains)
+            .forall(r => !blankRows.contains(r))
+        }
 
     def dependent(l: Lab): Boolean =
       l.tokens.nonEmpty && l.tokens.forall(dependentWords.contains)
@@ -378,8 +394,9 @@ object GridSearch:
 
     // Month columns of a header row by their spacing: a quarter-end month right after its three
     // months is the quarter's subtotal (a further repeat is the year's total); quarter-end months
-    // three apart are quarterly columns
-    val cadences: Map[(Int, Int), Cadence] =
+    // three apart are quarterly columns. Each is kept with the month column it is read against:
+    // the month before a subtotal, the month before the subtotal for a year total
+    val cadences: Map[(Int, Int), (Cadence, Int)] =
       labs.values
         .flatMap(l =>
           for
@@ -410,8 +427,13 @@ object GridSearch:
                 else None
               acc :+ kind
             }
-            .zip(seq)
-            .collect { case (Some(k), (l, _)) => (l.row, l.col) -> k }
+            .zip(seq.zipWithIndex)
+            .collect { case (Some(k), ((l, _), i)) =>
+              val ref = k match
+                case Cadence.AnnualTotal => math.max(i - 2, 0)
+                case _ => math.max(i - 1, 0)
+              (l.row, l.col) -> (k, seq(ref)._1.col)
+            }
         }
         .toMap
 
@@ -457,6 +479,24 @@ object GridSearch:
       !l.textual && l.period.exists(_.month.isDefined) &&
         !(grid.range.start.col.index0 to labelCol).exists(c => labs.contains((l.row, c)))
 
+    /**
+     * The words, scenarios and spans of the header labels around a month row in a column (three
+     * rows above it, two below while they hold no data), the month row itself left out.
+     */
+    def columnWords(monthRow: Int, col: Int, labelCol: Int, xRow: Int): Set[String] =
+      val above = (math.max(top, monthRow - 3) until monthRow).toVector
+      val below =
+        ((monthRow + 1) to math.min(monthRow + 2, xRow - 1)).takeWhile(!dataRows.contains(_))
+      (above ++ below).flatMap { r =>
+        (if ctx.mergesKnown then effective(r, col) else fillRight(r, col, labelCol))
+          .filter(_.col > labelCol)
+          .toList
+          .flatMap(l =>
+            l.tokens ++ l.period.flatMap(_.flavor).map(f => s"~$f").toList ++
+              l.period.flatMap(_.special).map(sp => s"#$sp").toList
+          )
+      }.toSet
+
     def stackFor(hitRow: Int, head: Lab, col: Int, labelCol: Int, xRow: Int): Option[Stack] =
       // Text under the header hit, and dates while they fit its period (a month under a merged
       // year header is that month)
@@ -500,12 +540,22 @@ object GridSearch:
         // A month column's cadence, when no label of the stack names a quarter: a quarterly
         // column is also its quarter; a quarter subtotal is the quarter, not the month; a year
         // total is the year
+        // A subtotal or year total holds nothing its month column lacks: a repeated month under
+        // another scenario, span or word (`Mar-25 / Budget` after `Mar-25 / Actual`) stays its month
         val cadence =
           if all.exists(_.period.exists(_.quarter.isDefined)) then None
           else
             all
               .find(_.period.exists(_.month.isDefined))
-              .flatMap(l => cadences.get((l.row, l.col)))
+              .flatMap { m =>
+                cadences.get((m.row, m.col)).collect {
+                  case (k, refCol) if k == Cadence.Quarterly || {
+                        val own = columnWords(m.row, col, labelCol, xRow)
+                        own.subsetOf(columnWords(m.row, refCol, labelCol, xRow))
+                      } =>
+                    k
+                }
+              }
         def quarterOf(p: Period): Option[Int] = p.month.map(m => (m - 1) / 3 + 1)
         val paced = cadence match
           case Some(Cadence.Quarterly) => period.copy(quarter = quarterOf(period))
@@ -626,9 +676,12 @@ object GridSearch:
       val byFile =
         uncovered.filterNot(bySheet.contains).filter(t => Labels.matchIn(t, ctx.fileTokens) > 0.0)
       val unmatched = uncovered.filterNot(t => bySheet.contains(t) || byFile.contains(t))
-      // A near match: only weak words open, and labels that hold nothing the question did not ask
+      // A near match: only weak or free words open, and labels that hold nothing the question did
+      // not ask. A free word left open (`by store`) needs every other word in a label: a sheet or
+      // file name (`Store KPIs`) does not give the breakdown it asks for
+      val freeOpen = unmatched.exists(query.optional.contains)
       val near = unmatched.nonEmpty && unmatched.size <= MaxUnmatched &&
-        unmatched.forall(Labels.weakTerms.contains) &&
+        unmatched.forall(soft) && !(freeOpen && (bySheet.nonEmpty || byFile.nonEmpty)) &&
         Labels.hardExtras(scored, row.tokens).isEmpty &&
         stack.forall(s => Labels.hardExtras(scored, s.tokens).isEmpty)
       // A period column whose stack also names what it holds (`Q3 2026 / Var`) is not flavoured
@@ -767,7 +820,7 @@ object GridSearch:
         !matches(t, l.tokens) && !context.parent.exists(p => matches(t, p.tokens)) &&
           !context.heading.exists(h => matches(t, h.tokens))
       )
-      open.isEmpty || (open.size <= MaxUnmatched && open.forall(Labels.weakTerms.contains) &&
+      open.isEmpty || (open.size <= MaxUnmatched && open.forall(soft) &&
         Labels.hardExtras(scored, l.tokens).isEmpty)
     val fullRows = hits.filter(l => terms.nonEmpty && covered(l).nonEmpty && rowCovers(l))
     val rowOnly = fullRows.flatMap { row =>

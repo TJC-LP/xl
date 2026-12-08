@@ -1051,34 +1051,36 @@ reads: 'P&L'!E35:E38
   of the located workbooks has it; otherwise its words count as ordinary text (`revenue in Q3 2025
   for Acme`). A column with no scenario counts as actuals: `budget` or `forecast` needs a column
   that says so (or the workbook's name), and a variance column (`Q3 2026 / Var`) takes only the
-  scenarios its header row or workbook names. Question words (`which`, `how much`, `did`, `show
-  me`) are dropped; `by`, `per`, `on`, `with` (and a few more) need no label. Every other word must
-  be matched by a label of the cell (its row label, column header, section heading, parent row,
-  sheet or file name), except that one or two weak words (`balance`, `amount`, `value`, `total`,
-  `ending`, `year`, `quarter`, `month`, `fiscal`, `period`, …) may go unmatched when no cell
-  matches every word and the cell's labels hold no word the question did not ask (each costs ×0.8;
-  the cell lists them in `unmatched`). Numbers are words that only an equal number meets (`9x` =
-  `9.0x`, never `10.0x`); comparison and aggregation words (`vs`, `change`, `highest`) are never
-  dropped, so `which segment had the highest revenue` is `not_found`. Synonyms also map `end`,
-  `closing` to `ending`, `opening` to `beginning`, `ex`, `excl` to `excluding` and `last year`,
-  `PY` to one token.
+  scenarios its header row or workbook names. Question words (`which`, `how much`, `did`, `show me`)
+  are dropped. Every word must be matched by a label of the cell (its row label, column header,
+  section heading, parent row, sheet or file name), except that one or two weak words (`balance`,
+  `amount`, `value`, `total`, `ending`, `year`, `quarter`, `month`, `fiscal`, `period`, …) or free
+  words (`by`, `on`, `with` and a few more; not `per`, which names a ratio, and not with a word only
+  the sheet or file name covers) may go unmatched when no cell matches every word and the cell's
+  labels hold no word the question did not ask (each costs ×0.8; the cell lists them in
+  `unmatched`). Numbers are words that only an equal number meets (`9x` = `9.0x`, never `10.0x`);
+  comparison and aggregation words (`vs`, `change`, `highest`) are never dropped, so `which segment
+  had the highest revenue` is `not_found`. Synonyms also map `end`, `closing` to `ending`, `opening`
+  to `beginning`, `ex`, `excl` to `excluding` and `last year`, `PY` to one token.
 - **Layouts** it reads: a *section heading* (the leftmost text of a row with no number, above the
   row label and at or left of its column, at most 60 rows up, outline marks such as `II.` ignored;
-  not in the first two rows) covers words the row label leaves open (`Ending` under `First Lien
-  Debt`), at ×0.95, less when the heading holds words not asked (`First Lien Debt, Net of Cash`
-  loses to `First Lien Debt` for `first lien debt ending`); a heading that names `LTM` or `YTD`
-  gives that span to its rows, so an LTM question reads only that block and a plain one skips it.
-  A row of only `%`, `margin`, `growth`, `YoY` reads the data row just above as its *parent*
-  (`% Margin` under `Gross Profit`). A label repeated under different headings is one label per
-  heading, not a data column. Month columns are read by their spacing: a quarter-end month repeated
-  right after its three months is that quarter's *subtotal* (it answers `Q3 2026`, not `Sep
-  2026`), quarter-end months three apart are *quarterly* columns (they answer both), a further
-  repeat is the year's total; calendar quarters only, and only when no header names a quarter. A
-  year header merged over months does not make them year columns: `FY2025` reads the column whose
-  own label is the year. Year headers shown by a number format count (`FY2018B` on the number
-  2018, `FY'19E` on a date; suffix `F` is a forecast). Cells of a data table (`TABLE()`) are never
-  answers. Not read: two heading levels, headings that carry numbers, group labels in a column left
-  of the row label, fiscal quarters.
+  not in the first two rows; its block ends at the first blank row after its first row) covers words
+  the row label leaves open (`Ending` under `First Lien Debt`), at ×0.95, less when the heading
+  holds words not asked (`First Lien Debt, Net of Cash` loses to `First Lien Debt` for `first lien
+  debt ending`); a heading that names `LTM` or `YTD` gives that span to its rows, so an LTM question
+  reads only that block and a plain one skips it. A row of only `%`, `margin`, `growth`, `YoY` reads
+  the data row just above as its *parent* (`% Margin` under `Gross Profit`). A label repeated under
+  different headings is one label per heading, not a data column. Month columns are read by their
+  spacing: a quarter-end month repeated right after its three months is that quarter's *subtotal*
+  (it answers `Q3 2026`, not `Sep 2026`), quarter-end months three apart are *quarterly* columns
+  (they answer both), a further repeat is the year's total; calendar quarters only, only when no
+  header names a quarter, and only when the repeated column carries no scenario, span or word its
+  month lacks (`Mar-25 / Budget` after `Mar-25 / Actual` stays March). A year header merged over
+  months does not make them year columns: `FY2025` reads the column whose own label is the year.
+  Year headers shown by a number format count (`FY2018B` on the number 2018, `FY'19E` on a date;
+  suffix `F` is a forecast). Cells of a data table (`TABLE()`) are never answers. Not read: two
+  heading levels, headings that carry numbers, group labels in a column left of the row label,
+  fiscal quarters.
 - **Links**: an answer whose formula is only a reference to another sheet (`=Summary!D5`, also
   `=+Summary!$D$5`) is reported at the cell the chain of links reads from (at most 8 links, the
   same value required): its sheet, cell, value, formula and precedents, with `matchedAt` naming
