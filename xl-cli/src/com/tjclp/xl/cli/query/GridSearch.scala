@@ -2,8 +2,10 @@ package com.tjclp.xl.cli.query
 
 import java.time.LocalDate
 
+import scala.collection.immutable.TreeMap
+
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
-import com.tjclp.xl.cells.CellValue
+import com.tjclp.xl.cells.{CellValue, FormulaKind}
 import com.tjclp.xl.cli.read.{CellKind, CellRecord, RecordGrid}
 import com.tjclp.xl.styles.numfmt.NumFmt
 
@@ -29,6 +31,19 @@ final case class SheetContext(
   hiddenKnown: Boolean
 ) derives CanEqual
 
+/**
+ * The cell a link (`=Summary!D5`, followed through further links) reads its value from, when that
+ * cell is on another sheet and holds the same value. `via` names the links in between.
+ */
+final case class LinkOrigin(
+  sheet: SheetName,
+  sheetIndex: Int,
+  ref: ARef,
+  record: CellRecord,
+  via: Vector[String]
+) derives CanEqual:
+  def qualified: String = s"${SheetName.quoteForFormula(sheet.value)}!${ref.toA1}"
+
 /** Hard limits a request puts on where answers and their labels may be. */
 final case class SearchLimits(range: Option[CellRange] = None, headerRow: Option[Int] = None)
     derives CanEqual
@@ -39,7 +54,10 @@ final case class SearchLimits(range: Option[CellRange] = None, headerRow: Option
  * `unit` is the unit its own row or column states (`Revenue ($mm)`, a `$mm` header) or a unit cell
  * right of the value (`x`); `sheetUnit` is the sheet title's note (`$ in millions`), given only
  * when the cell has no unit of its own. A percent or a date (by its labels or number format) takes
- * no unit from its labels and no `sheetUnit`.
+ * no unit from its labels and no `sheetUnit`. `unmatched` holds the weak question words no label
+ * matched (a candidate with any is used only when no candidate matches every word). `origin` is the
+ * cell a link reads from; `matchedAt` is set when the reported cell is that origin and names the
+ * link whose labels matched.
  */
 final case class Candidate(
   file: String,
@@ -54,8 +72,14 @@ final case class Candidate(
   underspecified: Boolean,
   hidden: Option[Boolean],
   unit: Option[String] = None,
-  sheetUnit: Option[String] = None
+  sheetUnit: Option[String] = None,
+  unmatched: Vector[String] = Vector.empty,
+  origin: Option[LinkOrigin] = None,
+  matchedAt: Option[String] = None
 ) derives CanEqual:
+
+  /** Every question word is matched by a label (a full match, not a near one). */
+  def full: Boolean = unmatched.isEmpty
 
   /** `Summary!E18`, `'P&L'!E42`. */
   def qualified: String = s"${SheetName.quoteForFormula(sheet.value)}!${ref.toA1}"
@@ -78,6 +102,29 @@ object GridSearch:
   val UnitRows: Int = 5
 
   private val unitHeader = "^units?$".r
+
+  /** How far above a row its section heading may sit. */
+  val HeadingRows: Int = 60
+
+  /** A context label (heading, parent row) that covers a question word costs this... */
+  val ContextFactor: Double = 0.95
+
+  /** ...times `1 − ContextExtraCost × hard extras / tokens` of the context label. */
+  val ContextExtraCost: Double = 0.6
+
+  /** Each weak word left unmatched multiplies the score by this (at most `MaxUnmatched`). */
+  val UnmatchedFactor: Double = 0.8
+  val MaxUnmatched: Int = 2
+
+  /** An outline mark before a heading (`II.`, `a)`, `3.`), dropped from the heading's words. */
+  private val outlineMark = "(?i)^\\s*(?:[ivxlc]+|[a-z]|\\d{1,2})[.)]\\s+".r
+
+  /** Row labels that only qualify the row above (`% Margin` under `Gross Profit`). */
+  private val dependentWords: Set[String] = Set("%", "margin", "growth", "yoy")
+
+  /** How a month column sits among its neighbours in a header row (see `cadences`). */
+  private enum Cadence derives CanEqual:
+    case Quarterly, Subtotal, AnnualTotal
 
   /** A label cell of the sheet: its normalised tokens and the period it names. */
   final private case class Lab(
@@ -144,11 +191,26 @@ object GridSearch:
     case CellValue.Text(_) | CellValue.RichText(_) => true
     case _ => false
 
-  private val yearShown = "^(?:19|20)\\d{2}[a-zA-Z]?$".r
+  private val fiscalPrefix = "^\\s*(?:fy|cy)".r
+
+  /**
+   * The year a number cell shows when its displayed text is nothing but that year (`2025`, `2025E`,
+   * `FY2018B` by a number format; not `2,025.0`), or a two-digit year shown with an `FY`/`CY`
+   * prefix (`FY'18B` on the number 18).
+   */
+  private def numberYear(n: BigDecimal, shown: String): Option[Period] =
+    if Period.isYear(n) then Period.shownYear(shown).filter(_.year.contains(n.toInt))
+    else if n.isWhole && n >= 0 && n <= 99 && fiscalPrefix
+        .findFirstIn(Labels.clean(shown))
+        .isDefined
+    then Period.shownYear(shown).filter(_.year.contains(2000 + n.toInt))
+    else None
 
   /**
    * Label cells of the grid: text (label-like), dates, and numbers shown as a year (`2025`,
-   * `2025E`; not `2,025.0`). A formula cell counts by its cached value (`=C4+1`, `=EOMONTH(…)`).
+   * `2025E`, `FY2018B`; not `2,025.0`). A date shown as a year (`FY'19E`, `2019`) is that year,
+   * unless another date of its row shows the same year (twelve months formatted `yyyy` stay
+   * months). A formula cell counts by its cached value (`=C4+1`, `=EOMONTH(…)`).
    */
   private def labels(grid: RecordGrid): Map[(Int, Int), Lab] =
     val cells = for
@@ -162,6 +224,17 @@ object GridSearch:
       .distinct
       .map(t => t -> analyse(t))
       .toMap
+    // Dates shown as a year, by (row, year): one per row and year reads as that year
+    val yearDates = records.flatMap { (r, row) =>
+      dateOf(r).flatMap(d =>
+        Period.shownYear(r.formatted).filter(_.year.contains(d.getYear)).map(p => (row, d, p, r))
+      )
+    }
+    val shownAsYear: Map[(Int, Int), Period] = yearDates
+      .groupBy((row, d, _, _) => (row, d.getYear))
+      .values
+      .collect { case Vector((row, _, p, r)) => (row, r.ref.col.index0) -> p }
+      .toMap
     records.flatMap { (r, row) =>
       val col = r.ref.col.index0
       val lab =
@@ -172,15 +245,14 @@ object GridSearch:
             .map((tokens, period) => Lab(row, col, r.raw.trim, tokens, period, textual = true))
         else
           dateOf(r)
-            .map(d =>
-              Lab(row, col, r.formatted, Vector.empty, Some(Period.ofDate(d)), textual = false)
-            )
+            .map { d =>
+              val period = shownAsYear.getOrElse((row, col), Period.ofDate(d))
+              Lab(row, col, r.formatted, Vector.empty, Some(period), textual = false)
+            }
             .orElse(r.value match
-              case CellValue.Number(n) if Period.isYear(n) && yearShown.matches(r.formatted.trim) =>
-                val shown = Period.extract(Labels.clean(r.formatted))._1
-                val period =
-                  shown.filter(_.year.contains(n.toInt)).getOrElse(Period.ofYear(n.toInt))
-                Some(Lab(row, col, r.formatted.trim, Vector.empty, Some(period), textual = false))
+              case CellValue.Number(n) =>
+                numberYear(n, r.formatted)
+                  .map(p => Lab(row, col, r.formatted.trim, Vector.empty, Some(p), textual = false))
               case _ => None)
       lab.map(l => (row, col) -> l)
     }.toMap
@@ -194,6 +266,7 @@ object GridSearch:
   ): Vector[Candidate] =
     val labs = labels(grid)
     val terms = query.terms
+    val scored = query.scored
     val qPeriod = query.period.filterNot(_.isEmpty)
     val top = grid.range.start.row.index0
     val lastCol = grid.range.end.col.index0
@@ -214,9 +287,12 @@ object GridSearch:
       }
 
     def covered(l: Lab): Vector[String] = terms.filter(t => Labels.matchIn(t, l.tokens) > 0.0)
+    // A span (`LTM`) may come from a section heading: a header hit need not name it
     def periodHit(l: Lab): Boolean =
       qPeriod.exists { qp =>
-        (qp.hasTime && l.period.exists(lp => lp.hasTime && Period.compat(qp, lp)._1 > 0.0)) ||
+        def fits(lp: Period) =
+          Period.compat(if lp.special.isEmpty then qp.copy(special = None) else qp, lp)._1 > 0.0
+        (qp.hasTime && l.period.exists(lp => lp.hasTime && fits(lp))) ||
         (qp.flavor.isDefined && l.flavorOnly && l.period.exists(_.flavor == qp.flavor))
       }
     val hits = labs.values
@@ -226,13 +302,118 @@ object GridSearch:
     val hitAt: Set[(Int, Int)] = hits.map(l => (l.row, l.col)).toSet
     def isHit(l: Lab): Boolean = hitAt.contains((l.row, l.col))
 
+    def matches(t: String, tokens: Vector[String]): Boolean = Labels.matchIn(t, tokens) > 0.0
+
+    // Cells of a data table (`TABLE()`): what-if results, never answers
+    val dataTables: Vector[CellRange] = grid.rows.iterator
+      .flatMap(_.iterator)
+      .flatMap(_.formula.map(_.kind))
+      .collect { case dt: FormulaKind.DataTable => dt.ref }
+      .toVector
+    def inDataTable(ref: ARef): Boolean = dataTables.exists(_.contains(ref))
+
+    // Rows that hold a number that is not a label; a heading row holds none
+    val dataRows: Set[Int] = grid.rows.iterator.zipWithIndex.collect {
+      case (cells, i)
+          if cells.exists(r => isNumeric(r) && !labs.contains((top + i, r.ref.col.index0))) =>
+        top + i
+    }.toSet
+
+    // Section headings: the leftmost cell of a row with no number below the title rows, a text
+    // label with words (its outline mark dropped) or one that names a span (`LTM`)
+    val headings: TreeMap[Int, Lab] =
+      TreeMap.from(grid.rows.iterator.zipWithIndex.flatMap { (cells, i) =>
+        val r = top + i
+        Option
+          .when(r >= top + TitleRows && !dataRows.contains(r))(cells.find(!_.isEmpty))
+          .flatten
+          .filter(isText)
+          .flatMap(x => labs.get((r, x.ref.col.index0)).filter(_.textual))
+          .flatMap { l =>
+            analyse(outlineMark.replaceFirstIn(l.text, ""))
+              .filter((tokens, period) => tokens.nonEmpty || period.exists(_.special.isDefined))
+              .map((tokens, period) => r -> l.copy(tokens = tokens, period = period))
+          }
+      })
+
+    /** The nearest heading above a row label, at or left of its column. */
+    def headingOf(l: Lab): Option[Lab] =
+      headings
+        .range(math.max(top, l.row - HeadingRows), l.row)
+        .values
+        .toVector
+        .reverseIterator
+        .find(_.col <= l.col)
+
+    def dependent(l: Lab): Boolean =
+      l.tokens.nonEmpty && l.tokens.forall(dependentWords.contains)
+
+    /** The row a dependent row qualifies: a data row label just above it in its column. */
+    def parentOf(l: Lab): Option[Lab] =
+      if !dependent(l) then None
+      else
+        ((l.row - 1) to math.max(top, l.row - 2) by -1).iterator
+          .flatMap(r => labs.get((r, l.col)))
+          .find(p => p.textual && p.tokens.nonEmpty && dataRows.contains(p.row) && !dependent(p))
+
+    final case class Context(parent: Option[Lab], heading: Option[Lab]):
+      def key: String = parent.fold("")(_.key) + "/" + heading.fold("")(_.key)
+    val noContext = Context(None, None)
+    val contexts: Map[(Int, Int), Context] = labs.collect {
+      case (at, l) if l.textual => at -> Context(parentOf(l), headingOf(l))
+    }
+    def contextOf(l: Lab): Context = contexts.getOrElse((l.row, l.col), noContext)
+
     // How often each label text repeats in its column (a data column, not a label column)
     val repeats: Map[(Int, String), Int] =
       labs.values.groupBy(l => (l.col, l.key)).view.mapValues(_.size).toMap
+    // The same for row labels, each read with its heading and parent row: `Revenue` under five
+    // segment headings is five labels
+    val rowRepeats: Map[(Int, String, String), Int] =
+      labs.values.groupBy(l => (l.col, l.key, contextOf(l).key)).view.mapValues(_.size).toMap
     // Twice is a statement and its reconciliation (`Net Income`); three times is data
     def repeatFactor(l: Lab): Double =
-      val k = repeats.getOrElse((l.col, l.key), 1)
+      val k = rowRepeats.getOrElse((l.col, l.key, contextOf(l).key), 1)
       if k >= 3 then 1.0 / math.sqrt(k.toDouble) else 1.0
+
+    // Month columns of a header row by their spacing: a quarter-end month right after its three
+    // months is the quarter's subtotal (a further repeat is the year's total); quarter-end months
+    // three apart are quarterly columns
+    val cadences: Map[(Int, Int), Cadence] =
+      labs.values
+        .flatMap(l =>
+          for
+            p <- l.period
+            if p.quarter.isEmpty && l.tokens.isEmpty
+            y <- p.year
+            m <- p.month
+          yield (l, y * 12 + m - 1)
+        )
+        .groupBy(_._1.row)
+        .values
+        .flatMap { inRow =>
+          val seq = inRow.toVector.sortBy(_._1.col)
+          def delta(i: Int): Option[Int] =
+            Option.when(i >= 1 && i < seq.size)(seq(i)._2 - seq(i - 1)._2)
+          def quarterEnd(i: Int): Boolean = seq(i)._2 % 3 == 2
+          seq.indices
+            .foldLeft(Vector.empty[Option[Cadence]]) { (acc, i) =>
+              val kind =
+                if delta(i).contains(0) && acc.lastOption.flatten.contains(Cadence.Subtotal) then
+                  Some(Cadence.AnnualTotal)
+                else if delta(i).contains(0) && delta(i - 1).contains(1) &&
+                  delta(i - 2).contains(1) && quarterEnd(i)
+                then Some(Cadence.Subtotal)
+                else if (delta(i).contains(3) || delta(i + 1).contains(3)) &&
+                  !delta(i).contains(1) && !delta(i + 1).contains(1) && quarterEnd(i)
+                then Some(Cadence.Quarterly)
+                else None
+              acc :+ kind
+            }
+            .zip(seq)
+            .collect { case (Some(k), (l, _)) => (l.row, l.col) -> k }
+        }
+        .toMap
 
     def hiddenAt(row: Int, col: Int): Option[Boolean] =
       Option.when(ctx.hiddenKnown)(grid.hiddenRows.contains(row) || grid.hiddenCols.contains(col))
@@ -271,12 +452,26 @@ object GridSearch:
       l.col != col ||
         grid.at(l.row, l.col).flatMap(_.mergedInto).exists(m => m.start.col != m.end.col)
 
+    /** A date in a header row (no label at or left of the row-label column). */
+    def headerDate(l: Lab, labelCol: Int): Boolean =
+      !l.textual && l.period.exists(_.month.isDefined) &&
+        !(grid.range.start.col.index0 to labelCol).exists(c => labs.contains((l.row, c)))
+
     def stackFor(hitRow: Int, head: Lab, col: Int, labelCol: Int, xRow: Int): Option[Stack] =
+      // Text under the header hit, and dates while they fit its period (a month under a merged
+      // year header is that month)
       val below = ((hitRow + 1) to math.min(hitRow + 2, xRow - 1)).iterator
         .map(r => effective(r, col))
-        .takeWhile(_.exists(_.textual))
+        .takeWhile(_.exists(l => l.textual || headerDate(l, labelCol)))
         .flatten
-        .toVector
+        .foldLeft((Vector.empty[Lab], head.period.getOrElse(Period.empty), false)) {
+          case ((acc, p, stopped), l) =>
+            val merged = l.period.fold(Option(p))(p.merge)
+            if stopped then (acc, p, true)
+            else if l.textual then (acc :+ l, merged.getOrElse(p), false)
+            else merged.fold((acc, p, true))(m => (acc :+ l, m, false))
+        }
+        ._1
       val parents = ((hitRow - 1) to math.max(hitRow - 3, top) by -1).toVector.flatMap { r =>
         (if ctx.mergesKnown then effective(r, col) else fillRight(r, col, labelCol))
           .filter(_.col > labelCol)
@@ -302,7 +497,22 @@ object GridSearch:
           if merged.month.isDefined && merged.quarter.isDefined && !ownQuarter then
             merged.copy(quarter = None)
           else merged
-        Stack(head, below ++ parents, period, all.flatMap(_.tokens).distinct)
+        // A month column's cadence, when no label of the stack names a quarter: a quarterly
+        // column is also its quarter; a quarter subtotal is the quarter, not the month; a year
+        // total is the year
+        val cadence =
+          if all.exists(_.period.exists(_.quarter.isDefined)) then None
+          else
+            all
+              .find(_.period.exists(_.month.isDefined))
+              .flatMap(l => cadences.get((l.row, l.col)))
+        def quarterOf(p: Period): Option[Int] = p.month.map(m => (m - 1) / 3 + 1)
+        val paced = cadence match
+          case Some(Cadence.Quarterly) => period.copy(quarter = quarterOf(period))
+          case Some(Cadence.Subtotal) => period.copy(quarter = quarterOf(period), month = None)
+          case Some(Cadence.AnnualTotal) => period.copy(quarter = None, month = None)
+          case None => period
+        Stack(head, below ++ parents, paced, all.flatMap(_.tokens).distinct)
       }
 
     // Title rows: they cover non-finance words (`Acme Robotics`)
@@ -399,27 +609,43 @@ object GridSearch:
       forcedUnder: Boolean
     ): Option[Candidate] =
       val stackTokens = stack.fold(Vector.empty[String])(_.tokens)
-      val uncovered = terms.filter(t =>
-        Labels.matchIn(t, row.tokens) == 0.0 && Labels.matchIn(t, stackTokens) == 0.0
+      // Words the row label and the column stack leave open may be covered by the row's parent
+      // row, then its section heading, then the sheet or file names
+      val context = contextOf(row)
+      val open = terms.filter(t => !matches(t, row.tokens) && !matches(t, stackTokens))
+      val byParent =
+        context.parent.fold(Vector.empty[String])(p => open.filter(matches(_, p.tokens)))
+      val byHeading = context.heading.fold(Vector.empty[String])(h =>
+        open.filterNot(byParent.contains).filter(matches(_, h.tokens))
       )
+      val uncovered = open.filterNot(t => byParent.contains(t) || byHeading.contains(t))
       val bySheet = uncovered.filter(t =>
         Labels.matchIn(t, ctx.sheetTokens) > 0.0 ||
           (!Labels.lexicon.contains(t) && titleTokens.contains(t))
       )
       val byFile =
         uncovered.filterNot(bySheet.contains).filter(t => Labels.matchIn(t, ctx.fileTokens) > 0.0)
+      val unmatched = uncovered.filterNot(t => bySheet.contains(t) || byFile.contains(t))
+      // A near match: only weak words open, and labels that hold nothing the question did not ask
+      val near = unmatched.nonEmpty && unmatched.size <= MaxUnmatched &&
+        unmatched.forall(Labels.weakTerms.contains) &&
+        Labels.hardExtras(scored, row.tokens).isEmpty &&
+        stack.forall(s => Labels.hardExtras(scored, s.tokens).isEmpty)
       // A period column whose stack also names what it holds (`Q3 2026 / Var`) is not flavoured
       val selfNamed = stack.exists(s => s.period.hasTime && s.tokens.nonEmpty)
+      // A heading that names a span (`Rolling LTM`) gives it to the rows under it
+      val headingSpan = context.heading.flatMap(_.period).flatMap(_.special)
       val merged = stack
         .fold(Option(row.period.getOrElse(Period.empty)))(s =>
           row.period.fold(Option(s.period))(s.period.merge)
         )
         .map(p => if p.flavor.isEmpty && !selfNamed then p.copy(flavor = contextFlavor) else p)
+        .map(p => if p.special.isEmpty then p.copy(special = headingSpan) else p)
       val xRow = x.ref.row.index0
       val xCol = x.ref.col.index0
       for
         period <- merged
-        if uncovered.size == bySheet.size + byFile.size
+        if unmatched.isEmpty || near
         (periodFactor, under) <- qPeriod match
           case Some(qp) =>
             // A variance column (`Q3 2026 / Var`) compares the scenarios beside it in its group
@@ -473,10 +699,18 @@ object GridSearch:
         val ownUnit = labelUnit.orElse(unitCell)
         val structure = (if isText(x) then 0.5 else 1.0) *
           (if hidden.contains(true) then 0.7 else 1.0) * repeatFactor(row)
-        val context =
+        val names =
           (if bySheet.nonEmpty then 0.95 else 1.0) * (if byFile.nonEmpty then 0.8 else 1.0)
-        val score = Labels.score(terms, row.tokens) *
-          stack.fold(1.0)(s => Labels.score(terms, s.tokens)) * periodFactor * structure * context
+        // Each context label used costs a little, more when it holds words not asked for
+        val contextUsed = context.parent.filter(_ => byParent.nonEmpty).toList ++
+          context.heading.filter(_ => byHeading.nonEmpty).toList
+        val contextFactor = contextUsed.map { l =>
+          ContextFactor *
+            (1.0 - ContextExtraCost * Labels.hardExtras(scored, l.tokens).size / l.tokens.size)
+        }.product
+        val score = Labels.score(scored, row.tokens) *
+          stack.fold(1.0)(s => Labels.score(scored, s.tokens)) * periodFactor * structure *
+          names * contextFactor * math.pow(UnmatchedFactor, unmatched.size.toDouble)
         Candidate(
           file = ctx.file,
           sheet = ctx.sheet,
@@ -505,7 +739,8 @@ object GridSearch:
           underspecified = under || forcedUnder,
           hidden = hidden,
           unit = ownUnit,
-          sheetUnit = Option.unless(ownUnit.isDefined || unitless)(sheetUnit).flatten
+          sheetUnit = Option.unless(ownUnit.isDefined || unitless)(sheetUnit).flatten,
+          unmatched = unmatched
         )
 
     // A text cell that is itself a hit or names a period (`Actual`, `Var`) is a header
@@ -524,8 +759,17 @@ object GridSearch:
       c <- candidate(row, Some(stack), x, forcedUnder = false).toList
     yield c
 
-    // 2. Rows whose label alone covers every term: key-value, or one cell per period column
-    val fullRows = hits.filter(l => terms.nonEmpty && covered(l).size == terms.size)
+    // 2. Rows whose label (with its parent row and heading) covers every term, or all but one or
+    //    two weak words: key-value, or one cell per period column
+    def rowCovers(l: Lab): Boolean =
+      val context = contextOf(l)
+      val open = terms.filter(t =>
+        !matches(t, l.tokens) && !context.parent.exists(p => matches(t, p.tokens)) &&
+          !context.heading.exists(h => matches(t, h.tokens))
+      )
+      open.isEmpty || (open.size <= MaxUnmatched && open.forall(Labels.weakTerms.contains) &&
+        Labels.hardExtras(scored, l.tokens).isEmpty)
+    val fullRows = hits.filter(l => terms.nonEmpty && covered(l).nonEmpty && rowCovers(l))
     val rowOnly = fullRows.flatMap { row =>
       val rowPeriodOk = qPeriod.forall(qp =>
         !qp.hasTime || row.period.exists(rp => rp.hasTime && Period.compat(qp, rp)._1 > 0.0)
@@ -565,10 +809,11 @@ object GridSearch:
         )
     }
 
-    // Several labels reaching one cell: keep the best
+    // Several labels reaching one cell: keep the best (a full match before a near one)
     (paired ++ rowOnly)
+      .filterNot(c => inDataTable(c.ref))
       .groupBy(_.ref)
       .values
-      .flatMap(_.sortBy(c => -c.score).headOption)
+      .flatMap(_.sortBy(c => (if c.full then 0 else 1, -c.score)).headOption)
       .toVector
       .sortBy(c => (-c.score, c.ref.row.index0, c.ref.col.index0))

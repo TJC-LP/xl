@@ -106,3 +106,26 @@ class RankingSpec extends FunSuite:
     assertEquals(none.status, QueryStatus.NotFound)
     assertEquals(none.reason, Some(QueryReason.NoLabel))
   }
+
+  test("near matches (a weak word unmatched) count only when no candidate matches every word") {
+    val full = cand("a.xlsx", "S", "B2", 1, 0.6)
+    val near = cand("a.xlsx", "S", "B3", 2, 0.8).copy(unmatched = Vector("balance"))
+    assertEquals(
+      Ranking.rank(Vector(full, near), 5, runnersUp = false).answer.map(_.candidate.ref.toA1),
+      Some("B2")
+    )
+    assertEquals(
+      Ranking.rank(Vector(near), 5, runnersUp = false).answer.map(_.candidate.ref.toA1),
+      Some("B3")
+    )
+  }
+
+  test("bare references: `=+Sheet!$E$42` and `=(D5)` are links; arithmetic is not") {
+    val s = SheetName.unsafe("Dashboard")
+    val e42 = ARef.parse("E42").toOption.get
+    assertEquals(Ranking.bareTarget("=+Summary!$E$42", s), Some(SheetName.unsafe("Summary") -> e42))
+    assertEquals(Ranking.bareTarget("=('P&L'!E42)", s), Some(SheetName.unsafe("P&L") -> e42))
+    assertEquals(Ranking.bareTarget("=(E42)", s), Some(s -> e42))
+    assertEquals(Ranking.bareTarget("=Summary!E42*2", s), None)
+    assertEquals(Ranking.bareTarget("=E42+E43", s), None)
+  }

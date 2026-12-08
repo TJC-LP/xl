@@ -311,3 +311,99 @@ class QueryCliSpec extends CatsEffectSuite:
       assert(run.stderr.contains("--dir is an option of query"), run.stderr)
     }
   }
+
+  private def withLayouts[A](f: Path => IO[A]): IO[A] =
+    Resource
+      .make(IO.blocking(Files.createTempDirectory("xl-query-layouts-")))(TestFixtures.delete)
+      .use(d => QueryFixtures.writeLayouts(d) *> f(d))
+
+  private def data(args: String*): IO[ujson.Value] =
+    CliHarness.run(args*).map(run => ujson.read(run.stdout)("data"))
+
+  test("a link answers with the cell it reads from; a sheet hint keeps the link") {
+    withLayouts { d =>
+      for
+        source <- data("query", "Pembroke liquidity headroom", "--dir", d.toString, "--json")
+        link <- data(
+          "query",
+          "Pembroke liquidity headroom in Dashboard",
+          "--dir",
+          d.toString,
+          "--json"
+        )
+        text <- CliHarness.run("query", "Pembroke liquidity headroom", "--dir", d.toString)
+      yield
+        val a = source("answer")
+        assertEquals(a("ref").str, "Debt!D10")
+        assertEquals(a("formula").str, "=75-D9")
+        assertEquals(a("matchedAt").str, "Dashboard!C4")
+        assertEquals(a("alsoAt").arr.map(_.str).toVector, Vector("Dashboard!C4", "Summary!D5"))
+        assertEquals(a("rowLabel")("text").str, "Liquidity headroom")
+        assertEquals(a("precedents")(0)("ref").str, "Debt!D9")
+        val l = link("answer")
+        assertEquals(l("ref").str, "Dashboard!C4")
+        assertEquals(l("matchedAt"), ujson.Null)
+        assertEquals(l("source").str, "Debt!D10")
+        assert(text.stdout.contains("labels at: Dashboard!C4"), text.stdout)
+    }
+  }
+
+  test("a link with a stale cache, or to its own sheet, stays the answer") {
+    Resource
+      .make(IO.blocking(Files.createTempDirectory("xl-query-links-")))(TestFixtures.delete)
+      .use { d =>
+        import com.tjclp.xl.{*, given}
+        import com.tjclp.xl.addressing.ARef
+        import com.tjclp.xl.cells.CellValue
+        def at(a1: String) = ARef.parse(a1).fold(e => sys.error(e), identity)
+        def cached(expr: String, v: Int) =
+          CellValue.Formula(expr, Some(CellValue.Number(BigDecimal(v))))
+        val data1 = Sheet("Data")
+          .put(at("A2"), CellValue.Text("Revenue"))
+          .put(at("B2"), CellValue.Number(BigDecimal(100)))
+          .put(at("A3"), CellValue.Text("Opening cash"))
+          .put(at("B3"), CellValue.Number(BigDecimal(5)))
+          .put(at("A4"), CellValue.Text("Closing cash"))
+          .put(at("B4"), cached("B3", 5))
+        val summary = Sheet("Summary")
+          .put(at("A2"), CellValue.Text("Headline revenue"))
+          .put(at("B2"), cached("Data!B2", 90))
+        for
+          _ <- com.tjclp.xl.io.ExcelIO
+            .instance[IO]
+            .write(Workbook(Vector(data1, summary)), d.resolve("acme_links.xlsx"))
+          stale <- data("query", "Acme headline revenue", "--dir", d.toString, "--json")
+          own <- data("query", "Acme closing cash", "--dir", d.toString, "--json")
+        yield
+          assertEquals(stale("answer")("ref").str, "Summary!B2")
+          assertEquals(stale("answer")("matchedAt"), ujson.Null)
+          assertEquals(own("answer")("ref").str, "Data!B4")
+      }
+  }
+
+  test("a sheet wider than 200 columns is searched whole; the cell budget still clips") {
+    withLayouts { d =>
+      CliHarness.run("query", "Tamarack revenue Mar 2029", "--dir", d.toString, "--json").map {
+        run =>
+          val env = ujson.read(run.stdout)
+          assertEquals(env("data")("answer")("cell").str, "HX6")
+          assertEquals(env("data")("truncatedSheets").arr.size, 0)
+          assert(!env("warnings").arr.exists(_("code").str == "TRUNCATED"), env.toString)
+      }
+    } *> IO {
+      val wide = com.tjclp.xl.addressing.CellRange.parse("A1:ZZ6").toOption.get
+      assertEquals(CellQuery.clip(wide), wide)
+      val big = com.tjclp.xl.addressing.CellRange.parse("A1:OJ9000").toOption.get
+      // 5,000 rows leave room for 300 columns
+      assertEquals(CellQuery.clip(big).toA1, "A1:KN5000")
+    }
+  }
+
+  test("near matches carry their unmatched words") {
+    withLayouts { d =>
+      data("query", "Larkspur total revenue FY2025", "--dir", d.toString, "--json").map { data =>
+        assertEquals(data("answer")("cell").str, "S8")
+        assertEquals(data("answer")("unmatched").arr.map(_.str).toVector, Vector("total"))
+      }
+    }
+  }
