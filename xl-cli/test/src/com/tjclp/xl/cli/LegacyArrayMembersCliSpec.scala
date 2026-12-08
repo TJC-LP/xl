@@ -96,6 +96,23 @@ class LegacyArrayMembersCliSpec extends CatsEffectSuite:
       assertEquals(c1, Some(num(61)))
   }
 
+  test("batch that renames the sheet and edits an input still rewrites the array's other cell") {
+    for
+      src <- source(book())
+      out <- outPath()
+      run <- CliHarness.run(
+        List("-f", src.toString, "-o", out.toString, "batch", "-"),
+        """[{"op":"rename-sheet","from":"S","to":"Model"},""" +
+          """{"op":"put","sheet":"Model","ref":"A2","value":30}]"""
+      )
+      b3 <- value(out, ref"B3")
+      c1 <- value(out, ref"C1")
+    yield
+      ok(run)
+      assertEquals(b3, Some(num(60)))
+      assertEquals(c1, Some(num(61)))
+  }
+
   test("a structural edit rewrites a stale array cell whose anchor it recomputes") {
     // {=D1:D2*2} over B2:B3 with B3 stale; inserting column C moves the inputs, not the array
     val wb = Workbook(

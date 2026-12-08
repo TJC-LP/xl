@@ -73,6 +73,32 @@ class LegacyArrayMembersSpec extends FunSuite:
     assertEquals(value(result.workbook, ref"C2"), Some(num(60)))
   }
 
+  test("an anchor xl cannot evaluate blocks its own readers, not readers of its other cells") {
+    // {=LINEST(A1:A2,A1:A2)} over B2:C2 has no spec in xl, so the anchor fails. C2 keeps its saved
+    // 7, D1 reads it and computes 14; D2 reads the anchor itself and is blocked.
+    val wb = Workbook(
+      Vector(
+        Sheet(S)
+          .put(ref"A1", num(1))
+          .put(ref"A2", num(2))
+          .put(ref"B2", cse("LINEST(A1:A2,A1:A2)", CellRange(ref"B2", ref"C2"), 1))
+          .put(ref"C2", num(7))
+          .put(ref"D1", CellValue.Formula("C2*2", Some(num(14))))
+          .put(ref"D2", CellValue.Formula("B2*2", Some(num(2))))
+      )
+    )
+    val edited = Workbook(Vector(wb.sheets.head.put(ref"A1", num(3))))
+    List(wb.recalculate(), edited.recalculateAfterEdit(S, Set(ref"A1"), RecalcOptions()))
+      .foreach { result =>
+        val failed = result.errors.map(_.ref).toSet
+        assert(failed.contains(ref"B2"), result.errors)
+        assert(failed.contains(ref"D2"), result.errors)
+        assert(!failed.contains(ref"D1"), result.errors)
+        assertEquals(value(result.workbook, ref"C2"), Some(num(7)))
+        assertEquals(value(result.workbook, ref"D1"), Some(num(14)))
+      }
+  }
+
   test("a lookup whose column index is an array cell keeps its whole table (no stale fold)") {
     // {=A1:A2+1} over B2:B3; A5 looks up column B3 of D10:F10, where F10 computes from A2. The
     // edit moves B3 from 2 to 3, so A5 must order after F10 (below it), not fold on the stale 2.
@@ -261,4 +287,11 @@ class LegacyArrayMembersSpec extends FunSuite:
       volatileInput.fold(e => fail(e.toString), _.audit.staleArrayMembers),
       Vector.empty
     )
+    // an array in a cycle (A1 reads B3, the array reads A1): recalculation's fixpoint does not
+    // rewrite its cells, so audit does not ask for a recalc that cannot clear the note
+    val circular = book(a2 = 30).update(
+      S,
+      _.put(ref"A1", CellValue.Formula("B3*0+10", Some(num(10))))
+    )
+    assertEquals(circular.fold(e => fail(e.toString), _.audit.staleArrayMembers), Vector.empty)
   }

@@ -306,7 +306,8 @@ object WorkbookAudit:
       formulasOmittingCells = checks.flatMap(_.omitsAdjacent),
       numbersAsText = checks.flatMap(_.numbersAsText),
       sumproductTails = sumproductTailsOf(wb, clock, parses, counters),
-      staleArrayMembers = staleArrayMembersOf(wb, clock, recalcGraph, maybeVolatile)
+      staleArrayMembers =
+        staleArrayMembersOf(wb, clock, recalcGraph, maybeVolatile, cyclic.flatMap(_.members).toSet)
     )
 
   /**
@@ -393,13 +394,15 @@ object WorkbookAudit:
    * #949: the non-anchor cells of every legacy (CSE) array whose value differs from the element its
    * anchor computes from the book's saved values, or that are blank, in workbook order then
    * row-major. An anchor whose evaluation fails, keeps its saved value (an unloaded external book)
-   * or reads a volatile function anywhere in its cone is not checked.
+   * or reads a volatile function anywhere in its cone is not checked; nor is one in a cycle, whose
+   * elements a recalculation's fixpoint does not rewrite.
    */
   private def staleArrayMembersOf(
     wb: Workbook,
     clock: Clock,
     graph: RecalcGraph,
-    volatile: Set[QualifiedRef]
+    volatile: Set[QualifiedRef],
+    cyclic: Set[QualifiedRef]
   ): Vector[(QualifiedRef, String)] =
     // the volatile cells and everything downstream of them, walked once for every anchor
     lazy val volatileCone: Set[QualifiedRef] =
@@ -417,7 +420,7 @@ object WorkbookAudit:
       anchors
         .flatMap { anchor =>
           val q = QualifiedRef(sheet.name, anchor)
-          if volatileCone(q) then Vector.empty
+          if cyclic(q) || volatileCone(q) then Vector.empty
           else
             SheetEvaluator.evaluateCellOutcome(
               sheet,

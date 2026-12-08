@@ -61,6 +61,12 @@ private[formula] final class CompactGraph private (
   constReaders: IArray[Int],
   val parses: FormulaParses,
   /**
+   * #949: point edges (packed `src << 32 | dst`) that only order a reader of a legacy array's other
+   * cell after the array's anchor. The reader reads the cell's saved value when the anchor fails,
+   * so a failure walk ([[reach]] with `valueOnly`) does not follow them.
+   */
+  orderingOnly: Set[Long],
+  /**
    * A VLOOKUP/HLOOKUP was narrowed to the strip picked by a selector cell that a data table
    * substitutes. Right for recalculation (the cell holds that value); a what-if pass over that
    * input needs the graph built `whatIfSafe`.
@@ -154,9 +160,11 @@ private[formula] final class CompactGraph private (
   /**
    * Every formula reachable from `seeds` (formula ids) along the edges, the seeds excluded, never
    * entering a formula of `skip`. The legacy `qualifiedTransitiveDependents` over formula edges.
+   * With `valueOnly`, the ordering-only edges ([[orderingOnly]]) are not followed.
    */
   @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-  def reach(seeds: BitSet, skip: BitSet): Reach =
+  def reach(seeds: BitSet, skip: BitSet, valueOnly: Boolean = false): Reach =
+    val filtered = valueOnly && orderingOnly.nonEmpty
     val n = nodeCount
     val f = formulaCount
     val visited = new Array[Boolean](n)
@@ -179,7 +187,9 @@ private[formula] final class CompactGraph private (
       while e < end do
         val s = succDst(e)
         work += 1
-        if !visited(s) && !(s < f && skip.contains(s)) then
+        if !visited(s) && !(s < f && skip.contains(s)) &&
+          !(filtered && u < f && orderingOnly.contains((u.toLong << 32) | s.toLong))
+        then
           visited(s) = true
           queue(tail) = s
           tail += 1
@@ -497,6 +507,7 @@ private[formula] object CompactGraph:
     reach: Array[Int]
   ):
     /** `f(range, anchor)` for each array with a row in `[row0, row1]`. */
+    @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
     def foreachTouching(row0: Int, row1: Int)(f: (CellRange, Int) => Unit): Unit =
       // the last array starting at or above row1
       var lo = 0
@@ -615,6 +626,7 @@ private[formula] object CompactGraph:
     val rangeIds = mutable.HashMap.empty[(Int, Long, Long), Int]
     val rSheet, rRow0, rCol0, rRow1, rCol1 = new IntBuf()
     val pointSrc, pointDst = new IntBuf()
+    val orderSrc, orderDst = new IntBuf()
     val readerRange, readerDst = new IntBuf()
     val constKeys = new LongBuf()
     val constReaders = new IntBuf()
@@ -653,8 +665,8 @@ private[formula] object CompactGraph:
             if anchor != i && array.intersects(range) &&
               !range.contains(ARef.from0(nodes.col(anchor), nodes.row(anchor)))
             then
-              pointSrc += anchor
-              pointDst += i
+              orderSrc += anchor
+              orderDst += i
         })
 
     val record: (SheetName, CellRange) => Set[QualifiedRef] = (target, range) =>
@@ -782,6 +794,21 @@ private[formula] object CompactGraph:
     while i < pointSrc.length do
       edge(pointSrc(i), pointDst(i))
       i += 1
+    // #949: ordering edges join the CSR; the pairs no real read also makes are ordering-only
+    val orderingOnly =
+      if orderSrc.length == 0 then Set.empty[Long]
+      else
+        val pairs = mutable.HashSet.empty[Long]
+        i = 0
+        while i < orderSrc.length do
+          edge(orderSrc(i), orderDst(i))
+          pairs += (orderSrc(i).toLong << 32) | orderDst(i).toLong
+          i += 1
+        i = 0
+        while i < pointSrc.length do
+          pairs -= (pointSrc(i).toLong << 32) | pointDst(i).toLong
+          i += 1
+        pairs.toSet
     coveredKeys.foreach { key =>
       val ids = idsOf.getOrElse(key, Array.emptyIntArray)
       val m = ids.length
@@ -888,6 +915,7 @@ private[formula] object CompactGraph:
       IArray.unsafeFromArray(constKeys.toArray),
       IArray.unsafeFromArray(constReaders.toArray),
       FormulaParses.of(nodes, texts, IArray.unsafeFromArray(parsed)),
+      orderingOnly,
       narrowed
     )
 

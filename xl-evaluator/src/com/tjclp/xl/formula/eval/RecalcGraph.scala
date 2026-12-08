@@ -46,6 +46,18 @@ private[eval] final class RecalcGraph private (graph: CompactGraph, counters: Re
       refs(reach.formulas)
 
   /**
+   * [[dependents]] as a failure walk (#949): a reader of a legacy array's other cell is not reached
+   * through the array's anchor, since it reads the cell's saved value when the anchor fails.
+   * Readers of the anchor cell itself are reached as before.
+   */
+  def valueDependents(seeds: Set[QualifiedRef], skip: Set[QualifiedRef]): Set[QualifiedRef] =
+    if seeds.isEmpty then Set.empty
+    else
+      val reach = graph.reach(ids(seeds), ids(skip), valueOnly = true)
+      counters.add(RecalcCounters.Counter.GraphWork, reach.work)
+      refs(reach.formulas)
+
+  /**
    * The canonical order (the lexicographically smallest topological order in grid order) of every
    * formula outside `removed`, or the formulas it could not order.
    */

@@ -132,7 +132,7 @@ object DependentRecalculation:
             wb,
             Map.empty,
             cycleErrors ++ failures,
-            graph.dependents,
+            graph.valueDependents,
             Vector.empty,
             Map.empty,
             graph.parses
@@ -203,7 +203,7 @@ object DependentRecalculation:
               wb,
               values,
               errors,
-              graph.dependents,
+              graph.valueDependents,
               Vector.empty,
               reasons,
               graph.parses

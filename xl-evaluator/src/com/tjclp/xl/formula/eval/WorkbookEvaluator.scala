@@ -1250,7 +1250,7 @@ object WorkbookEvaluator:
             wb,
             successful,
             failures,
-            graph.dependents,
+            graph.valueDependents,
             cycleReports,
             reasons,
             parsesOf(generationMemo)

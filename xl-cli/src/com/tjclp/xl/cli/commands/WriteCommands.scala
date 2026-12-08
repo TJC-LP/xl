@@ -1559,10 +1559,30 @@ object WriteCommands:
    * states of the same workbook. Sheets that did not exist before are dirty in full.
    */
   private def changedRefs(before: Workbook, after: Workbook): Map[SheetName, Set[ARef]] =
+    diffRefs(before, after, renamed = false)
+
+  /**
+   * #949: the cells an edit wrote, which keep their values through the recalculation: as
+   * [[changedRefs]], but a sheet renamed in place (its old name gone, at the same position) is
+   * compared with its old self, so a rename does not pin every cell on it.
+   */
+  private def writtenRefs(before: Workbook, after: Workbook): Map[SheetName, Set[ARef]] =
+    diffRefs(before, after, renamed = true)
+
+  private def diffRefs(
+    before: Workbook,
+    after: Workbook,
+    renamed: Boolean
+  ): Map[SheetName, Set[ARef]] =
     val previous = before.sheets.map(s => s.name -> s).toMap
-    after.sheets.iterator
-      .map { sheet =>
-        previous.get(sheet.name) match
+    val current = after.sheets.iterator.map(_.name).toSet
+    after.sheets.iterator.zipWithIndex
+      .map { (sheet, index) =>
+        val old = previous.get(sheet.name).orElse {
+          if renamed then before.sheets.lift(index).filterNot(s => current.contains(s.name))
+          else None
+        }
+        old match
           case None => sheet.name -> sheet.cells.refs.toSet
           case Some(old) =>
             val refs = (old.cells.refs.toSet ++ sheet.cells.refs.toSet).filter { r =>
@@ -1777,7 +1797,12 @@ object WriteCommands:
     }.toMap
     // #949: cells a content edit wrote keep their values; a structural edit moves cells, writes none
     val (result, cone) =
-      recalcWithCone(edited, seeds, clock, if pinWrites then changed else Map.empty)
+      recalcWithCone(
+        edited,
+        seeds,
+        clock,
+        if pinWrites then writtenRefs(before, edited) else Map.empty
+      )
     val written = applyConeCaches(edited, result.workbook, cone)
     (written, scopeToCone(result, cone, written))
 
