@@ -2329,10 +2329,12 @@ private class EvaluatorImpl(
     // through operators, coercions, names, LET and nested element-wise calls. Supported ArrayLift
     // substitutes one element before this boundary. Selector conditions retain legacy scalar rules;
     // their selected results travel through the reference callback, whole and lazily.
+    // #732: OFFSET's numeric inputs are value-typed and its result one reference, so in an array
+    // formula an array of offsets or sizes is #VALUE! (Excel 365), never its first element
+    val offsetArrayInputs = allowArrayResults && !selectsReference && call.spec.name == "OFFSET"
     val referenceScalar = !call.spec.flags.selector &&
-      (preserveInputArrays || (selectsReference && ReferenceFunctionNames.computing.contains(
-        call.spec.name
-      )))
+      (preserveInputArrays || offsetArrayInputs ||
+        (selectsReference && ReferenceFunctionNames.computing.contains(call.spec.name)))
     val scalarEvaluator =
       if referenceScalar then shapePreservingInputs
       else if preserveInputArrays && call.spec.flags.selector then ordinaryScalarInputs
@@ -2373,7 +2375,9 @@ private class EvaluatorImpl(
       result
         .flatMap {
           case ar: ArrayResult if referenceScalar =>
-            if ar.rows != 1 || ar.cols != 1 then
+            if (ar.rows != 1 || ar.cols != 1) && offsetArrayInputs then
+              Left(EvalError.ErrorValue(CellError.Value))
+            else if ar.rows != 1 || ar.cols != 1 then
               Left(
                 EvalError.EvalFailed(
                   s"${call.spec.name}: array-valued scalar inputs cannot produce a single reference",

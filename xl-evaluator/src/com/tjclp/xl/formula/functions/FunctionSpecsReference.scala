@@ -270,7 +270,12 @@ trait FunctionSpecsReference extends FunctionSpecsBase:
     )
 
   val address: FunctionSpec[String] { type Args = AddressArgs } =
-    FunctionSpec.simple[String, AddressArgs]("ADDRESS", Arity.Range(2, 5)) { (args, ctx) =>
+    // #732: every argument lifts, so ADDRESS(ROW(A1:A3),1) is {"$A$1";"$A$2";"$A$3"}
+    FunctionSpec.simple[String, AddressArgs](
+      "ADDRESS",
+      Arity.Range(2, 5),
+      FunctionFlags(lift = ArrayLift.all)
+    ) { (args, ctx) =>
       val (rowExpr, colExpr, absNumOpt, a1Opt, sheetOpt) = args
       val absNumExpr = absNumOpt.getOrElse(TExpr.Lit(BigDecimal(1)))
       val a1Expr = a1Opt.getOrElse(TExpr.Lit(true))
