@@ -175,11 +175,28 @@ class FinancialFunctionsSpec extends ScalaCheckSuite:
       case other => fail(s"Expected #VALUE!, got $other")
   }
 
-  test("#972: an array-valued expression typed directly is an error, never a wrong number") {
-    // a range operation (not an array constant) is not a value argument; Excel reads it as an
-    // array. Out of scope here (#940, per-parameter array typing): xl reports it, as before.
+  test("#972: an expression returning an array or a range is discounted element by element") {
     val s = column("50", "60", "70")
-    assert(FormulaParser.parse("=NPV(0.1,A1:A3*2)").flatMap(evaluator.eval(_, s)).isLeft)
+    val three = 1 / 1.1 + 2 / 1.21 + 3 / math.pow(1.1, 3)
+    val expected = npvTwo + 70 / math.pow(1.1, 3)
+    assertApprox(evalNumeric("=NPV(0.1,SEQUENCE(3))", s), three, 1e-9)
+    assertApprox(evalNumeric("=NPV(0.1,CHOOSE(1,A1:A3,B1:B3))", s), expected, 1e-9)
+    assertApprox(evalNumeric("=NPV(0.1,IF(TRUE,A1:A3,0))", s), expected, 1e-9)
+    assertApprox(
+      evalNumeric("=NPV(0.1,SEQUENCE(2),9)", s),
+      1 / 1.1 + 2 / 1.21 + 9 / math.pow(1.1, 3),
+      1e-9
+    )
+  }
+
+  test("#972: a LET name holding a number is one value, as a number typed directly") {
+    assertApprox(evalNumeric("=LET(cf,50,NPV(0.1,cf,60))"), npvTwo, 1e-9)
+    assertApprox(evalNumeric("=LET(cf,TRUE,NPV(0.1,cf))"), 1 / 1.1, 1e-9)
+    assertApprox(
+      evalNumeric("=LET(r,A1:A2,NPV(0.1,r,70))", column("50", "60")),
+      npvTwo + 70 / math.pow(1.1, 3),
+      1e-9
+    )
   }
 
   test("#972: NPV needs a rate and at least one value") {

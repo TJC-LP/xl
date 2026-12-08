@@ -1,7 +1,7 @@
 package com.tjclp.xl.formula.functions
 
 import com.tjclp.xl.cells.DateSystem
-import com.tjclp.xl.formula.ast.{TExpr, ExprValue}
+import com.tjclp.xl.formula.ast.{BindingCoercion, TExpr, ExprValue}
 import com.tjclp.xl.formula.eval.{ArrayResult, DateText, EvalError, ScalarCoercion}
 import com.tjclp.xl.formula.parser.ParseError
 import com.tjclp.xl.formula.{Clock, Arity}
@@ -288,7 +288,13 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
     ctx: EvalContext
   ): Either[EvalError, List[BigDecimal]] =
     import ctx.given
-    flowCells(arg, ctx).flatMap { cells =>
+    flowCells(arg, ctx).flatMap(numbersFromCells(function, _))
+
+  private def numbersFromCells(
+    function: String,
+    cells: Vector[(Cell, FlowAt)]
+  )(using DateSystem): Either[EvalError, List[BigDecimal]] =
+    Right(cells).flatMap { cells =>
       cells
         .foldLeft[Either[EvalError, List[BigDecimal]]](Right(Nil)) { case (result, (cell, at)) =>
           result.flatMap { values =>
@@ -317,6 +323,49 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
         }
         .map(_.reverse)
     }
+
+  /**
+   * #972: a value argument written as an expression. An array result (`SEQUENCE(3)`, a CHOOSE or IF
+   * returning a range) contributes its numbers as a reference does; a scalar is one period and is
+   * coerced as a value typed directly: a number, a logical, numeric text; anything else is #VALUE!,
+   * an error value is that error.
+   */
+  private def directNumbers(
+    expr: TExpr[Any],
+    ctx: EvalContext
+  ): Either[EvalError, List[BigDecimal]] =
+    import ctx.given
+    ctx.evalArrayExpr(expr).flatMap {
+      case array: ArrayResult => numbersFromCells("NPV", arrayCells(array))
+      case scalar =>
+        ScalarCoercion.coerce("NPV value", scalar, BindingCoercion.Numeric).flatMap {
+          case n: BigDecimal => Right(List(n))
+          case other => Left(EvalError.TypeMismatch("NPV value", "number", s"$other"))
+        }
+    }
+
+  /**
+   * NPV's value argument: a reference or array, else (a LET or defined name holding a number)
+   * direct.
+   */
+  private def npvNumbers(
+    value: ArgSpec.NpvValue,
+    ctx: EvalContext
+  ): Either[EvalError, List[BigDecimal]] =
+    value match
+      case ArgSpec.NpvValue.Direct(expr) => directNumbers(expr, ctx)
+      case ArgSpec.NpvValue.Flows(values) =>
+        val asValue: Option[TExpr[?]] = values match
+          case ArgSpec.ValuesArg.Range(TExpr.RangeLocation.Binding(name)) =>
+            Some(TExpr.BindingRef(name))
+          case ArgSpec.ValuesArg.Range(TExpr.RangeLocation.Name(name, scope)) =>
+            Some(scope.fold[TExpr[?]](TExpr.NameRef(name))(TExpr.SheetNameRef(_, name)))
+          case _ => None
+        numericValues("NPV", values, ctx).left.flatMap(error =>
+          asValue.fold[Either[EvalError, List[BigDecimal]]](Left(error))(expr =>
+            directNumbers(expr.asInstanceOf[TExpr[Any]], ctx)
+          )
+        )
 
   /**
    * GH-499: validate each original pair before filtering unused rows. The Boolean: the first row's
@@ -468,11 +517,7 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
         (first :: rest)
           .foldLeft[Either[EvalError, Vector[BigDecimal]]](Right(Vector.empty)) { (result, value) =>
             result.flatMap { cashFlows =>
-              value match
-                case ArgSpec.NpvValue.Flows(values) =>
-                  numericValues("NPV", values, ctx).map(cashFlows ++ _)
-                case ArgSpec.NpvValue.Direct(expr) =>
-                  ctx.evalExpr(expr).map(cashFlows :+ _)
+              npvNumbers(value, ctx).map(cashFlows ++ _)
             }
           }
           .flatMap { cashFlows =>

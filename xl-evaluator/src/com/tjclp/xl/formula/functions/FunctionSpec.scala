@@ -1054,13 +1054,14 @@ object ArgSpec:
 
   /**
    * #972: one of NPV's value arguments, `NPV(rate, value1, [value2], ...)`: a reference or array as
-   * in [[ValuesArg]], or a value written directly (`NPV(0.1,50,60)`), which Excel counts whatever
-   * it is typed as (a number, a logical, numeric text) and refuses when it is not numeric. Only NPV
-   * takes the direct form; IRR and the dated functions keep [[ValuesArg]].
+   * in [[ValuesArg]], or a value or expression written directly (`NPV(0.1,50,60)`, a LET name,
+   * `SEQUENCE(3)`): a scalar is counted whatever it is typed as (a number, a logical, numeric text)
+   * and refuses when it is not numeric. Only NPV takes the direct form; IRR and the dated functions
+   * keep [[ValuesArg]].
    */
   enum NpvValue derives CanEqual:
     case Flows(values: ValuesArg)
-    case Direct(expr: TExpr[BigDecimal])
+    case Direct(expr: TExpr[Any])
 
   @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
   given npvValueSpec: ArgSpec[NpvValue] with
@@ -1075,7 +1076,7 @@ object ArgSpec:
         case Right((values, tail)) => Right((NpvValue.Flows(values), tail))
         case Left(error) =>
           args match
-            case head :: tail => Right((NpvValue.Direct(TExpr.asNumericExpr(head)), tail))
+            case head :: tail => Right((NpvValue.Direct(head.asInstanceOf[TExpr[Any]]), tail))
             case Nil => Left(error)
 
     def toValues(args: NpvValue): List[ArgValue] =
@@ -1091,7 +1092,7 @@ object ArgSpec:
     ): NpvValue =
       args match
         case NpvValue.Flows(values) => NpvValue.Flows(cashflowValues.map(values)(mapExpr, mapRange))
-        case NpvValue.Direct(expr) => NpvValue.Direct(mapExpr(expr).asInstanceOf[TExpr[BigDecimal]])
+        case NpvValue.Direct(expr) => NpvValue.Direct(mapExpr(expr).asInstanceOf[TExpr[Any]])
 
   @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
   given cashflowValues: ArgSpec[ValuesArg] with
