@@ -688,6 +688,22 @@ private[formula] object CompactGraph:
     // so an edit upstream of the anchor reaches it: a point read by an edge from the anchor, a range
     // read by one edge from the anchor to the range's node (once per distinct range, `rangeId`)
     var i = 0
+    // the read covers a cell of the array that is a constant: a formula of its own in the array's
+    // range is a node with its own edges, as a point read finds (`j < 0` below)
+    def readsConstant(s: Int, array: CellRange, range: CellRange): Boolean =
+      val r0 = math.max(array.start.row.index0, range.start.row.index0)
+      val r1 = math.min(array.end.row.index0, range.end.row.index0)
+      val c0 = math.max(array.start.col.index0, range.start.col.index0)
+      val c1 = math.min(array.end.col.index0, range.end.col.index0)
+      var found = false
+      var r = r0
+      while !found && r <= r1 do
+        var c = c0
+        while !found && c <= c1 do
+          found = nodes.indexOf(s, r, c) < 0
+          c += 1
+        r += 1
+      found
     def readLegacyAnchors(s: Int, range: CellRange, rangeId: Int): Unit =
       if rangeId < 0 || !rangesOrdered.contains(rangeId) then
         if rangeId >= 0 then rangesOrdered += rangeId
@@ -696,7 +712,8 @@ private[formula] object CompactGraph:
           .foreach(_.foreachTouching(range.start.row.index0, range.end.row.index0) {
             (array, anchor) =>
               if array.intersects(range) &&
-                !range.contains(ARef.from0(nodes.col(anchor), nodes.row(anchor)))
+                !range.contains(ARef.from0(nodes.col(anchor), nodes.row(anchor))) &&
+                (rangeId < 0 || readsConstant(s, array, range))
               then
                 if rangeId >= 0 then
                   rangeOrderAnchor += anchor
