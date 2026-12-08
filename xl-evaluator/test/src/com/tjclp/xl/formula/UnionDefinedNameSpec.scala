@@ -258,6 +258,21 @@ class UnionDefinedNameSpec extends FunSuite:
     assertEquals(wb.evaluateFormula("=SUM(nmTop)", "Sheet2").left.map(_.message), Right(num(22)))
   }
 
+  test("a union name that draws a random area draws anew at each reference to it") {
+    // F1:F10 = 1, 2, 4, …, 512; RndB = one random cell of F1:F10 plus blank A20; RndA = RndB,RndB.
+    // Reusing the first draw would make every SUM twice one power of two; two draws mostly differ
+    val powers = (0 until 10).foldLeft(sheet1)((s, i) => s.put(ARef.from0(5, i), num(1 << i)))
+    val base = Workbook(powers)
+      .withDefinedName("RndB", "OFFSET(Sheet1!$F$1,RANDBETWEEN(0,9),0),Sheet1!$A$20")
+      .withDefinedName("RndA", "RndB,RndB")
+    def twoOfOne(v: CellValue): Boolean = v match
+      case CellValue.Number(n) => n > 0 && n.isValidInt && (n.toInt & (n.toInt - 1)) == 0
+      case _ => false
+    val sums = (1 to 40).map(_ => plain("=SUM(RndA)", base))
+    assert(sums.forall(_.isRight), sums.toString)
+    assert(sums.exists(_.exists(v => !twoOfOne(v))), s"every sum reused one draw: $sums")
+  }
+
   test("a union name whose computed area reads the name again is a cycle, not a stack overflow") {
     val wb = book.withDefinedName("nmR", "Sheet1!$B$1,OFFSET(Sheet1!$A$1,0,AREAS(nmR))")
     Vector("=SUM(nmR)", "=AREAS(nmR)").foreach { f =>

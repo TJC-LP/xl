@@ -8,12 +8,14 @@ import com.tjclp.xl.formula.eval.{
   EvalError,
   Evaluator,
   NameWalk,
-  RangeOperand
+  RangeOperand,
+  WorkbookAudit
 }
 import com.tjclp.xl.formula.parser.{ParseError, ReferenceChars}
 
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
 import com.tjclp.xl.cells.{CellError, CellValue}
+import com.tjclp.xl.workbooks.Workbook
 
 /**
  * GH-669: Excel's reference operators — union `,` (inside parentheses: `SUM((A1,A2))`) and
@@ -554,6 +556,22 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
    */
   private[formula] val MaxAreas = 65536
 
+  /**
+   * Whether `expr`, read on `sheet`, reaches a call that draws a random number, itself or through a
+   * defined name (as [[Evaluator]]'s per-element draw check asks, from the pass's verdicts).
+   */
+  private def drawsRandom(expr: TExpr[?], sheet: SheetName, ctx: EvalContext): Boolean =
+    ctx.workbook.exists { wb =>
+      def build(book: Workbook) =
+        WorkbookAudit.namesReaching(book, WorkbookAudit.callsWhere(_, _, SumProductTail.draws))
+      val reach = ctx.aggregateMemo.fold(build(wb))(_.namesReachingDraw(wb, build))
+      WorkbookAudit.callsWhere(
+        expr,
+        (scope, name) => reach(sheet, scope, name) != NameWalk.Reach.Absent,
+        SumProductTail.draws
+      )
+    }
+
   private def tooManyAreas: EvalError =
     EvalError.ErrorValue(CellError.Value, Some(s"a reference of more than $MaxAreas areas"))
 
@@ -672,7 +690,10 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
                   case Some(found) => Right(found)
                   case None =>
                     val found = areasWithin(body, bodyCtx, expanding + key, expansions)
-                    found.foreach(expansions.done.update(memoKey, _))
+                    // a body that draws a random number draws anew at each reference, as Excel's
+                    // two OFFSET(…,RANDBETWEEN(…)) written out would: such areas are not kept
+                    if !body.exists(drawsRandom(_, definingSheet.name, ctx)) then
+                      found.foreach(expansions.done.update(memoKey, _))
                     found
             // the pass's parse of the body, shared with the evaluator's own name resolution
             Evaluator.parseNameBody(dn.formula, ctx.aggregateMemo).toOption.flatMap {
