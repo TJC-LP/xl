@@ -49,14 +49,9 @@ class ExcelMergeOracleSpec extends FunSuite:
    * still matches and is asserted; only the listed values are checked separately, by a test that is
    * expected to fail until the limit is lifted (so a fix shows up as a failing `.fail` test).
    */
-  // #941 lifted f4-13 to f4-16: ROW/COLUMN/ROWS/COLUMNS naming their own cell are not circular
+  // #941 lifted f4-13 to f4-16: ROW/COLUMN/ROWS/COLUMNS naming their own cell are not circular.
+  // #940 lifted f9-03: ROWS' argument is array-typed, so ROWS(A1:C1*1) in a plain cell is 1
   private val pendingValues: Map[String, (Set[String], String)] = Map(
-    "f9-03" -> (
-      Set("Sheet1!F19"),
-      "xl evaluates ROWS' argument expression in the formula's mode, so ROWS(A1:C1*1) in a plain " +
-        "cell intersects to #VALUE!; Excel types the parameter as an array (1). Evaluating it " +
-        "whole breaks Excel-pinned cases such as ROWS(IF(A1:A10>2,A1:A10,A1:A3)) = #VALUE!"
-    ),
     "f10-01" -> (
       Set("Sheet3!A1", "Sheet3!A2", "Sheet3!A3"),
       "xl does not evaluate 3-D references (SUM(Sheet1:Sheet2!B1) fails to parse, merged or not)"
