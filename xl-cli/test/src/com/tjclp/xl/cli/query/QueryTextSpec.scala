@@ -95,7 +95,7 @@ class QueryTextSpec extends FunSuite:
 
   test("the eval's questions are the ones this table covers") {
     import cats.effect.unsafe.implicits.global
-    val texts = QueryEval.questions.unsafeRunSync().map(_("question").str)
+    val texts = QueryEval.questions().unsafeRunSync()._1.map(_("question").str)
     assertEquals(texts, expected.map(_._1))
   }
 

@@ -1,0 +1,509 @@
+{
+  "version": 1,
+  "description": "Layout-pattern questions for xl query. Made-up companies and numbers.",
+  "valueTolerance": 1e-06,
+  "scoring": {
+    "answer": "status ok; file name, sheet, cell and value match; formula matches where given; every alsoAt entry is in the answer's alsoAt",
+    "ambiguous": "status ambiguous; answer null; every mustInclude cell is in candidates",
+    "not_found": "status not_found; answer null"
+  },
+  "passBar": {
+    "minCorrect": 13,
+    "of": 15,
+    "wrongOk": 0,
+    "maxTotalSeconds": 30,
+    "maxQuestionSeconds": 5
+  },
+  "questions": [
+    {
+      "id": "lp01",
+      "question": "What was Pembroke's first lien debt net of cash ending balance in FY2026?",
+      "expect": "answer",
+      "file": "pembroke_debt_model.xlsx",
+      "sheet": "Debt",
+      "cell": "D20",
+      "value": 303.0,
+      "formula": "=D16-D19",
+      "patterns": [
+        1,
+        2
+      ],
+      "tests": "pattern 1+2: question words, weak word 'balance', deciding words in the block heading above a row labelled only 'Ending' (four 'Ending' rows in the column)"
+    },
+    {
+      "id": "lp02",
+      "question": "Redwood Fund IV net IRR at 9x exit multiple",
+      "expect": "answer",
+      "file": "redwood_returns_summary.xlsx",
+      "sheet": "Returns",
+      "cell": "D13",
+      "value": 0.14,
+      "patterns": [
+        1,
+        2
+      ],
+      "tests": "pattern 1+2: '9x' meets the heading '9.0x Exit Multiple'; the same fund rows repeat under 8.0x and 10.0x"
+    },
+    {
+      "id": "lp03",
+      "question": "Saffron revenue excluding Halberd FY2026",
+      "expect": "answer",
+      "file": "saffron_segment_kpis.xlsx",
+      "sheet": "Segments",
+      "cell": "D12",
+      "value": 201.0,
+      "patterns": [
+        1,
+        2,
+        8
+      ],
+      "tests": "pattern 1+2: 'excluding' meets '(ex Halberd)' in a heading; 'Revenue' five times in the column; header built with TEXT()"
+    },
+    {
+      "id": "lp04",
+      "question": "Saffron Construction material margin FY2025",
+      "expect": "answer",
+      "file": "saffron_segment_kpis.xlsx",
+      "sheet": "Segments",
+      "cell": "C18",
+      "value": 41.0,
+      "patterns": [
+        2
+      ],
+      "tests": "pattern 2: segment name is a heading above the metric rows"
+    },
+    {
+      "id": "lp05",
+      "question": "Larkspur gross profit % margin FY2025",
+      "expect": "answer",
+      "file": "larkspur_monthly_model.xlsx",
+      "sheet": "Monthly P&L",
+      "cell": "S11",
+      "value": 0.41397849462365593,
+      "formula": "=S10/S8",
+      "patterns": [
+        2,
+        4
+      ],
+      "tests": "pattern 2+4: '% Margin' row under 'Gross Profit' (a second '% Margin' sits under EBITDA); year total column, not a month"
+    },
+    {
+      "id": "lp06",
+      "question": "Larkspur LTM EBITDA Sep 2026",
+      "expect": "answer",
+      "file": "larkspur_monthly_model.xlsx",
+      "sheet": "Monthly P&L",
+      "cell": "AD18",
+      "value": 1398.0,
+      "patterns": [
+        2,
+        8
+      ],
+      "tests": "pattern 2: 'II. Rolling LTM Financials' heading gives its rows the LTM span; the monthly EBITDA row and the quarter subtotal column are traps"
+    },
+    {
+      "id": "lp07",
+      "question": "Larkspur revenue Q3 2026",
+      "expect": "answer",
+      "file": "larkspur_monthly_model.xlsx",
+      "sheet": "Monthly P&L",
+      "cell": "AE8",
+      "value": 1800.0,
+      "formula": "=SUM(AB8:AD8)",
+      "patterns": [
+        3
+      ],
+      "tests": "pattern 3: quarter subtotal column labelled only by its quarter-end month (Sep-26 twice in the header row)"
+    },
+    {
+      "id": "lp08",
+      "question": "Marlow EBITDA Q3 2026",
+      "expect": "answer",
+      "file": "marlow_quarterly_model.xlsx",
+      "sheet": "Summary",
+      "cell": "I6",
+      "value": 13.5,
+      "patterns": [
+        3
+      ],
+      "tests": "pattern 3: quarterly columns with quarter-end dates and no Q label"
+    },
+    {
+      "id": "lp09",
+      "question": "Larkspur revenue FY2025",
+      "expect": "answer",
+      "file": "larkspur_monthly_model.xlsx",
+      "sheet": "Monthly P&L",
+      "cell": "S8",
+      "value": 5580.0,
+      "formula": "=F8+J8+N8+R8",
+      "patterns": [
+        4
+      ],
+      "tests": "pattern 4: FY2025A group header over twelve months, four quarter subtotals and its own total column"
+    },
+    {
+      "id": "lp10",
+      "question": "Orchid revenue FY2018 budget",
+      "expect": "answer",
+      "file": "orchid_annual_summary.xlsx",
+      "sheet": "Financials",
+      "cell": "D5",
+      "value": 100.0,
+      "patterns": [
+        5
+      ],
+      "tests": "pattern 5: header is the number 2018 shown as FY2018B by its number format"
+    },
+    {
+      "id": "lp11",
+      "question": "Pembroke liquidity headroom",
+      "expect": "answer",
+      "file": "pembroke_debt_model.xlsx",
+      "sheet": "Debt",
+      "cell": "D10",
+      "value": 60.0,
+      "formula": "=75-D9",
+      "alsoAt": [
+        "Dashboard!C4"
+      ],
+      "patterns": [
+        6
+      ],
+      "tests": "pattern 6: Dashboard!C4 is =Summary!D5, which is =Debt!D10; the answer is the source and the link is listed"
+    },
+    {
+      "id": "lp12",
+      "question": "Tamarack revenue Mar 2029",
+      "expect": "answer",
+      "file": "tamarack_monthly_history.xlsx",
+      "sheet": "Monthly History",
+      "cell": "HX6",
+      "value": 662.0,
+      "patterns": [
+        7
+      ],
+      "tests": "pattern 7: column 232 of a 241-column sheet"
+    },
+    {
+      "id": "lp13",
+      "question": "Orchid EBITDA FY18B",
+      "expect": "ambiguous",
+      "reason": "close_scores",
+      "mustInclude": [
+        {
+          "file": "orchid_annual_summary.xlsx",
+          "sheet": "Financials",
+          "cell": "D6"
+        },
+        {
+          "file": "orchid_annual_summary.xlsx",
+          "sheet": "Bridge",
+          "cell": "B4"
+        }
+      ],
+      "tests": "guard, pattern 5+8: the table cell (22) and a one-cell label 'FY'18B EBITDA' with another value (20.5) both fit: a list, never one of them alone"
+    },
+    {
+      "id": "lp14",
+      "question": "Umber IRR at 10x exit multiple",
+      "expect": "not_found",
+      "tests": "guard, pattern 8: the IRR row is the base case and the 10.0x row of the TABLE() grid has numeric axes; the number term is matched by no label, so no answer"
+    },
+    {
+      "id": "lp15",
+      "question": "Which segment had the highest revenue for Saffron in FY2025?",
+      "expect": "not_found",
+      "tests": "guard, pattern 1: question words are dropped but 'highest' is matched by no label, so no answer (aggregation is out of scope)"
+    }
+  ],
+  "probes": [
+    {
+      "id": "lx01",
+      "question": "Larkspur EBITDA Sep 2026",
+      "expect": "answer",
+      "file": "larkspur_monthly_model.xlsx",
+      "sheet": "Monthly P&L",
+      "cell": "AD13",
+      "value": 133.0,
+      "tests": "month question: the month column, not the quarter subtotal with the same label (AE13) and not the LTM block (AD18)"
+    },
+    {
+      "id": "lx02",
+      "question": "Larkspur revenue Sep 2026",
+      "expect": "answer",
+      "file": "larkspur_monthly_model.xlsx",
+      "sheet": "Monthly P&L",
+      "cell": "AD8",
+      "value": 610.0,
+      "tests": "same, revenue"
+    },
+    {
+      "id": "lx03",
+      "question": "Larkspur % margin FY2025",
+      "expect": "ambiguous",
+      "reason": "close_scores",
+      "mustInclude": [
+        {
+          "file": "larkspur_monthly_model.xlsx",
+          "sheet": "Monthly P&L",
+          "cell": "S11"
+        },
+        {
+          "file": "larkspur_monthly_model.xlsx",
+          "sheet": "Monthly P&L",
+          "cell": "S14"
+        }
+      ],
+      "tests": "two '% Margin' rows, no parent named: list"
+    },
+    {
+      "id": "lx04",
+      "question": "How much was Larkspur's EBITDA in Q2 2025?",
+      "expect": "answer",
+      "file": "larkspur_monthly_model.xlsx",
+      "sheet": "Monthly P&L",
+      "cell": "J13",
+      "value": 255.0,
+      "tests": "question words; quarter subtotal"
+    },
+    {
+      "id": "lx05",
+      "question": "Larkspur total revenue FY2025",
+      "expect": "answer",
+      "file": "larkspur_monthly_model.xlsx",
+      "sheet": "Monthly P&L",
+      "cell": "S8",
+      "value": 5580.0,
+      "tests": "weak word 'total' matched by no label, labels otherwise exact"
+    },
+    {
+      "id": "lx06",
+      "question": "Marlow net debt Sep 2026",
+      "expect": "answer",
+      "file": "marlow_quarterly_model.xlsx",
+      "sheet": "Summary",
+      "cell": "I7",
+      "value": 99.0,
+      "tests": "a month question still reads a quarter-end column of a quarterly block (works today)"
+    },
+    {
+      "id": "lx07",
+      "question": "Marlow revenue FY2026",
+      "expect": "not_found",
+      "tests": "four quarters and no total: no answer"
+    },
+    {
+      "id": "lx08",
+      "question": "Orchid revenue FY2019 estimate",
+      "expect": "answer",
+      "file": "orchid_annual_summary.xlsx",
+      "sheet": "Financials",
+      "cell": "E5",
+      "value": 112.0,
+      "tests": "header is a date shown as FY'19E by its number format"
+    },
+    {
+      "id": "lx09",
+      "question": "Orchid EBITDA FY2017",
+      "expect": "answer",
+      "file": "orchid_annual_summary.xlsx",
+      "sheet": "Financials",
+      "cell": "C6",
+      "value": 19.0,
+      "tests": "number shown as FY2017A"
+    },
+    {
+      "id": "lx10",
+      "question": "Orchid revenue FY20E",
+      "expect": "answer",
+      "file": "orchid_annual_summary.xlsx",
+      "sheet": "Financials",
+      "cell": "F5",
+      "value": 125.0,
+      "tests": "text header FY'20E (works today)"
+    },
+    {
+      "id": "lx11",
+      "question": "Pembroke first lien debt ending FY2026",
+      "expect": "answer",
+      "file": "pembroke_debt_model.xlsx",
+      "sheet": "Debt",
+      "cell": "D16",
+      "value": 355.0,
+      "tests": "the heading that is exactly the asked words beats 'First Lien Debt, Net of Cash'"
+    },
+    {
+      "id": "lx12",
+      "question": "Pembroke liquidity headroom in Dashboard",
+      "expect": "answer",
+      "file": "pembroke_debt_model.xlsx",
+      "sheet": "Dashboard",
+      "cell": "C4",
+      "value": 60.0,
+      "formula": "=Summary!D5",
+      "tests": "a sheet hint keeps the link cell (as q02 of the first eval)"
+    },
+    {
+      "id": "lx13",
+      "question": "Pembroke ending balance FY2026",
+      "expect": "ambiguous",
+      "reason": "close_scores",
+      "mustInclude": [
+        {
+          "file": "pembroke_debt_model.xlsx",
+          "sheet": "Debt",
+          "cell": "D16"
+        },
+        {
+          "file": "pembroke_debt_model.xlsx",
+          "sheet": "Debt",
+          "cell": "D20"
+        }
+      ],
+      "tests": "four 'Ending' rows, no heading named: list"
+    },
+    {
+      "id": "lx14",
+      "question": "Pembroke total debt FY2026",
+      "expect": "answer",
+      "file": "pembroke_debt_model.xlsx",
+      "sheet": "Summary",
+      "cell": "D6",
+      "value": 520.0,
+      "tests": "works today, must stay"
+    },
+    {
+      "id": "lx15",
+      "question": "Redwood Fund IV net IRR at 11x exit multiple",
+      "expect": "not_found",
+      "tests": "no 11.0x block: no answer"
+    },
+    {
+      "id": "lx16",
+      "question": "Redwood Fund IV net IRR at 9.0x exit multiple",
+      "expect": "answer",
+      "file": "redwood_returns_summary.xlsx",
+      "sheet": "Returns",
+      "cell": "D13",
+      "value": 0.14,
+      "tests": "9.0x in the question"
+    },
+    {
+      "id": "lx17",
+      "question": "Redwood Fund IV net IRR",
+      "expect": "ambiguous",
+      "reason": "close_scores",
+      "mustInclude": [
+        {
+          "file": "redwood_returns_summary.xlsx",
+          "sheet": "Returns",
+          "cell": "D8"
+        },
+        {
+          "file": "redwood_returns_summary.xlsx",
+          "sheet": "Returns",
+          "cell": "D13"
+        },
+        {
+          "file": "redwood_returns_summary.xlsx",
+          "sheet": "Returns",
+          "cell": "D18"
+        }
+      ],
+      "tests": "no multiple named: list of the three blocks"
+    },
+    {
+      "id": "lx18",
+      "question": "Saffron overall revenue FY2026",
+      "expect": "answer",
+      "file": "saffron_segment_kpis.xlsx",
+      "sheet": "Segments",
+      "cell": "D7",
+      "value": 235.0,
+      "formula": "=D17+D21+D25",
+      "tests": "heading 'Overall' beats 'Overall (ex Halberd)'"
+    },
+    {
+      "id": "lx19",
+      "question": "Saffron material margin FY2025",
+      "expect": "ambiguous",
+      "reason": "close_scores",
+      "mustInclude": [
+        {
+          "file": "saffron_segment_kpis.xlsx",
+          "sheet": "Segments",
+          "cell": "C8"
+        },
+        {
+          "file": "saffron_segment_kpis.xlsx",
+          "sheet": "Segments",
+          "cell": "C18"
+        }
+      ],
+      "tests": "no segment named: list"
+    },
+    {
+      "id": "lx20",
+      "question": "Saffron revenue FY2025",
+      "expect": "ambiguous",
+      "reason": "close_scores",
+      "mustInclude": [
+        {
+          "file": "saffron_segment_kpis.xlsx",
+          "sheet": "Segments",
+          "cell": "C7"
+        },
+        {
+          "file": "saffron_segment_kpis.xlsx",
+          "sheet": "Segments",
+          "cell": "C17"
+        }
+      ],
+      "tests": "no segment named: list (not_found today: five repeats)"
+    },
+    {
+      "id": "lx21",
+      "question": "Saffron revenue excluding Marlin FY2026",
+      "expect": "not_found",
+      "tests": "no such heading: no answer"
+    },
+    {
+      "id": "lx22",
+      "question": "Umber payroll FY2026",
+      "expect": "answer",
+      "file": "umber_lbo_scenarios.xlsx",
+      "sheet": "Opex",
+      "cell": "C6",
+      "value": 425.0,
+      "formula": "=SUMIFS(led_amount,led_account,$A6,led_year,2026)",
+      "tests": "SUMIFS over named ranges, TEXT() header (works today)"
+    },
+    {
+      "id": "lx23",
+      "question": "Umber rent FY2026",
+      "expect": "answer",
+      "file": "umber_lbo_scenarios.xlsx",
+      "sheet": "Opex",
+      "cell": "C5",
+      "value": 225.0,
+      "tests": "the hidden superseded block must not tie (works today)"
+    },
+    {
+      "id": "lx24",
+      "question": "Umber IRR at 9x exit multiple",
+      "expect": "not_found",
+      "tests": "the base-case IRR row does not name the multiple: no answer"
+    },
+    {
+      "id": "lx25",
+      "question": "Tamarack revenue Mar 2012",
+      "expect": "answer",
+      "file": "tamarack_monthly_history.xlsx",
+      "sheet": "Monthly History",
+      "cell": "AB6",
+      "value": 254.0,
+      "tests": "works today with a TRUNCATED warning; the warning must go"
+    }
+  ]
+}
