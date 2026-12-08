@@ -128,15 +128,15 @@ enum IterationScheme derives CanEqual:
  *
  * Professional models are routinely circular by design (interest on average debt balances) and ship
  * with `<calcPr iterate="1">`. Passing an `IterativeCalc` to `recalculate` fixpoints each cyclic
- * component: members seed from their cached numbers (0 when uncached), every round re-evaluates the
- * members, and the loop stops when every member's |Δ| < `maxChange`, after `maxIter` rounds, or
- * (GH-537) as soon as a round consumes no randomness and replays the previous one exactly while a
- * member still fails to evaluate. Non-convergence keeps the last values with NO error — Excel's
- * semantics, and the deliberate inversion of the default path's circular-reference errors. Within a
- * component the members read each other per [[IterationScheme]] — Gauss–Seidel by default (GH-482:
- * Excel's iterative calculation is a sequential sweep using the latest values, NOT a Jacobi round
- * as 0.13.0–0.22.x assumed); between components the condensation walk is Gauss–Seidel by
- * construction (GH-492).
+ * component: members seed from their cached values, errors excepted (0 when uncached; #910), every
+ * round re-evaluates the members, and the loop stops when every member's |Δ| < `maxChange`, after
+ * `maxIter` rounds, or (GH-537) as soon as a round consumes no randomness and replays the previous
+ * one exactly while a member still fails to evaluate. Non-convergence keeps the last values with NO
+ * error — Excel's semantics, and the deliberate inversion of the default path's circular-reference
+ * errors. Within a component the members read each other per [[IterationScheme]] — Gauss–Seidel by
+ * default (GH-482: Excel's iterative calculation is a sequential sweep using the latest values, NOT
+ * a Jacobi round as 0.13.0–0.22.x assumed); between components the condensation walk is
+ * Gauss–Seidel by construction (GH-492).
  *
  * Deliberately NOT auto-derived from `wb.metadata.calcPr` — iteration is opt-in so the default
  * `recalculate()` stays byte-identical. Bridge explicitly when honoring a file's settings:
@@ -159,18 +159,21 @@ enum IterationScheme derives CanEqual:
  *   Convergence threshold: iteration stops when every cycle member changes by LESS than this
  *   between rounds (Excel UI default 0.001)
  * @param seedFromCaches
- *   GH-469: seed each cycle member from its LOADED cached NUMBER when it has one, falling back to 0
+ *   GH-469: seed each cycle member from its LOADED cached value when it has one, falling back to 0
  *   otherwise — Excel's semantics (iterative calculation starts from the current cell values). A
  *   book already at a valid fixpoint therefore re-solves to itself in one round instead of being
  *   driven back through the 0-seed transient, which on guarded topologies (mutually
  *   `IF(ISERROR(…))`-guarded pairs) silently replaced valid numeric caches with the guard's text
- *   branch — itself a fixpoint, so the run reported convergence with no error at all. Set false for
- *   a cold start: the supported escape hatch for a book whose numeric caches are known to be
- *   poisoned. Members whose cache the dynamic (INDIRECT/OFFSET) bucket strips seed 0 regardless —
- *   their caches are declared stale. Only `Number` caches seed: arithmetic propagates a stale error
- *   or text cache unchanged (`#DIV/0! * 0.5 + 10` is `#DIV/0!`), so seeding one would wedge an
- *   otherwise healthy cycle at its poison and report `converged = true`; every non-numeric shape
- *   therefore falls back to 0 and heals exactly as it did before GH-469.
+ *   branch — itself a fixpoint, so the run reported convergence with no error at all. Every cached
+ *   value but an error seeds (#910: a latch keeps the text, TRUE/FALSE or date it holds, as in
+ *   Excel), so a stale text cache in an arithmetic cycle persists as `#VALUE!`, as it does in
+ *   Excel. Error caches never seed: arithmetic propagates them, so one would wedge a healthy cycle
+ *   at its poison and report `converged = true`; nor does the `""` placeholder xl's XLSB writer
+ *   stores for an uncached formula. Set false for a cold start: the supported escape hatch for a
+ *   book whose caches are known to be poisoned, and the pre-#910 healing of stale text caches
+ *   (scripting API only: the CLI always honours the book's calcPr with this default). Members whose
+ *   cache the dynamic (INDIRECT/OFFSET) bucket strips seed 0 regardless — their caches are declared
+ *   stale.
  * @param scheme
  *   GH-482: how a component's members read each other within a round — [[IterationScheme]].
  *   Gauss–Seidel (the default, Excel's sweep) makes the evaluation ORDER observable: members are
@@ -397,8 +400,8 @@ object ErrorValueCell:
  * fixpoint reached depends on the input workbook's cached values. For a contraction that is
  * immaterial; for a genuinely multi-fixpoint nonlinear cycle it is not, and
  * `recalculate(wb) != recalculate(stripCaches(wb))` is then a real, documented property — the same
- * exposure Excel has. Only NUMERIC caches seed, so a member carrying a stale error or text cache
- * still heals from 0 rather than certifying its own poison.
+ * exposure Excel has. Every cached value but an error seeds (#910); a member carrying a stale error
+ * cache still heals from 0 rather than certifying its own poison.
  *
  * @param iterationsUsed
  *   GH-454/GH-492: `cycles.map(_.rounds).max` — the rounds run by the WORST component (0 when no
