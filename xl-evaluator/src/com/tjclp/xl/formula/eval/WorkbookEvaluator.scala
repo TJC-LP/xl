@@ -1310,7 +1310,11 @@ object WorkbookEvaluator:
             if pinned.isEmpty then outcome.members
             else outcome.members.filterNot((ref, _) => pinned.contains(QualifiedRef(q.sheet, ref)))
           val changed = members.filter((ref, v) => threaded.cells.valueAt(ref) != v)
-          if changed.nonEmpty then cache.foreach(_.structureChanged(q.sheet))
+          // only the member columns' slices are stale; a slice of another column stays right even
+          // when a new member widens the used range, since that column has no cell there
+          cache.foreach(c =>
+            changed.iterator.map(_._1.col.index0).toSet.foreach(c.columnChanged(q.sheet, _))
+          )
           (
             changed.foldLeft(threaded)((acc, member) => acc.put(member._1, member._2)),
             sheetValues ++ members
