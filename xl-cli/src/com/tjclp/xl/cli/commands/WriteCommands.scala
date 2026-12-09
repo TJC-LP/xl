@@ -182,11 +182,15 @@ object WriteCommands:
     widen: Boolean = false,
     original: Workbook
   ): IO[String] =
-    // #1146: writing a cell's current value back is no edit; only a changed value is refused
-    val changed = modifiedRefs0.filter { r =>
-      def at(wb: Workbook) = wb(sheetName).toOption.flatMap(_.cells.get(r)).map(_.value)
-      at(original) != at(wb0)
-    }
+    // #1146: writing a cell's current value back is no edit; only a changed value is refused.
+    // Only an .xlsb output can be refused, so only it pays for the comparison.
+    val changed =
+      if !isXlsb(outputPath) then Set.empty[ARef]
+      else
+        val (before, after) = (original(sheetName).toOption, wb0(sheetName).toOption)
+        modifiedRefs0.filter(r =>
+          before.flatMap(_.cells.get(r)).map(_.value) != after.flatMap(_.cells.get(r)).map(_.value)
+        )
     refuseXlsbArrayEdit(wb0(_).toOption, outputPath, Map(sheetName -> changed)) *>
       writeRefreshed(
         wb0,
