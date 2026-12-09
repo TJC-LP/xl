@@ -110,6 +110,19 @@ class MergeStreamParitySpec extends FunSuite:
       check = s => assertEquals(cache(s, "D1"), Some(num(1)))
     ),
     Scenario(
+      "a merge that clears a cell read by a cached call to a function xl lacks (#1125)",
+      sheet(
+        "A1" -> num(1),
+        "B1" -> num(2),
+        "D1" -> f("SIN(B1)", Some(num(7))),
+        "E1" -> f("MYADDIN(B1)", Some(num(8)))
+      ),
+      """[{"op":"merge","range":"A1:B1"}]""",
+      streamRefuses = true,
+      // in memory the edit lifts the pin: the stale values are gone, not written back
+      check = s => List("D1", "E1").foreach(ref => assertEquals(cache(s, ref), None, ref))
+    ),
+    Scenario(
       "two merges in one batch, the second growing over the first",
       sheet("A1" -> num(1), "C1" -> num(3), "C2" -> num(4)),
       """[{"op":"merge","range":"A1:B1"},{"op":"merge","range":"B1:C2"}]""",
