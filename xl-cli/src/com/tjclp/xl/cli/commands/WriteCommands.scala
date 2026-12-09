@@ -191,15 +191,15 @@ object WriteCommands:
         modifiedRefs0.filter(r =>
           before.flatMap(_.cells.get(r)).map(_.value) != after.flatMap(_.cells.get(r)).map(_.value)
         )
-    // ...and only a changed cell seeds and is pinned through the refresh: a member written back
-    // unchanged takes its anchor's new element like any other (an .xlsx write keeps them all)
-    val seeds = if isXlsb(outputPath) then changed else modifiedRefs0
+    // ...and only a changed cell is pinned through the refresh: a member written back unchanged
+    // takes its anchor's new element like any other (an .xlsx write keeps them all)
+    val xlsbPins = Option.when(isXlsb(outputPath))(original -> changed)
     refuseXlsbArrayEdit(wb0(_).toOption, outputPath, Map(sheetName -> changed)) *>
       writeRefreshed(
         wb0,
         sheetName,
         modifiedRefs0,
-        seeds,
+        xlsbPins,
         message,
         outputPath,
         config,
@@ -216,7 +216,7 @@ object WriteCommands:
     wb0: Workbook,
     sheetName: SheetName,
     modifiedRefs0: Set[ARef],
-    seeds0: Set[ARef],
+    xlsbPins: Option[(Workbook, Set[ARef])],
     message: String,
     outputPath: Path,
     config: WriterConfig,
@@ -238,25 +238,30 @@ object WriteCommands:
           val (respilled, respillSeeds) =
             DynamicArrayAuthoring.respillOnSheet(wb0, sheetName, clock.getOrElse(Clock.system))
           val wb = respilled
-          val modifiedRefs = seeds0 ++ respillSeeds
+          val modifiedRefs = modifiedRefs0 ++ respillSeeds
+          def coned(seeds: Map[SheetName, Set[ARef]], pins: Set[ARef]): RecalcResult =
+            val (full, cone) =
+              recalcWithCone(wb, seeds, clock.getOrElse(Clock.system), Map(sheetName -> pins))
+            val written = applyConeCaches(wb, full.workbook, cone)
+            scopeToCone(full, cone, written).copy(workbook = written)
           val result =
-            if wb.metadata.calcPr.exists(_.iterativeCalculation) then
-              val (full, cone) =
-                recalcWithCone(
+            xlsbPins match
+              case Some((original, changed)) =>
+                // #1146: on .xlsb the seeds and the pins part, as in the batch: every written cell
+                // and the CELL readers of a format it changed refresh (#1001), only a changed value
+                // is pinned
+                val readers = MetadataChanges.readers(original, wb).groupMap(_.sheet)(_.ref)
+                val here = readers.getOrElse(sheetName, Set.empty) ++ modifiedRefs
+                coned(readers.updated(sheetName, here), changed)
+              case None if wb.metadata.calcPr.exists(_.iterativeCalculation) =>
+                coned(Map(sheetName -> modifiedRefs), modifiedRefs0)
+              case None =>
+                DependentRecalculation.recalculateAfterEdit(
                   wb,
-                  Map(sheetName -> modifiedRefs),
-                  clock.getOrElse(Clock.system),
-                  pinned = Map(sheetName -> seeds0)
+                  sheetName,
+                  modifiedRefs,
+                  clock.getOrElse(Clock.system)
                 )
-              val written = applyConeCaches(wb, full.workbook, cone)
-              scopeToCone(full, cone, written).copy(workbook = written)
-            else
-              DependentRecalculation.recalculateAfterEdit(
-                wb,
-                sheetName,
-                modifiedRefs,
-                clock.getOrElse(Clock.system)
-              )
           Some(result)
         }
     calculation.flatMap { result =>
@@ -505,9 +510,9 @@ object WriteCommands:
     warn: Warning => IO[Unit]
   ): IO[String] =
     val formatted = ValueParser.parsePutValue(valueStr, detect)
-    releaseSpills(wb, sheet, Set(ref)).flatMap { (wb, sheet, cleared) =>
+    releaseSpills(wb, sheet, Set(ref)).flatMap { (released, sheet, cleared) =>
       writeAfterRefresh(
-        wb.put(putFormatted(sheet, ref, formatted)),
+        released.put(putFormatted(sheet, ref, formatted)),
         sheet.name,
         cleared + ref,
         Format.putSuccess(ref, formatted.value),
@@ -569,10 +574,10 @@ object WriteCommands:
     val formatted = ValueParser.parsePutValue(valueStr, detect)
     val cellCount = range.cellCount
     val modifiedRefs = range.cells.toSet
-    releaseSpills(wb, sheet, modifiedRefs).flatMap { (wb, sheet, cleared) =>
+    releaseSpills(wb, sheet, modifiedRefs).flatMap { (released, sheet, cleared) =>
       val updatedSheet = range.cells.foldLeft(sheet)((s, ref) => putFormatted(s, ref, formatted))
       writeAfterRefresh(
-        wb.put(updatedSheet),
+        released.put(updatedSheet),
         sheet.name,
         modifiedRefs ++ cleared,
         s"Filled $cellCount cells in ${range.toA1} with value ${formatted.value}",
@@ -610,9 +615,9 @@ object WriteCommands:
           }
           .toVector
         val modifiedRefs = updates.map(_._1).toSet
-        releaseSpills(wb, sheet, modifiedRefs).flatMap { (wb, sheet, cleared) =>
+        releaseSpills(wb, sheet, modifiedRefs).flatMap { (released, sheet, cleared) =>
           writeAfterRefresh(
-            wb.put(sheet.put(updates*)),
+            released.put(sheet.put(updates*)),
             sheet.name,
             modifiedRefs ++ cleared,
             s"Put ${values.length} values to ${range.toA1} (row-major)",

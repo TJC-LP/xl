@@ -392,6 +392,56 @@ class LegacyArrayMembersCliSpec extends CatsEffectSuite:
       assertEquals(copiedB2, Some(num(60)))
   }
 
+  test("#1146: an .xlsb put over a dynamic array's anchor refreshes readers of its spill") {
+    // =A1:A3*10 spills C1:C3; D1 reads C3. put C1 5 releases the spill, so D1 is 0+1, not 31
+    val wb = Workbook(
+      Vector(
+        Sheet(SheetName.unsafe("S"))
+          .put(ref"A1", num(1))
+          .put(ref"A2", num(2))
+          .put(ref"A3", num(3))
+          .put(
+            ref"C1",
+            CellValue.Formula(
+              "A1:A3*10",
+              Some(num(10)),
+              FormulaKind.dynamicArray(CellRange(ref"C1", ref"C3"))
+            )
+          )
+          .put(ref"C2", num(20))
+          .put(ref"C3", num(30))
+          .put(ref"D1", CellValue.Formula("C3+1", Some(num(31))))
+      )
+    )
+    for
+      src <- xlsbSource(wb)
+      out <- xlsbOut()
+      run <- CliHarness.run("-f", src.toString, "-o", out.toString, "put", "C1", "5")
+      d1 <- value(out, ref"D1")
+    yield
+      ok(run)
+      assertEquals(d1, Some(num(1)))
+  }
+
+  test("#1146: an .xlsb put that changes only a format refreshes its CELL(\"format\") reader") {
+    // A1 holds 0.5; put A1 50% keeps the value and adds a percent format
+    val wb = Workbook(
+      Vector(
+        Sheet(SheetName.unsafe("S"))
+          .put(ref"A1", num(0.5))
+          .put(ref"B1", CellValue.Formula("CELL(\"format\",A1)", Some(CellValue.Text("G"))))
+      )
+    )
+    for
+      src <- xlsbSource(wb)
+      out <- xlsbOut()
+      run <- CliHarness.run("-f", src.toString, "-o", out.toString, "put", "A1", "50%")
+      b1 <- value(out, ref"B1")
+    yield
+      ok(run)
+      assertEquals(b1, Some(CellValue.Text("P0")))
+  }
+
   test("an .xlsb book with a CSE array saves after put and recalc, the array intact") {
     for
       src <- xlsbSource(book())
