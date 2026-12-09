@@ -65,14 +65,58 @@ class AddinCacheSpec extends FunSuite:
     val result = wb.recalculate()
     assertEquals(result.errors.map(_.ref).toSet, Set(a1, b1))
 
-  test("recalculate: an unknown function outside the _xll. namespace is still an error"):
+  // #1125: a function xl lacks or an add-in call by its bare name keeps its saved value too
+  test("recalculate: a cached call to a function the registry lacks keeps its value (#1125)"):
     val wb = Workbook(
       Sheet(s)
-        .put(a1, CellValue.Formula("=SUMM(1,2)", Some(num(3))))
-        .put(b1, CellValue.Formula("=A1+1", None))
+        .put(a1, CellValue.Formula("=FORMULATEXT(B1)", Some(CellValue.Text("=1+1"))))
+        .put(a2, CellValue.Formula("=SIN(B2)", Some(CellValue.Number(BigDecimal("0.479")))))
+        .put(a3, CellValue.Formula("""=MYADDIN(B1,"x")""", Some(CellValue.Text("abc"))))
+        .put(b1, CellValue.Formula("=1+1", None))
+        .put(b2, num(0))
+        .put(ARef.from0(2, 0), CellValue.Formula("=A2+1", None))
     )
     val result = wb.recalculate()
-    assertEquals(result.errors.map(_.ref).toSet, Set(a1, b1))
+    assert(result.isClean, s"expected clean recalc, got ${result.errors.map(_.render)}")
+    assertEquals(cached(result.workbook, a1), Some(CellValue.Text("=1+1")))
+    assertEquals(cached(result.workbook, a2), Some(CellValue.Number(BigDecimal("0.479"))))
+    assertEquals(cached(result.workbook, a3), Some(CellValue.Text("abc")))
+    // a reader recalculates from the saved value, as it reads any cached precedent
+    assertEquals(
+      cached(result.workbook, ARef.from0(2, 0)),
+      Some(CellValue.Number(BigDecimal("1.479")))
+    )
+
+  test("recalculate: an UNCACHED call to an unknown function still fails and blocks readers"):
+    val wb = Workbook(
+      Sheet(s)
+        .put(a1, CellValue.Formula("=SUMM(1,2)", None))
+        .put(b1, CellValue.Formula("=A1+1", None))
+    )
+    assertEquals(wb.recalculate().errors.map(_.ref).toSet, Set(a1, b1))
+
+  test("recalculate: a cached formula that fails to parse for another reason is still an error"):
+    val wb = Workbook(Sheet(s).put(a1, CellValue.Formula("=SUM(1,", Some(num(3)))))
+    assertEquals(wb.recalculate().errors.map(_.ref).toSet, Set(a1))
+
+  test("recalculate: a cached formula whose functions are all known is recomputed, not pinned"):
+    val wb = Workbook(Sheet(s).put(a1, CellValue.Formula("=SUM(1,2)", Some(num(99)))))
+    assertEquals(cached(wb.recalculate().workbook, a1), Some(num(3)))
+
+  test("recalculate: an unknown name inside a string or a quoted sheet name is no call"):
+    val wb = Workbook(
+      Sheet(s)
+        .put(a1, CellValue.Formula("""=LEN("FOO(1)")""", Some(num(0))))
+        .put(a2, CellValue.Formula("=LEN(\"x\")+'My (odd) sheet'!A1", None))
+    )
+    assertEquals(cached(wb.recalculate().workbook, a1), Some(num(6)))
+
+  test("mayCallUnknownFunction: names the registry lacks, not strings, sheets or known calls"):
+    assert(SheetEvaluator.mayCallUnknownFunction("=SIN(1)"))
+    assert(SheetEvaluator.mayCallUnknownFunction("=1+MyAddin(A1)"))
+    assert(!SheetEvaluator.mayCallUnknownFunction("=SUM(A1:B2)*(1+2)"))
+    assert(!SheetEvaluator.mayCallUnknownFunction("""=LEN("SIN(1)")"""))
+    assert(!SheetEvaluator.mayCallUnknownFunction("='SIN(x) sheet'!A1+[1]Book!A1"))
 
   test("recalculate: `_xll.` text inside a string of a formula that parses is evaluated normally"):
     val wb = Workbook(Sheet(s).put(b2, CellValue.Formula("""=LEN("_xll.x")""", Some(num(0)))))
