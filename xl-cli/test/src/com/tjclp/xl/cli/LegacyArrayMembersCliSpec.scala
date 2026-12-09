@@ -380,6 +380,8 @@ class LegacyArrayMembersCliSpec extends CatsEffectSuite:
       run <- CliHarness.run("-f", src.toString, "-o", out.toString, "put", "B2:C2", "40", "30")
       b2 <- value(out, ref"B2")
       c2 <- value(out, ref"C2")
+      anchor <- value(out, ref"B1")
+      anchorKind <- kindAt(out, ref"B1")
       // the same through copy: E2:F2 (40, 30) over B2:C2
       copied <- xlsbOut()
       runCopy <- CliHarness.run("-f", src.toString, "-o", copied.toString, "copy", "E2:F2", "B2:C2")
@@ -388,6 +390,15 @@ class LegacyArrayMembersCliSpec extends CatsEffectSuite:
       ok(run)
       assertEquals(c2, Some(num(30)))
       assertEquals(b2, Some(num(60)))
+      // the array is saved whole: its anchor holds its first element and still spans B1:B2
+      assertEquals(anchor, Some(num(20)))
+      assert(
+        anchorKind.exists {
+          case FormulaKind.ArrayFormula(range, _, _, _) => range == CellRange(ref"B1", ref"B2")
+          case _ => false
+        },
+        anchorKind.toString
+      )
       ok(runCopy)
       assertEquals(copiedB2, Some(num(60)))
   }

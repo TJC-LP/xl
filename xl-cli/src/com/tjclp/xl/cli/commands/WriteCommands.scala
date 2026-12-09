@@ -182,24 +182,26 @@ object WriteCommands:
     widen: Boolean = false,
     original: Workbook
   ): IO[String] =
-    // #1146: writing a cell's current value back is no edit; only a changed value is refused.
-    // Only an .xlsb output can be refused, so only it pays for the comparison.
-    val changed =
-      if !isXlsb(outputPath) then Set.empty[ARef]
+    // #1146: a write that leaves a cell exactly as it was (value and style) is no edit to it: it is
+    // not refused, and neither seeds nor pins the refresh, so an array's other cell written back
+    // takes its anchor's new element. Only an .xlsb output pays for the comparison.
+    val modifiedRefs =
+      if !isXlsb(outputPath) then modifiedRefs0
       else
-        val (before, after) = (original(sheetName).toOption, wb0(sheetName).toOption)
-        modifiedRefs0.filter(r =>
-          before.flatMap(_.cells.get(r)).map(_.value) != after.flatMap(_.cells.get(r)).map(_.value)
+        // what a formula can see of a cell: its value and, through CELL, its format (#1001's
+        // MetadataChanges reads the same); a style id may differ across a round trip
+        def seen(sheet: Option[Sheet], r: ARef) = sheet.flatMap(s =>
+          s.cells
+            .get(r)
+            .map(c => (c.value, com.tjclp.xl.formula.functions.CellMetadata.formatInfo(s, r)))
         )
-    // ...and only a changed cell is pinned through the refresh: a member written back unchanged
-    // takes its anchor's new element like any other (an .xlsx write keeps them all)
-    val xlsbPins = Option.when(isXlsb(outputPath))(original -> changed)
-    refuseXlsbArrayEdit(wb0(_).toOption, outputPath, Map(sheetName -> changed)) *>
+        val (before, after) = (original(sheetName).toOption, wb0(sheetName).toOption)
+        modifiedRefs0.filter(r => seen(before, r) != seen(after, r))
+    refuseXlsbArrayEdit(wb0(_).toOption, outputPath, Map(sheetName -> modifiedRefs)) *>
       writeRefreshed(
         wb0,
         sheetName,
-        modifiedRefs0,
-        xlsbPins,
+        modifiedRefs,
         message,
         outputPath,
         config,
@@ -216,7 +218,6 @@ object WriteCommands:
     wb0: Workbook,
     sheetName: SheetName,
     modifiedRefs0: Set[ARef],
-    xlsbPins: Option[(Workbook, Set[ARef])],
     message: String,
     outputPath: Path,
     config: WriterConfig,
@@ -239,29 +240,24 @@ object WriteCommands:
             DynamicArrayAuthoring.respillOnSheet(wb0, sheetName, clock.getOrElse(Clock.system))
           val wb = respilled
           val modifiedRefs = modifiedRefs0 ++ respillSeeds
-          def coned(seeds: Map[SheetName, Set[ARef]], pins: Set[ARef]): RecalcResult =
-            val (full, cone) =
-              recalcWithCone(wb, seeds, clock.getOrElse(Clock.system), Map(sheetName -> pins))
-            val written = applyConeCaches(wb, full.workbook, cone)
-            scopeToCone(full, cone, written).copy(workbook = written)
           val result =
-            xlsbPins match
-              case Some((original, changed)) =>
-                // #1146: on .xlsb the seeds and the pins part, as in the batch: every written cell
-                // and the CELL readers of a format it changed refresh (#1001), only a changed value
-                // is pinned
-                val readers = MetadataChanges.readers(original, wb).groupMap(_.sheet)(_.ref)
-                val here = readers.getOrElse(sheetName, Set.empty) ++ modifiedRefs
-                coned(readers.updated(sheetName, here), changed)
-              case None if wb.metadata.calcPr.exists(_.iterativeCalculation) =>
-                coned(Map(sheetName -> modifiedRefs), modifiedRefs0)
-              case None =>
-                DependentRecalculation.recalculateAfterEdit(
+            if wb.metadata.calcPr.exists(_.iterativeCalculation) then
+              val (full, cone) =
+                recalcWithCone(
                   wb,
-                  sheetName,
-                  modifiedRefs,
-                  clock.getOrElse(Clock.system)
+                  Map(sheetName -> modifiedRefs),
+                  clock.getOrElse(Clock.system),
+                  pinned = Map(sheetName -> modifiedRefs0)
                 )
+              val written = applyConeCaches(wb, full.workbook, cone)
+              scopeToCone(full, cone, written).copy(workbook = written)
+            else
+              DependentRecalculation.recalculateAfterEdit(
+                wb,
+                sheetName,
+                modifiedRefs,
+                clock.getOrElse(Clock.system)
+              )
           Some(result)
         }
     calculation.flatMap { result =>
