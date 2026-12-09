@@ -996,6 +996,24 @@ object Evaluator:
     case TExpr.Lit(_: ArrayResult) => true
     case other => arrayConstantOperation(other)
 
+  /**
+   * #1111: an IF or IFS with an array-constant condition, or a CHOOSE with an array-constant index.
+   */
+  private[formula] def selectsOverArrayConstant(call: TExpr.Call[?]): Boolean =
+    @scala.annotation.tailrec
+    def constant(expr: TExpr[?]): Boolean = expr match
+      case TExpr.Coerced(inner, _) => constant(inner)
+      case other => isArrayConstant(other)
+    (call.spec.name, call.args: Any) match
+      case ("IF", (condition: TExpr[?], _, _)) => constant(condition)
+      case ("CHOOSE", (index: TExpr[?]) :: _) => constant(index)
+      case ("IFS", (pairs: List[?])) =>
+        pairs.zipWithIndex.exists {
+          case (condition: TExpr[?], at) => at % 2 == 0 && constant(condition)
+          case _ => false
+        }
+      case _ => false
+
   private[formula] def arrayConstantOperation(expr: TExpr[?]): Boolean =
     // None: not such an operation; Some(sawArray)
     def scan(e: TExpr[?]): Option[Boolean] = e match
@@ -2732,6 +2750,14 @@ private class EvaluatorImpl(
           currentCell,
           arrayTyped
         )
+      // #1111: IF, IFS and CHOOSE over an array constant, read by a reference position (an
+      // aggregate's argument), pick element by element in a plain cell too, as Excel's legacy
+      // evaluation does (`SUM(CHOOSE({1,2},A1:A3,B1:B3))` is 66): the constant is a value, and only
+      // a reference is intersected there. The call takes array mode, like an operation over array
+      // constants (GH-669). Under an operator it stays a value (`SUM(CHOOSE({1,2},A1:A3,B1:B3)*2)`
+      // intersects A1:A3), as in Excel.
+      case call: TExpr.Call[?] if !allowArrayResults && Evaluator.selectsOverArrayConstant(call) =>
+        withArrayResults.eval(call.asInstanceOf[TExpr[Any]], sheet, clock, workbook, currentCell)
       case call: TExpr.Call[?] if Evaluator.referenceFunctions.contains(call.spec.name) =>
         evalCall(call, sheet, clock, workbook, currentCell, selectsReference = true)
       case call: TExpr.Call[?] =>
