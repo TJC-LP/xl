@@ -1,7 +1,8 @@
 package com.tjclp.xl.formula
 
 import com.tjclp.xl.addressing.{ARef, SheetName}
-import com.tjclp.xl.cells.CellValue
+import com.tjclp.xl.cells.{CellValue, FormulaKind}
+import com.tjclp.xl.addressing.CellRange
 import com.tjclp.xl.formula.eval.{RecalcOptions, SheetEvaluator, WorkbookEvaluator}
 import com.tjclp.xl.formula.graph.DependencyGraph.QualifiedRef
 import com.tjclp.xl.sheets.Sheet
@@ -137,6 +138,24 @@ class AddinCacheSpec extends FunSuite:
     val viaName = qualifiedBook.recalculateAfterEdit(other, Set(a2), RecalcOptions())
     assertEquals(cached(viaName.workbook, a2), None)
     assertEquals(cached(viaName.workbook, a1), Some(num(7)))
+
+  // #1125 review: a data-table record's `TABLE(,A1)` text is display text, not a call to a
+  // function xl lacks: its cache is pinned as before and an edit never drops it
+  test("a data-table record keeps its pinned cache through an edit to its input"):
+    val record = CellValue.dataTable(
+      FormulaKind.DataTable(
+        ref = CellRange(ARef.from0(3, 2), ARef.from0(3, 2)),
+        dt2D = false,
+        dtr = false,
+        r1 = Some(a1),
+        r2 = None
+      ),
+      Some(num(9))
+    )
+    assertEquals(SheetEvaluator.pinnedUntilEdited(record), false)
+    val wb = Workbook(Sheet(s).put(a1, num(1)).put(ARef.from0(3, 2), record))
+    val result = wb.recalculateAfterEdit(s, Set(a1), RecalcOptions())
+    assertEquals(cached(result.workbook, ARef.from0(3, 2)), Some(num(9)))
 
   test("an edit reaches a function xl lacks through another formula, and its readers follow"):
     // B1 = A1*2 recalculates with the edit; C1 = SIN(B1) reads B1 only; D1 = C1+1 reads C1

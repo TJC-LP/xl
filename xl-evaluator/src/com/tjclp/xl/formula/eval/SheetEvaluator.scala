@@ -1267,6 +1267,8 @@ object SheetEvaluator:
    */
   private[xl] def pinnedUntilEdited(value: CellValue): Boolean =
     value match
+      // a data-table record's `TABLE(...)` text is display text, not a call: its cache stays pinned
+      case CellValue.Formula(_, _, _: FormulaKind.DataTable | _: FormulaKind.OpaqueBinary) => false
       case CellValue.Formula(expr, _, _) =>
         !mentionsAddin(expr) &&
         pinnedExternalCache(value, FormulaParser.parse).isEmpty &&

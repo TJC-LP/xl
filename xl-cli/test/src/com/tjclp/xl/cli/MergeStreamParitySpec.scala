@@ -123,6 +123,27 @@ class MergeStreamParitySpec extends FunSuite:
       check = s => List("D1", "E1").foreach(ref => assertEquals(cache(s, ref), None, ref))
     ),
     Scenario(
+      "a data-table record's TABLE(...) text is not an unknown call: the merge goes through (#1125)",
+      sheet(
+        "A1" -> num(1),
+        "B1" -> num(2),
+        "C3" -> num(5),
+        "D3" -> CellValue.dataTable(
+          FormulaKind.DataTable(
+            ref = rng("D3:D3"),
+            dt2D = false,
+            dtr = false,
+            r1 = Some(at("A1")),
+            r2 = None
+          ),
+          Some(num(9))
+        )
+      ),
+      """[{"op":"merge","range":"A1:B1"}]""",
+      streamRefuses = false,
+      check = s => assertEquals(cache(s, "D3"), Some(num(9)))
+    ),
+    Scenario(
       "two merges in one batch, the second growing over the first",
       sheet("A1" -> num(1), "C1" -> num(3), "C2" -> num(4)),
       """[{"op":"merge","range":"A1:B1"},{"op":"merge","range":"B1:C2"}]""",
