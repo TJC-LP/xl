@@ -106,6 +106,38 @@ class AddinCacheSpec extends FunSuite:
     assertEquals(cached(result.workbook, a2), Some(num(40)))
     assertEquals(cached(result.workbook, a3), Some(num(7)))
 
+  // #1125 review: the edit's reach is read with sheet qualifiers and defined names resolved, so
+  // an edit elsewhere keeps the saved value and an edit to a cell the text names drops it
+  private val other = SheetName.unsafe("Other")
+  private val qualifiedBook: Workbook =
+    Workbook(
+      Sheet(s)
+        .put(a1, CellValue.Formula("=SIN(Other!A1)", Some(num(7))))
+        .put(a2, CellValue.Formula("=SIN(Rate)", Some(num(8))))
+        .put(b2, num(1)),
+      Sheet(other).put(a1, num(2)).put(a2, num(3))
+    ).withDefinedName("Rate", "Other!$A$2")
+
+  test(
+    "an edit on another sheet, or to a cell no name or qualifier reaches, keeps the saved value"
+  ):
+    val onS = qualifiedBook.recalculateAfterEdit(s, Set(b2), RecalcOptions())
+    assert(onS.isClean, onS.errors.map(_.render).toString)
+    assertEquals(cached(onS.workbook, a1), Some(num(7)))
+    assertEquals(cached(onS.workbook, a2), Some(num(8)))
+    val onOther = qualifiedBook.recalculateAfterEdit(other, Set(ARef.from0(0, 5)), RecalcOptions())
+    assert(onOther.isClean, onOther.errors.map(_.render).toString)
+    assertEquals(cached(onOther.workbook, a1), Some(num(7)))
+    assertEquals(cached(onOther.workbook, a2), Some(num(8)))
+
+  test("an edit to a cell a qualified reference or a defined name reads drops the saved value"):
+    val viaQualifier = qualifiedBook.recalculateAfterEdit(other, Set(a1), RecalcOptions())
+    assertEquals(cached(viaQualifier.workbook, a1), None)
+    assertEquals(cached(viaQualifier.workbook, a2), Some(num(8)))
+    val viaName = qualifiedBook.recalculateAfterEdit(other, Set(a2), RecalcOptions())
+    assertEquals(cached(viaName.workbook, a2), None)
+    assertEquals(cached(viaName.workbook, a1), Some(num(7)))
+
   test("recalculate: an UNCACHED call to an unknown function still fails and blocks readers"):
     val wb = Workbook(
       Sheet(s)
