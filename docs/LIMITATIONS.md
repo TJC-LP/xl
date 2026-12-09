@@ -1077,3 +1077,17 @@ conservative dynamic scheduling. General array arguments (`SMALL(IF(...),k)`, `M
 and reference selectors in range slots (`IF`, `CHOOSE`, `SWITCH`) remain outside this contribution.
 The appended public enum case preserves existing ordinals; downstream exhaustive matches need
 an additional branch. No new desktop Excel or LibreOffice execution was performed for this slice.
+
+### CELL with no reference — GH-1143
+
+`CELL(info)` with the reference omitted reports on the formula's own cell in xl: `=CELL("row")` in
+`B7` is 7 and `=CELL("address")` is `$B$7`. Desktop Excel reports on the workbook's active cell
+instead — the cell stored in the active sheet's `<selection>`, or `A1` when the sheet stores none —
+and gives the same answer for every formula on every sheet: in a book whose active cell is `A1`,
+`=CELL("row")` in `B7` is 1 and `=CELL("address")` is `$A$1`. When that active cell is on another
+sheet, Excel's `"address"` is qualified (`'[Book.xlsx]Data'!$A$1`). The two agree only when the
+formula sits in the active cell. xl's sheet view models no selection or active cell (only the
+workbook's active tab), so it cannot read or reproduce Excel's rule; pass an explicit reference
+(`CELL("row", B7)`) when the answer must match Excel. Measured on Excel for Mac 16.115.3, not on
+Windows. Excel also refuses to open a file that stores `CELL` with a value or empty argument as its
+reference (GH-1103); `putf` and batch `putf` refuse to author it.
