@@ -555,8 +555,10 @@ private[formula] final class PassCache(
           entry.tryValue match
             case Some(scala.None) =>
               if entry.cap < limits.maxIndexBytes then
-                indexes.remove(slice.id, entry)
+                // remember the refusal before dropping the entry: a lookup in between must find
+                // one of them, not build the refused column again
                 lookupRefused.add(slice.id)
+                indexes.remove(slice.id, entry)
               scala.None
             case answer => answer.flatten
 

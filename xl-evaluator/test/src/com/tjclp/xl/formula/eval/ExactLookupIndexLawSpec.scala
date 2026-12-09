@@ -472,6 +472,7 @@ class ExactLookupIndexLawSpec extends ScalaCheckSuite:
     val slice = sliceOn(cache)
     assertEquals(cache.lookupEqIndex(slice), None)
     assertEquals(cache.lookupEqIndex(slice), None, "the refusal is remembered for lookups")
+    assertEquals(cache.equalityIndexBuilds, 1L, "a refused column is not built again")
     assert(cache.eqIndex(slice).isDefined, "a criteria call still builds under the full budget")
   }
 
