@@ -330,18 +330,6 @@ trait FunctionSpecsReference extends FunctionSpecsBase:
       case SourceContent.OnDisk(path) => path.normalize.toString
     }
 
-  /** An argument whose value is never a reference: literals and operators over values (#978). */
-  @annotation.tailrec
-  private def neverReference(expr: TExpr[?]): Boolean = expr match
-    case _: TExpr.Lit[?] | TExpr.Missing => true
-    case _: (TExpr.Add | TExpr.Sub | TExpr.Mul | TExpr.Div | TExpr.Pow | TExpr.Concat |
-          TExpr.Eq[?] | TExpr.Neq[?] | TExpr.Lt[?] | TExpr.Lte[?] | TExpr.Gt[?] | TExpr.Gte[?] |
-          TExpr.Percent) =>
-      true
-    case TExpr.Coerced(inner, _) => neverReference(inner)
-    case TExpr.UnaryPlus(inner) => neverReference(inner)
-    case _ => false
-
   // unreachable: topLeft reports positional's error first when there is no cell
   private val noCell = EvalError.EvalFailed("CELL: no cell to read", None)
 
@@ -390,7 +378,7 @@ trait FunctionSpecsReference extends FunctionSpecsBase:
                 // returns a reference (INDEX, OFFSET, INDIRECT, IF) is one Excel accepts and xl
                 // does not resolve here: that stays the evaluation error, never a cached #VALUE!
                 Left(
-                  if neverReference(expr) then
+                  if CellMetadata.neverReference(expr) then
                     EvalError
                       .ErrorValue(CellError.Value, Some(s"CELL requires a cell reference: $shown"))
                   else EvalError.EvalFailed("CELL requires a cell reference", Some(shown))

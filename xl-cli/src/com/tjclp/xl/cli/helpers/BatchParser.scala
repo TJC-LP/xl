@@ -447,9 +447,10 @@ object BatchParser:
             rejectValueAndValues(objMap, "putf", idx)
             // Optional number format applied to the formula cell(s) — parity with put (GH-356)
             val format = objMap.get("format").flatMap(_.strOpt).flatMap(parseFormatName)
-            // GH-430: TABLE(...) is a data-table record's display text, not a writable formula
+            // GH-430: TABLE(...) is a data-table record's display text, not a writable formula;
+            // #1103: a CELL with no cell reference is a file Excel will not open
             def rejectDataTable(formula: String): String =
-              ValueParser.dataTableFormulaError(formula) match
+              ValueParser.unwritableFormulaError(formula) match
                 case Some(msg) => throw invalid(idx, msg)
                 case None => formula
             // GH-663: the putf verb's gate, applied to every shape as the document is parsed, so

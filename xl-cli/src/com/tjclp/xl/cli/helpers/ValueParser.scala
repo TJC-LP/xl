@@ -65,6 +65,24 @@ object ValueParser:
         "sheet.dataTable(interior, rowInput, colInput) in a script (GH-419)."
     )
 
+  /**
+   * #1103: a CELL call whose second argument can never be a reference. Excel shows `#VALUE!` for it
+   * when it is typed, but refuses to open a file that stores one (an automation open fails), so
+   * putf never writes it.
+   */
+  def nonReferenceCellError(formula: String): Option[String] =
+    com.tjclp.xl.formula.graph.CellCalls
+      .nonReferenceArgument(CellValue.canonicalFormulaText(formula))
+      .map(call =>
+        s"'$call' has no cell reference: Excel refuses to open a workbook that stores " +
+          "CELL with a value or an empty argument as its reference. Pass a cell reference " +
+          "(for example CELL(\"row\", A1)) or omit the argument."
+      )
+
+  /** The text a putf formula is refused for before it is parsed, if any (GH-430, #1103). */
+  def unwritableFormulaError(formula: String): Option[String] =
+    dataTableFormulaError(formula).orElse(nonReferenceCellError(formula))
+
   /** GH-693: the writer expands storage prefixes; its actual `<f>` text must fit Excel's limit. */
   def storedFormulaLengthError(formula: String): Option[com.tjclp.xl.formula.ParseError] =
     val canonical = CellValue.canonicalFormulaText(formula)

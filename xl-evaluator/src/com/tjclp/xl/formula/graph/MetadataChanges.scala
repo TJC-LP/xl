@@ -2,7 +2,7 @@ package com.tjclp.xl.formula.graph
 
 import com.tjclp.xl.addressing.{ARef, SheetName}
 import com.tjclp.xl.cells.{Cell, CellValue, FormulaKind}
-import com.tjclp.xl.formula.ast.{BinarySpine, TExpr}
+import com.tjclp.xl.formula.ast.TExpr
 import com.tjclp.xl.formula.eval.SheetEvaluator
 import com.tjclp.xl.formula.functions.{ArgValue, CellMetadata}
 import com.tjclp.xl.formula.graph.DependencyGraph.QualifiedRef
@@ -91,30 +91,6 @@ private[xl] object MetadataChanges:
               reference(e).exists((sheet, ref) => differs(known, sheet.getOrElse(home), ref))
             case Some(_) => false
 
-    def exists(expr: TExpr[?])(p: TExpr.Call[?] => Boolean): Boolean =
-      expr match
-        case call: TExpr.Call[?] =>
-          (call.spec.name == "CELL" && p(call)) ||
-          call.spec.argSpec.toValues(call.args).exists {
-            case ArgValue.Expr(e) => exists(e)(p)
-            // SUM(OFFSET(A1, CELL("width", B2), 0)): a range slot computed from a CELL call
-            case ArgValue.Range(TExpr.RangeLocation.Computed(e)) => exists(e)(p)
-            case _ => false
-          }
-        case chain @ (_: TExpr.Add | _: TExpr.Sub | _: TExpr.Mul | _: TExpr.Div | _: TExpr.Pow |
-            _: TExpr.Concat | _: TExpr.Eq[?] | _: TExpr.Neq[?] | _: TExpr.Lt[?] | _: TExpr.Lte[?] |
-            _: TExpr.Gt[?] | _: TExpr.Gte[?]) =>
-          BinarySpine.existsOperand(chain)(exists(_)(p))
-        case TExpr.ToInt(e) => exists(e)(p)
-        case TExpr.UnaryPlus(e) => exists(e)(p)
-        case TExpr.Percent(e) => exists(e)(p)
-        case TExpr.DateToSerial(e) => exists(e)(p)
-        case TExpr.DateTimeToSerial(e) => exists(e)(p)
-        case TExpr.Coerced(inner, _) => exists(inner)(p)
-        case TExpr.Let(bindings, body) =>
-          bindings.exists((_, value) => exists(value)(p)) || exists(body)(p)
-        case _ => false
-
     after.sheets.iterator.flatMap { sheet =>
       sheet.cells.iterator.collect {
         case cell @ Cell(ref, _, _, _) if (cell.value match
@@ -123,7 +99,7 @@ private[xl] object MetadataChanges:
                 text.toUpperCase(java.util.Locale.ROOT).contains("CELL(") &&
                 SheetEvaluator.pinnedSourceCache(cell.value).isEmpty &&
                 (parsed.getOrElseUpdate(text, FormulaParser.parse(text).toOption) match
-                    case Some(expr) => exists(expr)(affected(_, sheet.name, ref))
+                    case Some(expr) => CellCalls.exists(expr)(affected(_, sheet.name, ref))
                     case None => anyMetadataChange // text the parser rejects certifies nothing
                 )
               case _ => false

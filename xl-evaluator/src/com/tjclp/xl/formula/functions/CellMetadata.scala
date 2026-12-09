@@ -1,6 +1,7 @@
 package com.tjclp.xl.formula.functions
 
 import com.tjclp.xl.addressing.ARef
+import com.tjclp.xl.formula.ast.TExpr
 import com.tjclp.xl.sheets.{ColumnUnits, Sheet}
 import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.font.Font
@@ -14,6 +15,18 @@ private[xl] object CellMetadata:
 
   /** The CELL info types whose answer comes from a style or a column property, not a value. */
   val InfoTypes: Set[String] = Set("width", "format", "color", "parentheses")
+
+  /** An argument whose value is never a reference: literals and operators over values (#978). */
+  @annotation.tailrec
+  def neverReference(expr: TExpr[?]): Boolean = expr match
+    case _: TExpr.Lit[?] | TExpr.Missing => true
+    case _: (TExpr.Add | TExpr.Sub | TExpr.Mul | TExpr.Div | TExpr.Pow | TExpr.Concat |
+          TExpr.Eq[?] | TExpr.Neq[?] | TExpr.Lt[?] | TExpr.Lte[?] | TExpr.Gt[?] | TExpr.Gte[?] |
+          TExpr.Percent) =>
+      true
+    case TExpr.Coerced(inner, _) => neverReference(inner)
+    case TExpr.UnaryPlus(inner) => neverReference(inner)
+    case _ => false
 
   /**
    * #959: CELL("width") — a column's width as Excel reports it, in whole characters of the Normal
