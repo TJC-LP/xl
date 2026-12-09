@@ -387,3 +387,46 @@ class ExactLookupIndexLawSpec extends ScalaCheckSuite:
     assertEquals(on, off)
     expected.foreach((a1, value) => assertEquals(valueOf(on, a1), value, a1))
   }
+
+  // ---------- lookups share the pass budgets, but only up to half ----------
+
+  private def keyed(name: SheetName, rows: Int): Sheet =
+    (0 until rows).foldLeft(Sheet(name)) { (s, r) =>
+      s.put(ARef.from0(0, r), CellValue.Text(s"k${r % 30}"))
+    }
+
+  private def pass(limits: PassCache.Limits): PassCache =
+    val cache = new PassCache(limits, RecalcCounters.disabled, true)
+    cache.begin(Readiness.build(Map.empty, Set.empty))
+    cache
+
+  test("lookups stop building slices at half of maxCachedCells; a criteria call still gets one") {
+    val limits = eager.copy(maxCachedCells = 100L)
+    val cache = pass(limits)
+    val at = EvalPosition.at(0)
+    def lookup(sheet: Sheet) = cache.lookupSlice(sheet, 0, 0, sheet.usedRange.get.rowEnd.index0, at)
+    // 40 rows fit in the lookup half (50 cells); the next 40 would pass it
+    assert(lookup(keyed(SheetName.unsafe("L1"), 40)).isInstanceOf[PassCache.SliceAnswer.Use])
+    assertEquals(lookup(keyed(SheetName.unsafe("L2"), 40)), PassCache.SliceAnswer.Refused)
+    // the refusal was not remembered: a criteria call over the same column builds its slice
+    val l2 = keyed(SheetName.unsafe("L2"), 40)
+    assert(cache.slice(l2, 0, 0, 39, at).isInstanceOf[PassCache.SliceAnswer.Use])
+  }
+
+  test("lookups stop building indexes at half of maxIndexBytes; a criteria call still gets one") {
+    val sheet = keyed(SheetName.unsafe("K"), 600)
+    def sliceOn(cache: PassCache, sh: Sheet): ColumnSlice =
+      cache.slice(sh, 0, 0, 599, EvalPosition.at(0)) match
+        case PassCache.SliceAnswer.Use(slice) => slice
+        case other => fail(other.toString)
+    val bytes = EqIndex.build(sliceOn(pass(eager), sheet)).bytes
+    // room for one index in the lookup half, and for a second only in the criteria half
+    val cache = pass(eager.copy(maxIndexBytes = bytes * 3))
+    val first = sliceOn(cache, sheet)
+    val second = sliceOn(cache, keyed(SheetName.unsafe("K2"), 600))
+    assert(cache.lookupEqIndex(first).isDefined, "the first lookup index fits")
+    assertEquals(cache.lookupEqIndex(second), None)
+    assert(cache.eqIndex(second).isDefined, "the criteria call still gets its index")
+    // a lookup reuses an index a criteria call built
+    assert(cache.lookupEqIndex(second).isDefined)
+  }

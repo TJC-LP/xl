@@ -732,7 +732,7 @@ trait FunctionSpecsBase:
     then None
     else
       ctx.aggregateMemo.flatMap(_.passCache).flatMap { cache =>
-        cache.slice(
+        cache.lookupSlice(
           targetSheet,
           range.colStart.index0,
           range.rowStart.index0,
@@ -740,7 +740,7 @@ trait FunctionSpecsBase:
           ctx.passPosition
         ) match
           case PassCache.SliceAnswer.Use(slice) =>
-            cache.eqIndex(slice).map { index =>
+            cache.lookupEqIndex(slice).map { index =>
               ctx.counters.increment(RecalcCounters.Counter.LookupIndexed)
               (slice, index)
             }
