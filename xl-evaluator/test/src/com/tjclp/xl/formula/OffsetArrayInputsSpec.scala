@@ -84,25 +84,47 @@ class OffsetArrayInputsSpec extends FunSuite:
     assertEquals(spill("=OFFSET(A1,0,0,,2)"), Right(Vector(number(1), number(10))))
   }
 
+  // RANDBETWEEN(1,1) draws once per evaluation, so the draws count evaluations
+  private final class Counting extends Rng:
+    var draws = 0
+    def nextDouble(): Double =
+      draws += 1
+      0.5
+
+  private def drawsFor(formula: String, array: Boolean, on: Sheet = sheet): (Any, Int) =
+    val rng = Counting()
+    val expr = FormulaParser.parse(formula).fold(e => fail(s"parse failed: $e"), identity)
+    val evaluator = if array then Evaluator.arrayInstance(rng) else Evaluator.instance(rng)
+    val result = evaluator.eval(expr, on, Clock.system, Some(Workbook(on)), None)
+    (result.fold(e => fail(s"eval failed: $e"), identity), rng.draws)
+
   test("#1116: a computed base is evaluated once, not once per element") {
-    // RANDBETWEEN(1,1) draws once per evaluation of the base, so the draws count them
-    final class Counting extends Rng:
-      var draws = 0
-      def nextDouble(): Double =
-        draws += 1
-        0.5
-    def drawsFor(formula: String, array: Boolean): (Any, Int) =
-      val rng = Counting()
-      val expr = FormulaParser.parse(formula).fold(e => fail(s"parse failed: $e"), identity)
-      val evaluator = if array then Evaluator.arrayInstance(rng) else Evaluator.instance(rng)
-      val result = evaluator.eval(expr, sheet, Clock.system, Some(Workbook(sheet)), None)
-      (result.fold(e => fail(s"eval failed: $e"), identity), rng.draws)
     val (sum, sumDraws) =
       drawsFor("=SUMPRODUCT(N(OFFSET(INDEX(A1:A3,RANDBETWEEN(1,1)),{0;1;2},0)))", array = false)
     assertEquals(sum, BigDecimal(6))
     assertEquals(sumDraws, 1)
     // the root's #VALUE! elements too
     assertEquals(drawsFor("=OFFSET(INDEX(A1:A3,RANDBETWEEN(1,1)),{0;1;2},0)", array = true)._2, 1)
+  }
+
+  test("#1116: with scalar inputs a computed base is evaluated once, as on main") {
+    val (value, draws) =
+      drawsFor("=SUMPRODUCT(N(OFFSET(INDEX(A1:A3,RANDBETWEEN(1,1)),1,0)))", array = false)
+    assertEquals(value, BigDecimal(2))
+    assertEquals(draws, 1)
+    assertEquals(drawsFor("=OFFSET(INDEX(A1:A3,RANDBETWEEN(1,1)),0,0,2,1)", array = true)._2, 1)
+  }
+
+  test("#1116: N reads only the first cell of each block, not the whole block") {
+    // C1:C3 are uncached formulas that draw when read; the blocks are A_k:C_k, whose first cell
+    // is a number
+    val drawing = (1 to 3).foldLeft(sheet) { (s, i) =>
+      s.put(ARef.from0(2, i - 1), CellValue.Formula("RANDBETWEEN(1,1)", None))
+    }
+    val (sum, draws) =
+      drawsFor("=SUMPRODUCT(N(OFFSET(A1:C1,{0;1;2},0)))", array = false, on = drawing)
+    assertEquals(sum, BigDecimal(6))
+    assertEquals(draws, 0)
   }
 
   // ===== #1118: the root's #VALUE! spill and on-demand readers =====

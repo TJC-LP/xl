@@ -2643,10 +2643,17 @@ private class EvaluatorImpl(
             case _: RangeOperand => Left(EvalError.ErrorValue(CellError.Value))
             case other => Right(other)
           }
+        // N and T read one cell of each reference: its first, never the whole block
+        def firstCell(args: call.spec.Args): Either[EvalError, Any] =
+          call.spec.reference(args, ctx).getOrElse(call.spec.eval(args, ctx)).flatMap {
+            case RangeOperand(target, range) =>
+              materializeRange(CellRange(range.start, range.start), target, clock, workbook)
+            case other => Right(other)
+          }
         // a computed base (`OFFSET(INDEX(A:A,MATCH(x,B:B,0)),ROW(1:1000)-1,0)`) is resolved once,
-        // not once per element
+        // not once per element, and only when an input is an array (evalLiftedCall's `keepAs`)
         val base = call.spec.argSpec.scalarSlots(call.args).headOption.map(_._1)
-        val pinnedBase = base.filter(Evaluator.computesReference).flatMap { expr =>
+        lazy val pinnedBase = base.filter(Evaluator.computesReference).flatMap { expr =>
           ctx.evalReference(expr.asInstanceOf[TExpr[Any]]).toOption.collect {
             case RangeOperand(target, range) if target.name == sheet.name => TExpr.RangeRef(range)
             case RangeOperand(target, range) if workbook.exists(_(target.name).isRight) =>
@@ -2655,7 +2662,7 @@ private class EvaluatorImpl(
         }
         evalLiftedCall(call, Evaluator.offsetInputsLift, ctx, sheet, clock, workbook, currentCell)(
           unlifted,
-          Option.when(offsetArrayInputs)(rootElement),
+          Some(if offsetArrayInputs then rootElement else firstCell),
           keepAs = expr => pinnedBase.filter(_ => base.exists(_ eq expr)).getOrElse(expr)
         )
       else
@@ -2842,7 +2849,8 @@ private class EvaluatorImpl(
     unlifted: call.spec.Args => Either[EvalError, Any],
     // what one element of an array slot computes, when it is not the function's value (#1118)
     perElement: Option[call.spec.Args => Either[EvalError, Any]] = None,
-    // what an unlifted slot's expression is replaced by in each call (OFFSET's resolved base)
+    // what an unlifted slot's expression is replaced by in each per-element call (OFFSET's
+    // resolved base); the call without array slots keeps the expression
     keepAs: TExpr[?] => TExpr[?] = identity
   ): Either[EvalError, Any] =
     import ctx.given
@@ -2882,12 +2890,13 @@ private class EvaluatorImpl(
       }
       planned.flatMap { plan =>
         // the slot expressions for one call; `elements` holds one element per array slot, in order
-        def argsFor(elements: Vector[CellValue]) =
+        def argsFor(elements: Vector[CellValue], perElementCall: Boolean = true) =
           val (replacements, _) =
             plan.foldLeft((Vector.empty[TExpr[?]], elements)) {
               case ((acc, remaining), (expr, kind, value)) =>
                 value match
-                  case SlotValue.Keep => (acc :+ keepAs(expr), remaining)
+                  case SlotValue.Keep =>
+                    (acc :+ (if perElementCall then keepAs(expr) else expr), remaining)
                   case SlotValue.Scalar(v, fromCell) =>
                     (acc :+ ArrayLifting.substitute(v, kind, fromCell), remaining)
                   case SlotValue.ErrorArg(code) => (acc :+ TExpr.ErrorLit(code), remaining)
@@ -2897,7 +2906,7 @@ private class EvaluatorImpl(
             }
           call.spec.argSpec.replaceScalarSlots(call.args, replacements.toList)._1
         val arrays = plan.collect { case (_, _, SlotValue.Elements(array, _)) => array }
-        if arrays.isEmpty then unlifted(argsFor(Vector.empty))
+        if arrays.isEmpty then unlifted(argsFor(Vector.empty, perElementCall = false))
         else
           // #750: a sparse array's fill cells share one call; a call that draws a random number
           // (itself, or in an argument it evaluates per element) must draw for every cell instead
