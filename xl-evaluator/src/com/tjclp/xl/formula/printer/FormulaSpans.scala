@@ -100,6 +100,8 @@ private[printer] object FormulaSpans:
       val cellEnd = if j < 0 then -1 else wordEnd(cellStart)
       val second =
         if j < 0 || q.isEmpty || name.isEmpty || name.contains(':') || charAt(j) != '!' then None
+        // the parser refuses ends on different sheets (`Data!A1:Other!B1`): so does the scan
+        else if !q.exists(_.name.equalsIgnoreCase(name.toString)) then None
         else if charAt(cellEnd) == '(' then None
         else cellToken(text.substring(cellStart, cellEnd), cellStart)
       second match

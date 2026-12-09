@@ -196,6 +196,11 @@ class FormulaOpsSpec extends FunSuite:
     )
   }
 
+  test("a range whose ends name different sheets is still refused, whatever the call (#1159)") {
+    assert(FormulaOps.renameSheet("MYADDIN(1)+Sheet1!A1:Other!B1", Sheet1, Data).isLeft)
+    assert(FormulaOps.renameSheet("MYADDIN(Sheet1!A1:'Other'!B1)", Sheet1, Data).isLeft)
+  }
+
   test("the refusal for an unplaceable reference does not blame the unknown function (#1159)") {
     FormulaOps.renameSheet("MYADDIN(1)+Sheet1:Sheet3!A1", Sheet1, Data) match
       case Left(XLError.FormulaError(_, reason)) =>
