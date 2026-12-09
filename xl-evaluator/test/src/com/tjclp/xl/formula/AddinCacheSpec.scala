@@ -2,7 +2,7 @@ package com.tjclp.xl.formula
 
 import com.tjclp.xl.addressing.{ARef, SheetName}
 import com.tjclp.xl.cells.CellValue
-import com.tjclp.xl.formula.eval.{SheetEvaluator, WorkbookEvaluator}
+import com.tjclp.xl.formula.eval.{RecalcOptions, SheetEvaluator, WorkbookEvaluator}
 import com.tjclp.xl.formula.graph.DependencyGraph.QualifiedRef
 import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.workbooks.Workbook
@@ -86,6 +86,38 @@ class AddinCacheSpec extends FunSuite:
       cached(result.workbook, ARef.from0(2, 0)),
       Some(CellValue.Number(BigDecimal("1.479")))
     )
+
+  // #1125 review: Excel recalculates its own functions, so an edit must not leave a stale value
+  test("an edit to a precedent drops the pin of a function xl lacks; an add-in keeps it"):
+    val wb = Workbook(
+      Sheet(s)
+        .put(a1, CellValue.Formula("=SIN(B2)", Some(CellValue.Number(BigDecimal("0.479")))))
+        .put(a2, CellValue.Formula("""=_xll.SomeAddin.FETCH(B2)""", Some(num(40))))
+        .put(a3, CellValue.Formula("=SIN(B3)", Some(num(7))))
+        .put(b1, CellValue.Formula("=A1+1", Some(num(0))))
+        .put(b2, num(1))
+        .put(ARef.from0(1, 2), num(5))
+    )
+    val result = wb.recalculateAfterEdit(s, Set(b2), RecalcOptions())
+    // A1 reads the edited B2: its saved value may be stale, so it is the error it was before
+    assertEquals(result.errors.map(_.ref).toSet, Set(a1, b1))
+    assertEquals(cached(result.workbook, a1), None)
+    // an add-in call stays pinned through the edit, and a cell the edit cannot reach keeps its pin
+    assertEquals(cached(result.workbook, a2), Some(num(40)))
+    assertEquals(cached(result.workbook, a3), Some(num(7)))
+
+  test("mayReadAny: reads by cell, range, column or row; names and dynamic calls read anything"):
+    val edited = Set(b2)
+    assert(SheetEvaluator.mayReadAny("=SIN(B2)", edited))
+    assert(SheetEvaluator.mayReadAny("=SIN($B$2)+1", edited))
+    assert(SheetEvaluator.mayReadAny("=FOO(A1:B3)", edited))
+    assert(SheetEvaluator.mayReadAny("=FOO(B:B)", edited))
+    assert(SheetEvaluator.mayReadAny("=FOO(2:2)", edited))
+    assert(!SheetEvaluator.mayReadAny("=SIN(B3)", edited))
+    assert(!SheetEvaluator.mayReadAny("""=FOO(A1,"B2",LOG10(2))""", edited))
+    assert(SheetEvaluator.mayReadAny("=FOO(Rate)", edited), "a defined name may read anything")
+    assert(SheetEvaluator.mayReadAny("=FOO(Other!C9)", edited), "another sheet is not placed")
+    assert(SheetEvaluator.mayReadAny("""=FOO(INDIRECT("C9"))""", edited))
 
   test("recalculate: an UNCACHED call to an unknown function still fails and blocks readers"):
     val wb = Workbook(
