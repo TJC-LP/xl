@@ -8,7 +8,9 @@ import java.util.Locale
  * sheet filter when a candidate workbook has such a sheet (otherwise the question is parsed again
  * with `allowHint = false`, so the words count as ordinary text). `optional` holds the free words
  * among the terms (`by`, `on`): like a weak word, one may go unmatched, but only when no cell
- * matches every word, so a label that holds it wins.
+ * matches every word, so a label that holds it wins. `breakdown` maps `by` / `across` to the
+ * question word right after it (kept even when that word is an entity word): the free word may go
+ * unmatched only when a label of the cell itself holds that word.
  */
 final case class ParsedQuery(
   text: String,
@@ -16,7 +18,8 @@ final case class ParsedQuery(
   period: Option[Period],
   entity: Vector[String],
   sheetHint: Option[String],
-  optional: Vector[String] = Vector.empty
+  optional: Vector[String] = Vector.empty,
+  breakdown: Map[String, String] = Map.empty
 ) derives CanEqual:
 
   /** What a label is scored against: the terms and the free words. */
@@ -68,6 +71,9 @@ object QueryText:
    * `per` is not one: it names a ratio (`revenue per store`).
    */
   val freeWords: Set[String] = Set("by", "on", "as", "from", "with", "during", "across")
+
+  /** Free words that ask for a breakdown: the word after them must be in the cell's own labels. */
+  val breakdownWords: Set[String] = Set("by", "across")
   private val entityRx = "(?i)\\b(for|of)\\s+(.+)$".r
   private val hintThenEntityRx = "(?i)^(.*?\\S)\\s+((for|of)\\s+(\\S.*))$".r
 
@@ -113,11 +119,16 @@ object QueryText:
     val entity = (explicit ++ implicitEntity).distinct
     val terms = words.filterNot(entity.contains)
     val free = terms.filter(freeWords.contains)
+    val breakdown = words.zipWithIndex.collect {
+      case (w, i) if breakdownWords.contains(w) && terms.contains(w) && i + 1 < words.size =>
+        w -> words(i + 1)
+    }.toMap
     ParsedQuery(
       text = trimmed,
       terms = terms,
       period = period,
       entity = entity,
       sheetHint = hint,
-      optional = free
+      optional = free,
+      breakdown = breakdown
     )
