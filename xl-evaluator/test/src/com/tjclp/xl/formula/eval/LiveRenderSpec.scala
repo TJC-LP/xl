@@ -112,7 +112,7 @@ class LiveRenderSpec extends FunSuite:
 
   test("a failing named CF precedent outside the viewport is reported") {
     val sheet = stale
-      .put(aref("C1"), CellValue.Formula("NOSUCHFN(1)", Some(num(0))))
+      .put(aref("C1"), CellValue.Formula("1+*", Some(num(0))))
       .conditionalFormat(range("A1:A3"), CfRule.expression("threshold>5", pink))
     val wb = Workbook(Vector(sheet)).withDefinedName("threshold", "S!$C$1")
     val result = LiveRender.evaluate(sheet, range("A1:A3"), Clock.system, Some(wb))
@@ -139,7 +139,7 @@ class LiveRenderSpec extends FunSuite:
   }
 
   test("a formula the paint reads that fails is reported with the window's failures") {
-    val broken = stale.put(aref("A9"), CellValue.Formula("NOSUCHFN(1)", Some(num(90))))
+    val broken = stale.put(aref("A9"), CellValue.Formula("1+*", Some(num(90))))
     val sheet = broken.conditionalFormat(range("A1:A10"), scale)
     val result =
       LiveRender.evaluate(sheet, range("A1:B3"), Clock.system, Some(Workbook(Vector(sheet))))

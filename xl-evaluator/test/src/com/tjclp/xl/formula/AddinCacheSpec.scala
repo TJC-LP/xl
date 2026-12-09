@@ -106,19 +106,6 @@ class AddinCacheSpec extends FunSuite:
     assertEquals(cached(result.workbook, a2), Some(num(40)))
     assertEquals(cached(result.workbook, a3), Some(num(7)))
 
-  test("mayReadAny: reads by cell, range, column or row; names and dynamic calls read anything"):
-    val edited = Set(b2)
-    assert(SheetEvaluator.mayReadAny("=SIN(B2)", edited))
-    assert(SheetEvaluator.mayReadAny("=SIN($B$2)+1", edited))
-    assert(SheetEvaluator.mayReadAny("=FOO(A1:B3)", edited))
-    assert(SheetEvaluator.mayReadAny("=FOO(B:B)", edited))
-    assert(SheetEvaluator.mayReadAny("=FOO(2:2)", edited))
-    assert(!SheetEvaluator.mayReadAny("=SIN(B3)", edited))
-    assert(!SheetEvaluator.mayReadAny("""=FOO(A1,"B2",LOG10(2))""", edited))
-    assert(SheetEvaluator.mayReadAny("=FOO(Rate)", edited), "a defined name may read anything")
-    assert(SheetEvaluator.mayReadAny("=FOO(Other!C9)", edited), "another sheet is not placed")
-    assert(SheetEvaluator.mayReadAny("""=FOO(INDIRECT("C9"))""", edited))
-
   test("recalculate: an UNCACHED call to an unknown function still fails and blocks readers"):
     val wb = Workbook(
       Sheet(s)

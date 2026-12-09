@@ -233,7 +233,8 @@ object DependencyGraph:
    */
   private[xl] def unresolvedReaders(
     workbook: Workbook,
-    parses: FormulaParses = FormulaParses.none
+    parses: FormulaParses = FormulaParses.none,
+    editing: Boolean = false
   ): Set[QualifiedRef] =
     val positions =
       workbook.sheets.zipWithIndex.reverseIterator.map((sheet, i) => sheet.name -> i).toMap
@@ -297,8 +298,13 @@ object DependencyGraph:
               case CellValue.Formula(text, _, _) =>
                 // Closed-workbook external and add-in (#962) caches are pinned by the explicit
                 // evaluation contract.
+                // #1125: an edit can reach a function xl lacks, whose saved value then goes stale
                 val pinned =
-                  com.tjclp.xl.formula.eval.SheetEvaluator.pinnedSourceCache(cell.value).isDefined
+                  com.tjclp.xl.formula.eval.SheetEvaluator
+                    .pinnedSourceCache(cell.value)
+                    .isDefined &&
+                    !(editing &&
+                      com.tjclp.xl.formula.eval.SheetEvaluator.pinnedUntilEdited(cell.value))
                 !pinned && parses
                   .parse(sheet.name, ref, text)
                   .toOption

@@ -45,12 +45,11 @@ object DependentRecalculation:
     seeds: Set[QualifiedRef],
     dynamic: Set[QualifiedRef]
   ): Set[QualifiedRef] =
-    val reaches = ReferenceScan.reaches(wb, DependencyGraph.unresolvedReaders(wb, graph.parses))
-    graph.editCone(
-      seeds ++ SheetEvaluator.staleUnknownCells(wb, seeds) ++ uncachedFormulas(wb),
-      dynamic,
-      reaches
+    val reaches = ReferenceScan.reaches(
+      wb,
+      DependencyGraph.unresolvedReaders(wb, graph.parses, editing = true)
     )
+    graph.editCone(seeds ++ uncachedFormulas(wb), dynamic, reaches)
 
   /**
    * #891 (Excel parity): every formula that holds no value. Excel has no such cell (after any
@@ -156,7 +155,11 @@ object DependentRecalculation:
             order.filterNot(dynamicClosure.contains) ++ order.filter(dynamicClosure.contains)
           // #1125: a cone member that calls a function xl lacks may hold a stale value now; it
           // loses its pin like the cells it feeds (a full recalculation, with no edit, keeps it)
-          val editedUnknown = SheetEvaluator.staleUnknownCells(wb, seeds)
+          val editedUnknown = affected.filter(q =>
+            wb(q.sheet).toOption.exists(sh =>
+              SheetEvaluator.pinnedUntilEdited(sh.cells.valueAt(q.ref))
+            )
+          )
           val stripBySheet =
             (dynamicClosure ++ skipped ++ allCyclic ++ editedUnknown).groupMap(_.sheet)(_.ref)
           val initialSheets = wb.sheets.map { sheet =>

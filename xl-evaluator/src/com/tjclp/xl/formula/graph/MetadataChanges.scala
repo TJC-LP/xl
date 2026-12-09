@@ -97,7 +97,8 @@ private[xl] object MetadataChanges:
               case CellValue.Formula(_, _, _: FormulaKind.DataTable) => false
               case CellValue.Formula(text, _, _) =>
                 text.toUpperCase(java.util.Locale.ROOT).contains("CELL(") &&
-                SheetEvaluator.pinnedSourceCache(cell.value).isEmpty &&
+                (SheetEvaluator.pinnedSourceCache(cell.value).isEmpty ||
+                  SheetEvaluator.pinnedUntilEdited(cell.value)) && // #1125
                 (parsed.getOrElseUpdate(text, FormulaParser.parse(text).toOption) match
                     case Some(expr) => CellCalls.exists(expr)(affected(_, sheet.name, ref))
                     case None => anyMetadataChange // text the parser rejects certifies nothing

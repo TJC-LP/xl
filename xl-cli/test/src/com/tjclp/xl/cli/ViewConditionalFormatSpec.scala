@@ -211,7 +211,7 @@ class ViewConditionalFormatSpec extends CatsEffectSuite:
   test("under --eval a block cell that fails is EVAL_FAILED, and --strict gates on it") {
     val broken = staleScale.sheets.headOption.getOrElse(fail("no sheet"))
     val wb =
-      Workbook(Vector(broken.put(aref("A9"), CellValue.Formula("NOSUCHFN(1)", Some(num(90))))))
+      Workbook(Vector(broken.put(aref("A9"), CellValue.Formula("1+*", Some(num(90))))))
     for
       warned <- view(wb, "A1:B3", ViewFormat.Svg, evalFormulas = true)
       gated <- view(wb, "A1:B3", ViewFormat.Svg, evalFormulas = true, strict = true).attempt

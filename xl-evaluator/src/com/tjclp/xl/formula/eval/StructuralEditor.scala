@@ -358,14 +358,18 @@ object StructuralEditor:
       val dynamic = DependencyGraph.dynamicCells(wb)
       // Every unresolved reader stays stale here, unlike the value-edit cone (GH-606): a structural
       // edit rewrites reference TEXT, which a reader the parser rejects cannot receive.
-      val roots = pointSeeds ++ rangeReaders ++ dynamic ++ DependencyGraph.unresolvedReaders(wb)
+      val roots =
+        pointSeeds ++ rangeReaders ++ dynamic ++ DependencyGraph.unresolvedReaders(
+          wb,
+          editing = true
+        )
       roots ++ dependencyIndex.transitiveDependents(roots)
     // GH-509: under CarryForward (library-only; the CLI never asks for it, see the enum's doc) the
     // only caches withdrawn are the GH-507 blind closure — readers the static graph cannot resolve
     // and their transitive dependents — so the default and the carrying path agree on caches no
     // reader can justify. No graph is built at all when the book has no blind reader.
     lazy val blindCaches: Set[QualifiedRef] =
-      val blind = DependencyGraph.unresolvedReaders(wb)
+      val blind = DependencyGraph.unresolvedReaders(wb, editing = true)
       if blind.isEmpty then blind else blind ++ dependencyIndex.transitiveDependents(blind)
     // Explicit lambdas: eta-expanding `.contains` would evaluate the lazy receiver here and now.
     val withdrawn: QualifiedRef => Boolean = policy match

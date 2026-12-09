@@ -221,7 +221,7 @@ class BatchRecalcSpec extends FunSuite:
 
   test("GH-563: recalc persists cache invalidation on a source-backed workbook") {
     val sheet = Sheet("Data")
-      .put(ref"A1", CellValue.Formula("UNSUPPORTED(1)", Some(CellValue.Number(6))))
+      .put(ref"A1", CellValue.Formula("1+*", Some(CellValue.Number(6))))
       .put(ref"A2", CellValue.Formula("A1*2", Some(CellValue.Number(12))))
     val source = tempXlsx()
     val out = tempXlsx()

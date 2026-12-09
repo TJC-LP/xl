@@ -17,7 +17,7 @@ class CacheInvalidationIntegritySpec extends FunSuite:
 
   private def failingChain: Workbook = Workbook(
     Sheet("S")
-      .put(ref"A1", formula("UNSUPPORTED(1)", 6))
+      .put(ref"A1", formula("1+*", 6))
       .put(ref"A2", formula("A1*2", 12))
       .put(ref"A3", formula("SUM(A1:A2)", 18))
       .put(ref"B1", formula("10+1", 11))

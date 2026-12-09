@@ -1273,57 +1273,6 @@ object SheetEvaluator:
         pinnedAddinCache(value, FormulaParser.parse).isDefined
       case _ => false
 
-  /**
-   * #1125: the formula cells whose saved value an edit to `edited` may have made stale and that xl
-   * cannot recompute: a [[pinnedUntilEdited]] formula that may read an edited cell. Their text does
-   * not parse, so the dependency graph has no edges for them; the text is read lexically. Anything
-   * the scan cannot place (a name, a sheet qualifier, INDIRECT/OFFSET, a structured reference) may
-   * read any cell, so it counts as read: an honest error beats a stale number.
-   */
-  private[xl] def staleUnknownCells(
-    workbook: Workbook,
-    edited: Set[QualifiedRef]
-  ): Set[QualifiedRef] =
-    if edited.isEmpty then Set.empty
-    else
-      val bySheet = edited.groupMap(_.sheet)(_.ref)
-      workbook.sheets.iterator.flatMap { sheet =>
-        sheet.cells.iterator.collect {
-          case cell @ Cell(ref, _, _, _) if pinnedUntilEdited(cell.value) && (cell.value match
-                case CellValue.Formula(text, _, _) =>
-                  mayReadAny(text, bySheet.getOrElse(sheet.name, Set.empty))
-                case _ => false) =>
-            QualifiedRef(sheet.name, ref)
-        }
-      }.toSet
-
-  private val lexFunctionName = java.util.regex.Pattern.compile("[A-Za-z_][A-Za-z0-9_.]*(?=\\()")
-  private val lexPlainRef = java.util.regex.Pattern.compile(
-    "(?<![A-Za-z0-9_.$])(\\$?[A-Za-z]{1,3}\\$?\\d+(?::\\$?[A-Za-z]{1,3}\\$?\\d+)?|" +
-      "\\$?[A-Za-z]{1,3}:\\$?[A-Za-z]{1,3}|\\$?\\d+:\\$?\\d+)(?![A-Za-z0-9_.(!])"
-  )
-  private val lexString = java.util.regex.Pattern.compile("\"(?:[^\"]|\"\")*\"")
-
-  /** #1125: whether `text` may read one of `refs` (on its own sheet); see [[staleUnknownCells]]. */
-  private[xl] def mayReadAny(text: String, refs: Set[ARef]): Boolean =
-    val noStrings = lexString.matcher(text).replaceAll("")
-    val calls = lexFunctionName.matcher(noStrings)
-    val names = Iterator.continually(calls).takeWhile(_.find()).map(_.group().toUpperCase).toSet
-    val bare = lexFunctionName.matcher(noStrings).replaceAll("")
-    val refTokens = lexPlainRef.matcher(bare)
-    val tokens = Iterator.continually(refTokens).takeWhile(_.find()).map(_.group()).toVector
-    val rest = lexPlainRef.matcher(bare).replaceAll("").replaceAll("(?i)\\b(TRUE|FALSE)\\b", "")
-    val opaque =
-      names.exists(n => n == "INDIRECT" || n == "OFFSET") || rest.exists(c =>
-        c.isLetter || c == '_' || c == '[' || c == '\''
-      )
-    opaque || tokens.exists { token =>
-      val plain = token.replace("$", "")
-      CellRange.parse(plain) match
-        case Right(range) => refs.exists(range.contains)
-        case Left(_) => true
-    }
-
   /** #962: the text holds the add-in namespace prefix `_xll.`, ignoring case. */
   private def mentionsAddin(expr: String): Boolean =
     val at = expr.indexOf('_')
