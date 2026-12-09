@@ -138,6 +138,21 @@ class AddinCacheSpec extends FunSuite:
     assertEquals(cached(viaName.workbook, a2), None)
     assertEquals(cached(viaName.workbook, a1), Some(num(7)))
 
+  test("an edit reaches a function xl lacks through another formula, and its readers follow"):
+    // B1 = A1*2 recalculates with the edit; C1 = SIN(B1) reads B1 only; D1 = C1+1 reads C1
+    val wb = Workbook(
+      Sheet(s)
+        .put(a1, num(5))
+        .put(b1, CellValue.Formula("=A1*2", Some(num(10))))
+        .put(ARef.from0(2, 0), CellValue.Formula("=SIN(B1)", Some(num(7))))
+        .put(ARef.from0(3, 0), CellValue.Formula("=C1+1", Some(num(8))))
+    )
+    val result = wb.recalculateAfterEdit(s, Set(a1), RecalcOptions())
+    assertEquals(cached(result.workbook, b1), Some(num(10)))
+    assertEquals(cached(result.workbook, ARef.from0(2, 0)), None)
+    assertEquals(cached(result.workbook, ARef.from0(3, 0)), None)
+    assertEquals(result.errors.map(_.ref).toSet, Set(ARef.from0(2, 0), ARef.from0(3, 0)))
+
   test("recalculate: an UNCACHED call to an unknown function still fails and blocks readers"):
     val wb = Workbook(
       Sheet(s)
