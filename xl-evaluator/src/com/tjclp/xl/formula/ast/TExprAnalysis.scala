@@ -278,7 +278,7 @@ trait TExprAnalysis:
     else
       // a lifted call's lifted slots; every scalar slot of a boundsReferenceAxis call
       def enters(position: Int): Boolean = call.spec.flags.lift match
-        case ArrayLift.On(lifted, _) => lifted.forall(_.contains(position))
+        case ArrayLift.On(lifted, _, _) => lifted.forall(_.contains(position))
         case ArrayLift.Off => true
       val replacements =
         call.spec.argSpec.scalarSlots(call.args).zipWithIndex.map { case ((slot, _), position) =>

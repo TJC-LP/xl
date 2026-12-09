@@ -137,7 +137,7 @@ trait FunctionSpecsLookupSearch extends FunctionSpecsBase:
     FunctionSpec.simple[CellValue, VlookupArgs](
       "VLOOKUP",
       Arity.Range(3, 4),
-      flags = FunctionFlags(lift = ArrayLift.all)
+      flags = FunctionFlags(lift = ArrayLift.all.keepingConstants)
     ) { (args, ctx) =>
       import ctx.given
       val (lookupExpr, table, colIndexExpr, rangeLookupOpt) = args
@@ -208,7 +208,7 @@ trait FunctionSpecsLookupSearch extends FunctionSpecsBase:
     FunctionSpec.simple[CellValue, VlookupArgs](
       "HLOOKUP",
       Arity.Range(3, 4),
-      flags = FunctionFlags(lift = ArrayLift.all)
+      flags = FunctionFlags(lift = ArrayLift.all.keepingConstants)
     ) { (args, ctx) =>
       import ctx.given
       val (lookupExpr, table, rowIndexExpr, rangeLookupOpt) = args
@@ -279,7 +279,7 @@ trait FunctionSpecsLookupSearch extends FunctionSpecsBase:
     FunctionSpec.referencing[ArrayResult, XLookupArgs](
       "XLOOKUP",
       Arity.Range(3, 6),
-      flags = FunctionFlags(lift = ArrayLift.slots(0)),
+      flags = FunctionFlags(lift = ArrayLift.slots(0).keepingConstants),
       envelope = Some(ReferenceOperators.xlookupEnvelope)
     )((args, ctx) => xlookupTarget(args, ctx).map(_.merge)) { (args, ctx) =>
       xlookupTarget(args, ctx).flatMap { target =>
