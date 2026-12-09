@@ -38,10 +38,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Exact MATCH, XMATCH, XLOOKUP (match_mode 0 or 2) and VLOOKUP over a single column are answered from the pass's per-column equality index instead of a linear scan, so a book with one lookup per row recalculates in linear instead of quadratic time (#1148). Results are unchanged. New counter `RecalcCounters.Counter.LookupIndexed`. **Behaviour change:** none.
+- `docs/LIMITATIONS.md`: `CELL(info)` without a reference reports the formula's own cell; Excel reports the active sheet's stored active cell (A1 by default) (#1143).
 - Applying a `Patch.Batch` that holds runs of `Put`s is 2 to 3 times faster on 1,000 to 100,000 puts (#907). **Behaviour change:** none.
 
 ### Fixed
 
+- An `.xlsb` put, fill or copy that writes a legacy array cell's current value back now saves instead of failing with "edit XLSB formula group"; a changed value is still refused (#1146).
+- A batch that renames a sheet and then clears a merge's styles on it re-spills the dynamic array the merge truncated (#1145). **Behaviour change:** the spill's cells now hold its values instead of `#SPILL!`.
+- `xl --stream putf` now refuses a CELL whose second argument can never be a reference, and `TABLE(` text, exactly as non-stream `putf` does (exit 3, nothing written) (#1142). **Behaviour change:** it used to write them.
 - Recalculation rewrites every cell of a legacy CSE array, not just its anchor, and a formula that reads one of those cells recalculates after the anchor (#949). **Behaviour change:** recalculated workbooks with a legacy array now carry fresh cached values in the array's non-anchor cells; dynamic arrays are unchanged. A formula that reads a cell of an array whose formula xl cannot evaluate keeps computing from that cell's saved value.
 - An .xlsb book with a legacy CSE array saves after a recalculation or an edit; the array's other cells are written as cache updates of their array records. A value typed into one of those cells is still refused, as before (#949).
 - `xl audit` notes a legacy array cell whose cached value is stale (JSON key `staleArrayMembers`; a note, not a finding) (#949). **Behaviour change:** `audit --json` output gains the `staleArrayMembers` key.
