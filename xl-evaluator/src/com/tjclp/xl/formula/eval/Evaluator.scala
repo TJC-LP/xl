@@ -2413,7 +2413,8 @@ private class EvaluatorImpl(
     clock: Clock,
     workbook: Option[Workbook],
     currentCell: Option[ARef],
-    selectsReference: Boolean
+    selectsReference: Boolean,
+    liftConstantSelector: Boolean = false
   )(using DateSystem): Either[EvalError, Any] =
     if arrayRangeBounds.isDefined && !call.spec.flags.entersArrayRangeBounds then
       outsideArrayRangeBounds.evalCallNode(
@@ -2422,9 +2423,19 @@ private class EvaluatorImpl(
         clock,
         workbook,
         currentCell,
-        selectsReference
+        selectsReference,
+        liftConstantSelector
       )
-    else evalCallNode(call, sheet, clock, workbook, currentCell, selectsReference)
+    else
+      evalCallNode(
+        call,
+        sheet,
+        clock,
+        workbook,
+        currentCell,
+        selectsReference,
+        liftConstantSelector
+      )
 
   /** This evaluator without SUMPRODUCT's shared extent (see [[evalCall]]). */
   private lazy val outsideArrayRangeBounds: EvaluatorImpl =
@@ -2450,7 +2461,8 @@ private class EvaluatorImpl(
     clock: Clock,
     workbook: Option[Workbook],
     currentCell: Option[ARef],
-    selectsReference: Boolean
+    selectsReference: Boolean,
+    liftConstantSelector: Boolean = false
   )(using DateSystem): Either[EvalError, Any] =
     // GH-302: scalar argument positions COLLAPSE ArrayResults (implicit intersection:
     // top-left value, Empty when empty) instead of rejecting them. Typed positions
@@ -2590,6 +2602,10 @@ private class EvaluatorImpl(
         passPosition = passPosition,
         // only a plain cell's array-typed argument differs from evalReference: no closure for an
         // array-mode call
+        liftConstantSelector = liftConstantSelector,
+        aggregateArg =
+          if allowArrayResults then None
+          else Some(referenceArgument(_, sheet, clock, workbook, currentCell, liftSelector = true)),
         arrayTypedArg =
           if allowArrayResults then None
           else Some(referenceArgument(_, sheet, clock, workbook, currentCell, arrayTyped = true)),
@@ -2676,7 +2692,8 @@ private class EvaluatorImpl(
     clock: Clock,
     workbook: Option[Workbook],
     currentCell: Option[ARef],
-    arrayTyped: Boolean = false
+    arrayTyped: Boolean = false,
+    liftSelector: Boolean = false
   )(using DateSystem): Either[EvalError, Any] =
     def whole(location: TExpr.RangeLocation)(using DateSystem): Either[EvalError, Any] =
       Evaluator
@@ -2748,18 +2765,21 @@ private class EvaluatorImpl(
           clock,
           workbook,
           currentCell,
-          arrayTyped
+          arrayTyped,
+          liftSelector
         )
-      // #1111: IF, IFS and CHOOSE over an array constant, read by a reference position (an
-      // aggregate's argument), pick element by element in a plain cell too, as Excel's legacy
-      // evaluation does (`SUM(CHOOSE({1,2},A1:A3,B1:B3))` is 66): the constant is a value, and only
-      // a reference is intersected there. The call takes array mode, like an operation over array
-      // constants (GH-669). Under an operator it stays a value (`SUM(CHOOSE({1,2},A1:A3,B1:B3)*2)`
-      // intersects A1:A3), as in Excel.
-      case call: TExpr.Call[?] if !allowArrayResults && Evaluator.selectsOverArrayConstant(call) =>
-        withArrayResults.eval(call.asInstanceOf[TExpr[Any]], sheet, clock, workbook, currentCell)
       case call: TExpr.Call[?] if Evaluator.referenceFunctions.contains(call.spec.name) =>
-        evalCall(call, sheet, clock, workbook, currentCell, selectsReference = true)
+        // #1111: only an aggregate-class argument (`aggregateArg`) lets the call lift over an array
+        // constant; `@`, LET, ROW, OFFSET's base and `:` keep the reference the call selects
+        evalCall(
+          call,
+          sheet,
+          clock,
+          workbook,
+          currentCell,
+          selectsReference = true,
+          liftConstantSelector = liftSelector && Evaluator.selectsOverArrayConstant(call)
+        )
       case call: TExpr.Call[?] =>
         eval(call.asInstanceOf[TExpr[Any]], sheet, clock, workbook, currentCell)
       // #940: an operator expression in a plain cell's array-typed argument evaluates whole

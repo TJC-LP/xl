@@ -247,7 +247,14 @@ final case class EvalContext(
    * B's blanks as `AND(B:B)` does). The name says which position asks.
    */
   private[formula] def evalReferenceArg(expr: TExpr[Any]): Either[EvalError, Any] =
-    evalReference(expr)
+    operands.aggregateArg.fold(evalReference(expr))(_(expr))
+
+  /**
+   * #1111: IF, IFS and CHOOSE in an aggregate's argument of a plain cell, over an array constant:
+   * the selector reads as an array and the call picks element by element, as Excel's legacy
+   * evaluation does (`SUM(CHOOSE({1,2},A1:A3,B1:B3))` is 66).
+   */
+  private[formula] def liftsConstantSelector: Boolean = operands.liftConstantSelector
 
   /**
    * #940: an argument Excel types as an ARRAY (ROWS', COLUMNS': `FunctionFlags.arrayArguments`). A
@@ -363,6 +370,10 @@ object EvalContext:
     boundedArrayArg: Option[(TExpr[Any], CellRange => CellRange) => Either[EvalError, Any]] = None,
     passPosition: EvalPosition = EvalPosition.None,
     arrayTypedArg: Option[TExpr[Any] => Either[EvalError, Any]] = None,
+    /** #1111: this IF, IFS or CHOOSE call reads an array-constant selector as an array. */
+    liftConstantSelector: Boolean = false,
+    /** #1111: an aggregate-class argument of a plain cell (see [[evalReferenceArg]]). */
+    aggregateArg: Option[TExpr[Any] => Either[EvalError, Any]] = None,
     /**
      * #942: these operands for a defined name's body on its defining sheet — reference arguments
      * and names evaluate there, outside the reader's LET scope, as the evaluator evaluates any name

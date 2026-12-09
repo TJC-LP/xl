@@ -246,7 +246,14 @@ trait FunctionSpecsBase:
    * cell, an array value read at its top-left, as Excel computes a legacy formula.
    */
   protected def evalCondition(ctx: EvalContext, expr: TExpr[?]): Either[EvalError, Any] =
-    if ctx.arrayMode then evalMaybeArrayArg(ctx, expr) else evalAny(ctx, expr)
+    if ctx.arrayMode || (ctx.liftsConstantSelector && Evaluator.isArrayConstant(peelCoerced(expr)))
+    then evalMaybeArrayArg(ctx, expr)
+    else evalAny(ctx, expr)
+
+  @scala.annotation.tailrec
+  private def peelCoerced(expr: TExpr[?]): TExpr[?] = expr match
+    case TExpr.Coerced(inner, _) => peelCoerced(inner)
+    case other => other
 
   /**
    * The value IF, IFS, CHOOSE or SWITCH selects: the reference itself when the call feeds a

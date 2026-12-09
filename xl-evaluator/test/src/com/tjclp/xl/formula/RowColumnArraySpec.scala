@@ -495,3 +495,38 @@ class RowColumnArraySpec extends FunSuite:
     assertEquals(plain("=SUM(CHOOSE({3,1},A1:A3,B1:B3))"), Right(CellValue.Error(CellError.Value)))
     assertEquals(plain("=SUM(IF({\"a\",1},1,2))"), Right(CellValue.Error(CellError.Value)))
   }
+
+  private def plainAt(at: ARef, formula: String): XLResult[CellValue] =
+    val placed = sheet.put(at, CellValue.Formula(formula, None))
+    placed.evaluateCell(at, Clock.system, Some(Workbook(placed)))
+
+  test("#1111: only the selector lifts, the branches evaluate as a plain cell evaluates them") {
+    // Excel for Mac 16.115.3: a branch that is not a reference intersects (ABS(A1:A3) in row 2
+    // reads A2), a reference branch is read whole; outside A1:A3 the intersection is #VALUE!
+    assertEquals(plainAt(ref"D2", "=SUM(IF({1,0},ABS(A1:A3),0))"), Right(number(2)))
+    assertEquals(plainAt(ref"D2", "=SUM(IF({1,0},ABS(A1:A3),ABS(B1:B3)))"), Right(number(22)))
+    assertEquals(plainAt(ref"D3", "=SUM(CHOOSE({1,2},ABS(A1:A3),B1:B3))"), Right(number(69)))
+    assertEquals(plain("=SUM(IF({1,0},ABS(A1:A3),0))"), Right(CellValue.Error(CellError.Value)))
+    assertEquals(
+      plain("=SUM(IFS({1,0},ABS(A1:A3),{0,1},B1:B3))"),
+      Right(CellValue.Error(CellError.Value))
+    )
+    assertEquals(plain("=SUM(IF({1,0},A1:A3*2,B1:B3))"), Right(CellValue.Error(CellError.Value)))
+  }
+
+  test("#1111: positions that need the reference keep it (@, LET, ROW, OFFSET, the : operator)") {
+    // unchanged from before #1111; xl's own values, not all Excel's (see #1154)
+    val unchanged = List(
+      "=@CHOOSE({1,2},A1:A3,B1:B3)" -> CellValue.Error(CellError.Value),
+      "=@IF({1,0},A1:A3,B1:B3)" -> CellValue.Error(CellError.Value),
+      "=SUM(@CHOOSE({1,2},A1:A3,B1:B3))" -> CellValue.Error(CellError.Value),
+      "=LET(r,CHOOSE({1,2},A1:A3,B1:B3),SUM(r))" -> number(6),
+      "=LET(r,IF({1,0},A1:A3,B1:B3),SUM(r))" -> number(6),
+      "=ROW(CHOOSE({1,2},A3:A5,B3:B5))" -> number(3),
+      "=SUM(OFFSET(CHOOSE({1,2},A1:A3,B1:B3),0,1))" -> number(60),
+      "=SUM(A1:CHOOSE({1,2},A3,B3))" -> number(6)
+    )
+    unchanged.foreach { (formula, expected) =>
+      assertEquals(plain(formula), Right(expected), formula)
+    }
+  }
