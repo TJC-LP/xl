@@ -150,12 +150,65 @@ class FormulaOpsSpec extends FunSuite:
       case other => fail(s"expected FormulaError, got $other")
   }
 
+  // ===== #1126: a call to a function xl lacks does not block a rename =====
+
+  test("renameSheet rewrites the qualifiers of text that calls a function xl lacks (#1126)") {
+    def rename(text: String, to: SheetName = Data): XLResult[String] =
+      FormulaOps.renameSheet(text, Sheet1, to)
+    assertEquals(rename("FORMULATEXT(Sheet1!A1)"), Right("FORMULATEXT(Data!A1)"): XLResult[String])
+    // every other byte is kept: spacing, casing, the unknown call itself
+    assertEquals(
+      rename("=IF(zzznotafunc(1) = 1, sheet1!$A$1 , 0)+Other!B2"),
+      Right("=IF(zzznotafunc(1) = 1, Data!$A$1 , 0)+Other!B2"): XLResult[String]
+    )
+    // a name that needs quoting is quoted; a quoted source name matches
+    assertEquals(
+      rename("MYADDIN(Sheet1!A1:B2, \"Sheet1!A1\")", SheetName.unsafe("Q1 Data")),
+      Right("MYADDIN('Q1 Data'!A1:B2, \"Sheet1!A1\")"): XLResult[String]
+    )
+    assertEquals(
+      FormulaOps.renameSheet("FORMULATEXT('My Sheet'!A1)", SheetName.unsafe("My Sheet"), Data),
+      Right("FORMULATEXT(Data!A1)"): XLResult[String]
+    )
+    // a sibling, an external reference and text that never mentions the sheet are untouched
+    assertEquals(
+      rename("FORMULATEXT(Sheet10!A1)"),
+      Right("FORMULATEXT(Sheet10!A1)"): XLResult[String]
+    )
+    assertEquals(
+      rename("FORMULATEXT([2]Sheet1!A1)"),
+      Right("FORMULATEXT([2]Sheet1!A1)"): XLResult[String]
+    )
+  }
+
+  test("renameSheet still refuses what it cannot place: a 3-D reference with an unknown call") {
+    assert(FormulaOps.renameSheet("FORMULATEXT(Sheet1:Sheet3!A1)", Sheet1, Data).isLeft)
+    // text with no unknown call that fails to parse is refused as before (see above)
+    assert(FormulaOps.renameSheet("SUM(Sheet1!A1", Sheet1, Data).isLeft)
+  }
+
+  test("renameSheet never reports success with a reference left on the old sheet (#1126)") {
+    // names the scanner cannot place are refused (a combining mark or a superscript outside its
+    // word set stops the parser first; the span rewrite's own check backs that up)
+    for name <- List("Se\u0301ta", "Sheet\u00B2") do
+      assert(
+        FormulaOps.renameSheet(s"FORMULATEXT($name!A1)", SheetName.unsafe(name), Data).isLeft,
+        name
+      )
+    // a case-only rename of a placeable sheet still succeeds: the rewrite legitimately still
+    // matches the old name case-insensitively
+    assertEquals(
+      FormulaOps.renameSheet("FORMULATEXT(sheet1!A1)", Sheet1, SheetName.unsafe("SHEET1")),
+      Right("FORMULATEXT(SHEET1!A1)"): XLResult[String]
+    )
+  }
   test("refusals carry the parser's diagnostic, never its constructor text (GH-608)") {
-    FormulaOps.renameSheet("IF(ZZZNOTAFUNC(1)=1,Sheet1!A1,0)", Sheet1, Data) match
+    FormulaOps.renameSheet("IF(1+*=1,Sheet1!A1,0)", Sheet1, Data) match
       case Left(XLError.FormulaError(formula, reason)) =>
-        assertEquals(formula, "IF(ZZZNOTAFUNC(1)=1,Sheet1!A1,0)")
-        assert(reason.contains("Unknown function 'ZZZNOTAFUNC' at position 3"), reason)
-        assert(!reason.contains("UnknownFunction("), reason)
+        assertEquals(formula, "IF(1+*=1,Sheet1!A1,0)")
+        assert(reason.contains("Cannot rewrite its reference to sheet 'Sheet1'"), reason)
+        assert(!reason.contains("ParseError("), reason)
+        assert(!reason.contains("UnexpectedChar("), reason)
         assert(!reason.contains("List("), reason)
       case other => fail(s"expected FormulaError, got $other")
     FormulaOps.shift("=ZZZNOTAFUNC(A1)", 1, 1) match

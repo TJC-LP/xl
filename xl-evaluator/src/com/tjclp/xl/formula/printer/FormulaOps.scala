@@ -35,16 +35,43 @@ object FormulaOps:
   def renameSheet(text: String, from: SheetName, to: SheetName): XLResult[String] =
     if from == to || !mentionsSheet(text, from) then Right(text)
     else
-      FormulaParser.parse(text) match
-        case Left(err) =>
-          Left(
-            XLError.FormulaError(
-              text,
-              s"Cannot rewrite its reference to sheet '${from.value}': ${ParseError.describe(err)}"
-            )
+      def refusal(err: ParseError): XLResult[String] =
+        Left(
+          XLError.FormulaError(
+            text,
+            s"Cannot rewrite its reference to sheet '${from.value}': ${ParseError.describe(err)}"
           )
+        )
+      FormulaParser.parse(text) match
+        // #1126: a call to a function xl lacks (FORMULATEXT, an add-in) does not parse, but a
+        // rename needs no function semantics: its sheet qualifiers are rewritten span by span
+        case Left(err: ParseError.UnknownFunction) =>
+          renameQualifiers(text, from, to) match
+            // safety net: a qualifier the scanner could not place (a name with a character outside
+            // its word set) would survive the rewrite pointing at the old sheet while the rename
+            // reports success, so refuse unless the text no longer names `from` (a case-only
+            // rename legitimately still matches case-insensitively)
+            case Some(rewritten)
+                if from.value.equalsIgnoreCase(to.value) || !mentionsSheet(rewritten, from) =>
+              Right(rewritten)
+            case _ => refusal(err)
+        case Left(err) => refusal(err)
         case Right(expr) if !FormulaShifter.mentionsSheet(expr, from.value) => Right(text)
         case Right(expr) => Right(reprint(text, FormulaShifter.renameSheet(expr, from, to)))
+
+  /**
+   * #1126: `text` with each qualifier naming `from` (case-insensitive) respelled as `to`, every
+   * other byte kept, for text the parser rejects only because it calls an unknown function. `None`
+   * when the scanner cannot place every reference with certainty (a 3-D reference, an unterminated
+   * quote), so the caller refuses as before; the rename never guesses.
+   */
+  private def renameQualifiers(text: String, from: SheetName, to: SheetName): Option[String] =
+    FormulaSpans.scan(text).filterNot(_.threeD).map { scan =>
+      val edits = scan.qualifiers
+        .filter(_.name.equalsIgnoreCase(from.value))
+        .map(q => (q.start, q.end, SheetName.quoteForFormula(to.value)))
+      FormulaSpans.replace(text, edits)
+    }
 
   /**
    * GH-936: `text` with every sheet qualifier spelled as the sheet's own name among `names`, as

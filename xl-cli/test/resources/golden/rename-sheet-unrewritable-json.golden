@@ -19,7 +19,7 @@ MandA
   "warnings": [],
   "error": {
     "code": "FORMULA_ERROR",
-    "message": "Formula error in 'IF(ZZZNOTAFUNC(1)=1,'M&A'!I12,0)': Summary!I23: Cannot rewrite its reference to sheet 'M&A': Unknown function 'ZZZNOTAFUNC' at position 3",
+    "message": "Formula error in 'IF(1+*(1)=1,'M&A'!I12,0)': Summary!I23: Cannot rewrite its reference to sheet 'M&A': Unexpected character '*' at position 5: expected expression",
     "hint": "fix or replace the formula at Summary!I23 before renaming",
     "candidates": [],
     "location": {
@@ -31,4 +31,4 @@ MandA
   }
 }
 ## stderr
-Error: Formula error in 'IF(ZZZNOTAFUNC(1)=1,'M&A'!I12,0)': Summary!I23: Cannot rewrite its reference to sheet 'M&A': Unknown function 'ZZZNOTAFUNC' at position 3
+Error: Formula error in 'IF(1+*(1)=1,'M&A'!I12,0)': Summary!I23: Cannot rewrite its reference to sheet 'M&A': Unexpected character '*' at position 5: expected expression
