@@ -74,14 +74,14 @@ class LegacyArrayMembersSpec extends FunSuite:
   }
 
   test("an anchor xl cannot evaluate blocks its own readers, not readers of its other cells") {
-    // {=LINEST(A1:A2,A1:A2)} over B2:C2 has no spec in xl, so the anchor fails. C2 keeps its saved
+    // {=A1:A2+} over B2:C2 does not parse (a cached call to a function xl lacks keeps its value, #1125), so the anchor fails. C2 keeps its saved
     // 7, D1 reads it and computes 14; D2 reads the anchor itself and is blocked.
     val wb = Workbook(
       Vector(
         Sheet(S)
           .put(ref"A1", num(1))
           .put(ref"A2", num(2))
-          .put(ref"B2", cse("LINEST(A1:A2,A1:A2)", CellRange(ref"B2", ref"C2"), 1))
+          .put(ref"B2", cse("A1:A2+", CellRange(ref"B2", ref"C2"), 1))
           .put(ref"C2", num(7))
           .put(ref"D1", CellValue.Formula("C2*2", Some(num(14))))
           .put(ref"D2", CellValue.Formula("B2*2", Some(num(2))))
@@ -108,7 +108,7 @@ class LegacyArrayMembersSpec extends FunSuite:
         Sheet(S)
           .put(ref"A1", num(10))
           .put(ref"A2", num(20))
-          .put(ref"U1", CellValue.Formula("LINEST(A1:A2,A1:A2)", Some(num(0))))
+          .put(ref"U1", CellValue.Formula("A1:A2+", Some(num(0))))
           .put(ref"B2", cse("IFERROR(U1,0)+A1:A2", CellRange(ref"B2", ref"B3"), 10))
           .put(ref"B3", num(40))
           .put(ref"C1", CellValue.Formula("B3+1", Some(num(41))))
@@ -124,14 +124,14 @@ class LegacyArrayMembersSpec extends FunSuite:
   }
 
   test("a formula of its own inside a failed array's range still gets its new value") {
-    // {=LINEST(A1:A2,A1:A2)} over B2:B3 fails; B3 holds its own formula (an edit put it there):
+    // {=A1:A2+} over B2:B3 fails; B3 holds its own formula (an edit put it there):
     // it computes 35 from A1 = 7 and is written, while the anchor is blocked
     val wb = Workbook(
       Vector(
         Sheet(S)
           .put(ref"A1", num(7))
           .put(ref"A2", num(2))
-          .put(ref"B2", cse("LINEST(A1:A2,A1:A2)", CellRange(ref"B2", ref"B3"), 1))
+          .put(ref"B2", cse("A1:A2+", CellRange(ref"B2", ref"B3"), 1))
           .put(ref"B3", CellValue.Formula("A1*5", Some(num(5))))
       )
     )
@@ -144,11 +144,11 @@ class LegacyArrayMembersSpec extends FunSuite:
   test(
     "view --eval: a reader of a failed array's other cell computes, a reader of the anchor is blocked"
   ) {
-    // the targeted evaluation behind `view --eval`, on the LINEST book: D1 reads C2 (saved 7)
+    // the targeted evaluation behind `view --eval`, on the failing-anchor book: D1 reads C2 (saved 7)
     val sheet = Sheet(S)
       .put(ref"A1", num(1))
       .put(ref"A2", num(2))
-      .put(ref"B2", cse("LINEST(A1:A2,A1:A2)", CellRange(ref"B2", ref"C2"), 1))
+      .put(ref"B2", cse("A1:A2+", CellRange(ref"B2", ref"C2"), 1))
       .put(ref"C2", num(7))
       .put(ref"D1", CellValue.Formula("C2*2", Some(num(0))))
       .put(ref"D2", CellValue.Formula("B2*2", Some(num(2))))

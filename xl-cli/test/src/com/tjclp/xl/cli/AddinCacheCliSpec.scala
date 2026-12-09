@@ -100,7 +100,7 @@ class AddinCacheCliSpec extends FunSuite:
       )
     )
     val message = WriteCommands.addinCacheWarning(refs).map(_.message).getOrElse("")
-    assert(message.startsWith("12 formulas calling an add-in function"), message)
+    assert(message.startsWith("12 formulas calling a function xl cannot run"), message)
     assert(message.contains("S!A10 and 2 more"), message)
     assert(!message.contains("S!A11"), message)
   }

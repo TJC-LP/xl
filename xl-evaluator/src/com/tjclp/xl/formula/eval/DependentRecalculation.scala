@@ -45,7 +45,10 @@ object DependentRecalculation:
     seeds: Set[QualifiedRef],
     dynamic: Set[QualifiedRef]
   ): Set[QualifiedRef] =
-    val reaches = ReferenceScan.reaches(wb, DependencyGraph.unresolvedReaders(wb, graph.parses))
+    val reaches = ReferenceScan.reaches(
+      wb,
+      DependencyGraph.unresolvedReaders(wb, graph.parses, editing = true)
+    )
     graph.editCone(seeds ++ uncachedFormulas(wb), dynamic, reaches)
 
   /**
@@ -150,7 +153,15 @@ object DependentRecalculation:
           val order = sorted.order.filter(affected.contains)
           val ordered =
             order.filterNot(dynamicClosure.contains) ++ order.filter(dynamicClosure.contains)
-          val stripBySheet = (dynamicClosure ++ skipped ++ allCyclic).groupMap(_.sheet)(_.ref)
+          // #1125: a cone member that calls a function xl lacks may hold a stale value now; it
+          // loses its pin like the cells it feeds (a full recalculation, with no edit, keeps it)
+          val editedUnknown = affected.filter(q =>
+            wb(q.sheet).toOption.exists(sh =>
+              SheetEvaluator.pinnedUntilEdited(sh.cells.valueAt(q.ref))
+            )
+          )
+          val stripBySheet =
+            (dynamicClosure ++ skipped ++ allCyclic ++ editedUnknown).groupMap(_.sheet)(_.ref)
           val initialSheets = wb.sheets.map { sheet =>
             SheetEvaluator.stripFormulaCaches(sheet, stripBySheet.getOrElse(sheet.name, Set.empty))
           }

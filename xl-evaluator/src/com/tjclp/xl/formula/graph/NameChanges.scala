@@ -86,7 +86,8 @@ private[xl] object NameChanges:
           case cell @ Cell(ref, _, _, _) if (cell.value match
                 case CellValue.Formula(_, _, _: FormulaKind.DataTable) => false
                 case CellValue.Formula(text, _, _) =>
-                  SheetEvaluator.pinnedSourceCache(cell.value).isEmpty &&
+                  (SheetEvaluator.pinnedSourceCache(cell.value).isEmpty ||
+                    SheetEvaluator.pinnedUntilEdited(cell.value)) && // #1125
                   mayRead(text, sheet.name, nameChanged)
                 case _ => false
               ) =>

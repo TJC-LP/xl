@@ -87,7 +87,9 @@ class RangeEvaluationCrossSheetSpec extends FunSuite:
 
   test("a precedent on another sheet that fails is reported there and blocks the window's cell") {
     val wb = Workbook(sheet("S", "H1" -> cached("T!B1+1", 4), "C1" -> cached("7+1", 0)))
-      .put(sheet("T", "B1" -> cached("NOSUCHFN(1)", 3)))
+      .put(
+        sheet("T", "B1" -> cached("1+*", 3))
+      ) // a syntax error: a cached call to a function xl lacks keeps its value (#1125)
     val result = window(wb, "A1:H1")
     // H1 is not computed off T!B1's cache: it keeps what the file holds, and the cause is named
     assertEquals(result.values, Map(at("C1") -> num(8)))

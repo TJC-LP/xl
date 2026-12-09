@@ -482,8 +482,23 @@ object WorkbookEvaluator:
   ): (RecalcResult, Set[QualifiedRef]) =
     val memo = new Evaluator.AggregateMemo(counters = counters)
     val graph = buildGraph(wb, counters)
+    val cone = DependentRecalculation.editConeOn(wb, graph, seeds)
+    // #1125: a cone member that calls a function xl lacks may hold a stale value now; it loses
+    // its pin (a recalculation with no edit keeps it) and evaluates as before the pin existed
+    val stale = cone.filter(q =>
+      wb(q.sheet).toOption.exists(sh => SheetEvaluator.pinnedUntilEdited(sh.cells.valueAt(q.ref)))
+    )
+    val input =
+      if stale.isEmpty then wb
+      else
+        val bySheet = stale.groupMap(_.sheet)(_.ref)
+        wb.sheets.foldLeft(wb)((acc, sh) =>
+          bySheet
+            .get(sh.name)
+            .fold(acc)(refs => acc.put(SheetEvaluator.stripFormulaCaches(sh, refs)))
+        )
     val result = recalculateImpl(
-      wb,
+      input,
       clock,
       None,
       iterative,
@@ -491,7 +506,7 @@ object WorkbookEvaluator:
       built = Some(graph),
       pinned = pinned
     )
-    (result, DependentRecalculation.editConeOn(wb, graph, seeds))
+    (result, cone)
 
   /**
    * #934: the iterative recalculation of `wb` that `recalc` runs (`recalculate(clock, iterative)`),

@@ -1674,7 +1674,10 @@ object StreamingWriteCommands:
                         case (col, formula @ CellValue.Formula(text, Some(_), _)) =>
                           val ref = ARef.from1(col + 1, row.rowIndex)
                           if isEdited && patches.get(ref).flatMap(writtenValue).isDefined then None
-                          else if SheetEvaluator.pinnedCache(formula).isDefined then None
+                          // #1125: an add-in or external pin survives an edit; a function xl lacks does not
+                          else if SheetEvaluator.pinnedCache(formula).isDefined &&
+                            !SheetEvaluator.pinnedUntilEdited(formula)
+                          then None
                           else if text == "#REF!" then Some(Left(ref))
                           else refusal(reader, info.name, ref, text).map(Right(_))
                         case _ => None

@@ -2,7 +2,7 @@ package com.tjclp.xl.formula.eval
 
 import com.tjclp.xl.cells.DateSystem
 import com.tjclp.xl.formula.ast.TExpr
-import com.tjclp.xl.formula.functions.{FunctionSpec, FunctionSpecs}
+import com.tjclp.xl.formula.functions.{FunctionRegistry, FunctionSpec, FunctionSpecs}
 import com.tjclp.xl.formula.graph.DependencyGraph
 import com.tjclp.xl.formula.graph.DependencyGraph.QualifiedRef
 import com.tjclp.xl.formula.printer.FormulaPrinter
@@ -1179,25 +1179,101 @@ object SheetEvaluator:
     pinnedExternalCache(value, parse).orElse(pinnedAddinCache(value, parse))
 
   /**
-   * #962: Some(cached) when this is a CACHED formula cell that calls an add-in worksheet function
-   * (the `_xll.` namespace, e.g. `=_xll.SomeAddin.FETCH("x",1)`) xl cannot parse. When the add-in
-   * is not loaded, Excel keeps the value the cell was saved with and its dependents calculate from
-   * it; xl never has the add-in, so the saved value is the cell's only source of truth, pinned the
-   * way a closed-workbook external reference is. An UNCACHED add-in call falls through to normal
-   * evaluation and fails per cell, blocking its dependents as before.
+   * #962, #1125: Some(cached) when this is a CACHED formula cell that calls a function xl cannot
+   * run: an add-in worksheet function (the `_xll.` namespace, e.g. `=_xll.SomeAddin.FETCH("x",1)`),
+   * a user-defined or add-in function by its bare name, or a function Excel has and the registry
+   * lacks. When the add-in is not loaded, or xl lacks the function, Excel keeps the value the cell
+   * was saved with and its dependents calculate from it; xl never has the function, so the saved
+   * value is the cell's only source of truth, pinned the way a closed-workbook external reference
+   * is. An UNCACHED call falls through to normal evaluation and fails per cell, blocking its
+   * dependents as before. A formula that fails to parse for any other reason is not pinned.
    *
-   * The check is lexical, like the external parse-failure fallback: the text mentions `_xll.` (any
-   * case) and does not parse. A formula that parses is evaluated normally even when `_xll.` appears
-   * inside one of its strings. `parse` runs only for a cached formula whose text mentions `_xll.`.
+   * The checks are lexical first, like the external parse-failure fallback: the text mentions
+   * `_xll.` (any case) or calls a name the registry does not hold ([[mayCallUnknownFunction]]), and
+   * then it does not parse with an unknown function ([[callsUnknownFunction]]). A formula that
+   * parses is evaluated normally even when `_xll.` appears inside one of its strings. `parse` runs
+   * only for a cached formula that passes the lexical check.
    */
   private[formula] def pinnedAddinCache[E](
     value: CellValue,
     parse: String => Either[E, TExpr[?]]
   ): Option[CellValue] =
     value match
-      case CellValue.Formula(expr, Some(cached), _) if mentionsAddin(expr) =>
-        if parse(expr).isLeft then Some(cached) else None
+      case CellValue.Formula(expr, Some(cached), _)
+          if mentionsAddin(expr) || mayCallUnknownFunction(expr) =>
+        if parse(expr).isLeft && callsUnknownFunction(expr) then Some(cached) else None
       case _ => None
+
+  /**
+   * #1125: whether `expr` fails to parse because it calls a function the registry lacks (or any
+   * `_xll.` add-in). Runs only after a parse already failed, so a second parse costs nothing on the
+   * paths that evaluate.
+   */
+  private def callsUnknownFunction(expr: String): Boolean =
+    FormulaParser.parse(expr) match
+      case Left(_: ParseError.UnknownFunction) => true
+      case Left(_) => mentionsAddin(expr)
+      case Right(_) => false
+
+  /**
+   * #1125: a lexical pre-filter: whether the text calls a name (an identifier followed by `(`) that
+   * [[FunctionRegistry]] does not hold. String literals, quoted sheet names and bracketed payloads
+   * are skipped. It may say yes for a name the parser reads as a special form (`LET`); the parse
+   * that follows decides.
+   */
+  private[formula] def mayCallUnknownFunction(text: String): Boolean =
+    @annotation.tailrec
+    def quoted(i: Int, quote: Char): Int =
+      if i >= text.length then i
+      else if text.charAt(i) == quote then
+        if i + 1 < text.length && text.charAt(i + 1) == quote then quoted(i + 2, quote)
+        else i + 1
+      else quoted(i + 1, quote)
+    @annotation.tailrec
+    def bracket(i: Int, depth: Int): Int =
+      if i >= text.length || depth == 0 then i
+      else
+        text.charAt(i) match
+          case '[' => bracket(i + 1, depth + 1)
+          case ']' => bracket(i + 1, depth - 1)
+          case _ => bracket(i + 1, depth)
+    @annotation.tailrec
+    def nameStart(i: Int): Int =
+      if i > 0 && com.tjclp.xl.formula.parser.ReferenceChars.isFunctionName(text.charAt(i - 1))
+      then nameStart(i - 1)
+      else i
+    @annotation.tailrec
+    def scan(i: Int): Boolean =
+      if i >= text.length then false
+      else
+        text.charAt(i) match
+          case '"' => scan(quoted(i + 1, '"'))
+          case '\'' => scan(quoted(i + 1, '\''))
+          case '[' => scan(bracket(i + 1, 1))
+          case '(' =>
+            val name = text.substring(nameStart(i), i)
+            if name.nonEmpty && FunctionRegistry.lookup(name).isEmpty && name != "LET" then true
+            else scan(i + 1)
+          case _ => scan(i + 1)
+    scan(0)
+
+  /**
+   * #1125: a pinned cache that holds only until an edit reaches the cell: the formula calls a
+   * function Excel has and xl lacks (SIN, FORMULATEXT), not an add-in or a closed workbook. Excel
+   * recalculates those; xl cannot, so after an edit to a precedent its saved value may be stale and
+   * must not be kept (the cell becomes the per-cell error it was before the pin). A full
+   * recalculation has no edit, so it keeps the saved value as Excel wrote it. An add-in (`_xll.`)
+   * or external pin stays pinned through edits, as before.
+   */
+  private[xl] def pinnedUntilEdited(value: CellValue): Boolean =
+    value match
+      // a data-table record's `TABLE(...)` text is display text, not a call: its cache stays pinned
+      case CellValue.Formula(_, _, _: FormulaKind.DataTable | _: FormulaKind.OpaqueBinary) => false
+      case CellValue.Formula(expr, _, _) =>
+        !mentionsAddin(expr) &&
+        pinnedExternalCache(value, FormulaParser.parse).isEmpty &&
+        pinnedAddinCache(value, FormulaParser.parse).isDefined
+      case _ => false
 
   /** #962: the text holds the add-in namespace prefix `_xll.`, ignoring case. */
   private def mentionsAddin(expr: String): Boolean =
