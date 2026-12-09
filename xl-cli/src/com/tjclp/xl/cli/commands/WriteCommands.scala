@@ -179,13 +179,36 @@ object WriteCommands:
     offGrid: Vector[OffGridHit] = Vector.empty,
     advisories: Workbook => Vector[Warning] = _ => Vector.empty,
     clock: Option[Clock] = None,
-    widen: Boolean = false
+    widen: Boolean = false,
+    original: Workbook
   ): IO[String] =
-    refuseXlsbArrayEdit(wb0(_).toOption, outputPath, Map(sheetName -> modifiedRefs0)) *>
+    // #1146: a write that leaves a cell exactly as it was (value and style) is no edit to it: it is
+    // not refused, and neither seeds nor pins the refresh, so an array's other cell written back
+    // takes its anchor's new element. Only an .xlsb output pays for the comparison.
+    val modifiedRefs =
+      if !isXlsb(outputPath) then modifiedRefs0
+      else
+        // what a formula can see of a cell: its value and, through CELL, its format (#1001's
+        // MetadataChanges reads the same); a style id may differ across a round trip
+        def seen(sheet: Option[Sheet], r: ARef) = sheet.flatMap(s =>
+          s.cells
+            .get(r)
+            .map(c => (c.value, com.tjclp.xl.formula.functions.CellMetadata.formatInfo(s, r)))
+        )
+        val (before, after) = (original(sheetName).toOption, wb0(sheetName).toOption)
+        // a formula written with no cached value is always an edit: it must be computed (#891),
+        // as WorkbookEvaluator.isUncachedEvaluable has it
+        def uncached(r: ARef) = after.flatMap(_.cells.get(r)).map(_.value).exists {
+          case CellValue.Formula(_, None, _: FormulaKind.DataTable) => false
+          case CellValue.Formula(_, None, _) => true
+          case _ => false
+        }
+        modifiedRefs0.filter(r => uncached(r) || seen(before, r) != seen(after, r))
+    refuseXlsbArrayEdit(wb0(_).toOption, outputPath, Map(sheetName -> modifiedRefs)) *>
       writeRefreshed(
         wb0,
         sheetName,
-        modifiedRefs0,
+        modifiedRefs,
         message,
         outputPath,
         config,
@@ -490,9 +513,9 @@ object WriteCommands:
     warn: Warning => IO[Unit]
   ): IO[String] =
     val formatted = ValueParser.parsePutValue(valueStr, detect)
-    releaseSpills(wb, sheet, Set(ref)).flatMap { (wb, sheet, cleared) =>
+    releaseSpills(wb, sheet, Set(ref)).flatMap { (released, sheet, cleared) =>
       writeAfterRefresh(
-        wb.put(putFormatted(sheet, ref, formatted)),
+        released.put(putFormatted(sheet, ref, formatted)),
         sheet.name,
         cleared + ref,
         Format.putSuccess(ref, formatted.value),
@@ -501,7 +524,8 @@ object WriteCommands:
         stream,
         policy,
         warn,
-        widen = true
+        widen = true,
+        original = wb
       )
     }
 
@@ -553,10 +577,10 @@ object WriteCommands:
     val formatted = ValueParser.parsePutValue(valueStr, detect)
     val cellCount = range.cellCount
     val modifiedRefs = range.cells.toSet
-    releaseSpills(wb, sheet, modifiedRefs).flatMap { (wb, sheet, cleared) =>
+    releaseSpills(wb, sheet, modifiedRefs).flatMap { (released, sheet, cleared) =>
       val updatedSheet = range.cells.foldLeft(sheet)((s, ref) => putFormatted(s, ref, formatted))
       writeAfterRefresh(
-        wb.put(updatedSheet),
+        released.put(updatedSheet),
         sheet.name,
         modifiedRefs ++ cleared,
         s"Filled $cellCount cells in ${range.toA1} with value ${formatted.value}",
@@ -565,7 +589,8 @@ object WriteCommands:
         stream,
         policy,
         warn,
-        widen = true
+        widen = true,
+        original = wb
       )
     }
 
@@ -593,9 +618,9 @@ object WriteCommands:
           }
           .toVector
         val modifiedRefs = updates.map(_._1).toSet
-        releaseSpills(wb, sheet, modifiedRefs).flatMap { (wb, sheet, cleared) =>
+        releaseSpills(wb, sheet, modifiedRefs).flatMap { (released, sheet, cleared) =>
           writeAfterRefresh(
-            wb.put(sheet.put(updates*)),
+            released.put(sheet.put(updates*)),
             sheet.name,
             modifiedRefs ++ cleared,
             s"Put ${values.length} values to ${range.toA1} (row-major)",
@@ -604,7 +629,8 @@ object WriteCommands:
             stream,
             policy,
             warn,
-            widen = true
+            widen = true,
+            original = wb
           )
         }
 
@@ -805,7 +831,8 @@ object WriteCommands:
         warn,
         advisories = intersectionAdvisory(Vector(sheet.name -> ref), clock = clock),
         clock = Some(clock),
-        widen = true
+        widen = true,
+        original = wb
       )
     yield result
 
@@ -880,7 +907,8 @@ object WriteCommands:
         policy,
         warn,
         clock = Some(clock),
-        widen = true
+        widen = true,
+        original = wb
       )
     yield result
 
@@ -1006,7 +1034,8 @@ object WriteCommands:
         OffGridHit.of(sheet.name, offGrid),
         intersectionAdvisory(targets, known, clock),
         clock = Some(clock),
-        widen = true
+        widen = true,
+        original = wb
       )
     yield result
 
@@ -1088,7 +1117,8 @@ object WriteCommands:
             advisories =
               intersectionAdvisory(updates.map((r, _) => sheet.name -> r).toVector, clock = clock),
             clock = Some(clock),
-            widen = true
+            widen = true,
+            original = wb
           )
         yield result
 
@@ -2180,15 +2210,17 @@ object WriteCommands:
               } && changesNames(wb, updatedWb)
               // GH-935 review 3: a batch that removed a merge (a styles clear) can unblock a dynamic
               // array the merge truncated; the refresh re-spills it
-              val unmerged = wb.sheets.exists { before =>
-                updatedWb(before.name).toOption
-                  .exists(after => !before.mergedRanges.subsetOf(after.mergedRanges))
+              // #1145: each sheet is compared with its old self, through the batch's renames
+              val origins = sheetOrigins(result.scoped.map(_.op))
+              val oldOf = oldSelf(wb, updatedWb, origins)
+              val unmerged = updatedWb.sheets.zipWithIndex.exists { (after, index) =>
+                oldOf(after, index)
+                  .exists(before => !before.mergedRanges.subsetOf(after.mergedRanges))
               }
               // #1001: a style or width op changes no value, yet CELL formulas may read it
               val mutating =
                 result.scoped.map(_.op).exists(isCellMutating) || nameEdit || unmerged ||
                   MetadataChanges.readers(wb, updatedWb).nonEmpty
-              val origins = sheetOrigins(result.scoped.map(_.op))
               refreshDependents(wb, updatedWb, mutating, outputPath, policy, clock, origins)
                 .flatMap { (refreshedWb, recalcOpt, refreshLine) =>
                   // GH-869: widen the never-sized columns a put/putf number would overflow
@@ -2487,7 +2519,8 @@ object WriteCommands:
         policy,
         warn,
         OffGridHit.of(targetSheet.name, offGrid),
-        advisories = _ => overlap.toList.toVector
+        advisories = _ => overlap.toList.toVector,
+        original = wb
       )
     yield result
 
@@ -3276,7 +3309,8 @@ object WriteCommands:
         stream,
         policy,
         warn,
-        offGrid
+        offGrid,
+        original = wb
       )
     yield result
 

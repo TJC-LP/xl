@@ -334,6 +334,155 @@ class LegacyArrayMembersCliSpec extends CatsEffectSuite:
       assertEquals(reuseC1, Some(num(61)))
   }
 
+  test("#1146: an .xlsb put or copy that writes an array cell's current value back saves") {
+    // B3 holds 40, its element; writing 40 again is no edit, so nothing is refused
+    for
+      src <- xlsbSource(book())
+      put <- xlsbOut()
+      runPut <- CliHarness.run("-f", src.toString, "-o", put.toString, "put", "B3", "40")
+      b3 <- value(put, ref"B3")
+      copy <- xlsbOut()
+      runCopy <- CliHarness.run("-f", src.toString, "-o", copy.toString, "copy", "B3", "B3")
+      member <- kindAt(copy, ref"B3")
+    yield
+      ok(runPut)
+      assertEquals(b3, Some(num(40)))
+      ok(runCopy)
+      assertEquals(member, None) // still the array's constant cell
+  }
+
+  test(
+    "#1146: an .xlsb write that changes an input and writes a member's value back is not stale"
+  ) {
+    // {=C1:C2*2} in B1:B2; B2 holds 40. put B2:C2 writes 40 back to B2 and 30 to its input C2:
+    // B2 must follow its anchor to 60, never keep the 40 the write put back
+    val wb = Workbook(
+      Vector(
+        Sheet(SheetName.unsafe("S"))
+          .put(ref"C1", num(10))
+          .put(ref"C2", num(20))
+          .put(
+            ref"B1",
+            CellValue.Formula(
+              "C1:C2*2",
+              Some(num(20)),
+              FormulaKind.ArrayFormula(CellRange(ref"B1", ref"B2"))
+            )
+          )
+          .put(ref"B2", num(40))
+          .put(ref"E2", num(40))
+          .put(ref"F2", num(30))
+      )
+    )
+    for
+      src <- xlsbSource(wb)
+      out <- xlsbOut()
+      run <- CliHarness.run("-f", src.toString, "-o", out.toString, "put", "B2:C2", "40", "30")
+      b2 <- value(out, ref"B2")
+      c2 <- value(out, ref"C2")
+      anchor <- value(out, ref"B1")
+      anchorKind <- kindAt(out, ref"B1")
+      // the same through copy: E2:F2 (40, 30) over B2:C2
+      copied <- xlsbOut()
+      runCopy <- CliHarness.run("-f", src.toString, "-o", copied.toString, "copy", "E2:F2", "B2:C2")
+      copiedB2 <- value(copied, ref"B2")
+    yield
+      ok(run)
+      assertEquals(c2, Some(num(30)))
+      assertEquals(b2, Some(num(60)))
+      // the array is saved whole: its anchor holds its first element and still spans B1:B2
+      assertEquals(anchor, Some(num(20)))
+      assert(
+        anchorKind.exists {
+          case FormulaKind.ArrayFormula(range, _, _, _) => range == CellRange(ref"B1", ref"B2")
+          case _ => false
+        },
+        anchorKind.toString
+      )
+      ok(runCopy)
+      assertEquals(copiedB2, Some(num(60)))
+  }
+
+  test("#1146: an .xlsb put over a dynamic array's anchor refreshes readers of its spill") {
+    // =A1:A3*10 spills C1:C3; D1 reads C3. put C1 5 releases the spill, so D1 is 0+1, not 31
+    val wb = Workbook(
+      Vector(
+        Sheet(SheetName.unsafe("S"))
+          .put(ref"A1", num(1))
+          .put(ref"A2", num(2))
+          .put(ref"A3", num(3))
+          .put(
+            ref"C1",
+            CellValue.Formula(
+              "A1:A3*10",
+              Some(num(10)),
+              FormulaKind.dynamicArray(CellRange(ref"C1", ref"C3"))
+            )
+          )
+          .put(ref"C2", num(20))
+          .put(ref"C3", num(30))
+          .put(ref"D1", CellValue.Formula("C3+1", Some(num(31))))
+      )
+    )
+    for
+      src <- xlsbSource(wb)
+      out <- xlsbOut()
+      run <- CliHarness.run("-f", src.toString, "-o", out.toString, "put", "C1", "5")
+      d1 <- value(out, ref"D1")
+    yield
+      ok(run)
+      assertEquals(d1, Some(num(1)))
+  }
+
+  test("#1146: an .xlsb put that changes only a format refreshes its CELL(\"format\") reader") {
+    // A1 holds 0.5; put A1 50% keeps the value and adds a percent format
+    val wb = Workbook(
+      Vector(
+        Sheet(SheetName.unsafe("S"))
+          .put(ref"A1", num(0.5))
+          .put(ref"B1", CellValue.Formula("CELL(\"format\",A1)", Some(CellValue.Text("G"))))
+      )
+    )
+    for
+      src <- xlsbSource(wb)
+      out <- xlsbOut()
+      run <- CliHarness.run("-f", src.toString, "-o", out.toString, "put", "A1", "50%")
+      b1 <- value(out, ref"B1")
+    yield
+      ok(run)
+      assertEquals(b1, Some(CellValue.Text("P0")))
+  }
+
+  test("#1146: an .xlsb write that re-enters an uncached formula computes it and its readers") {
+    // B1 holds =A1*2 with no cached value, and C1 reads it; putf or copy of B1 onto itself
+    // re-enters it, and both are computed
+    val wb = Workbook(
+      Vector(
+        Sheet(SheetName.unsafe("S"))
+          .put(ref"A1", num(5))
+          .put(ref"B1", CellValue.Formula("A1*2", None))
+          .put(ref"C1", CellValue.Formula("B1+1", None))
+      )
+    )
+    for
+      src <- source(wb) // an .xlsx source: an .xlsb record always carries a value
+      out <- xlsbOut()
+      run <- CliHarness.run("-f", src.toString, "-o", out.toString, "putf", "B1", "=A1*2")
+      b1 <- value(out, ref"B1")
+      c1 <- value(out, ref"C1")
+      copied <- xlsbOut()
+      runCopy <- CliHarness.run("-f", src.toString, "-o", copied.toString, "copy", "B1", "B1")
+      copiedB1 <- value(copied, ref"B1")
+      copiedC1 <- value(copied, ref"C1")
+    yield
+      ok(run)
+      assertEquals(b1, Some(num(10)))
+      assertEquals(c1, Some(num(11)))
+      ok(runCopy)
+      assertEquals(copiedB1, Some(num(10)))
+      assertEquals(copiedC1, Some(num(11)))
+  }
+
   test("an .xlsb book with a CSE array saves after put and recalc, the array intact") {
     for
       src <- xlsbSource(book())

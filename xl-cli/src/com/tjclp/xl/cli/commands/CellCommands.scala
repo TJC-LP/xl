@@ -205,7 +205,8 @@ object CellCommands:
             config,
             stream,
             policy,
-            warn
+            warn,
+            original = wb
           )
     yield result
 
@@ -323,7 +324,8 @@ object CellCommands:
             config,
             stream,
             policy,
-            warn
+            warn,
+            original = wb
           )
       kept = contents.fold(Vector.empty)(_.kept).map(targetSheet.name -> _)
       _ <- WriteCommands.spillsKeptWarning(kept).fold(IO.unit)(warn)
