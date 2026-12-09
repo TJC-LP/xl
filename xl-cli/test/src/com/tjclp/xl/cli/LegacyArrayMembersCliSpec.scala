@@ -334,6 +334,23 @@ class LegacyArrayMembersCliSpec extends CatsEffectSuite:
       assertEquals(reuseC1, Some(num(61)))
   }
 
+  test("#1146: an .xlsb put or copy that writes an array cell's current value back saves") {
+    // B3 holds 40, its element; writing 40 again is no edit, so nothing is refused
+    for
+      src <- xlsbSource(book())
+      put <- xlsbOut()
+      runPut <- CliHarness.run("-f", src.toString, "-o", put.toString, "put", "B3", "40")
+      b3 <- value(put, ref"B3")
+      copy <- xlsbOut()
+      runCopy <- CliHarness.run("-f", src.toString, "-o", copy.toString, "copy", "B3", "B3")
+      member <- kindAt(copy, ref"B3")
+    yield
+      ok(runPut)
+      assertEquals(b3, Some(num(40)))
+      ok(runCopy)
+      assertEquals(member, None) // still the array's constant cell
+  }
+
   test("an .xlsb book with a CSE array saves after put and recalc, the array intact") {
     for
       src <- xlsbSource(book())

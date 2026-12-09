@@ -390,6 +390,29 @@ class DynamicArrayCliSpec extends CatsEffectSuite:
     }
   }
 
+  test("#1145: a styles-only clear that unmerges on a renamed sheet re-spills the array") {
+    // the merge F2:G2 truncates F1's spill; the batch renames the sheet, then clears the merge
+    val build = """[{"op":"putf","ref":"F1","value":"=A1:A3*10","array":true},""" +
+      """{"op":"merge","range":"F2:G2"}]"""
+    val unmerge = """[{"op":"rename-sheet","from":"Sheet1","to":"Model"},""" +
+      """{"op":"clear","sheet":"Model","range":"F2:G2","styles":true}]"""
+    for
+      src <- numbers()
+      mid <- outPath()
+      built <- CliHarness.run(List("-f", src.toString, "-o", mid.toString, "batch", "-"), build)
+      blocked <- valueAt(mid, ref"F2")
+      out <- outPath()
+      cleared <- CliHarness.run(List("-f", mid.toString, "-o", out.toString, "batch", "-"), unmerge)
+      f2 <- valueAt(out, ref"F2")
+      f3 <- valueAt(out, ref"F3")
+    yield
+      ok(built)
+      assertNotEquals(blocked, CellValue.Number(20)) // the merge holds the spill back
+      ok(cleared)
+      assertEquals(f2, CellValue.Number(20))
+      assertEquals(f3, CellValue.Number(30))
+  }
+
   test("a merge-blocked spill says to unmerge, never to clear the merge") {
     for
       base <- numbers()

@@ -179,9 +179,15 @@ object WriteCommands:
     offGrid: Vector[OffGridHit] = Vector.empty,
     advisories: Workbook => Vector[Warning] = _ => Vector.empty,
     clock: Option[Clock] = None,
-    widen: Boolean = false
+    widen: Boolean = false,
+    original: Workbook
   ): IO[String] =
-    refuseXlsbArrayEdit(wb0(_).toOption, outputPath, Map(sheetName -> modifiedRefs0)) *>
+    // #1146: writing a cell's current value back is no edit; only a changed value is refused
+    val changed = modifiedRefs0.filter { r =>
+      def at(wb: Workbook) = wb(sheetName).toOption.flatMap(_.cells.get(r)).map(_.value)
+      at(original) != at(wb0)
+    }
+    refuseXlsbArrayEdit(wb0(_).toOption, outputPath, Map(sheetName -> changed)) *>
       writeRefreshed(
         wb0,
         sheetName,
@@ -501,7 +507,8 @@ object WriteCommands:
         stream,
         policy,
         warn,
-        widen = true
+        widen = true,
+        original = wb
       )
     }
 
@@ -565,7 +572,8 @@ object WriteCommands:
         stream,
         policy,
         warn,
-        widen = true
+        widen = true,
+        original = wb
       )
     }
 
@@ -604,7 +612,8 @@ object WriteCommands:
             stream,
             policy,
             warn,
-            widen = true
+            widen = true,
+            original = wb
           )
         }
 
@@ -805,7 +814,8 @@ object WriteCommands:
         warn,
         advisories = intersectionAdvisory(Vector(sheet.name -> ref), clock = clock),
         clock = Some(clock),
-        widen = true
+        widen = true,
+        original = wb
       )
     yield result
 
@@ -880,7 +890,8 @@ object WriteCommands:
         policy,
         warn,
         clock = Some(clock),
-        widen = true
+        widen = true,
+        original = wb
       )
     yield result
 
@@ -1006,7 +1017,8 @@ object WriteCommands:
         OffGridHit.of(sheet.name, offGrid),
         intersectionAdvisory(targets, known, clock),
         clock = Some(clock),
-        widen = true
+        widen = true,
+        original = wb
       )
     yield result
 
@@ -1088,7 +1100,8 @@ object WriteCommands:
             advisories =
               intersectionAdvisory(updates.map((r, _) => sheet.name -> r).toVector, clock = clock),
             clock = Some(clock),
-            widen = true
+            widen = true,
+            original = wb
           )
         yield result
 
@@ -2180,15 +2193,17 @@ object WriteCommands:
               } && changesNames(wb, updatedWb)
               // GH-935 review 3: a batch that removed a merge (a styles clear) can unblock a dynamic
               // array the merge truncated; the refresh re-spills it
-              val unmerged = wb.sheets.exists { before =>
-                updatedWb(before.name).toOption
-                  .exists(after => !before.mergedRanges.subsetOf(after.mergedRanges))
+              // #1145: each sheet is compared with its old self, through the batch's renames
+              val origins = sheetOrigins(result.scoped.map(_.op))
+              val oldOf = oldSelf(wb, updatedWb, origins)
+              val unmerged = updatedWb.sheets.zipWithIndex.exists { (after, index) =>
+                oldOf(after, index)
+                  .exists(before => !before.mergedRanges.subsetOf(after.mergedRanges))
               }
               // #1001: a style or width op changes no value, yet CELL formulas may read it
               val mutating =
                 result.scoped.map(_.op).exists(isCellMutating) || nameEdit || unmerged ||
                   MetadataChanges.readers(wb, updatedWb).nonEmpty
-              val origins = sheetOrigins(result.scoped.map(_.op))
               refreshDependents(wb, updatedWb, mutating, outputPath, policy, clock, origins)
                 .flatMap { (refreshedWb, recalcOpt, refreshLine) =>
                   // GH-869: widen the never-sized columns a put/putf number would overflow
@@ -2487,7 +2502,8 @@ object WriteCommands:
         policy,
         warn,
         OffGridHit.of(targetSheet.name, offGrid),
-        advisories = _ => overlap.toList.toVector
+        advisories = _ => overlap.toList.toVector,
+        original = wb
       )
     yield result
 
@@ -3276,7 +3292,8 @@ object WriteCommands:
         stream,
         policy,
         warn,
-        offGrid
+        offGrid,
+        original = wb
       )
     yield result
 
