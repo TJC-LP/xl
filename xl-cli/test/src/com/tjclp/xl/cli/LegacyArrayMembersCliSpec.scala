@@ -351,6 +351,47 @@ class LegacyArrayMembersCliSpec extends CatsEffectSuite:
       assertEquals(member, None) // still the array's constant cell
   }
 
+  test(
+    "#1146: an .xlsb write that changes an input and writes a member's value back is not stale"
+  ) {
+    // {=C1:C2*2} in B1:B2; B2 holds 40. put B2:C2 writes 40 back to B2 and 30 to its input C2:
+    // B2 must follow its anchor to 60, never keep the 40 the write put back
+    val wb = Workbook(
+      Vector(
+        Sheet(SheetName.unsafe("S"))
+          .put(ref"C1", num(10))
+          .put(ref"C2", num(20))
+          .put(
+            ref"B1",
+            CellValue.Formula(
+              "C1:C2*2",
+              Some(num(20)),
+              FormulaKind.ArrayFormula(CellRange(ref"B1", ref"B2"))
+            )
+          )
+          .put(ref"B2", num(40))
+          .put(ref"E2", num(40))
+          .put(ref"F2", num(30))
+      )
+    )
+    for
+      src <- xlsbSource(wb)
+      out <- xlsbOut()
+      run <- CliHarness.run("-f", src.toString, "-o", out.toString, "put", "B2:C2", "40", "30")
+      b2 <- value(out, ref"B2")
+      c2 <- value(out, ref"C2")
+      // the same through copy: E2:F2 (40, 30) over B2:C2
+      copied <- xlsbOut()
+      runCopy <- CliHarness.run("-f", src.toString, "-o", copied.toString, "copy", "E2:F2", "B2:C2")
+      copiedB2 <- value(copied, ref"B2")
+    yield
+      ok(run)
+      assertEquals(c2, Some(num(30)))
+      assertEquals(b2, Some(num(60)))
+      ok(runCopy)
+      assertEquals(copiedB2, Some(num(60)))
+  }
+
   test("an .xlsb book with a CSE array saves after put and recalc, the array intact") {
     for
       src <- xlsbSource(book())

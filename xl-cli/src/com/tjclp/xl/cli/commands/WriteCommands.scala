@@ -191,11 +191,15 @@ object WriteCommands:
         modifiedRefs0.filter(r =>
           before.flatMap(_.cells.get(r)).map(_.value) != after.flatMap(_.cells.get(r)).map(_.value)
         )
+    // ...and only a changed cell seeds and is pinned through the refresh: a member written back
+    // unchanged takes its anchor's new element like any other (an .xlsx write keeps them all)
+    val seeds = if isXlsb(outputPath) then changed else modifiedRefs0
     refuseXlsbArrayEdit(wb0(_).toOption, outputPath, Map(sheetName -> changed)) *>
       writeRefreshed(
         wb0,
         sheetName,
         modifiedRefs0,
+        seeds,
         message,
         outputPath,
         config,
@@ -212,6 +216,7 @@ object WriteCommands:
     wb0: Workbook,
     sheetName: SheetName,
     modifiedRefs0: Set[ARef],
+    seeds0: Set[ARef],
     message: String,
     outputPath: Path,
     config: WriterConfig,
@@ -233,7 +238,7 @@ object WriteCommands:
           val (respilled, respillSeeds) =
             DynamicArrayAuthoring.respillOnSheet(wb0, sheetName, clock.getOrElse(Clock.system))
           val wb = respilled
-          val modifiedRefs = modifiedRefs0 ++ respillSeeds
+          val modifiedRefs = seeds0 ++ respillSeeds
           val result =
             if wb.metadata.calcPr.exists(_.iterativeCalculation) then
               val (full, cone) =
@@ -241,7 +246,7 @@ object WriteCommands:
                   wb,
                   Map(sheetName -> modifiedRefs),
                   clock.getOrElse(Clock.system),
-                  pinned = Map(sheetName -> modifiedRefs0)
+                  pinned = Map(sheetName -> seeds0)
                 )
               val written = applyConeCaches(wb, full.workbook, cone)
               scopeToCone(full, cone, written).copy(workbook = written)
