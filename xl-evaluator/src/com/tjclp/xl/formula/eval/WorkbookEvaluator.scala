@@ -466,9 +466,10 @@ object WorkbookEvaluator:
     wb: Workbook,
     clock: Clock,
     iterative: Option[IterativeCalc],
-    seeds: Set[QualifiedRef]
+    seeds: Set[QualifiedRef],
+    pinned: Set[QualifiedRef] = Set.empty
   ): (RecalcResult, Set[QualifiedRef]) =
-    recalculateWithEditConeCounted(wb, clock, iterative, seeds, RecalcCounters.disabled)
+    recalculateWithEditConeCounted(wb, clock, iterative, seeds, RecalcCounters.disabled, pinned)
 
   /** [[recalculateWithEditCone]] with `counters`, for the parse-count laws. */
   private[formula] def recalculateWithEditConeCounted(
@@ -476,12 +477,20 @@ object WorkbookEvaluator:
     clock: Clock,
     iterative: Option[IterativeCalc],
     seeds: Set[QualifiedRef],
-    counters: RecalcCounters
+    counters: RecalcCounters,
+    pinned: Set[QualifiedRef] = Set.empty
   ): (RecalcResult, Set[QualifiedRef]) =
     val memo = new Evaluator.AggregateMemo(counters = counters)
     val graph = buildGraph(wb, counters)
-    val result =
-      recalculateImpl(wb, clock, None, iterative, generationMemo = memo, built = Some(graph))
+    val result = recalculateImpl(
+      wb,
+      clock,
+      None,
+      iterative,
+      generationMemo = memo,
+      built = Some(graph),
+      pinned = pinned
+    )
     (result, DependentRecalculation.editConeOn(wb, graph, seeds))
 
   /**
@@ -593,7 +602,7 @@ object WorkbookEvaluator:
 
       val (cyclicCore, blocked) = counters.time(RecalcCounters.Phase.Tarjan) {
         val core = graph.cyclicCore
-        (core, graph.dependents(core, Set.empty))
+        (core, graph.valueDependents(core, Set.empty))
       }
       val skipped = cyclicCore ++ blocked
       // #891: listed as the full pass lists them — circular cells, then the cells they block, each
@@ -627,7 +636,7 @@ object WorkbookEvaluator:
           val bucket = counters.time(RecalcCounters.Phase.Dynamic) {
             val dynamic = DependencyGraph.dynamicCells(wb, parsesOf(memo)) -- skipped
             if dynamic.isEmpty then Set.empty[QualifiedRef]
-            else dynamic ++ graph.dependents(dynamic, skipped)
+            else dynamic ++ graph.orderedDependents(dynamic, skipped)
           }
           val targets = order.filter(uncached.contains)
           val ordered = targets.filterNot(bucket.contains) ++ targets.filter(bucket.contains)
@@ -645,7 +654,7 @@ object WorkbookEvaluator:
               Some((q.sheet, q.ref))
             )
           val initial = PassState(wb.sheets, Map.empty, skippedErrors)
-          val PassState(_, values, errors, reasons) = counters.time(RecalcCounters.Phase.Eval) {
+          val PassState(_, values, errors, reasons, _) = counters.time(RecalcCounters.Phase.Eval) {
             ordered.foldLeft(initial) { (state, q) =>
               sheetIndex.get(q.sheet) match
                 case None => state
@@ -711,7 +720,8 @@ object WorkbookEvaluator:
     iterativeOpt: Option[IterativeCalc],
     parallelism: Int = 1,
     generationMemo: Evaluator.AggregateMemo = new Evaluator.AggregateMemo,
-    built: Option[RecalcGraph] = None
+    built: Option[RecalcGraph] = None,
+    pinned: Set[QualifiedRef] = Set.empty
   ): RecalcResult =
     // One recalculate call is one volatile calculation generation. The lazy snapshot preserves
     // the old no-volatile fast path (the supplied clock is never touched), while ensuring an
@@ -759,7 +769,7 @@ object WorkbookEvaluator:
     // off the converged values, AFTER the iteration (see the pre/post partition below).
     val iterating = iterativeOpt.isDefined && cyclicCore.nonEmpty
     val coreDependents = counters.time(RecalcCounters.Phase.Tarjan)(
-      graph.dependents(cyclicCore, Set.empty)
+      graph.valueDependents(cyclicCore, Set.empty)
     )
     val blocked = if iterating then Set.empty[QualifiedRef] else coreDependents
 
@@ -815,7 +825,7 @@ object WorkbookEvaluator:
         val dynamic: Set[QualifiedRef] = dynamicAll -- removed
         val bucket = counters.time(RecalcCounters.Phase.Dynamic) {
           if dynamic.isEmpty then Set.empty[QualifiedRef]
-          else dynamic ++ graph.dependents(dynamic, removed)
+          else dynamic ++ graph.orderedDependents(dynamic, removed)
         }
         val orderedMain =
           if bucket.isEmpty then evalOrder else evalOrder.filterNot(bucket.contains)
@@ -830,7 +840,7 @@ object WorkbookEvaluator:
         val bucketIter =
           if !iterating then bucket
           else if dynamicAll.isEmpty then Set.empty[QualifiedRef]
-          else dynamicAll ++ graph.dependents(dynamicAll, Set.empty)
+          else dynamicAll ++ graph.orderedDependents(dynamicAll, Set.empty)
 
         val blockedCaches = if iterating then Set.empty[QualifiedRef] else removed
         val stripBySheet: Map[SheetName, Set[ARef]] =
@@ -1205,7 +1215,7 @@ object WorkbookEvaluator:
               (next, reports :+ report)
           }
 
-        val initState = PassState(initialSheets, Map.empty, Vector.empty)
+        val initState = PassState(initialSheets, Map.empty, Vector.empty, pinned = pinned)
 
         // GH-492: iterative mode walks the SCC condensation ONCE in dependency-first order — a run
         // of acyclic components is one `evalPass`, each cyclic component is one `jacobiFixpoint`
@@ -1233,17 +1243,18 @@ object WorkbookEvaluator:
               (completedState, Vector.empty[SccReport])
         )
 
-        val PassState(_, successful, evalErrors, reasons) = finalState
+        val PassState(_, successful, evalErrors, reasons, _) = finalState
         val failures = cycleErrors ++ blockedErrors ++ evalErrors
         counters.time(RecalcCounters.Phase.Finalize)(
           RecalcResult.cacheResultsWith(
             wb,
             successful,
             failures,
-            graph.dependents,
+            graph.valueDependents,
             cycleReports,
             reasons,
-            parsesOf(generationMemo)
+            parsesOf(generationMemo),
+            graph.orderedDependents
           )
         )
 
@@ -1267,7 +1278,12 @@ object WorkbookEvaluator:
     sheets: Vector[Sheet],
     values: Map[SheetName, Map[ARef, CellValue]],
     errors: Vector[CellEvalError],
-    reasons: Map[QualifiedRef, String] = Map.empty
+    reasons: Map[QualifiedRef, String] = Map.empty,
+    /**
+     * #949: the cells an edit wrote. A legacy array member among them keeps the written value, as a
+     * plain `put` that does not reach the anchor keeps it: every edit path behaves the same.
+     */
+    pinned: Set[QualifiedRef] = Set.empty
   ):
     /**
      * A computed cell: threaded onto its sheet and recorded, with its reason when it has one. #767:
@@ -1284,11 +1300,28 @@ object WorkbookEvaluator:
         if SheetEvaluator.threadChangesStructure(sheets(idx), q.ref) then
           passCache.structureChanged(q.sheet)
       }
+      val threaded = SheetEvaluator.threadComputed(sheets(idx), q.ref, outcome.value)
+      val sheetValues = values.getOrElse(q.sheet, Map.empty) + (q.ref -> outcome.value)
+      // #949: a legacy array's other cells, written as the constants they are
+      val (sheet, recorded) =
+        if outcome.members.isEmpty then (threaded, sheetValues)
+        else
+          val members =
+            if pinned.isEmpty then outcome.members
+            else outcome.members.filterNot((ref, _) => pinned.contains(QualifiedRef(q.sheet, ref)))
+          val changed = members.filter((ref, v) => threaded.cells.valueAt(ref) != v)
+          // only the member columns' slices are stale; a slice of another column stays right even
+          // when a new member widens the used range, since that column has no cell there
+          cache.foreach(c =>
+            changed.iterator.map(_._1.col.index0).toSet.foreach(c.columnChanged(q.sheet, _))
+          )
+          (
+            changed.foldLeft(threaded)((acc, member) => acc.put(member._1, member._2)),
+            sheetValues ++ members
+          )
       copy(
-        sheets =
-          sheets.updated(idx, SheetEvaluator.threadComputed(sheets(idx), q.ref, outcome.value)),
-        values =
-          values.updated(q.sheet, values.getOrElse(q.sheet, Map.empty) + (q.ref -> outcome.value)),
+        sheets = sheets.updated(idx, sheet),
+        values = values.updated(q.sheet, recorded),
         reasons = outcome.reason.fold(reasons - q)(why => reasons + (q -> why))
       )
 

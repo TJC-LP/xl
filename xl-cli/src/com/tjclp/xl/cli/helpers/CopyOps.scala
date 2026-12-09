@@ -3,8 +3,8 @@ package com.tjclp.xl.cli.helpers
 import scala.annotation.tailrec
 
 import com.tjclp.xl.{*, given}
-import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
-import com.tjclp.xl.cells.{CellValue, FormulaKind}
+import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row, SheetName}
+import com.tjclp.xl.cells.{ArrayMode, CellValue, FormulaKind}
 import com.tjclp.xl.cli.contract.OffGridHit
 import com.tjclp.xl.formula.SheetEvaluator
 import com.tjclp.xl.formula.eval.{DynamicArrayAuthoring, EvalFormulaSupport}
@@ -216,11 +216,42 @@ object CopyOps:
       // cycle's warm caches). Its errors reach the run's end-of-edit recalculation summary.
       val result =
         if recalcDependents then
-          wbWithCopied
-            .recalculateAfterEdit(cached.name, targetRange.cells.toSet ++ release, RecalcOptions())
-            .workbook
+          val pasted = targetRange.cells.toSet ++ release
+          keepArrayMembers(
+            wbWithCopied,
+            wbWithCopied.recalculateAfterEdit(cached.name, pasted, RecalcOptions()).workbook,
+            cached.name,
+            pasted
+          )
         else wbWithCopied
       (result, OffGridHit.of(targetSheet.name, offGrid))
+    }
+
+  /**
+   * #949: a batch `copy`'s own recalculation leaves a legacy array's other cells as they were
+   * (unless the copy pasted them), so the batch's end-of-edit refresh sees only the cells its ops
+   * wrote: it rewrites those array cells itself, and neither pins them nor refuses them on .xlsb.
+   */
+  private def keepArrayMembers(
+    before: Workbook,
+    after: Workbook,
+    target: SheetName,
+    pasted: Set[ARef]
+  ): Workbook =
+    after.sheets.foldLeft(after) { (wb, sheet) =>
+      before(sheet.name).toOption.filterNot(_ eq sheet).fold(wb) { old =>
+        val members = old.cells.iterator.flatMap { cell =>
+          cell.value match
+            case CellValue.Formula(_, _, FormulaKind.ArrayFormula(range, _, _, ArrayMode.Legacy))
+                if range.cellCount > 1L =>
+              range.cells.filter(r => r != cell.ref && !(sheet.name == target && pasted(r)))
+            case _ => Iterator.empty
+        }
+        val kept = members.foldLeft(sheet) { (s, r) =>
+          old.cells.get(r).fold(s.remove(r))(s.put)
+        }
+        if kept eq sheet then wb else wb.put(kept)
+      }
     }
 
   /**

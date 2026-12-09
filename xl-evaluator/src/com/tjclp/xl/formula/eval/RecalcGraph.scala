@@ -36,12 +36,26 @@ private[eval] final class RecalcGraph private (graph: CompactGraph, counters: Re
 
   /**
    * Every formula reachable from `seeds` through readers, the seeds excluded, never passing through
-   * a formula of `skip`.
+   * a formula of `skip`, by every edge: what must be evaluated after the seeds. A scheduling walk
+   * (dynamic buckets, cones, data-table steps); a walk that blocks cells takes [[valueDependents]].
    */
-  def dependents(seeds: Set[QualifiedRef], skip: Set[QualifiedRef]): Set[QualifiedRef] =
+  def orderedDependents(seeds: Set[QualifiedRef], skip: Set[QualifiedRef]): Set[QualifiedRef] =
     if seeds.isEmpty then Set.empty
     else
       val reach = graph.reach(ids(seeds), ids(skip))
+      counters.add(RecalcCounters.Counter.GraphWork, reach.work)
+      refs(reach.formulas)
+
+  /**
+   * [[orderedDependents]] as a blocking walk (#949): what a failure or a cycle at `seeds` blocks. A
+   * reader of a legacy array's other cell is not reached through the array's anchor, since a
+   * blocked or failed anchor writes none of its cells and the reader reads the saved value. Readers
+   * of the anchor cell itself are reached as before.
+   */
+  def valueDependents(seeds: Set[QualifiedRef], skip: Set[QualifiedRef]): Set[QualifiedRef] =
+    if seeds.isEmpty then Set.empty
+    else
+      val reach = graph.reach(ids(seeds), ids(skip), valueOnly = true)
       counters.add(RecalcCounters.Counter.GraphWork, reach.work)
       refs(reach.formulas)
 
@@ -146,16 +160,32 @@ private[eval] final class RecalcGraph private (graph: CompactGraph, counters: Re
       cone: Set[QualifiedRef],
       pending: Vector[(QualifiedRef, ReferenceScan.Reach)]
     ): Set[QualifiedRef] =
-      val cellsBySheet = cone
+      val full = withArrayMembers(cone)
+      val cellsBySheet = full
         .groupMap(_.sheet)(_.ref)
         .map((sheet, cells) => sheet -> ReferenceScan.SheetCells.of(cells))
       val (joining, waiting) = pending
-        .filterNot((reader, _) => cone.contains(reader))
+        .filterNot((reader, _) => full.contains(reader))
         .partition((_, reach) => reach.touches(cellsBySheet))
-      if joining.isEmpty then cone
-      else close(cone ++ refs(closed(ids(joining.iterator.map(_._1)))), waiting)
+      if joining.isEmpty then full
+      else close(full ++ refs(closed(ids(joining.iterator.map(_._1)))), waiting)
 
     close(seeds ++ refs(closed(readers.toImmutable)), bounded)
+
+  /**
+   * #949: `cone` with the constant cells of every multi-cell legacy (CSE) array whose anchor is in
+   * it. The anchor's evaluation rewrites them, so a cone-scoped write must keep them (a member
+   * holding its own formula is a node and joins the cone on its own). `cone` itself in a book
+   * without such arrays.
+   */
+  private def withArrayMembers(cone: Set[QualifiedRef]): Set[QualifiedRef] =
+    if table.legacyArrays.isEmpty then cone
+    else
+      table.legacyArrays.foldLeft(cone) { case (acc, (_, range, anchor)) =>
+        val q = table.qualified(anchor)
+        if !cone.contains(q) then acc
+        else acc ++ range.cells.map(QualifiedRef(q.sheet, _)).filter(m => m != q && !isFormula(m))
+      }
 
   /** The SCC condensation, in `DependencyGraph.qualifiedSccOrder`'s order. */
   lazy val components: Vector[DependencyGraph.Scc] =

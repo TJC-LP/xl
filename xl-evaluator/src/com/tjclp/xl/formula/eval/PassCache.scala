@@ -227,6 +227,7 @@ private[formula] final class PassCache(
    */
   def begin(ready: => Readiness): Unit =
     generations.clear()
+    columnGenerations.clear()
     slices.clear()
     covering.clear()
     demands.clear()
@@ -258,6 +259,20 @@ private[formula] final class PassCache(
   def structureChanged(sheet: SheetName): Unit =
     generationCell(sheet).incrementAndGet()
     ()
+
+  private val columnGenerations = new ConcurrentHashMap[(SheetName, Int), AtomicLong]()
+
+  /**
+   * #949: the pass rewrote constants in column `col` of `sheet` (a legacy array's other cells):
+   * only that column's slices are stale. Both counters only grow, so their sum, a slice's
+   * generation, moves whenever either does.
+   */
+  def columnChanged(sheet: SheetName, col: Int): Unit =
+    columnGenerations.computeIfAbsent((sheet, col), _ => new AtomicLong(0L)).incrementAndGet()
+    ()
+
+  private def sliceGeneration(sheet: SheetName, col: Int): Long =
+    generation(sheet) + Option(columnGenerations.get((sheet, col))).fold(0L)(_.get())
 
   // ----- formula parses -----
 
@@ -362,7 +377,7 @@ private[formula] final class PassCache(
         SliceAnswer.Ineligible
       case Some(deferred) =>
         val name = sheet.name
-        val gen = generation(name)
+        val gen = sliceGeneration(name, col)
         val existing = Option(covering.get((name, col))).flatMap(
           _.find(s => s.generation == gen && s.covers(name, col, a, b))
         )

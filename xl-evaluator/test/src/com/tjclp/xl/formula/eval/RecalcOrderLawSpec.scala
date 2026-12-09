@@ -88,7 +88,7 @@ class RecalcOrderLawSpec extends ScalaCheckSuite:
   private def widestWave(wb: Workbook): Int =
     val graph = RecalcGraph.build(wb, RecalcCounters.disabled)
     val core = graph.cyclicCore
-    val removed = core ++ graph.dependents(core, Set.empty)
+    val removed = core ++ graph.valueDependents(core, Set.empty)
     graph.order(removed).fold(_ => 0, o => o.waves(o.order).map(_.length).maxOption.getOrElse(0))
 
   test("the tall generator reaches the parallel path: waves wider than its cutoff") {

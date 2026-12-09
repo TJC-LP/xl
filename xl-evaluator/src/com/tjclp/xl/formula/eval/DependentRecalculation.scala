@@ -96,7 +96,7 @@ object DependentRecalculation:
       val seeds = modifiedRefs.map(QualifiedRef(sheet, _))
       val affected = coneOf(wb, graph, seeds, dynamic).filter(graph.isFormula)
       val allCyclic = graph.cyclicCore
-      val allBlocked = graph.dependents(allCyclic, Set.empty)
+      val allBlocked = graph.valueDependents(allCyclic, Set.empty)
       val cyclic = allCyclic.intersect(affected)
       val skipped = cyclic ++ allBlocked.intersect(affected)
 
@@ -132,10 +132,11 @@ object DependentRecalculation:
             wb,
             Map.empty,
             cycleErrors ++ failures,
-            graph.dependents,
+            graph.valueDependents,
             Vector.empty,
             Map.empty,
-            graph.parses
+            graph.parses,
+            graph.orderedDependents
           )
         case Right(sorted) =>
           // GH-274/GH-301: dynamic readers and every static dependent of one evaluate last. A
@@ -143,7 +144,9 @@ object DependentRecalculation:
           // when the dynamic chain crosses sheets.
           val dynamicClosure =
             if dynamic.isEmpty then Set.empty[QualifiedRef]
-            else (dynamic ++ graph.dependents(dynamic, Set.empty)).intersect(affected) -- skipped
+            else
+              (dynamic ++ graph.orderedDependents(dynamic, Set.empty))
+                .intersect(affected) -- skipped
           val order = sorted.order.filter(affected.contains)
           val ordered =
             order.filterNot(dynamicClosure.contains) ++ order.filter(dynamicClosure.contains)
@@ -174,8 +177,10 @@ object DependentRecalculation:
               WorkbookEvaluator.callerPosition(slots, dynamicClosure, q),
               Some((q.sheet, q.ref))
             )
-          val initial = WorkbookEvaluator.PassState(initialSheets, Map.empty, cycleErrors)
-          val WorkbookEvaluator.PassState(_, values, errors, reasons) =
+          // #949: a legacy array member the edit wrote keeps the written value
+          val initial =
+            WorkbookEvaluator.PassState(initialSheets, Map.empty, cycleErrors, pinned = seeds)
+          val WorkbookEvaluator.PassState(_, values, errors, reasons, _) =
             counters.time(RecalcCounters.Phase.Eval) {
               ordered.foldLeft(initial) { (state, q) =>
                 positions.get(q.sheet) match
@@ -201,9 +206,10 @@ object DependentRecalculation:
               wb,
               values,
               errors,
-              graph.dependents,
+              graph.valueDependents,
               Vector.empty,
               reasons,
-              graph.parses
+              graph.parses,
+              graph.orderedDependents
             )
           )

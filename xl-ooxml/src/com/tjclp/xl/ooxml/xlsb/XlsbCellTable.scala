@@ -159,7 +159,9 @@ private[xl] object XlsbCellTable:
               val old = before.cells.get(a).map(_.value)
               val next = c.map(_.value)
               a.row.index0 >= firstRow && a.row.index0 <= lastRow && a.col.index0 >= firstCol &&
-              a.col.index0 <= lastCol && old != next && !XlsbEditedCell.cacheOnly(old, next)
+              a.col.index0 <= lastCol && old != next && !XlsbEditedCell.cacheOnly(old, next) &&
+              // #949: a legacy array member's new element is a cache update of its PtgExp
+              !(r.kind == 426 && XlsbEditedCell.valueOnly(old, next))
             }
           then
             break(
