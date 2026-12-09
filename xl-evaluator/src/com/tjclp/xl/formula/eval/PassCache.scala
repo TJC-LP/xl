@@ -231,6 +231,7 @@ private[formula] final class PassCache(
     slices.clear()
     covering.clear()
     demands.clear()
+    lookupDemands.clear()
     cachedCells.set(0L)
     indexes.clear()
     orderIndexes.clear()
@@ -350,6 +351,7 @@ private[formula] final class PassCache(
   private val slices = new ConcurrentHashMap[SliceKey, SliceEntry]()
   private val covering = new ConcurrentHashMap[(SheetName, Int), Vector[ColumnSlice]]()
   private val demands = new ConcurrentHashMap[SliceKey, Int]()
+  private val lookupDemands = new ConcurrentHashMap[(SheetName, Int, Long), Int]()
   private val cachedCells = new AtomicLong(0L)
 
   /**
@@ -402,17 +404,23 @@ private[formula] final class PassCache(
                       case scala.None => SliceAnswer.Refused
 
   /**
-   * #1148: [[slice]] for an exact lookup. A lookup may build a slice only while the cells the pass
-   * holds, with this one's used rows, stay within half of `maxCachedCells`; past that it scans, and
-   * nothing is remembered, so a criteria call (SUMIF, COUNTIFS) that needs the same column still
-   * gets its slice from the other half. A slice that already covers the request serves as usual.
+   * #1148: [[slice]] for an exact lookup. A lookup builds a slice only from the column's second
+   * request in a generation, and only while the cells the pass holds, with this one's used rows,
+   * stay within half of `maxCachedCells`; past that it scans, and nothing is remembered, so a
+   * criteria call (SUMIF, COUNTIFS) that needs the same column still gets its slice from the other
+   * half. A slice that already covers the request serves as usual.
    */
   def lookupSlice(sheet: Sheet, col: Int, a: Int, b: Int, at: EvalPosition): SliceAnswer =
     val name = sheet.name
     val gen = sliceGeneration(name, col)
     val built = Option(covering.get((name, col))).exists(_.exists(s => s.generation == gen))
     val rows = sheet.usedRange.fold(0)(_.height).toLong
-    if !built && cachedCells.get() + rows > limits.maxCachedCells / 2 then SliceAnswer.Refused
+    if built then slice(sheet, col, a, b, at)
+    // #692: a column read once scans lazily and stops at its hit; the copy is built from the
+    // `boxDemand`-th lookup of the column in a generation, as a box's slice is
+    else if lookupDemands.merge((name, col, gen), 1, _ + _) < limits.boxDemand then
+      SliceAnswer.Refused
+    else if cachedCells.get() + rows > limits.maxCachedCells / 2 then SliceAnswer.Refused
     else slice(sheet, col, a, b, at)
 
   /**

@@ -430,3 +430,13 @@ class ExactLookupIndexLawSpec extends ScalaCheckSuite:
     // a lookup reuses an index a criteria call built
     assert(cache.lookupEqIndex(second).isDefined)
   }
+
+  test("a column read by one lookup stays a lazy scan; the second lookup builds the slice (#692)") {
+    val cache = pass(eager.copy(boxDemand = 2))
+    val sheet = keyed(SheetName.unsafe("D"), 40)
+    val at = EvalPosition.at(0)
+    assertEquals(cache.lookupSlice(sheet, 0, 0, 39, at), PassCache.SliceAnswer.Refused)
+    assert(cache.lookupSlice(sheet, 0, 0, 39, at).isInstanceOf[PassCache.SliceAnswer.Use])
+    // another column of the same sheet counts on its own
+    assertEquals(cache.lookupSlice(sheet, 1, 0, 39, at), PassCache.SliceAnswer.Refused)
+  }
