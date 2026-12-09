@@ -389,3 +389,72 @@ class LegacyArrayMembersSpec extends FunSuite:
     assertEquals(value(result.workbook, ref"C1"), Some(num(41)))
     assertEquals(result.evaluated.getOrElse(S, Map.empty).keySet, Set(ref"B2", ref"C1"))
   }
+
+  test("audit compares a date element with its saved serial, in either date system") {
+    // {=A1:A2} over two date cells; B3 holds the serial a saved file reads back
+    def dated(date1904: Boolean, b3Offset: Int = 0): Workbook =
+      val d1 = java.time.LocalDateTime.of(2028, 1, 1, 0, 0)
+      val d2 = d1.plusDays(1)
+      def serial(d: java.time.LocalDateTime) =
+        num(CellValue.dateTimeToExcelSerial(d, date1904) + b3Offset)
+      val wb = Workbook(
+        Vector(
+          Sheet(S)
+            .put(ref"A1", CellValue.DateTime(d1))
+            .put(ref"A2", CellValue.DateTime(d2))
+            .put(
+              ref"B2",
+              CellValue.Formula(
+                "A1:A2",
+                Some(serial(d1)),
+                FormulaKind.ArrayFormula(CellRange(ref"B2", ref"B3"))
+              )
+            )
+            .put(ref"B3", serial(d2))
+        )
+      )
+      wb.copy(metadata = wb.metadata.copy(date1904 = date1904))
+    assertEquals(dated(date1904 = false).audit.staleArrayMembers, Vector.empty)
+    assertEquals(dated(date1904 = true).audit.staleArrayMembers, Vector.empty)
+    assertEquals(
+      dated(date1904 = false, b3Offset = 1).audit.staleArrayMembers.map(_._1),
+      Vector(QualifiedRef(S, ref"B3"))
+    )
+  }
+
+  test("audit notes a stale or blank array cell and is silent on a current one") {
+    val stale = book(a2 = 30).audit.staleArrayMembers
+    assertEquals(stale.map(_._1), Vector(QualifiedRef(S, ref"B3")))
+    assert(stale.forall(_._2.contains("cached 40, the array at B2 computes 60")), stale.toString)
+    assertEquals(book().audit.staleArrayMembers, Vector.empty)
+    val blank = Workbook(
+      Vector(
+        Sheet(S)
+          .put(ref"A1", num(10))
+          .put(ref"A2", num(20))
+          .put(ref"B2", cse("A1:A2*2", CellRange(ref"B2", ref"B3"), 20))
+      )
+    )
+    assertEquals(
+      blank.audit.staleArrayMembers.map(_._2),
+      Vector("cached blank, the array at B2 computes 40 — run xl recalc")
+    )
+    // the recalculated book is current again
+    assertEquals(book(a2 = 30).recalculate().workbook.audit.staleArrayMembers, Vector.empty)
+    // an array downstream of a volatile cell has no fixed value to compare: skipped
+    val volatileInput = book(a2 = 30).update(
+      S,
+      _.put(ref"A1", CellValue.Formula("RAND()*0+10", Some(num(10))))
+    )
+    assertEquals(
+      volatileInput.fold(e => fail(e.toString), _.audit.staleArrayMembers),
+      Vector.empty
+    )
+    // an array in a cycle (A1 reads B3, the array reads A1): recalculation's fixpoint does not
+    // rewrite its cells, so audit does not ask for a recalc that cannot clear the note
+    val circular = book(a2 = 30).update(
+      S,
+      _.put(ref"A1", CellValue.Formula("B3*0+10", Some(num(10))))
+    )
+    assertEquals(circular.fold(e => fail(e.toString), _.audit.staleArrayMembers), Vector.empty)
+  }

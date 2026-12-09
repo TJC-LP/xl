@@ -64,7 +64,8 @@ audit
     "inconsistentFormulas": [],
     "formulasOmittingCells": [],
     "numbersAsText": [],
-    "sumproductTails": []
+    "sumproductTails": [],
+    "staleArrayMembers": []
   },
   "warnings": [],
   "error": null

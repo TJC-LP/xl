@@ -372,7 +372,9 @@ object InspectCommands:
       "formulasOmittingCells" -> notesJson(audit.formulasOmittingCells),
       "numbersAsText" -> notesJson(audit.numbersAsText),
       // #740, a note: whole-column SUMPRODUCTs that skip the blank tail or whose blank row is an error
-      "sumproductTails" -> notesJson(audit.sumproductTails)
+      "sumproductTails" -> notesJson(audit.sumproductTails),
+      // #949, a note: legacy-array cells whose value differs from what their anchor computes
+      "staleArrayMembers" -> notesJson(audit.staleArrayMembers)
     )
 
   private def notesJson(notes: Vector[(QualifiedRef, String)]): ujson.Arr =
@@ -402,6 +404,10 @@ object InspectCommands:
         section(
           "Cycles (iterative calculation on, not a finding)",
           audit.iterativeCycles.map(scc => one(scc.members.mkString(", ")))
+        ) ++
+        section(
+          "Stale array cells (a note, not a finding)",
+          audit.staleArrayMembers.map((q, detail) => one(s"$q  $detail"))
         ) ++
         section(
           "Stale data tables (a note, not a finding)",

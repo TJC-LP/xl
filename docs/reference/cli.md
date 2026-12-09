@@ -851,6 +851,14 @@ the last row with data; or the tail is counted and its one blank row's product i
 `#DIV/0!`). Each entry names the reason; a bounded range avoids both. A name used inside an expression is not
 analysed. JSON key `sumproductTails`, `[{ref, message}]`.
 
+**Stale array cells** (#949, a note): a legacy (CSE) array formula is saved as an anchor holding
+the formula and constants holding its other cells. `audit` evaluates each anchor once from the
+book's saved values and notes every other cell whose value differs from its element, or is blank
+(`cached 40, the array at B2 computes 60 — run xl recalc`); an anchor whose cone reads a volatile
+function, or that sits in a cycle, is not checked. `recalc` rewrites those cells. A write rewrites
+them only when it changes the array's inputs, and a cell the write itself wrote keeps its value.
+JSON key `staleArrayMembers`, `[{ref, message}]`.
+
 Text mode prints the headline, then one section per non-empty bucket, findings before notes, every
 list in workbook order (sheet, row, column). `-s <sheet>` restricts the cell buckets to one sheet (a
 cycle stays when any member is on it). Exit 0 regardless of findings; `--fail-on-findings` exits 1
@@ -892,7 +900,7 @@ A clean book prints `Audit: clean`.
 **JSON** (`--json`): `data` = `{clean, findings, errorCells: [{ref, error}], uncachedFormulas: [ref],
 unparseable: [{ref, message}], volatile: [ref], dynamic: [ref], cycles: [[ref]], externalRefs: [ref],
 unresolvedReaders: [ref], calcPr, inconsistentFormulas: [{ref, message}], formulasOmittingCells:
-[{ref, message}], numbersAsText: [{ref, message}], sumproductTails: [{ref, message}]}` — refs as `Sheet!A1` (quoted when the name needs it).
+[{ref, message}], numbersAsText: [{ref, message}], sumproductTails: [{ref, message}], staleArrayMembers: [{ref, message}]}` — refs as `Sheet!A1` (quoted when the name needs it).
 
 ---
 
@@ -2651,7 +2659,7 @@ otherwise:
   [`xl schema`](#xl-schema---json)); `describe` → `{sheets, definedNames, date1904}` (`--full`
   adds per-sheet counts and `calcPr`); `audit` → `{clean, findings, errorCells,
   uncachedFormulas, unparseable, volatile, dynamic, cycles, externalRefs, unresolvedReaders,
-  calcPr, inconsistentFormulas, formulasOmittingCells, numbersAsText, sumproductTails}`; `deps` → `{ref, formula, value, direction, depth, expand, precedents, dependents}`.
+  calcPr, inconsistentFormulas, formulasOmittingCells, numbersAsText, sumproductTails, staleArrayMembers}`; `deps` → `{ref, formula, value, direction, depth, expand, precedents, dependents}`.
 - The record-based reads are typed too (since 0.21.0): `cell` → the cell record with `style`,
   `comment`, `hyperlink`, `dependencies`, `dependents`; `search` → `{pattern, sheets, count,
   total, totalExact, matches}`; `stats` → `{sheet, range, count, sum, min, max, mean}` — every

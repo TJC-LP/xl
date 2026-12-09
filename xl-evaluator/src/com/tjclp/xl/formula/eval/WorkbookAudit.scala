@@ -1,7 +1,7 @@
 package com.tjclp.xl.formula.eval
 
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
-import com.tjclp.xl.cells.{Cell, CellError, CellValue, FormulaKind}
+import com.tjclp.xl.cells.{ArrayMode, Cell, CellError, CellValue, FormulaKind}
 import com.tjclp.xl.formula.Clock
 import com.tjclp.xl.formula.ast.{BinarySpine, TExpr}
 import com.tjclp.xl.formula.functions.{
@@ -103,6 +103,11 @@ object StaleDataTable:
  * text"). They are likely mistakes recalculation cannot catch, and often intentional, so they are
  * never findings.
  *
+ * #949 adds `staleArrayMembers`, a note: the cells of a legacy (CSE) array other than its anchor
+ * are constants in the file, so one whose value differs from what the anchor computes from the
+ * book's saved values (or that is blank) shows an older model. Each anchor evaluates once; one
+ * whose cone reads a volatile function, or that sits in a cycle, is not checked.
+ *
  * Every bucket is in workbook order — sheet position, then row, then column — so two runs on the
  * same file print the same report. Pure and total.
  */
@@ -123,7 +128,8 @@ final case class WorkbookAudit(
   inconsistentFormulas: Vector[(QualifiedRef, String)] = Vector.empty,
   formulasOmittingCells: Vector[(QualifiedRef, String)] = Vector.empty,
   numbersAsText: Vector[(QualifiedRef, String)] = Vector.empty,
-  sumproductTails: Vector[(QualifiedRef, String)] = Vector.empty
+  sumproductTails: Vector[(QualifiedRef, String)] = Vector.empty,
+  staleArrayMembers: Vector[(QualifiedRef, String)] = Vector.empty
 ) derives CanEqual:
 
   /**
@@ -166,7 +172,8 @@ final case class WorkbookAudit(
       inconsistentFormulas = inconsistentFormulas.filter(_._1.sheet == sheet),
       formulasOmittingCells = formulasOmittingCells.filter(_._1.sheet == sheet),
       numbersAsText = numbersAsText.filter(_._1.sheet == sheet),
-      sumproductTails = sumproductTails.filter(_._1.sheet == sheet)
+      sumproductTails = sumproductTails.filter(_._1.sheet == sheet),
+      staleArrayMembers = staleArrayMembers.filter(_._1.sheet == sheet)
     )
 
 object WorkbookAudit:
@@ -264,6 +271,10 @@ object WorkbookAudit:
     def memberPairs(scc: Scc): Set[(SheetName, ARef)] = scc.members.map(q => (q.sheet, q.ref)).toSet
     // #865: Excel's error-check rules, sheet by sheet in workbook order (row-major within each)
     val checks = wb.sheets.map(ErrorChecks.of)
+    val maybeVolatile = scanned.iterator.collect {
+      case Finding.Volatile(q) => q
+      case Finding.MaybeVolatile(q) => q
+    }.toSet
 
     WorkbookAudit(
       errorCells = scanned.collect { case Finding.ErrorValue(q, e) => (q, e) }.sortBy(_._1),
@@ -286,24 +297,17 @@ object WorkbookAudit:
       staleDataTables =
         if !checkDataTables then Vector.empty
         else
-          staleDataTablesOf(
-            wb,
-            clock,
-            recalcGraph,
-            counters,
-            // #691: a name chain too deep to resolve may be volatile, so it exempts a table too
-            scanned.iterator.collect {
-              case Finding.Volatile(q) => q
-              case Finding.MaybeVolatile(q) => q
-            }.toSet
-          )
+          // #691: a name chain too deep to resolve may be volatile, so it exempts a table too
+          staleDataTablesOf(wb, clock, recalcGraph, counters, maybeVolatile)
       ,
       dataTablesChecked = checkDataTables,
       unconvergedCycles = unconverged.sortBy(_.members.map((s, r) => QualifiedRef(s, r)).minOption),
       inconsistentFormulas = checks.flatMap(_.inconsistent),
       formulasOmittingCells = checks.flatMap(_.omitsAdjacent),
       numbersAsText = checks.flatMap(_.numbersAsText),
-      sumproductTails = sumproductTailsOf(wb, clock, parses, counters)
+      sumproductTails = sumproductTailsOf(wb, clock, parses, counters),
+      staleArrayMembers =
+        staleArrayMembersOf(wb, clock, recalcGraph, maybeVolatile, cyclic.flatMap(_.members).toSet)
     )
 
   /**
@@ -387,6 +391,67 @@ object WorkbookAudit:
         case _ => None
 
   /**
+   * #949: the non-anchor cells of every legacy (CSE) array whose value differs from the element its
+   * anchor computes from the book's saved values, or that are blank, in workbook order then
+   * row-major. An anchor whose evaluation fails, keeps its saved value (an unloaded external book)
+   * or reads a volatile function anywhere in its cone is not checked; nor is one in a cycle, whose
+   * elements a recalculation's fixpoint does not rewrite.
+   */
+  private def staleArrayMembersOf(
+    wb: Workbook,
+    clock: Clock,
+    graph: RecalcGraph,
+    volatile: Set[QualifiedRef],
+    cyclic: Set[QualifiedRef]
+  ): Vector[(QualifiedRef, String)] =
+    // the volatile cells and everything downstream of them, walked once for every anchor
+    lazy val volatileCone: Set[QualifiedRef] =
+      if volatile.isEmpty then Set.empty
+      else volatile ++ graph.orderedDependents(volatile, Set.empty)
+    wb.sheets.flatMap { sheet =>
+      val anchors = sheet.cells.iterator.collect {
+        case Cell(
+              ref,
+              CellValue.Formula(_, _, FormulaKind.ArrayFormula(range, _, _, ArrayMode.Legacy)),
+              _,
+              _
+            ) if range.cellCount > 1L =>
+          ref
+      }.toVector
+      anchors
+        .flatMap { anchor =>
+          val q = QualifiedRef(sheet.name, anchor)
+          if cyclic(q) || volatileCone(q) then Vector.empty
+          else
+            SheetEvaluator.evaluateCellOutcome(
+              sheet,
+              anchor,
+              Evaluator.instance,
+              clock,
+              Some(wb)
+            ) match
+              case Left(_) => Vector.empty
+              case Right(outcome) =>
+                outcome.members.flatMap { (member, computed) =>
+                  val saved = sheet.cells.valueAt(member)
+                  if saved != CellValue.Empty && sameValue(saved, computed, wb.metadata.date1904)
+                  then Vector.empty
+                  else
+                    Vector(
+                      QualifiedRef(sheet.name, member) ->
+                        (s"cached ${showSaved(saved)}, the array at ${anchor.toA1} computes " +
+                          s"${StaleDataTable.show(computed)} — run xl recalc")
+                    )
+                }
+        }
+        .sortBy((q, _) => (q.ref.row.index0, q.ref.col.index0)) // grid order, not hash order
+    }
+
+  private def showSaved(value: CellValue): String = value match
+    case CellValue.Empty => "blank"
+    case other => StaleDataTable.show(other)
+
+  /**
    * #934: the components of `cyclic` that do not converge under `wb`'s iteration settings, each
    * iterated against the book's saved values with recalculation's engine and settings
    * ([[WorkbookEvaluator.convergenceAtCaches]]): the cost is the cycle members' rounds, not a
@@ -459,7 +524,8 @@ object WorkbookAudit:
         val recomputedSheet = after.getOrElse(sheet.name, sheet)
         val stale = sampled.flatMap { ref =>
           (interiorCache(sheet, ref), interiorCache(recomputedSheet, ref)) match
-            case (Some(cached), Some(recomputed)) if !sameValue(cached, recomputed) =>
+            case (Some(cached), Some(recomputed))
+                if !sameValue(cached, recomputed, wb.metadata.date1904) =>
               Vector((ref, cached, recomputed))
             case _ => Vector.empty
         }
@@ -517,10 +583,19 @@ object WorkbookAudit:
    * Equal as a grid reader sees them: numbers within a relative 1e-9 (Excel's cache and xl's
    * re-evaluation may differ in the last binary digits — `0.1+0.2`), everything else exactly.
    */
-  private def sameValue(a: CellValue, b: CellValue): Boolean = (a, b) match
-    case (CellValue.Number(x), CellValue.Number(y)) =>
-      (x - y).abs <= RelativeTolerance * (BigDecimal(1).max(x.abs).max(y.abs))
-    case _ => a == b
+  /**
+   * Whether a saved value and a recomputed one agree. A date-time computes as a date but is saved
+   * (and read back) as its serial in the book's date system, so dates compare as serials.
+   */
+  private def sameValue(a: CellValue, b: CellValue, date1904: Boolean): Boolean =
+    def serial(v: CellValue): CellValue = v match
+      case CellValue.DateTime(dt) =>
+        CellValue.Number(BigDecimal(CellValue.dateTimeToExcelSerial(dt, date1904)))
+      case other => other
+    (serial(a), serial(b)) match
+      case (CellValue.Number(x), CellValue.Number(y)) =>
+        (x - y).abs <= RelativeTolerance * (BigDecimal(1).max(x.abs).max(y.abs))
+      case (x, y) => x == y
 
   private val RelativeTolerance = BigDecimal("1E-9")
 
