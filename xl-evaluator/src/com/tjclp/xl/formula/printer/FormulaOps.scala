@@ -27,25 +27,29 @@ object FormulaOps:
    * output when the new name needs it — `'Q1 Data'!A1`). Text that does not mention `from` —
    * including a string literal that spells it, an external-workbook reference (`[2]Sheet1!A1`) or a
    * sibling whose name merely contains it (`Sheet10!A1`) — comes back byte-identical, parseable or
-   * not. `Left(FormulaError)` only when text that DOES mention the sheet cannot be parsed: an
-   * unknown reference expression must not survive a rename with silently changed meaning. The
-   * reason carries the parser's diagnostic (`ParseError.describe`), the text `eval` and `putf`
-   * print for the same formula.
+   * not. `Left(FormulaError)` only when text that DOES mention the sheet cannot be rewritten
+   * safely: it does not parse, so an unknown reference expression would survive with silently
+   * changed meaning (the reason is the parser's diagnostic, `ParseError.describe`, the text `eval`
+   * and `putf` print for the same formula); or it parses only as a call to a function xl lacks
+   * (#1126) and a sheet reference in it cannot be placed by the span scan (a 3-D reference, an
+   * unterminated quote or a name outside the scanner's word set; the reason says so). Unknown calls
+   * whose references the scan places are rewritten span by span.
    */
   def renameSheet(text: String, from: SheetName, to: SheetName): XLResult[String] =
     if from == to || !mentionsSheet(text, from) then Right(text)
     else
-      def refusal(err: ParseError): XLResult[String] =
+      def refusal(err: ParseError): XLResult[String] = fail(ParseError.describe(err))
+      def fail(reason: String): XLResult[String] =
         Left(
           XLError.FormulaError(
             text,
-            s"Cannot rewrite its reference to sheet '${from.value}': ${ParseError.describe(err)}"
+            s"Cannot rewrite its reference to sheet '${from.value}': $reason"
           )
         )
       FormulaParser.parse(text) match
         // #1126: a call to a function xl lacks (FORMULATEXT, an add-in) does not parse, but a
         // rename needs no function semantics: its sheet qualifiers are rewritten span by span
-        case Left(err: ParseError.UnknownFunction) =>
+        case Left(_: ParseError.UnknownFunction) =>
           renameQualifiers(text, from, to) match
             // safety net: a qualifier the scanner could not place (a name with a character outside
             // its word set) would survive the rewrite pointing at the old sheet while the rename
@@ -54,7 +58,12 @@ object FormulaOps:
             case Some(rewritten)
                 if from.value.equalsIgnoreCase(to.value) || !mentionsSheet(rewritten, from) =>
               Right(rewritten)
-            case _ => refusal(err)
+            case _ =>
+              // the call is not the cause: a reference in the text could not be placed
+              fail(
+                s"cannot place a reference to '${from.value}' in text that calls a function " +
+                  "xl does not know"
+              )
         case Left(err) => refusal(err)
         case Right(expr) if !FormulaShifter.mentionsSheet(expr, from.value) => Right(text)
         case Right(expr) => Right(reprint(text, FormulaShifter.renameSheet(expr, from, to)))
