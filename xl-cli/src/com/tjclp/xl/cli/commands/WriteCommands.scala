@@ -2351,11 +2351,15 @@ object WriteCommands:
         if count > MaxAddinCellsNamed then s" and ${count - MaxAddinCellsNamed} more" else ""
       Warning(
         WarningCode.ADDIN_CACHE_KEPT,
-        s"$count formula${if count == 1 then "" else "s"} calling an add-in function (_xll.) " +
+        s"$count formula${
+            if count == 1 then "" else "s"
+          } calling a function xl cannot run (an add-in or an unknown function) " +
           s"kept ${
               if count == 1 then "its" else "their"
             } saved value${if count == 1 then "" else "s"}" +
-          s" (xl cannot run add-ins; cells that read ${if count == 1 then "it" else "them"} " +
+          s" (xl cannot run that function; cells that read ${
+              if count == 1 then "it" else "them"
+            } " +
           s"recalculated from ${if count == 1 then "that value" else "those values"}): $named$more",
         Some(Location(None, Some(first.sheet.value), Some(first.ref.toA1), None))
       )
