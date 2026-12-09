@@ -130,6 +130,18 @@ object WriteCommands:
         .copy(message = unparseableFormula(error, fullFormula, prefix))
     )
 
+  /**
+   * GH-430, #1103: text putf never writes (a data-table record's display text, a CELL Excel will
+   * not load), as the typed error the verb raises. Every putf path asks it, `--stream` included
+   * (#1142).
+   */
+  private[cli] def unwritableFormula(formula: String): Option[CliException] =
+    ValueParser.unwritableFormulaError(formula).map { msg =>
+      CliException(
+        CliError.fromXLError(XLError.FormulaError(formula, msg), None).copy(message = msg)
+      )
+    }
+
   /** The heading line and the caret block of a formula that does not parse (GH-681). */
   private[cli] def unparseableFormula(
     error: ParseError,
@@ -657,14 +669,7 @@ object WriteCommands:
     for
       // GH-430: TABLE(...) is a data-table record's display text, not a writable formula;
       // #1103: a CELL with no cell reference is a file Excel will not open
-      _ <- formulas.flatMap(f => ValueParser.unwritableFormulaError(f).map((f, _))) match
-        case (formula, msg) :: _ =>
-          IO.raiseError(
-            CliException(
-              CliError.fromXLError(XLError.FormulaError(formula, msg), None).copy(message = msg)
-            )
-          )
-        case Nil => IO.unit
+      _ <- formulas.flatMap(unwritableFormula).headOption.fold(IO.unit)(IO.raiseError)
       resolved <- SheetResolver.resolveRef(wb, sheetOpt, refStr, "putf")
       (targetSheet, refOrRange) = resolved
 

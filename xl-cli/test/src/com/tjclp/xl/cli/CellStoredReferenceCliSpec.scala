@@ -5,8 +5,10 @@ import munit.FunSuite
 import java.nio.file.{Files, Path}
 
 import cats.effect.unsafe
+import cats.effect.IO
 import com.tjclp.xl.{Sheet, Workbook}
-import com.tjclp.xl.cli.commands.WriteCommands
+import com.tjclp.xl.io.ExcelIO
+import com.tjclp.xl.cli.commands.{StreamingWriteCommands, WriteCommands}
 import com.tjclp.xl.cli.contract.{CliException, ErrorCode}
 import com.tjclp.xl.cli.helpers.BatchParser
 import com.tjclp.xl.ooxml.writer.WriterConfig
@@ -70,4 +72,42 @@ class CellStoredReferenceCliSpec extends FunSuite:
         case Left(other) => fail(s"expected a typed CliException, got $other")
         case Right(_) => fail(s"batch putf must refuse $formula")
     }
+  }
+
+  // #1142: --stream putf is a separate write path with its own parser gate
+  private def streamPutf(target: String, formulas: List[String]): Unit =
+    val source = Files.createTempFile("xl-cell-ref-src", ".xlsx")
+    try
+      ExcelIO.instance[IO].write(Workbook(Sheet("S")), source).unsafeRunSync()
+      StreamingWriteCommands
+        .putFormula(source, outputPath, Some("S"), target, formulas)
+        .unsafeRunSync()
+    finally Files.deleteIfExists(source)
+
+  refused.foreach { formula =>
+    test(s"--stream putf refuses $formula and writes nothing") {
+      val error = intercept[Exception](streamPutf("B1", List(formula)))
+      assert(error.getMessage.contains("no cell reference"), error.getMessage)
+      assert(!Files.exists(outputPath) || Files.size(outputPath) == 0L, "nothing must be written")
+    }
+  }
+
+  test("--stream putf refuses it in a range drag and in a per-cell list") {
+    List(
+      "B1:B2" -> List("=CELL(\"row\",1+1)"),
+      "B1:B2" -> List("=A1", "=CELL(\"row\",\"x\")")
+    ).foreach { (target, formulas) =>
+      val error = intercept[Exception](streamPutf(target, formulas))
+      assert(error.getMessage.contains("no cell reference"), error.getMessage)
+    }
+  }
+
+  test("--stream putf refuses a TABLE( record text, as the in-memory verb does (GH-430)") {
+    val error = intercept[Exception](streamPutf("B1", List("=TABLE(A1,A2)")))
+    assert(error.getMessage.contains("GH-419"), error.getMessage)
+  }
+
+  test("--stream putf keeps a CELL whose second argument is a reference") {
+    streamPutf("B1", List("=CELL(\"row\",A2)"))
+    assert(Files.size(outputPath) > 0L)
   }

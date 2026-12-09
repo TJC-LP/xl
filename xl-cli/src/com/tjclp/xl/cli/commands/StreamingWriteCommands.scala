@@ -296,9 +296,13 @@ object StreamingWriteCommands:
   private def parsedFormula(text: String, prefix: String = ""): IO[(String, TExpr[?])] =
     val formula = CellValue.canonicalFormulaText(text)
     val fullFormula = s"=$formula"
-    ValueParser.storedFormulaLengthError(formula) match
-      case Some(error) => IO.raiseError(WriteCommands.formulaError(error, fullFormula, prefix))
-      case None => parsedFormulaWithinLimit(formula, fullFormula, prefix)
+    // GH-430, #1142: the text the in-memory verb refuses before it parses
+    WriteCommands.unwritableFormula(text) match
+      case Some(refusal) => IO.raiseError(refusal)
+      case None =>
+        ValueParser.storedFormulaLengthError(formula) match
+          case Some(error) => IO.raiseError(WriteCommands.formulaError(error, fullFormula, prefix))
+          case None => parsedFormulaWithinLimit(formula, fullFormula, prefix)
 
   private def parsedFormulaWithinLimit(
     formula: String,
