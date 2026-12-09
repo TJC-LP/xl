@@ -33,6 +33,16 @@ class ComputedReferenceInputSpec extends FunSuite:
     assert(result.errors.nonEmpty, s"$text: cached=$observed")
     assertEquals(observed, CellValue.Formula(text, None), text)
 
+  /** #1154: a plain cell keeps an array constant's first element in these calls, as Excel does. */
+  private def firstElement(text: String, expected: Int): Unit =
+    val result = recalc(text)
+    val observed = result.workbook.sheets
+      .find(_.name == data.name)
+      .getOrElse(fail("missing Data"))(ref"F1")
+      .value
+    assertEquals(result.errors, Vector.empty, text)
+    assertEquals(observed, CellValue.Formula(text, Some(CellValue.Number(expected))), text)
+
   test("GH-723 reference inputs: OFFSET rows") {
     unsupported("COUNTIF(OFFSET(A1,{0,1},0),\">0\")")
     unsupported("SUMPRODUCT(COUNTIF(OFFSET(A1,{0,1},0),\">0\"))")
@@ -104,27 +114,27 @@ class ComputedReferenceInputSpec extends FunSuite:
   }
 
   test("GH-723 reference inputs: INDEX rows") {
-    unsupported("COUNTIF(INDEX(A1:A2,{1,2}),\">0\")")
+    firstElement("COUNTIF(INDEX(A1:A2,{1,2}),\">0\")", 1)
     unsupported("SUMPRODUCT(COUNTIF(INDEX(A1:A2,{1,2}),\">0\"))")
   }
 
   test("GH-723 reference inputs: INDEX columns") {
-    unsupported("COUNTIF(INDEX(A1:B2,1,{1,2}),\">0\")")
+    firstElement("COUNTIF(INDEX(A1:B2,1,{1,2}),\">0\")", 1)
     unsupported("SUMPRODUCT(COUNTIF(INDEX(A1:B2,1,{1,2}),\">0\"))")
   }
 
   test("GH-723 reference inputs: XLOOKUP lookup") {
-    unsupported("COUNTIF(XLOOKUP({1,3},A1:A2,B1:B2),\">0\")")
+    firstElement("COUNTIF(XLOOKUP({1,3},A1:A2,B1:B2),\">0\")", 1)
     unsupported("SUMPRODUCT(COUNTIF(XLOOKUP({1,3},A1:A2,B1:B2),\">0\"))")
   }
 
   test("GH-723 reference inputs: XLOOKUP match mode") {
-    unsupported("COUNTIF(XLOOKUP(1,A1:A2,B1:B2,0,{0,1}),\">0\")")
+    firstElement("COUNTIF(XLOOKUP(1,A1:A2,B1:B2,0,{0,1}),\">0\")", 1)
     unsupported("SUMPRODUCT(COUNTIF(XLOOKUP(1,A1:A2,B1:B2,0,{0,1}),\">0\"))")
   }
 
   test("GH-723 reference inputs: XLOOKUP search mode") {
-    unsupported("COUNTIF(XLOOKUP(1,A1:A2,B1:B2,0,0,{1,-1}),\">0\")")
+    firstElement("COUNTIF(XLOOKUP(1,A1:A2,B1:B2,0,0,{1,-1}),\">0\")", 1)
     unsupported("SUMPRODUCT(COUNTIF(XLOOKUP(1,A1:A2,B1:B2,0,0,{1,-1}),\">0\"))")
   }
 

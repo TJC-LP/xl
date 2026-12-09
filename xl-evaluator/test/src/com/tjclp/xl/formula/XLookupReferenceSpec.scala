@@ -226,12 +226,15 @@ class XLookupReferenceSpec extends FunSuite:
     assertEquals(tall("XLOOKUP(\"\",A:A,B:B,,,-1)"), Right(E("#N/A")))
   }
 
-  test("GH-713: an array key still lifts under an aggregate (no reference collapse)") {
-    assertEquals(plain("H1", "SUM(XLOOKUP({1;2},A1:A3,B1:B3))"), Right(N("30")))
+  test("GH-713: an array key lifts under SUMPRODUCT, and keeps its first element in a plain cell") {
+    // known divergence (#1154): Excel for Mac 16.115.3 keeps the first element here too
+    // (SUMPRODUCT(XLOOKUP({1;2},A1:A3,B1:B3)) is 10 in a plain cell); xl lifts, as in an array formula
     assertEquals(plain("H1", "SUMPRODUCT(XLOOKUP({1;2},A1:A3,B1:B3))"), Right(N("30")))
-    // LibreOffice 24.2.7: INDEX lifts over an array position under an aggregate
-    assertEquals(plain("H1", "SUM(INDEX(B1:C3,{1;2},1))"), Right(N("30")))
-    assertEquals(plain("H1", "SUM(INDEX(B1:B3,{1;2}))"), Right(N("30")))
+    // #1154, Excel for Mac 16.115.3: a plain cell's SUM reads the first element of the array key
+    // (LibreOffice 24.2.7 lifts INDEX here, which Excel's legacy evaluation does not)
+    assertEquals(plain("H1", "SUM(XLOOKUP({1;2},A1:A3,B1:B3))"), Right(N("10")))
+    assertEquals(plain("H1", "SUM(INDEX(B1:C3,{1;2},1))"), Right(N("10")))
+    assertEquals(plain("H1", "SUM(INDEX(B1:B3,{1;2}))"), Right(N("10")))
   }
 
   test("GH-713: an array key over a 2-D return array keeps each match's first cell") {
@@ -241,7 +244,6 @@ class XLookupReferenceSpec extends FunSuite:
     // Excel and LibreOffice differ here. LibreOffice 24.2.7 cannot answer (no XLOOKUP: #NAME?),
     // and where it lifts a row-returning call — the INDEX analogue SUM(INDEX(B1:C3,{1;2},0)) — it
     // keeps every cell of each selected row (330), where Excel keeps one element per key.
-    assertEquals(plain("H1", "SUM(XLOOKUP({1;2},A1:A3,B1:C3))"), Right(N("30")))
     assertEquals(plain("H1", "SUMPRODUCT(XLOOKUP({1;2},A1:A3,B1:C3))"), Right(N("30")))
     assertEquals(
       array("=XLOOKUP({1;2},A1:A3,B1:C3)"),
