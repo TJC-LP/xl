@@ -658,6 +658,26 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     def valueOnly(result: Either[EvalError, A]): Either[EvalError, (A, Long)] =
       result.map((_, 0L))
 
+    // GH-669: every area of a union or intersection folds like a written range. COUNTBLANK takes
+    // one range: several areas are #VALUE!, as in Excel
+    def foldAreas(acc: A, areas: Vector[RangeOperand])(using
+      DateSystem
+    ): Either[EvalError, (A, Long)] =
+      if agg.countsEmpty && areas.size > 1 then
+        Left(
+          EvalError.ErrorValue(
+            CellError.Value,
+            Some(s"${agg.name} takes one range, not a multi-area reference")
+          )
+        )
+      else
+        areas.foldLeft[Either[EvalError, (A, Long)]](Right((acc, 0L))) {
+          case (Left(err), _) => Left(err)
+          case (Right((current, trimmed)), RangeOperand(targetSheet, range)) =>
+            foldReference(agg, targetSheet, range, ctx, current)
+              .map((next, more) => (next, trimmed + more))
+        }
+
     def foldArg(acc: A, arg: NumericArg)(using DateSystem): Either[EvalError, (A, Long)] =
       arg match
         case Left(location) =>
@@ -666,7 +686,13 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
           ctx
             .resolveRange(location)
             .fold(
-              err => valueOnly(triageErrorArgument(agg, acc, err)),
+              // #942: a name defined as a union folds every area of its body
+              err =>
+                ReferenceOperators
+                  .nameAreas(location, ctx)
+                  .fold(valueOnly(triageErrorArgument(agg, acc, err)))(
+                    _.fold(e => valueOnly(triageErrorArgument(agg, acc, e)), foldAreas(acc, _))
+                  ),
               { case (targetSheet, range) => foldReference(agg, targetSheet, range, ctx, acc) }
             )
         // GH-395: direct single-cell references triage per-cell like a 1×1 range. In NumericArg
@@ -696,24 +722,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
         case Right(ReferenceOperators.OperatorCall(call)) =>
           ReferenceOperators
             .areas(Right(call.asInstanceOf[TExpr[Any]]), ctx)
-            .fold(
-              err => valueOnly(triageErrorArgument(agg, acc, err)),
-              areas =>
-                if agg.countsEmpty && areas.size > 1 then
-                  Left(
-                    EvalError.ErrorValue(
-                      CellError.Value,
-                      Some(s"${agg.name} takes one range, not a multi-area reference")
-                    )
-                  )
-                else
-                  areas.foldLeft[Either[EvalError, (A, Long)]](Right((acc, 0L))) {
-                    case (Left(err), _) => Left(err)
-                    case (Right((current, trimmed)), RangeOperand(targetSheet, range)) =>
-                      foldReference(agg, targetSheet, range, ctx, current)
-                        .map((next, more) => (next, trimmed + more))
-                  }
-            )
+            .fold(err => valueOnly(triageErrorArgument(agg, acc, err)), foldAreas(acc, _))
         case Right(expr) =>
           // GH-122: evaluate array-aware so a range-returning call (e.g. OFFSET) flattens into the
           // aggregate exactly like a literal range would; scalars keep their existing behavior.
@@ -728,7 +737,15 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
           ctx
             .evalReferenceArg(expr.asInstanceOf[TExpr[Any]])
             .fold(
-              err => valueOnly(triageErrorArgument(agg, acc, err)),
+              // #942: a name defined as a union is no one reference; it folds every area of its
+              // body. Asked only once the name has failed, so a range name pays nothing
+              err =>
+                ReferenceOperators
+                  .namedLocation(expr)
+                  .flatMap(ReferenceOperators.nameAreas(_, ctx))
+                  .fold(valueOnly(triageErrorArgument(agg, acc, err)))(
+                    _.fold(e => valueOnly(triageErrorArgument(agg, acc, e)), foldAreas(acc, _))
+                  ),
               {
                 // a reference IF/CHOOSE selected, or a range name: folded like a written range
                 case RangeOperand(targetSheet, range) =>
@@ -749,7 +766,19 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
           // the name bound to `#N/A` — has no range to memoize; it is triaged like any error
           // argument (COUNT 0, COUNTA 1, the rest propagate) and finalized
           case Left(err) =>
-            triageErrorArgument(agg, agg.empty, err).flatMap(agg.finalizeWithError)
+            ReferenceOperators.nameAreas(location, ctx) match
+              // #942: a name defined as a union folds every area of its body
+              case Some(found) =>
+                found
+                  .fold(
+                    e => valueOnly(triageErrorArgument(agg, agg.empty, e)),
+                    foldAreas(agg.empty, _)
+                  )
+                  .flatMap((acc, trimmed) =>
+                    agg.finalizeWithError(acc).map(withBlanksTrimmed(_, trimmed))
+                  )
+              case None =>
+                triageErrorArgument(agg, agg.empty, err).flatMap(agg.finalizeWithError)
           case Right((targetSheet, rawRange)) =>
             // Full-row/column aggregate semantics depend on the CURRENT sheet used bounds. Those
             // bounds may shrink when an earlier formula evaluates to Empty even though the formula

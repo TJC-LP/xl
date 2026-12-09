@@ -1561,7 +1561,7 @@ object StreamingWriteCommands:
                 case None =>
                   val definitions = meta.definedNames.filter(_.name.equalsIgnoreCase(name))
                   val opaque = definitions.isEmpty || definitions.exists { definition =>
-                    FormulaParser.parse(definition.formula).toOption.forall { body =>
+                    FormulaParser.parseDefinition(definition.formula).toOption.forall { body =>
                       DependencyGraph.containsOpaqueReference(
                         body,
                         (inner, _) => nameOpaqueFrom(inner, open + key)

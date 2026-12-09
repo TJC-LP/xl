@@ -243,6 +243,10 @@ object DependencyGraph:
 
     def parse(text: String): Option[TExpr[?]] =
       parsed.getOrElseUpdate(text, FormulaParser.parse(text).toOption)
+    // #942: a definition may hold a top-level union
+    val parsedDefinitions = scala.collection.mutable.HashMap.empty[String, Option[TExpr[?]]]
+    def parseDefinition(text: String): Option[TExpr[?]] =
+      parsedDefinitions.getOrElseUpdate(text, FormulaParser.parseDefinition(text).toOption)
 
     // The node a reference resolves to; None when its qualifier names no sheet (#752: matched as
     // evaluation matches it, ignoring case) or no such name.
@@ -253,7 +257,7 @@ object DependencyGraph:
     // A node's hit: an unparseable definition, or a reference that resolves to nothing. Stepped
     // once per node by the walk.
     def step(node: NameWalk.Node): NameWalk.Step[NameWalk.Node] =
-      parse(node.definition.formula) match
+      parseDefinition(node.definition.formula) match
         case None => NameWalk.Step(hit = true, Vector.empty)
         case Some(expr) =>
           val refs = Vector.newBuilder[NameWalk.Node]
@@ -409,6 +413,15 @@ object DependencyGraph:
           FormulaParser.parse(text).toOption
         }
       )
+    // #942: a definition may hold a top-level union
+    val parsedDefinitions = scala.collection.mutable.HashMap.empty[String, Option[TExpr[?]]]
+    def parseDefinition(text: String): Option[TExpr[?]] =
+      parsedDefinitions.getOrElseUpdate(
+        text, {
+          parses += 1
+          FormulaParser.parseDefinition(text).toOption
+        }
+      )
     // Positions computed once (inside the resolver): this function makes sheets × names lookups,
     // so the per-lookup O(sheets) indexWhere inside lookupDefinedName would add an
     // O(sheets² × names) term.
@@ -437,7 +450,7 @@ object DependencyGraph:
       !sheetScopedKeys.contains(key) &&
         Evaluator
           .lookupDefinedNameAt(workbook, None, name)
-          .forall(dn => parse(dn.formula).forall(target => !mentionsName(target)))
+          .forall(dn => parseDefinition(dn.formula).forall(target => !mentionsName(target)))
     val (independentNames, dependentNames) =
       distinctNames.partition((key, name) => sheetIndependent(key, name))
     val independentKeys: Set[String] = independentNames.iterator.map(_._1).toSet
@@ -461,7 +474,7 @@ object DependencyGraph:
     // A classification: one node's own verdict and references, stepped once by the walk.
     def step(node: NameWalk.Node): NameWalk.Step[NameWalk.Node] =
       classifications += 1
-      parse(node.definition.formula).fold(NameWalk.Step.empty)(
+      parseDefinition(node.definition.formula).fold(NameWalk.Step.empty)(
         NameWalk.Step.of(
           _,
           node.sheet,
@@ -1249,7 +1262,7 @@ object DependencyGraph:
     whatIfSelector: Option[QualifiedRef => Boolean] = None,
     canonicalSheet: SheetName => SheetName = identity,
     nameRanges: NameRanges = NameRanges.empty,
-    parseName: String => Option[TExpr[?]] = text => FormulaParser.parse(text).toOption,
+    parseName: String => Option[TExpr[?]] = text => FormulaParser.parseDefinition(text).toOption,
     reader: Option[ARef] = None
   ): Set[QualifiedRef] =
     // #691: defined names expand from a queue, breadth-first, never by recursion: the formula is

@@ -214,20 +214,22 @@ class ReferenceOperatorsSpec extends FunSuite:
     assertEquals(plain("H1", "COUNTBLANK((C1:C2,C3:C4))"), Right(E("#VALUE!")))
   }
 
-  test("GH-669: a union in a value position is #VALUE!") {
+  test("GH-669: a union in a value position is #VALUE!; a union name in an aggregate sums") {
     for formula <- List("(A1,A2)", "(A1,A2)+1", "ABS((A1,A2))", "@(A1,B1)", "ROWS((A1,A2))")
     do assertEquals(plain("H1", formula), Right(E("#VALUE!")), formula)
     assertEquals(plain("H1", "SUM(IF(TRUE,(A1,A2),0))"), Right(E("#VALUE!")))
     assertEquals(plain("H1", "OFFSET((A1,A2),0,1)"), Right(E("#VALUE!")))
     assertEquals(plain("H1", "LET(x,(A1,A2),SUM(x))"), Right(E("#VALUE!")))
-    // a parenthesized union name parses; SUM over it is #VALUE! (a top-level bare union name
-    // stays unparseable — the defined-name follow-up)
-    val named = book.withDefinedName("pair", "(Sheet1!$A$1,Sheet1!$A$2)")
-    val placed = sheet1.put(ref"H1", CellValue.Formula("SUM(pair)", None))
-    assertEquals(
-      placed.evaluateCell(ref"H1", Clock.system, Some(named.put(placed))).left.map(_.message),
-      Right(E("#VALUE!"))
-    )
+    // #942: a union name passed to an aggregate folds its areas, as Excel sums it, whether the
+    // definition is parenthesized or a top-level bare union (UnionDefinedNameSpec covers the rest)
+    for definition <- List("(Sheet1!$A$1,Sheet1!$A$2)", "Sheet1!$A$1,Sheet1!$A$2") do
+      val named = book.withDefinedName("pair", definition)
+      val placed = sheet1.put(ref"H1", CellValue.Formula("SUM(pair)", None))
+      assertEquals(
+        placed.evaluateCell(ref"H1", Clock.system, Some(named.put(placed))).left.map(_.message),
+        plain("H1", "SUM((A1,A2))"),
+        definition
+      )
   }
 
   test("GH-669: an intersection is one reference; empty is #NULL!, cross-sheet #VALUE!") {

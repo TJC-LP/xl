@@ -6,6 +6,7 @@ import com.tjclp.xl.formula.eval.{
   EvalError,
   EvalPosition,
   Evaluator,
+  NameWalk,
   RangeOperand,
   RecalcCounters
 }
@@ -361,7 +362,14 @@ object EvalContext:
     arrayRangeBounds: Option[CellRange => CellRange] = None,
     boundedArrayArg: Option[(TExpr[Any], CellRange => CellRange) => Either[EvalError, Any]] = None,
     passPosition: EvalPosition = EvalPosition.None,
-    arrayTypedArg: Option[TExpr[Any] => Either[EvalError, Any]] = None
+    arrayTypedArg: Option[TExpr[Any] => Either[EvalError, Any]] = None,
+    /**
+     * #942: these operands for a defined name's body on its defining sheet — reference arguments
+     * and names evaluate there, outside the reader's LET scope, as the evaluator evaluates any name
+     * body, with the name on [[nameTrail]] so a body that reads the name again is a cycle. The
+     * evaluator sets it; a hand-built context keeps its own operands.
+     */
+    onDefiningSheet: Option[(Sheet, NameWalk.Node) => Operands] = None
   )
 
   private[formula] object Operands:
