@@ -196,7 +196,14 @@ object WriteCommands:
             .map(c => (c.value, com.tjclp.xl.formula.functions.CellMetadata.formatInfo(s, r)))
         )
         val (before, after) = (original(sheetName).toOption, wb0(sheetName).toOption)
-        modifiedRefs0.filter(r => seen(before, r) != seen(after, r))
+        // a formula written with no cached value is always an edit: it must be computed (#891),
+        // as WorkbookEvaluator.isUncachedEvaluable has it
+        def uncached(r: ARef) = after.flatMap(_.cells.get(r)).map(_.value).exists {
+          case CellValue.Formula(_, None, _: FormulaKind.DataTable) => false
+          case CellValue.Formula(_, None, _) => true
+          case _ => false
+        }
+        modifiedRefs0.filter(r => uncached(r) || seen(before, r) != seen(after, r))
     refuseXlsbArrayEdit(wb0(_).toOption, outputPath, Map(sheetName -> modifiedRefs)) *>
       writeRefreshed(
         wb0,

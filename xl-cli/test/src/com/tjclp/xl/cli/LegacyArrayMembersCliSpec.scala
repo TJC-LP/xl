@@ -453,6 +453,36 @@ class LegacyArrayMembersCliSpec extends CatsEffectSuite:
       assertEquals(b1, Some(CellValue.Text("P0")))
   }
 
+  test("#1146: an .xlsb write that re-enters an uncached formula computes it and its readers") {
+    // B1 holds =A1*2 with no cached value, and C1 reads it; putf or copy of B1 onto itself
+    // re-enters it, and both are computed
+    val wb = Workbook(
+      Vector(
+        Sheet(SheetName.unsafe("S"))
+          .put(ref"A1", num(5))
+          .put(ref"B1", CellValue.Formula("A1*2", None))
+          .put(ref"C1", CellValue.Formula("B1+1", None))
+      )
+    )
+    for
+      src <- source(wb) // an .xlsx source: an .xlsb record always carries a value
+      out <- xlsbOut()
+      run <- CliHarness.run("-f", src.toString, "-o", out.toString, "putf", "B1", "=A1*2")
+      b1 <- value(out, ref"B1")
+      c1 <- value(out, ref"C1")
+      copied <- xlsbOut()
+      runCopy <- CliHarness.run("-f", src.toString, "-o", copied.toString, "copy", "B1", "B1")
+      copiedB1 <- value(copied, ref"B1")
+      copiedC1 <- value(copied, ref"C1")
+    yield
+      ok(run)
+      assertEquals(b1, Some(num(10)))
+      assertEquals(c1, Some(num(11)))
+      ok(runCopy)
+      assertEquals(copiedB1, Some(num(10)))
+      assertEquals(copiedC1, Some(num(11)))
+  }
+
   test("an .xlsb book with a CSE array saves after put and recalc, the array intact") {
     for
       src <- xlsbSource(book())
