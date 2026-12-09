@@ -58,6 +58,7 @@ class RecalcPerfGatesSpec extends FunSuite:
     Counter.CriteriaWindowOnly -> 0L,
     Counter.CriteriaNotIndexable -> 0L,
     Counter.CriteriaScan -> 0L,
+    Counter.LookupIndexed -> 0L,
     Counter.MatcherCalls -> 1478L,
     Counter.SlicesBuilt -> 8L,
     Counter.ScanFallbacks -> 0L,

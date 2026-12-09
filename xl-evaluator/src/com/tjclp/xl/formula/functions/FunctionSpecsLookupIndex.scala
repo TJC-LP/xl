@@ -237,8 +237,8 @@ trait FunctionSpecsLookupIndex extends FunctionSpecsBase:
         lookup = blankLookupAsZero(normalizeLookupValue(lookupValueEval))
         _ <- lookupValueError("MATCH", lookup)
         matchType <- ctx.evalExpr(matchTypeExpr)
-        resolved <- ctx.resolveRange(lookupArray)
-        (targetSheet, lookupRange) = resolved
+        resolved <- ctx.resolveRangeTraced(lookupArray)
+        (targetSheet, lookupRange, static) = resolved
         // #724: lookup_array is one row or one column; desktop Excel answers any other shape #N/A
         // in every match_type (LibreOffice: #VALUE!), never a row-major position
         _ <-
@@ -253,10 +253,10 @@ trait FunctionSpecsLookupIndex extends FunctionSpecsBase:
         // fraction below 1 in magnitude is 0 (LibreOffice agrees on 1.5, -1.5 and 0.5)
         matchTypeInt = matchType.setScale(0, BigDecimal.RoundingMode.DOWN).signum
         // the keys as references read them, lazily (GH-715: see LookupLine)
-        line = lookupLine(lookupRange, targetSheet, ctx)
+        line = lookupLine(lookupRange, targetSheet, ctx, static)
         found <- matchTypeInt match
           // #693: type 0 applies wildcards, as exact VLOOKUP/HLOOKUP do
-          case 0 => line.find(forward = true)(exactMatcher(lookup, wildcards = true))
+          case 0 => line.findExact(forward = true, lookup, wildcards = true)
           // #670(g): 1 is the largest key ≤ the value over ascending keys, -1 the smallest key ≥
           // it over descending keys — numbers or text (case-insensitive), the last of a run of
           // equal keys as Excel's binary search lands
@@ -322,8 +322,8 @@ trait FunctionSpecsLookupIndex extends FunctionSpecsBase:
           s"XMATCH(${renderLookupValue(lookup)}, ${lookupLoc.toA1}, $matchMode, $searchMode)"
         _ <- matchModeError("XMATCH", matchMode, call)
         _ <- searchModeError("XMATCH", searchMode, call)
-        resolved <- ctx.resolveRange(lookupLoc)
-        (targetSheet, lookupRange) = resolved
+        resolved <- ctx.resolveRangeTraced(lookupLoc)
+        (targetSheet, lookupRange, static) = resolved
         _ <-
           if lookupRange.width == 1 || lookupRange.height == 1 then Right(())
           else invalid(s"lookup_array ${lookupRange.toA1} is not a single row or column: $call")
@@ -336,16 +336,20 @@ trait FunctionSpecsLookupIndex extends FunctionSpecsBase:
               lookupRange,
               targetSheet,
               ctx,
-              exactMatcher(lookup, wildcards = false),
-              searchMode
+              lookup,
+              wildcards = false,
+              searchMode,
+              static
             ).map(_.map(_ + 1))
           case 2 =>
             exactLookupPosition(
               lookupRange,
               targetSheet,
               ctx,
-              exactMatcher(lookup, wildcards = true),
-              searchMode
+              lookup,
+              wildcards = true,
+              searchMode,
+              static
             ).map(_.map(_ + 1))
           case -1 | 1 =>
             lookupRangeValues(lookupRange, targetSheet, ctx).map { values =>

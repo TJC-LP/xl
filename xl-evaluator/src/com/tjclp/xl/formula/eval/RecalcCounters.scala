@@ -107,6 +107,12 @@ private[formula] object RecalcCounters:
      */
     case CriteriaScan
 
+    /**
+     * Exact lookups (MATCH type 0, XMATCH and XLOOKUP match_mode 0 or 2, exact VLOOKUP) answered
+     * from a column slice's equality index (#1148) instead of walking the key column.
+     */
+    case LookupIndexed
+
     /** `CriteriaMatcher.matches` calls made by the criteria functions' row loops. */
     case MatcherCalls
 

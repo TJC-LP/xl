@@ -293,6 +293,39 @@ private[formula] final class EqIndex private (
     }
     if residual.isEmpty then keyed else keyed :+ EqIndex.Postings(residual, 0, residual.length)
 
+  /**
+   * #1148: the first row of `a..b` (the last when `!forward`) that holds one of `keys`, or is a
+   * candidate for every lookup, and that `test` accepts. The index is a filter, as in a criteria
+   * call: `test` is the unchanged matcher, so the answer is the row a scan of `a..b` in that
+   * direction stops at, provided every row the matcher accepts is a candidate.
+   */
+  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
+  def firstMatch(keys: List[MatchKey], a: Int, b: Int, forward: Boolean)(
+    test: Int => Boolean
+  ): Option[Int] =
+    val lists = postings(keys).toArray
+    var found = -1
+    var done = a > b
+    var row = if forward then a else b
+    while !done do
+      var best = if forward then Int.MaxValue else Int.MinValue
+      var i = 0
+      while i < lists.length do
+        val p = lists(i)
+        if forward then
+          val at = p.lowerBound(row, p.from)
+          if at < p.until && p.rows(at) < best then best = p.rows(at)
+        else
+          val at = p.lowerBound(row + 1, p.from) - 1
+          if at >= p.from && p.rows(at) > best then best = p.rows(at)
+        i += 1
+      if best > b || best < a then done = true
+      else if test(best) then
+        found = best
+        done = true
+      else row = if forward then best + 1 else best - 1
+    if found >= 0 then Some(found) else None
+
   /** Distinct keys. */
   def keyCount: Int = keyOff.length - 1
 

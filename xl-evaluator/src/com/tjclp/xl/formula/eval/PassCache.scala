@@ -231,12 +231,14 @@ private[formula] final class PassCache(
     slices.clear()
     covering.clear()
     demands.clear()
+    lookupDemands.clear()
     cachedCells.set(0L)
     indexes.clear()
     orderIndexes.clear()
     candidateMemo.clear()
     indexBytes.set(0L)
     memoBytes.set(0L)
+    lookupRefused.clear()
     readiness.set(Some(Deferred(() => ready)))
 
   /** Whether [[begin]] armed the cell-content caches. */
@@ -349,6 +351,7 @@ private[formula] final class PassCache(
   private val slices = new ConcurrentHashMap[SliceKey, SliceEntry]()
   private val covering = new ConcurrentHashMap[(SheetName, Int), Vector[ColumnSlice]]()
   private val demands = new ConcurrentHashMap[SliceKey, Int]()
+  private val lookupDemands = new ConcurrentHashMap[(SheetName, Int, Long), Int]()
   private val cachedCells = new AtomicLong(0L)
 
   /**
@@ -399,6 +402,28 @@ private[formula] final class PassCache(
                     buildBox(sheet, col, a, b, used, gen, deferred, at) match
                       case Some(built) => SliceAnswer.Use(built)
                       case scala.None => SliceAnswer.Refused
+
+  /**
+   * #1148: [[slice]] for an exact lookup. A lookup builds a slice only from the column's second
+   * request in a generation, and only while the cells the pass holds, with this one's used rows,
+   * stay within half of `maxCachedCells`; past that it scans, and nothing is remembered, so a
+   * criteria call (SUMIF, COUNTIFS) that needs the same column still gets its slice from the other
+   * half. A slice that already covers the request serves as usual; one that covers other rows of
+   * the column does not skip the gates.
+   */
+  def lookupSlice(sheet: Sheet, col: Int, a: Int, b: Int, at: EvalPosition): SliceAnswer =
+    val name = sheet.name
+    val gen = sliceGeneration(name, col)
+    val built = Option(covering.get((name, col)))
+      .exists(_.exists(s => s.generation == gen && s.covers(name, col, a, b)))
+    val rows = sheet.usedRange.fold(0)(_.height).toLong
+    if built then slice(sheet, col, a, b, at)
+    // #692: a column read once scans lazily and stops at its hit; the copy is built from the
+    // `boxDemand`-th lookup of the column in a generation, as a box's slice is
+    else if lookupDemands.merge((name, col, gen), 1, _ + _) < limits.boxDemand then
+      SliceAnswer.Refused
+    else if cachedCells.get() + rows > limits.maxCachedCells / 2 then SliceAnswer.Refused
+    else slice(sheet, col, a, b, at)
 
   /**
    * The slice of rows `a..b` of `col`, held over the used rows inside them, built once per
@@ -481,6 +506,7 @@ private[formula] final class PassCache(
     new ConcurrentHashMap[CriteriaCandidates.MemoKey, CandidatesEntry]()
   private val indexBytes = new AtomicLong(0L)
   private val memoBytes = new AtomicLong(0L)
+  private val lookupRefused = ConcurrentHashMap.newKeySet[ColumnSlice.Id]()
 
   /** Whether criteria calls may use equality indexes. */
   def indexing: Boolean = criteriaIndex && active
@@ -494,6 +520,34 @@ private[formula] final class PassCache(
   )(using xlDateSystem: DateSystem = DateSystem.Excel1900): Option[EqIndex] =
     if !indexing then scala.None
     else indexes.computeIfAbsent(slice.id, _ => new IndexEntry(slice)).value
+
+  /**
+   * #1148: [[eqIndex]] for an exact lookup. An index a criteria call already built is reused. A new
+   * one is built only while indexes and memoised lists together stay within half of
+   * `maxIndexBytes`, so lookups cannot use up the budget SUMIF/COUNTIFS draw on. A refused slice is
+   * remembered for lookups only: a criteria call can still build its index later.
+   */
+  def lookupEqIndex(
+    slice: ColumnSlice
+  )(using xlDateSystem: DateSystem = DateSystem.Excel1900): Option[EqIndex] =
+    if !indexing then scala.None
+    else
+      Option(indexes.get(slice.id)) match
+        case Some(entry) => entry.value
+        case scala.None if lookupRefused.contains(slice.id) => scala.None
+        case scala.None =>
+          val index = EqIndex.build(slice)
+          if indexBytes.addAndGet(index.bytes) > limits.maxIndexBytes / 2 then
+            indexBytes.addAndGet(-index.bytes)
+            lookupRefused.add(slice.id)
+            scala.None
+          else
+            val entry = new IndexEntry(slice, Some(index))
+            Option(indexes.putIfAbsent(slice.id, entry)) match
+              case scala.None => Some(index)
+              case Some(raced) =>
+                indexBytes.addAndGet(-index.bytes)
+                raced.value
 
   /**
    * #920: the order index of `slice`, built once per slice (single flight) on its first numeric
@@ -547,8 +601,12 @@ private[formula] final class PassCache(
       result
 
   /** A slice's index, built on first use and charged against the pass's index budget. */
-  private final class IndexEntry(slice: ColumnSlice)(using DateSystem):
-    lazy val value: Option[EqIndex] =
+  private final class IndexEntry(slice: ColumnSlice, prebuilt: Option[EqIndex] = scala.None)(using
+    DateSystem
+  ):
+    lazy val value: Option[EqIndex] = prebuilt.orElse(charged)
+
+    private def charged: Option[EqIndex] =
       val index = EqIndex.build(slice)
       if indexBytes.addAndGet(index.bytes) > limits.maxIndexBytes then
         indexBytes.addAndGet(-index.bytes)
