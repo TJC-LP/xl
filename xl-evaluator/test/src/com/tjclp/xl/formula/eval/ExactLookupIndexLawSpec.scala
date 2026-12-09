@@ -431,7 +431,7 @@ class ExactLookupIndexLawSpec extends ScalaCheckSuite:
     assert(cache.lookupEqIndex(second).isDefined)
   }
 
-  test("concurrent lookups of one column build its index once (#1155)") {
+  test("concurrent lookups of one column build its index once, and none waits for it (#1155)") {
     val sheet = keyed(SheetName.unsafe("R"), 2000)
     val cache = pass(eager)
     val slice = cache.slice(sheet, 0, 0, 1999, EvalPosition.at(0)) match
@@ -451,9 +451,13 @@ class ExactLookupIndexLawSpec extends ScalaCheckSuite:
       }
       start.countDown()
       val results = answers.map(_.get())
-      assert(results.forall(_.isDefined))
-      assert(results.forall(_.exists(_ eq results.head.get)), "every worker got the one index")
+      // the builder answers with the index; a lookup that met the build under way got None (scan)
+      val built = results.flatten
+      assert(built.nonEmpty, "one caller built the index")
+      assert(built.forall(_ eq built.head), "every answer is the one index")
       assertEquals(cache.equalityIndexBuilds, 1L)
+      // once built, every later lookup uses it
+      assert(cache.lookupEqIndex(slice).exists(_ eq built.head))
     finally pool.shutdownNow()
   }
 

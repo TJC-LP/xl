@@ -1,7 +1,7 @@
 package com.tjclp.xl.formula.eval
 
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.{AtomicLong, AtomicReference, LongAdder}
+import java.util.concurrent.{CompletableFuture, ConcurrentHashMap}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong, AtomicReference, LongAdder}
 
 import scala.collection.immutable.ArraySeq
 
@@ -536,8 +536,9 @@ private[formula] final class PassCache(
   /**
    * #1148, #1155: [[eqIndex]] for an exact lookup. An index a criteria call already built is
    * reused. A new one is built only while indexes and memoised lists together stay within half of
-   * `maxIndexBytes`, so lookups cannot use up the budget SUMIF/COUNTIFS draw on. The build is
-   * single flight: concurrent lookups of one slice wait for the one build. A refused slice is
+   * `maxIndexBytes`, so lookups cannot use up the budget SUMIF/COUNTIFS draw on. Exactly one caller
+   * builds a slice's index; a lookup that arrives while another thread is building it gets `None`
+   * at once and scans, so a parallel wave never stalls behind the build. A refused slice is
    * remembered for lookups only: a criteria call can still build its index later.
    */
   def lookupEqIndex(
@@ -546,18 +547,18 @@ private[formula] final class PassCache(
     if !indexing then scala.None
     else
       Option(indexes.get(slice.id)) match
-        case Some(entry) => entry.value
+        case Some(entry) => entry.tryValue.flatten
         case scala.None if lookupRefused.contains(slice.id) => scala.None
         case scala.None =>
           val entry =
             indexes.computeIfAbsent(slice.id, _ => new IndexEntry(slice, limits.maxIndexBytes / 2))
-          entry.value match
-            case scala.None =>
+          entry.tryValue match
+            case Some(scala.None) =>
               if entry.cap < limits.maxIndexBytes then
                 indexes.remove(slice.id, entry)
                 lookupRefused.add(slice.id)
               scala.None
-            case built => built
+            case answer => answer.flatten
 
   /**
    * #920: the order index of `slice`, built once per slice (single flight) on its first numeric
@@ -611,17 +612,42 @@ private[formula] final class PassCache(
       result
 
   /**
-   * A slice's index, built on first use (the lazy value is single flight) and charged against `cap`
-   * bytes of the pass's index budget: the whole budget for a criteria call, half for a lookup.
+   * A slice's index, built by exactly one caller and charged against `cap` bytes of the pass's
+   * index budget: the whole budget for a criteria call, half for a lookup. [[value]] waits for the
+   * build; [[tryValue]] does not.
    */
   private final class IndexEntry(slice: ColumnSlice, val cap: Long)(using DateSystem):
-    lazy val value: Option[EqIndex] =
-      eqBuilds.increment()
-      val index = EqIndex.build(slice)
-      if indexBytes.addAndGet(index.bytes) > cap then
-        indexBytes.addAndGet(-index.bytes)
-        scala.None
-      else Some(index)
+    private val claimed = new AtomicBoolean(false)
+    private val result = new CompletableFuture[Option[EqIndex]]
+
+    private def build(): Unit =
+      try
+        eqBuilds.increment()
+        val index = EqIndex.build(slice)
+        if indexBytes.addAndGet(index.bytes) > cap then
+          indexBytes.addAndGet(-index.bytes)
+          result.complete(scala.None)
+        else result.complete(Some(index))
+      catch
+        case e: Throwable =>
+          result.completeExceptionally(e)
+          throw e
+
+    /** The built index, waiting for another thread's build when one is under way. */
+    def value: Option[EqIndex] =
+      if claimed.compareAndSet(false, true) then build()
+      result.join()
+
+    /**
+     * `Some(answer)` when the index is built or this caller just built it; `None` while another
+     * thread is building it, so the caller can scan instead of waiting.
+     */
+    def tryValue: Option[Option[EqIndex]] =
+      if claimed.compareAndSet(false, true) then
+        build()
+        Some(result.join())
+      else if result.isDone then Some(result.join())
+      else scala.None
 
   /** #920: a slice's order index, built on first use and charged like an [[IndexEntry]]. */
   private final class OrderEntry(slice: ColumnSlice)(using DateSystem):
