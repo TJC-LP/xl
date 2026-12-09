@@ -285,8 +285,9 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
       .flatten
 
   /**
-   * Resolve before applying the function's skip policy: an unevaluated formula is never a blank.
-   * NPV's documented range policy also skips Excel error VALUES; host failures stay Left.
+   * Resolve before applying the function's skip policy: an unevaluated formula is never a blank. An
+   * Excel error VALUE in a range is that function's result (#1102: desktop Excel returns it for NPV
+   * too, despite its documentation); host failures stay Left.
    */
   private def numericValues(
     function: String,
@@ -294,16 +295,11 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
     ctx: EvalContext
   ): Either[EvalError, List[BigDecimal]] =
     import ctx.given
-    flowCells(arg, ctx).flatMap(numbersFromCells(function, _, skipErrors = function == "NPV"))
+    flowCells(arg, ctx).flatMap(numbersFromCells(function, _))
 
-  /**
-   * `skipErrors`: NPV's range policy skips Excel error VALUES (#1102: desktop Excel returns them);
-   * a computed array (#972) propagates them, as Excel does.
-   */
   private def numbersFromCells(
     function: String,
-    cells: Vector[(Cell, FlowAt)],
-    skipErrors: Boolean
+    cells: Vector[(Cell, FlowAt)]
   )(using DateSystem): Either[EvalError, List[BigDecimal]] =
     Right(cells).flatMap { cells =>
       cells
@@ -313,7 +309,6 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
               case CellValue.Empty | CellValue.Text(_) | CellValue.RichText(_) |
                   CellValue.Bool(_) =>
                 Right(values)
-              case CellValue.Error(_) if skipErrors => Right(values)
               case CellValue.Error(error) => Left(EvalError.ErrorValue(error, Some(function)))
               case _ =>
                 TExpr
@@ -351,11 +346,9 @@ trait FunctionSpecsFinancialCashflow extends FunctionSpecsBase:
     // value: intersected with the formula's row in a plain cell, whole in an array formula
     ctx.evalReferenceArg(expr).flatMap {
       case RangeOperand(targetSheet, range) =>
-        rangeCells(targetSheet, range, ctx).flatMap(
-          numbersFromCells("NPV", _, skipErrors = true)
-        )
+        rangeCells(targetSheet, range, ctx).flatMap(numbersFromCells("NPV", _))
       case array: ArrayResult =>
-        numbersFromCells("NPV", arrayCells(array), skipErrors = false)
+        numbersFromCells("NPV", arrayCells(array))
       case scalar =>
         ScalarCoercion.coerce("NPV value", scalar, BindingCoercion.Numeric).flatMap {
           case n: BigDecimal => Right(List(n))
