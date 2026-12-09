@@ -203,6 +203,7 @@ class RenameSheetSpec extends CatsEffectSuite:
           assert(err.error.message.contains("Summary!I23"), err.error.message)
           assert(err.error.message.contains("Unexpected character '*'"), err.error.message)
           assert(!err.error.message.contains("UnknownFunction("), err.error.message)
+          assert(!err.error.message.contains("UnexpectedChar("), err.error.message)
           assert(!err.error.message.contains("List("), err.error.message)
           assertEquals(
             err.error.hint,

@@ -375,6 +375,7 @@ class SheetRenamerSpec extends ScalaCheckSuite:
         // the message still names the site for text readers, then the parser's own diagnostic
         assert(reason.startsWith("Sheet2!B1: "), reason)
         assert(reason.contains("Unexpected character '*'"), reason)
+        assert(!reason.contains("UnexpectedChar("), reason)
         assert(!reason.contains("UnknownFunction("), reason)
       case other => fail(s"expected a located FormulaError refusal, got $other")
     // `rename` is the same decision with the site dropped
@@ -418,6 +419,7 @@ class SheetRenamerSpec extends ScalaCheckSuite:
         assertEquals(formula, "1+*(Sheet1!A1)")
         assert(reason.startsWith("Sheet2!conditional format: "), reason)
         assert(reason.contains("Unexpected character '*'"), reason)
+        assert(!reason.contains("UnexpectedChar("), reason)
       case other => fail(s"expected a located FormulaError refusal, got $other")
     val dv = Workbook(
       Sheet("Sheet1").put(ref"A1", num(1)),
@@ -430,6 +432,7 @@ class SheetRenamerSpec extends ScalaCheckSuite:
         assertEquals(formula, "1+*(Sheet1!A1)")
         assert(reason.startsWith("Sheet2!data validation: "), reason)
         assert(reason.contains("Unexpected character '*'"), reason)
+        assert(!reason.contains("UnexpectedChar("), reason)
       case other => fail(s"expected a located FormulaError refusal, got $other")
     assertEquals(
       SheetRenamer.Site.ConditionalFormat(Q1Data).describe,

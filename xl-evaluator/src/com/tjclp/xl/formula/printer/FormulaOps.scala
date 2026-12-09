@@ -46,7 +46,15 @@ object FormulaOps:
         // #1126: a call to a function xl lacks (FORMULATEXT, an add-in) does not parse, but a
         // rename needs no function semantics: its sheet qualifiers are rewritten span by span
         case Left(err: ParseError.UnknownFunction) =>
-          renameQualifiers(text, from, to).fold(refusal(err))(Right(_))
+          renameQualifiers(text, from, to) match
+            // safety net: a qualifier the scanner could not place (a name with a character outside
+            // its word set) would survive the rewrite pointing at the old sheet while the rename
+            // reports success, so refuse unless the text no longer names `from` (a case-only
+            // rename legitimately still matches case-insensitively)
+            case Some(rewritten)
+                if from.value.equalsIgnoreCase(to.value) || !mentionsSheet(rewritten, from) =>
+              Right(rewritten)
+            case _ => refusal(err)
         case Left(err) => refusal(err)
         case Right(expr) if !FormulaShifter.mentionsSheet(expr, from.value) => Right(text)
         case Right(expr) => Right(reprint(text, FormulaShifter.renameSheet(expr, from, to)))

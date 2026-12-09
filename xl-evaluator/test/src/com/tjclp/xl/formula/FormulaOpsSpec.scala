@@ -187,12 +187,28 @@ class FormulaOpsSpec extends FunSuite:
     assert(FormulaOps.renameSheet("SUM(Sheet1!A1", Sheet1, Data).isLeft)
   }
 
+  test("renameSheet never reports success with a reference left on the old sheet (#1126)") {
+    // names the scanner cannot place are refused (a combining mark or a superscript outside its
+    // word set stops the parser first; the span rewrite's own check backs that up)
+    for name <- List("Se\u0301ta", "Sheet\u00B2") do
+      assert(
+        FormulaOps.renameSheet(s"FORMULATEXT($name!A1)", SheetName.unsafe(name), Data).isLeft,
+        name
+      )
+    // a case-only rename of a placeable sheet still succeeds: the rewrite legitimately still
+    // matches the old name case-insensitively
+    assertEquals(
+      FormulaOps.renameSheet("FORMULATEXT(sheet1!A1)", Sheet1, SheetName.unsafe("SHEET1")),
+      Right("FORMULATEXT(SHEET1!A1)"): XLResult[String]
+    )
+  }
   test("refusals carry the parser's diagnostic, never its constructor text (GH-608)") {
     FormulaOps.renameSheet("IF(1+*=1,Sheet1!A1,0)", Sheet1, Data) match
       case Left(XLError.FormulaError(formula, reason)) =>
         assertEquals(formula, "IF(1+*=1,Sheet1!A1,0)")
         assert(reason.contains("Cannot rewrite its reference to sheet 'Sheet1'"), reason)
         assert(!reason.contains("ParseError("), reason)
+        assert(!reason.contains("UnexpectedChar("), reason)
         assert(!reason.contains("List("), reason)
       case other => fail(s"expected FormulaError, got $other")
     FormulaOps.shift("=ZZZNOTAFUNC(A1)", 1, 1) match
