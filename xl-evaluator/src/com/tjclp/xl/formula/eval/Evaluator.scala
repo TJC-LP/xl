@@ -996,6 +996,24 @@ object Evaluator:
     case TExpr.Lit(_: ArrayResult) => true
     case other => arrayConstantOperation(other)
 
+  /**
+   * #1111: an IF or IFS with an array-constant condition, or a CHOOSE with an array-constant index.
+   */
+  private[formula] def selectsOverArrayConstant(call: TExpr.Call[?]): Boolean =
+    @scala.annotation.tailrec
+    def constant(expr: TExpr[?]): Boolean = expr match
+      case TExpr.Coerced(inner, _) => constant(inner)
+      case other => isArrayConstant(other)
+    (call.spec.name, call.args: Any) match
+      case ("IF", (condition: TExpr[?], _, _)) => constant(condition)
+      case ("CHOOSE", (index: TExpr[?]) :: _) => constant(index)
+      case ("IFS", (pairs: List[?])) =>
+        pairs.zipWithIndex.exists {
+          case (condition: TExpr[?], at) => at % 2 == 0 && constant(condition)
+          case _ => false
+        }
+      case _ => false
+
   private[formula] def arrayConstantOperation(expr: TExpr[?]): Boolean =
     // None: not such an operation; Some(sawArray)
     def scan(e: TExpr[?]): Option[Boolean] = e match
@@ -2395,7 +2413,8 @@ private class EvaluatorImpl(
     clock: Clock,
     workbook: Option[Workbook],
     currentCell: Option[ARef],
-    selectsReference: Boolean
+    selectsReference: Boolean,
+    liftConstantSelector: Boolean = false
   )(using DateSystem): Either[EvalError, Any] =
     if arrayRangeBounds.isDefined && !call.spec.flags.entersArrayRangeBounds then
       outsideArrayRangeBounds.evalCallNode(
@@ -2404,9 +2423,19 @@ private class EvaluatorImpl(
         clock,
         workbook,
         currentCell,
-        selectsReference
+        selectsReference,
+        liftConstantSelector
       )
-    else evalCallNode(call, sheet, clock, workbook, currentCell, selectsReference)
+    else
+      evalCallNode(
+        call,
+        sheet,
+        clock,
+        workbook,
+        currentCell,
+        selectsReference,
+        liftConstantSelector
+      )
 
   /** This evaluator without SUMPRODUCT's shared extent (see [[evalCall]]). */
   private lazy val outsideArrayRangeBounds: EvaluatorImpl =
@@ -2432,7 +2461,8 @@ private class EvaluatorImpl(
     clock: Clock,
     workbook: Option[Workbook],
     currentCell: Option[ARef],
-    selectsReference: Boolean
+    selectsReference: Boolean,
+    liftConstantSelector: Boolean = false
   )(using DateSystem): Either[EvalError, Any] =
     // GH-302: scalar argument positions COLLAPSE ArrayResults (implicit intersection:
     // top-left value, Empty when empty) instead of rejecting them. Typed positions
@@ -2572,6 +2602,10 @@ private class EvaluatorImpl(
         passPosition = passPosition,
         // only a plain cell's array-typed argument differs from evalReference: no closure for an
         // array-mode call
+        liftConstantSelector = liftConstantSelector,
+        aggregateArg =
+          if allowArrayResults then None
+          else Some(referenceArgument(_, sheet, clock, workbook, currentCell, liftSelector = true)),
         arrayTypedArg =
           if allowArrayResults then None
           else Some(referenceArgument(_, sheet, clock, workbook, currentCell, arrayTyped = true)),
@@ -2658,7 +2692,8 @@ private class EvaluatorImpl(
     clock: Clock,
     workbook: Option[Workbook],
     currentCell: Option[ARef],
-    arrayTyped: Boolean = false
+    arrayTyped: Boolean = false,
+    liftSelector: Boolean = false
   )(using DateSystem): Either[EvalError, Any] =
     def whole(location: TExpr.RangeLocation)(using DateSystem): Either[EvalError, Any] =
       Evaluator
@@ -2730,10 +2765,21 @@ private class EvaluatorImpl(
           clock,
           workbook,
           currentCell,
-          arrayTyped
+          arrayTyped,
+          liftSelector
         )
       case call: TExpr.Call[?] if Evaluator.referenceFunctions.contains(call.spec.name) =>
-        evalCall(call, sheet, clock, workbook, currentCell, selectsReference = true)
+        // #1111: only an aggregate-class argument (`aggregateArg`) lets the call lift over an array
+        // constant; `@`, LET, ROW, OFFSET's base and `:` keep the reference the call selects
+        evalCall(
+          call,
+          sheet,
+          clock,
+          workbook,
+          currentCell,
+          selectsReference = true,
+          liftConstantSelector = liftSelector && Evaluator.selectsOverArrayConstant(call)
+        )
       case call: TExpr.Call[?] =>
         eval(call.asInstanceOf[TExpr[Any]], sheet, clock, workbook, currentCell)
       // #940: an operator expression in a plain cell's array-typed argument evaluates whole

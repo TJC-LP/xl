@@ -34,8 +34,15 @@ trait FunctionSpecsConditional extends FunctionSpecsBase:
   private val Selects = FunctionFlags(selector = true)
 
   /** GH-339: evaluate an IF/IFS branch expression, carrying a failure as a 1x1 error element. */
+  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
   private def evalBranchCarrying(ctx: EvalContext, expr: TExpr[?]): Either[EvalError, Any] =
-    carryLeft(evalMaybeArrayArg(ctx, expr))
+    // #1111: over an array-constant selector in a plain cell the branches evaluate as the plain
+    // cell evaluates them (a reference whole, any other expression intersected)
+    if ctx.liftsConstantSelector && !ctx.arrayMode then
+      carryLeft(
+        ctx.evalReference(expr.asInstanceOf[TExpr[Any]]).flatMap(materializeOperand(ctx, _))
+      )
+    else carryLeft(evalMaybeArrayArg(ctx, expr))
 
   /**
    * IF(logical_test, value_if_true, [value_if_false]). #723: without value_if_false a false test is
@@ -179,7 +186,7 @@ trait FunctionSpecsConditional extends FunctionSpecsBase:
       def scalarChoice(idxExpr: TExpr[Any], values: List[TExpr[Any]]): Either[EvalError, Any] =
         ctx.evalExpr(TExpr.asNumericExpr(idxExpr)).flatMap(select(_, values))
       args match
-        case idxExpr :: values if ctx.arrayMode =>
+        case idxExpr :: values if ctx.arrayMode || ctx.liftsConstantSelector =>
           evalCondition(ctx, idxExpr).flatMap {
             case idxArr: ArrayResult if idxArr.rows != 1 || idxArr.cols != 1 =>
               values

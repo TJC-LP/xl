@@ -455,3 +455,78 @@ class RowColumnArraySpec extends FunSuite:
     val formula = s"LET(stage_0,ROW(A1:A16),$bindings,SUM(stage_$levels))"
     assertEquals(evala(formula), Right(BigDecimal(136) * BigDecimal(2).pow(levels)))
   }
+
+  test(
+    "#1111: IF and CHOOSE over an array constant lift in a plain cell, as Excel's legacy rule does"
+  ) {
+    // Excel for Mac 16.115.3, plain cells, A1:A3 = 1,2,3 and B1:B3 = 10,20,30
+    val cases = List(
+      "=SUM(CHOOSE({1,2},A1:A3,B1:B3))" -> 66,
+      "=SUM(CHOOSE({2,1},A1:A3,B1:B3))" -> 66,
+      "=SUM(CHOOSE({1,2,1},A1:A3,B1:B3))" -> 72,
+      "=SUM(CHOOSE({1,2},A1,B1))" -> 11,
+      "=SUM(CHOOSE({1,2},5,7))" -> 12,
+      "=MAX(CHOOSE({1,2},A1:A3,B1:B3))" -> 30,
+      "=COUNT(CHOOSE({1,2},A1:A3,B1:B3))" -> 6,
+      "=SUM(IF({1,0,1},10,20))" -> 40,
+      "=SUM(IF({TRUE,FALSE},A1:A2,B1:B2))" -> 33,
+      "=SUM(IF({1,0,1},A1:A3,B1:B3))" -> 72,
+      "=SUMPRODUCT(IF({1,0,1},A1:A3,B1:B3))" -> 72,
+      "=SUM(IFS({TRUE,FALSE},1,{FALSE,TRUE},2))" -> 3,
+      "=SUM(IFS({1,0},A1:A3,{0,1},B1:B3))" -> 66,
+      "=SUM(IF({1,0},\"a\",1))" -> 1,
+      "=SUM(CHOOSE({1,2},CHOOSE({1,2},A1:A3,B1:B3),7))" -> 27
+    )
+    cases.foreach { (formula, expected) =>
+      assertEquals(plain(formula), Right(number(expected)), formula)
+    }
+    // the same formulas as array formulas, and the neighbours that stay as they were
+    assertEquals(array("=SUM(CHOOSE({1,2},A1:A3,B1:B3))"), Right(number(66)))
+    assertEquals(plain("=CHOOSE({1,2},A1,B1)"), Right(number(1)))
+    assertEquals(plain("=SUM(CHOOSE(2,A1:A3,B1:B3))"), Right(number(60)))
+    assertEquals(plain("=SUM(CHOOSE(1+1,A1:A3,B1:B3))"), Right(number(60)))
+    // under an operator the call is a value and its range intersects (H9 is outside A1:A3), and
+    // an error element or an index past the values is #VALUE!, as Excel
+    assertEquals(
+      plain("=SUM(CHOOSE({1,2},A1:A3,B1:B3)*2)"),
+      Right(CellValue.Error(CellError.Value))
+    )
+    assertEquals(plain("=SUM(IF({1,0,1},10,20)+1)"), Right(number(11)))
+    assertEquals(plain("=SUM(CHOOSE({3,1},A1:A3,B1:B3))"), Right(CellValue.Error(CellError.Value)))
+    assertEquals(plain("=SUM(IF({\"a\",1},1,2))"), Right(CellValue.Error(CellError.Value)))
+  }
+
+  private def plainAt(at: ARef, formula: String): XLResult[CellValue] =
+    val placed = sheet.put(at, CellValue.Formula(formula, None))
+    placed.evaluateCell(at, Clock.system, Some(Workbook(placed)))
+
+  test("#1111: only the selector lifts, the branches evaluate as a plain cell evaluates them") {
+    // Excel for Mac 16.115.3: a branch that is not a reference intersects (ABS(A1:A3) in row 2
+    // reads A2), a reference branch is read whole; outside A1:A3 the intersection is #VALUE!
+    assertEquals(plainAt(ref"D2", "=SUM(IF({1,0},ABS(A1:A3),0))"), Right(number(2)))
+    assertEquals(plainAt(ref"D2", "=SUM(IF({1,0},ABS(A1:A3),ABS(B1:B3)))"), Right(number(22)))
+    assertEquals(plainAt(ref"D3", "=SUM(CHOOSE({1,2},ABS(A1:A3),B1:B3))"), Right(number(69)))
+    assertEquals(plain("=SUM(IF({1,0},ABS(A1:A3),0))"), Right(CellValue.Error(CellError.Value)))
+    assertEquals(
+      plain("=SUM(IFS({1,0},ABS(A1:A3),{0,1},B1:B3))"),
+      Right(CellValue.Error(CellError.Value))
+    )
+    assertEquals(plain("=SUM(IF({1,0},A1:A3*2,B1:B3))"), Right(CellValue.Error(CellError.Value)))
+  }
+
+  test("#1111: positions that need the reference keep it (@, LET, ROW, OFFSET, the : operator)") {
+    // unchanged from before #1111; xl's own values, not all Excel's (see #1154)
+    val unchanged = List(
+      "=@CHOOSE({1,2},A1:A3,B1:B3)" -> CellValue.Error(CellError.Value),
+      "=@IF({1,0},A1:A3,B1:B3)" -> CellValue.Error(CellError.Value),
+      "=SUM(@CHOOSE({1,2},A1:A3,B1:B3))" -> CellValue.Error(CellError.Value),
+      "=LET(r,CHOOSE({1,2},A1:A3,B1:B3),SUM(r))" -> number(6),
+      "=LET(r,IF({1,0},A1:A3,B1:B3),SUM(r))" -> number(6),
+      "=ROW(CHOOSE({1,2},A3:A5,B3:B5))" -> number(3),
+      "=SUM(OFFSET(CHOOSE({1,2},A1:A3,B1:B3),0,1))" -> number(60),
+      "=SUM(A1:CHOOSE({1,2},A3,B3))" -> number(6)
+    )
+    unchanged.foreach { (formula, expected) =>
+      assertEquals(plain(formula), Right(expected), formula)
+    }
+  }
