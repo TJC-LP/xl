@@ -335,19 +335,46 @@ class SheetRenamerSpec extends ScalaCheckSuite:
       case other => fail(s"expected a FormulaError refusal, got $other")
   }
 
+  test("a rename goes through a cell, a CF rule and a name that call a function xl lacks (#1126)") {
+    val Sheet2 = SheetName.unsafe("Sheet2")
+    val wb = Workbook(
+      Vector(
+        Sheet("Sheet1").put(ref"A1", num(1)),
+        Sheet("Sheet2")
+          .put(ref"B1", f("FORMULATEXT(Sheet1!A1)", Some(CellValue.Text("=A1"))))
+          .put(ref"B2", f("MYADDIN(Sheet1!A1,2)+Sheet1!A1", None))
+          .conditionalFormat(ref"A1:A9", CfRule.Expression("FORMULATEXT(Sheet1!A1)<>\"\"", None, 1))
+      )
+    ).withDefinedName("Calc", "FORMULATEXT(Sheet1!$A$1)")
+    SheetRenamer.rename(wb, Sheet1, Data) match
+      case Right(renamed) =>
+        assertEquals(formulaText(renamed, "Sheet2", ref"B1"), "FORMULATEXT(Data!A1)")
+        assertEquals(formulaText(renamed, "Sheet2", ref"B2"), "MYADDIN(Data!A1,2)+Data!A1")
+        // the saved value rides along untouched
+        assertEquals(
+          renamed(Sheet2).toOption.flatMap(_.cells.get(ref"B1")).map(_.value),
+          Some(f("FORMULATEXT(Data!A1)", Some(CellValue.Text("=A1"))))
+        )
+        assertEquals(
+          renamed.metadata.definedNames.find(_.name == "Calc").map(_.formula),
+          Some("FORMULATEXT(Data!$A$1)")
+        )
+      case other => fail(s"expected the rename to succeed, got $other")
+  }
+
   test("renameLocated names the site of a refusal: cell, defined name, none (GH-608)") {
     val Sheet2 = SheetName.unsafe("Sheet2")
     val wb = Workbook(
       Sheet("Sheet1").put(ref"A1", num(1)),
-      Sheet("Sheet2").put(ref"B1", f("IF(ZZZNOTAFUNC(1)=1,Sheet1!A1,0)", None))
+      Sheet("Sheet2").put(ref"B1", f("IF(1+*(1)=1,Sheet1!A1,0)", None))
     )
     SheetRenamer.renameLocated(wb, Sheet1, Data) match
       case Left(SheetRenamer.Refusal(site, XLError.FormulaError(formula, reason))) =>
         assertEquals(site, Some(SheetRenamer.Site.Cell(Sheet2, ref"B1")))
-        assertEquals(formula, "IF(ZZZNOTAFUNC(1)=1,Sheet1!A1,0)")
+        assertEquals(formula, "IF(1+*(1)=1,Sheet1!A1,0)")
         // the message still names the site for text readers, then the parser's own diagnostic
         assert(reason.startsWith("Sheet2!B1: "), reason)
-        assert(reason.contains("Unknown function 'ZZZNOTAFUNC'"), reason)
+        assert(reason.contains("Unexpected character '*'"), reason)
         assert(!reason.contains("UnknownFunction("), reason)
       case other => fail(s"expected a located FormulaError refusal, got $other")
     // `rename` is the same decision with the site dropped
@@ -383,26 +410,26 @@ class SheetRenamerSpec extends ScalaCheckSuite:
     val cf = Workbook(
       Sheet("Sheet1").put(ref"A1", num(1)),
       Sheet("Sheet2")
-        .conditionalFormat(ref"A1:A9", CfRule.Expression("ZZZNOTAFUNC(Sheet1!A1)", None, 1))
+        .conditionalFormat(ref"A1:A9", CfRule.Expression("1+*(Sheet1!A1)", None, 1))
     )
     SheetRenamer.renameLocated(cf, Sheet1, Data) match
       case Left(SheetRenamer.Refusal(site, XLError.FormulaError(formula, reason))) =>
         assertEquals(site, Some(SheetRenamer.Site.ConditionalFormat(Sheet2)))
-        assertEquals(formula, "ZZZNOTAFUNC(Sheet1!A1)")
+        assertEquals(formula, "1+*(Sheet1!A1)")
         assert(reason.startsWith("Sheet2!conditional format: "), reason)
-        assert(reason.contains("Unknown function 'ZZZNOTAFUNC'"), reason)
+        assert(reason.contains("Unexpected character '*'"), reason)
       case other => fail(s"expected a located FormulaError refusal, got $other")
     val dv = Workbook(
       Sheet("Sheet1").put(ref"A1", num(1)),
       Sheet("Sheet2")
-        .withDataValidation(ref"B1:B9", DataValidation.custom("ZZZNOTAFUNC(Sheet1!A1)"))
+        .withDataValidation(ref"B1:B9", DataValidation.custom("1+*(Sheet1!A1)"))
     )
     SheetRenamer.renameLocated(dv, Sheet1, Data) match
       case Left(SheetRenamer.Refusal(site, XLError.FormulaError(formula, reason))) =>
         assertEquals(site, Some(SheetRenamer.Site.DataValidation(Sheet2)))
-        assertEquals(formula, "ZZZNOTAFUNC(Sheet1!A1)")
+        assertEquals(formula, "1+*(Sheet1!A1)")
         assert(reason.startsWith("Sheet2!data validation: "), reason)
-        assert(reason.contains("Unknown function 'ZZZNOTAFUNC'"), reason)
+        assert(reason.contains("Unexpected character '*'"), reason)
       case other => fail(s"expected a located FormulaError refusal, got $other")
     assertEquals(
       SheetRenamer.Site.ConditionalFormat(Q1Data).describe,

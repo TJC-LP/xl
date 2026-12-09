@@ -258,7 +258,7 @@ object TestFixtures:
     val deals = Sheet("M&A").put(ref"I12", 7)
     val summary = Sheet("Summary")
       .put(ref"G9", cached("'On-Premise'!G9*2", 10))
-      .put(ref"I23", cached("IF(ZZZNOTAFUNC(1)=1,'M&A'!I12,0)", 0))
+      .put(ref"I23", cached("IF(1+*(1)=1,'M&A'!I12,0)", 0))
     Workbook(Vector(onPremise, deals, summary))
 
   /**

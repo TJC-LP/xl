@@ -182,7 +182,7 @@ class RenameSheetSpec extends CatsEffectSuite:
   }
 
   test("rename-sheet verb: an unrewritable dependent is FORMULA_ERROR at its location (GH-608)") {
-    // `Summary!I23 = IF(ZZZNOTAFUNC(1)=1,'M&A'!I12,0)`: mentions the sheet, cannot be parsed. The
+    // `Summary!I23 = IF(1+*(1)=1,'M&A'!I12,0)`: mentions the sheet, cannot be parsed. The
     // refusal is a data condition, not a defect: typed code, exit 3, the cell, a human diagnostic.
     val in = tmp("verb-unrewritable-in")
     val out = tmp("verb-unrewritable-out")
@@ -201,7 +201,7 @@ class RenameSheetSpec extends CatsEffectSuite:
             Some(Location(None, Some("Summary"), Some("I23"), None))
           )
           assert(err.error.message.contains("Summary!I23"), err.error.message)
-          assert(err.error.message.contains("Unknown function 'ZZZNOTAFUNC'"), err.error.message)
+          assert(err.error.message.contains("Unexpected character '*'"), err.error.message)
           assert(!err.error.message.contains("UnknownFunction("), err.error.message)
           assert(!err.error.message.contains("List("), err.error.message)
           assertEquals(
@@ -249,7 +249,7 @@ class RenameSheetSpec extends CatsEffectSuite:
       assertEquals(error("code"), ujson.Str("FORMULA_ERROR"))
       assertEquals(error("location")("sheet"), ujson.Str("Summary"))
       assertEquals(error("location")("ref"), ujson.Str("I23"))
-      assert(error("message").str.contains("Unknown function 'ZZZNOTAFUNC'"), error("message").str)
+      assert(error("message").str.contains("Unexpected character '*'"), error("message").str)
       assert(!error("message").str.contains("UnknownFunction("), error("message").str)
       assertEquals(
         error("hint"),
@@ -298,11 +298,11 @@ class RenameSheetSpec extends CatsEffectSuite:
     def book(summary: Sheet): Workbook = Workbook(Sheet("M&A").put(ref"I12", num(7)), summary)
     val cfBook = book(
       Sheet("Summary")
-        .conditionalFormat(ref"A1:A3", CfRule.Expression("ZZZNOTAFUNC('M&A'!I12)", None, 1))
+        .conditionalFormat(ref"A1:A3", CfRule.Expression("1+*('M&A'!I12)", None, 1))
     )
     val dvBook = book(
       Sheet("Summary")
-        .withDataValidation(ref"B1:B3", DataValidation.custom("ZZZNOTAFUNC('M&A'!I12)"))
+        .withDataValidation(ref"B1:B3", DataValidation.custom("1+*('M&A'!I12)"))
     )
     def refusal(tag: String, wb: Workbook): IO[(ujson.Value, java.nio.file.Path)] =
       val in = tmp(s"$tag-in")
@@ -335,7 +335,7 @@ class RenameSheetSpec extends CatsEffectSuite:
         assertEquals(error("location")("ref"), ujson.Null, kind)
         assert(error("message").str.contains(s"Summary!$kind: "), error("message").str)
         assert(
-          error("message").str.contains("Unknown function 'ZZZNOTAFUNC'"),
+          error("message").str.contains("Unexpected character '*'"),
           error("message").str
         )
         assert(!error("message").str.contains("UnknownFunction("), error("message").str)
