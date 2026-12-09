@@ -380,14 +380,13 @@ class RowColumnArraySpec extends FunSuite:
     assertEquals(plain("=OFFSET(A1,ROW(A1:A3),0)"), Right(number(2)))
   }
 
-  test("#732: only a root OFFSET spills #VALUE!; one under N or SUMPRODUCT keeps main's value") {
-    // A plain cell evaluates SUMPRODUCT's arguments in array mode, and reads the first offset
-    // there, as main does. Excel for Mac 16.115 gives 1 for the SUM form and 6 for the SUMPRODUCT
-    // form, where N dereferences each offset (A1+A2+A3); xl does not do that yet (#1116). SUBTOTAL
-    // is not in xl's registry.
-    assertEquals(plain("=SUMPRODUCT(N(OFFSET(A1,ROW(A1:A3)-1,0)))"), Right(number(1)))
+  test("#732: only a root OFFSET spills #VALUE!; under N each offset is read (#1116)") {
+    // A plain cell evaluates SUMPRODUCT's arguments in array mode, where N reads each offset
+    // (A1+A2+A3, #1116); a plain cell's SUM does not, and reads the first. Excel for Mac 16.115
+    // gives 6 and 1. More cases in `OffsetArrayInputsSpec`.
+    assertEquals(plain("=SUMPRODUCT(N(OFFSET(A1,ROW(A1:A3)-1,0)))"), Right(number(6)))
     assertEquals(plain("=SUM(N(OFFSET(A1,ROW(A1:A3)-1,0)))"), Right(number(1)))
-    assertEquals(array("=SUMPRODUCT(N(OFFSET(A1,ROW(A1:A3)-1,0)))"), Right(number(1)))
+    assertEquals(array("=SUMPRODUCT(N(OFFSET(A1,ROW(A1:A3)-1,0)))"), Right(number(6)))
     // the root case is unchanged
     assertEquals(
       spill("=OFFSET(A1,ROW(A1:A3),0)"),
