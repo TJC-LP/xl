@@ -440,3 +440,24 @@ class ExactLookupIndexLawSpec extends ScalaCheckSuite:
     // another column of the same sheet counts on its own
     assertEquals(cache.lookupSlice(sheet, 1, 0, 39, at), PassCache.SliceAnswer.Refused)
   }
+
+  test("a box slice of the column does not exempt a later lookup from the half cap") {
+    val name = SheetName.unsafe("Bx")
+    val sheet = keyed(name, 40)
+    val at = EvalPosition.at(0)
+    val cache = new PassCache(eager.copy(maxCachedCells = 60L), RecalcCounters.disabled, true)
+    // row 36 is not ready, so the whole column is refused and only boxes can be built
+    cache.begin(
+      Readiness.build(
+        Map.empty,
+        Set(com.tjclp.xl.formula.graph.DependencyGraph.QualifiedRef(name, ARef.from0(0, 35)))
+      )
+    )
+    assert(cache.slice(sheet, 0, 0, 19, at).isInstanceOf[PassCache.SliceAnswer.Use])
+    // 20 cells are held; another box of 25 would pass half of 60, so a lookup scans
+    assertEquals(cache.lookupSlice(sheet, 0, 0, 24, at), PassCache.SliceAnswer.Refused)
+    // a lookup the held box covers is served from it
+    assert(cache.lookupSlice(sheet, 0, 0, 19, at).isInstanceOf[PassCache.SliceAnswer.Use])
+    // a criteria call still builds its own box from the other half
+    assert(cache.slice(sheet, 0, 0, 24, at).isInstanceOf[PassCache.SliceAnswer.Use])
+  }

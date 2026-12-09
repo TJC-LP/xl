@@ -408,12 +408,14 @@ private[formula] final class PassCache(
    * request in a generation, and only while the cells the pass holds, with this one's used rows,
    * stay within half of `maxCachedCells`; past that it scans, and nothing is remembered, so a
    * criteria call (SUMIF, COUNTIFS) that needs the same column still gets its slice from the other
-   * half. A slice that already covers the request serves as usual.
+   * half. A slice that already covers the request serves as usual; one that covers other rows of
+   * the column does not skip the gates.
    */
   def lookupSlice(sheet: Sheet, col: Int, a: Int, b: Int, at: EvalPosition): SliceAnswer =
     val name = sheet.name
     val gen = sliceGeneration(name, col)
-    val built = Option(covering.get((name, col))).exists(_.exists(s => s.generation == gen))
+    val built = Option(covering.get((name, col)))
+      .exists(_.exists(s => s.generation == gen && s.covers(name, col, a, b)))
     val rows = sheet.usedRange.fold(0)(_.height).toLong
     if built then slice(sheet, col, a, b, at)
     // #692: a column read once scans lazily and stops at its hit; the copy is built from the
