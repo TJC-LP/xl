@@ -9,6 +9,9 @@ import com.tjclp.xl.formula.eval.{
   ArrayResult,
   CriteriaKeys,
   CriteriaMatcher,
+  ColumnSlice,
+  EqIndex,
+  PassCache,
   RangeOperand,
   RecalcCounters,
   ScalarCoercion
@@ -483,36 +486,23 @@ trait FunctionSpecsBase:
           .map(_.grouped(extent.width).toVector)
 
   /**
-   * #692: the first position of a lookup range whose value satisfies `matches`, reading one key at
-   * a time through [[LookupLine]] (GH-715) — an uncached formula key is computed when the search
-   * reaches it and never past the hit, so an exact XLOOKUP/XMATCH/MATCH over a 50k-row column whose
-   * key sits near the top costs the cells up to the hit, not the column. A key that fails to
-   * evaluate is a non-matching key, as Excel reads an error in the lookup array. Positions are the
-   * range's own row-major 0-based positions; a row or column that runs to the sheet's edge stops at
-   * the used range ([[lookupLine]]), forward or — `descending` — from its last cell back.
-   */
-  protected def findLookupPosition(
-    range: CellRange,
-    targetSheet: com.tjclp.xl.sheets.Sheet,
-    ctx: EvalContext,
-    descending: Boolean
-  )(matches: CellValue => Boolean): Either[EvalError, Option[Int]] =
-    lookupLine(range, targetSheet, ctx).find(forward = !descending)(matches)
-
-  /**
    * #692: XLOOKUP/XMATCH's exact search (match_mode 0, or 2, through [[exactMatcher]]) in
-   * search_mode's direction, through [[findLookupPosition]]: the first key in search order that
-   * `keyMatches`. search_mode 2 / -2 (the binary searches) are answered by the same walk in their
+   * search_mode's direction, through [[LookupLine.findExact]]: the first key in search order that
+   * matches. search_mode 2 / -2 (the binary searches) are answered by the same walk in their
    * direction, which agrees on the sorted data they require (GH-55).
    */
   protected def exactLookupPosition(
     range: CellRange,
     targetSheet: com.tjclp.xl.sheets.Sheet,
     ctx: EvalContext,
-    keyMatches: CellValue => Boolean,
-    searchMode: Int
+    lookup: ExprValue,
+    wildcards: Boolean,
+    searchMode: Int,
+    static: Boolean
   ): Either[EvalError, Option[Int]] =
-    findLookupPosition(range, targetSheet, ctx, descending = searchMode < 0)(keyMatches)
+    import ctx.given
+    lookupLine(range, targetSheet, ctx, static)
+      .findExact(forward = searchMode >= 0, lookup, wildcards)
 
   /**
    * The exact lookup plane's test of a key, one for MATCH type 0, XMATCH and XLOOKUP (match_mode 0
@@ -536,6 +526,22 @@ trait FunctionSpecsBase:
           case CriteriaMatcher.LookupPattern.Pattern(wildcard) =>
             cv => CriteriaMatcher.matches(cv, wildcard)
       case other => cv => matchesLookupExact(cv, other)
+
+  /**
+   * #1148: the value [[exactMatcher]] compares keys with when it is a plain equality (a number, a
+   * logical, or text read literally), so an equality index can narrow the keys; `None` for a
+   * wildcard pattern or any other lookup value.
+   */
+  protected def exactLiteral(lookup: ExprValue, wildcards: Boolean): Option[ExprValue] =
+    lookup match
+      case ExprValue.Text(text) if wildcards =>
+        CriteriaMatcher.lookupPattern(text) match
+          case CriteriaMatcher.LookupPattern.Literal(literal) => Some(ExprValue.Text(literal))
+          case CriteriaMatcher.LookupPattern.Pattern(_) => None
+      case text: ExprValue.Text => Some(text)
+      case number: ExprValue.Number => Some(number)
+      case bool: ExprValue.Bool => Some(bool)
+      case _ => None
 
   /**
    * #693: MATCH, VLOOKUP and HLOOKUP read a blank lookup value as the number 0, as desktop Excel
@@ -600,7 +606,8 @@ trait FunctionSpecsBase:
     range: CellRange,
     stored: Int,
     sheet: com.tjclp.xl.sheets.Sheet,
-    read: ARef => Either[EvalError, CellValue]
+    read: ARef => Either[EvalError, CellValue],
+    column: () => Option[(ColumnSlice, EqIndex)] = () => None
   ):
     val size: Int = math.min(range.width.toLong * range.height, Int.MaxValue.toLong).toInt
 
@@ -637,6 +644,33 @@ trait FunctionSpecsBase:
       else if blankMatches then Right(Some(size - 1))
       else scan(readable - 1)
 
+    /**
+     * #1148: [[find]] with [[exactMatcher]]'s test, answered from the pass's equality index of the
+     * column when it has one. The index narrows the keys to those that can match (a literal number,
+     * logical or text; a wildcard pattern, a row range and a call the pass cannot slice scan), and
+     * the unchanged matcher judges each, so the position is the one the scan finds. A slice holds
+     * no uncached formula, so no key the scan would have computed is skipped.
+     */
+    def findExact(forward: Boolean, lookup: ExprValue, wildcards: Boolean)(using
+      DateSystem
+    ): Either[EvalError, Option[Int]] =
+      val matches = exactMatcher(lookup, wildcards)
+      val keys =
+        if range.width == 1 then
+          exactLiteral(lookup, wildcards).flatMap(v =>
+            CriteriaKeys.lookup(CriteriaMatcher.Exact(v))
+          )
+        else None
+      keys.flatMap(k => column().map((slice, index) => (k, slice, index))) match
+        case Some((k, slice, index)) =>
+          val top = range.rowStart.index0
+          Right(
+            index
+              .firstMatch(k, top, range.rowEnd.index0, forward)(row => matches(slice.valueAt(row)))
+              .map(_ - top)
+          )
+        case None => find(forward)(matches)
+
     /** The keys before `stored`, for the approximate modes: no lookup plane compares a blank. */
     def storedKeys: Either[EvalError, Vector[CellValue]] =
       (0 until math.min(stored, size)).foldLeft[Either[EvalError, Vector[CellValue]]](
@@ -653,7 +687,8 @@ trait FunctionSpecsBase:
   protected def lookupLine(
     range: CellRange,
     targetSheet: com.tjclp.xl.sheets.Sheet,
-    ctx: EvalContext
+    ctx: EvalContext,
+    static: Boolean = false
   ): LookupLine =
     val column = range.width == 1 && range.rowEnd.index0 == Row.MaxIndex0
     val row = range.height == 1 && range.colEnd.index0 == Column.MaxIndex0
@@ -672,7 +707,45 @@ trait FunctionSpecsBase:
           then 0
           else math.max(0, used.colEnd.index0 - range.colStart.index0 + 1)
         }
-    LookupLine(range, math.min(stored, all), targetSheet, rangeCellReader(targetSheet, ctx))
+    LookupLine(
+      range,
+      math.min(stored, all),
+      targetSheet,
+      rangeCellReader(targetSheet, ctx),
+      () => exactColumn(range, targetSheet, ctx, static)
+    )
+
+  /**
+   * #1148: the column slice and its equality index that serve an exact lookup over `range`, when
+   * the pass can supply them: a single-column range its slot resolved statically (`static`), read
+   * by a formula evaluated at its own pass slot outside a positioned evaluation, as a criteria
+   * call's ([[FunctionSpecsAggregate]]).
+   */
+  private def exactColumn(
+    range: CellRange,
+    targetSheet: com.tjclp.xl.sheets.Sheet,
+    ctx: EvalContext,
+    static: Boolean
+  ): Option[(ColumnSlice, EqIndex)] =
+    import ctx.given
+    if !static || range.width != 1 || range.height <= 0 || ctx.placementGuard.exists(_.positioned)
+    then None
+    else
+      ctx.aggregateMemo.flatMap(_.passCache).flatMap { cache =>
+        cache.slice(
+          targetSheet,
+          range.colStart.index0,
+          range.rowStart.index0,
+          range.rowEnd.index0,
+          ctx.passPosition
+        ) match
+          case PassCache.SliceAnswer.Use(slice) =>
+            cache.eqIndex(slice).map { index =>
+              ctx.counters.increment(RecalcCounters.Counter.LookupIndexed)
+              (slice, index)
+            }
+          case _ => None
+      }
 
   /** Normalize an evaluated value to an ArrayResult (scalars become 1x1). */
   protected def toCellArray(value: Any): ArrayResult = value match

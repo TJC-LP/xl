@@ -33,7 +33,8 @@ trait FunctionSpecsLookupSearch extends FunctionSpecsBase:
     matchMode: Int,
     searchMode: Int,
     call: => String,
-    ctx: EvalContext
+    ctx: EvalContext,
+    static: Boolean
   ): Either[EvalError, Option[Int]] =
     import ctx.given
     val vertical = lookupArray.width == 1
@@ -51,7 +52,7 @@ trait FunctionSpecsLookupSearch extends FunctionSpecsBase:
     // other end.
     // the keys as references read them, lazily and in search order (GH-715: see LookupLine): a
     // vector that runs to the sheet's edge stops at the used range, past which every key is blank
-    val line = lookupLine(lookupArray, lookupSheet, ctx)
+    val line = lookupLine(lookupArray, lookupSheet, ctx, static)
     val forward = searchMode > 0
     // #670(g): the next-smaller/larger modes share the lookups' approximate plane (text keys
     // included), which compares no blank; a linear search, so a tie keeps the first key in search
@@ -65,8 +66,8 @@ trait FunctionSpecsLookupSearch extends FunctionSpecsBase:
       _ <- matchModeError("XLOOKUP", matchMode, call)
       _ <- searchModeError("XLOOKUP", searchMode, call)
       index <- matchMode match
-        case 0 => line.find(forward)(exactMatcher(lookup, wildcards = false))
-        case 2 => line.find(forward)(exactMatcher(lookup, wildcards = true))
+        case 0 => line.findExact(forward, lookup, wildcards = false)
+        case 2 => line.findExact(forward, lookup, wildcards = true)
         case -1 | 1 => approximate
         // unreachable: the mode was validated above; kept total so a mode that slipped through
         // would get the same #VALUE! rather than the approximate search
@@ -130,7 +131,7 @@ trait FunctionSpecsLookupSearch extends FunctionSpecsBase:
       line.storedKeys.map(keys =>
         approximateMatch(keys.zipWithIndex.map(_.swap), lookup, -1, lastOnTie = true)
       )
-    else line.find(forward = true)(exactMatcher(lookup, wildcards = true))
+    else line.findExact(forward = true, lookup, wildcards = true)
 
   val vlookup: FunctionSpec[CellValue] { type Args = VlookupArgs } =
     FunctionSpec.simple[CellValue, VlookupArgs](
@@ -149,8 +150,8 @@ trait FunctionSpecsLookupSearch extends FunctionSpecsBase:
         _ <- lookupValueError("VLOOKUP", normalizedLookup)
         colIndex <- ctx.evalExpr(colIndexExpr)
         rangeMatch <- ctx.evalExpr(rangeLookupExpr)
-        resolved <- ctx.resolveRange(table)
-        (targetSheet, tableRange) = resolved
+        resolved <- ctx.resolveRangeTraced(table)
+        (targetSheet, tableRange, static) = resolved
         result <-
           // GH-662: Excel's codes — an index below 1 is #VALUE!, one beyond the table is #REF!
           if colIndex < 1 then
@@ -178,7 +179,7 @@ trait FunctionSpecsLookupSearch extends FunctionSpecsBase:
               ARef.from0(keyCol0, rowStart0),
               ARef.from0(keyCol0, tableRange.rowEnd.index0)
             )
-            val line = lookupLine(keyLine, targetSheet, ctx)
+            val line = lookupLine(keyLine, targetSheet, ctx, static)
             legacyLookupIndex(line, normalizedLookup, rangeMatch).flatMap {
               case Some(rowIndex) =>
                 // the result as the cell shows: its error, not a failure of the lookup
@@ -306,9 +307,9 @@ trait FunctionSpecsLookupSearch extends FunctionSpecsBase:
     // GH-394: resolve locations first (Name locations have no static range), then validate
     // the shapes on the resolved ranges
     for
-      resolvedLookup <- ctx.resolveRange(lookupLoc)
+      resolvedLookup <- ctx.resolveRangeTraced(lookupLoc)
       resolvedReturn <- ctx.resolveRange(returnLoc)
-      (lookupSheet, lookupArray) = resolvedLookup
+      (lookupSheet, lookupArray, lookupStatic) = resolvedLookup
       (returnSheet, returnArray) = resolvedReturn
       strip <- xlookupStrip(lookupArray, returnArray).left.map {
         case EvalError.ErrorValue(code, detail) =>
@@ -333,7 +334,8 @@ trait FunctionSpecsLookupSearch extends FunctionSpecsBase:
         matchMode,
         searchMode,
         fullCall(),
-        ctx
+        ctx,
+        lookupStatic
       )
       result <- index match
         case Some(i) => strip(i).map(selected => Right(RangeOperand(returnSheet, selected)))
