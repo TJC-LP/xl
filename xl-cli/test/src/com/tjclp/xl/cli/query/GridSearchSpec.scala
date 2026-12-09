@@ -899,3 +899,139 @@ class GridSearchSpec extends CatsEffectSuite:
       assertEquals(outcome(by), "not_found")
       assertEquals(outcome(none), "not_found")
   }
+
+  test("a scenario or span in the month label's own cell keeps a repeated month its month") {
+    def sheet(fourth: String) = Sheet("Flash")
+      .t("B1", "Alder Supply")
+      .t("C5", "Jan-25")
+      .t("D5", "Feb-25")
+      .t("E5", "Mar-25")
+      .t("F5", fourth)
+      .t("B6", "Revenue")
+      .n("C6", 100)
+      .n("D6", 110)
+      .n("E6", 120)
+      .n("F6", 125)
+      .t("B7", "EBITDA")
+      .n("C7", 20)
+      .n("D7", 22)
+      .n("E7", 24)
+      .n("F7", 26)
+    val budget = sheet("Mar-25 Budget")
+    val ltm = sheet("Mar-25 LTM")
+    for
+      q1 <- search(budget, "revenue Q1 2025")
+      q1Budget <- search(budget, "EBITDA Q1 2025 budget")
+      marBudget <- search(budget, "revenue Mar 2025 budget")
+      ltmQ1 <- search(ltm, "revenue Q1 2025")
+      ltmMar <- search(ltm, "LTM revenue Mar 2025")
+    yield
+      assertEquals(outcome(q1), "not_found")
+      assertEquals(outcome(q1Budget), "not_found")
+      assertEquals(outcome(marBudget), "F6")
+      assertEquals(outcome(ltmQ1), "not_found")
+      assertEquals(outcome(ltmMar), "F6")
+  }
+
+  test("`by month` needs a month label of the cell: the year column is not a breakdown") {
+    val sheet = dates(
+      Sheet("Monthly").t("A1", "Larch Foods"),
+      4,
+      2,
+      (1 to 12).toVector.map(eom(2025, _)),
+      "mmm-yy"
+    ).t("N4", "FY2025")
+      .t("A5", "Revenue")
+    val filled = (2 to 13)
+      .foldLeft(sheet)((s, c) => s.put(ARef.from1(c, 5), CellValue.Number(BigDecimal(10))))
+      .n("N5", 120)
+    for
+      byMonth <- search(filled, "revenue by month 2025")
+      byQuarter <- search(filled, "revenue by quarter 2025")
+      year <- search(filled, "revenue FY2025")
+    yield
+      assertEquals(outcome(byMonth), "not_found")
+      assertEquals(outcome(byQuarter), "not_found")
+      assertEquals(outcome(year), "N5")
+  }
+
+  test("a repeated month is a quarter or year total only when the whole row has the pattern") {
+    def row(name: String, months: Vector[Int], values: Vector[Double]) =
+      val withDates =
+        dates(Sheet("Monthly").t("A1", s"$name Ltd"), 4, 2, months.map(eom(2025, _)), "mmm-yy")
+          .t("A5", "Revenue")
+      values.zipWithIndex.foldLeft(withDates)((s, v) =>
+        s.put(ARef.from1(2 + v._2, 5), CellValue.Number(BigDecimal(v._1)))
+      )
+    // twelve months, then December again holding the year
+    val upton = row("Upton", (1 to 12).toVector :+ 12, Vector.fill(12)(100.0) :+ 1200.0)
+    // six months, then June again holding the half year
+    val dunlin = row("Dunlin", (1 to 6).toVector :+ 6, Vector.fill(6)(100.0) :+ 600.0)
+    // nine months with three quarter subtotals, then September again: the year to date
+    val nine = Vector(1, 2, 3, 3, 4, 5, 6, 6, 7, 8, 9, 9, 9)
+    val egret = row(
+      "Egret",
+      nine,
+      Vector(10.0, 10, 10, 30, 10, 10, 10, 30, 10, 10, 10, 30, 90)
+    )
+    // every quarter subtotalled, then the year
+    val full = (1 to 4).toVector.flatMap(q => Vector(q * 3 - 2, q * 3 - 1, q * 3, q * 3)) :+ 12
+    val whole = row(
+      "Wigeon",
+      full,
+      (1 to 4).toVector.flatMap(_ => Vector(10.0, 10, 10, 30)) :+ 120.0
+    )
+    for
+      uQ4 <- search(upton, "revenue Q4 2025")
+      uDec <- search(upton, "revenue Dec 2025")
+      dQ2 <- search(dunlin, "revenue Q2 2025")
+      eFy <- search(egret, "revenue FY2025")
+      eYear <- search(egret, "revenue 2025")
+      eQ3 <- search(egret, "revenue Q3 2025")
+      wQ3 <- search(whole, "revenue Q3 2025")
+      wFy <- search(whole, "revenue FY2025")
+    yield
+      assertEquals(outcome(uQ4), "not_found")
+      assertNotEquals(outcome(uDec), "M5")
+      assertNotEquals(outcome(uDec), "N5")
+      assertEquals(
+        uDec.filter(_.score >= Ranking.Min).map(_.ref.toA1).toSet,
+        Set("M5", "N5")
+      )
+      assertEquals(outcome(dQ2), "not_found")
+      assertEquals(outcome(eFy), "not_found")
+      assertEquals(outcome(eYear), "not_found")
+      assertEquals(outcome(eQ3), "M5")
+      assertEquals(outcome(wQ3), "M5")
+      assertEquals(outcome(wFy), "R5")
+  }
+
+  test("a heading word named only to exclude it covers nothing unless the question excludes it") {
+    val debt = Sheet("Debt")
+      .t("B1", "Pike Rail")
+      .t("C4", "FY2025")
+      .t("D4", "FY2026")
+      .t("B6", "Senior Debt, Net of Cash")
+      .t("B7", "Less: Cash")
+      .n("C7", 40)
+      .n("D7", 45)
+      .t("B8", "Ending")
+      .n("C8", 260)
+      .n("D8", 250)
+    val segments = Sheet("Segments")
+      .t("B1", "Saffron Mills")
+      .t("C4", "FY2025")
+      .t("B6", "Overall (ex Halberd)")
+      .t("B7", "Revenue")
+      .n("C7", 190)
+    for
+      cash <- search(debt, "ending cash FY2026")
+      senior <- search(debt, "senior debt ending FY2026")
+      halberd <- search(segments, "Halberd revenue FY2025")
+      excluding <- search(segments, "revenue excluding Halberd FY2025")
+    yield
+      assertEquals(outcome(cash), "not_found")
+      assertEquals(outcome(senior), "D8")
+      assertEquals(outcome(halberd), "not_found")
+      assertEquals(outcome(excluding), "C7")
+  }

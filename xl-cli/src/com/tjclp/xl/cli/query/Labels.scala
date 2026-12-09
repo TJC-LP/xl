@@ -225,6 +225,34 @@ object Labels:
   /** Canonical tokens of arbitrary text. */
   def tokens(text: String): Vector[String] = tokensOfCleaned(clean(text))
 
+  /**
+   * A word that names what follows it only to exclude it (`net of`, `excluding` / `ex`, `before`,
+   * `without`), with the words it excludes, up to the next punctuation mark.
+   */
+  private val negationRx =
+    "\\b(net\\s+of|excluding|excludes|excluded|exclude|excl\\.?|ex|before|without)\\s+([^,;:()\\[\\]/]+)".r
+
+  /**
+   * The words a label names only to exclude them, by the token of the negating word: `First Lien
+   * Debt, Net of Cash` is `net -> cash`, `Overall (ex Halberd)` is `excluding -> halberd`. A word
+   * the label also names outside such a clause (`Cash, Net of Restricted Cash`) is not listed.
+   */
+  def negated(text: String): Vector[(String, Vector[String])] =
+    val cleaned = clean(text)
+    val found = negationRx.findAllMatchIn(cleaned).toVector
+    if found.isEmpty then Vector.empty
+    else
+      val outside = tokensOfCleaned(negationRx.replaceAllIn(cleaned, " ")).toSet
+      found.flatMap { m =>
+        val neg = m.group(1).split("\\s+").headOption.getOrElse("") match
+          case "net" => "net"
+          case "before" => "before"
+          case "without" => "without"
+          case _ => "excluding"
+        val words = tokensOfCleaned(m.group(2)).filterNot(outside.contains)
+        Option.when(words.nonEmpty)(neg -> words)
+      }
+
   /** Every word the synonym table, the finance list and the scenario words know. */
   val lexicon: Set[String] =
     synonymTable.keySet ++

@@ -407,3 +407,30 @@ class QueryCliSpec extends CatsEffectSuite:
       }
     }
   }
+
+  test("`by store` needs a store label of the cell: the file name does not give the breakdown") {
+    Resource
+      .make(IO.blocking(Files.createTempDirectory("xl-query-by-")))(TestFixtures.delete)
+      .use { d =>
+        import com.tjclp.xl.{*, given}
+        import com.tjclp.xl.addressing.ARef
+        import com.tjclp.xl.cells.CellValue
+        def at(a1: String) = ARef.parse(a1).fold(e => sys.error(e), identity)
+        val kpis = Sheet("KPIs")
+          .put(at("A1"), CellValue.Text("Tansy Goods"))
+          .put(at("C4"), CellValue.Text("FY2025"))
+          .put(at("B5"), CellValue.Text("Revenue"))
+          .put(at("C5"), CellValue.Number(BigDecimal(9900)))
+          .put(at("B6"), CellValue.Text("Stores"))
+          .put(at("C6"), CellValue.Number(BigDecimal(96)))
+        for
+          _ <- com.tjclp.xl.io.ExcelIO
+            .instance[IO]
+            .write(Workbook(Vector(kpis)), d.resolve("tansy_store_kpis.xlsx"))
+          by <- data("query", "Tansy revenue by store FY2025", "--dir", d.toString, "--json")
+          plain <- data("query", "Tansy revenue FY2025", "--dir", d.toString, "--json")
+        yield
+          assertEquals(by("status").str, "not_found")
+          assertEquals(plain("answer")("cell").str, "C5")
+      }
+  }
