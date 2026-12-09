@@ -3,6 +3,8 @@ package com.tjclp.xl.formula
 import com.tjclp.xl.{*, given}
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
 import com.tjclp.xl.cells.{CellError, CellValue, FormulaKind}
+import com.tjclp.xl.formula.eval.Evaluator
+import com.tjclp.xl.formula.parser.FormulaParser
 import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.workbooks.Workbook
 import munit.FunSuite
@@ -80,6 +82,27 @@ class OffsetArrayInputsSpec extends FunSuite:
     // an omitted height stays omitted (the base's own) on both paths
     assertEquals(plain("=SUMPRODUCT(N(OFFSET(A1,{0;1},1,,2)))"), Right(number(30)))
     assertEquals(spill("=OFFSET(A1,0,0,,2)"), Right(Vector(number(1), number(10))))
+  }
+
+  test("#1116: a computed base is evaluated once, not once per element") {
+    // RANDBETWEEN(1,1) draws once per evaluation of the base, so the draws count them
+    final class Counting extends Rng:
+      var draws = 0
+      def nextDouble(): Double =
+        draws += 1
+        0.5
+    def drawsFor(formula: String, array: Boolean): (Any, Int) =
+      val rng = Counting()
+      val expr = FormulaParser.parse(formula).fold(e => fail(s"parse failed: $e"), identity)
+      val evaluator = if array then Evaluator.arrayInstance(rng) else Evaluator.instance(rng)
+      val result = evaluator.eval(expr, sheet, Clock.system, Some(Workbook(sheet)), None)
+      (result.fold(e => fail(s"eval failed: $e"), identity), rng.draws)
+    val (sum, sumDraws) =
+      drawsFor("=SUMPRODUCT(N(OFFSET(INDEX(A1:A3,RANDBETWEEN(1,1)),{0;1;2},0)))", array = false)
+    assertEquals(sum, BigDecimal(6))
+    assertEquals(sumDraws, 1)
+    // the root's #VALUE! elements too
+    assertEquals(drawsFor("=OFFSET(INDEX(A1:A3,RANDBETWEEN(1,1)),{0;1;2},0)", array = true)._2, 1)
   }
 
   // ===== #1118: the root's #VALUE! spill and on-demand readers =====

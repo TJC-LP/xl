@@ -269,6 +269,13 @@ object Evaluator:
    * #732: the OFFSET call a formula's root is, under the parser's conversion wrappers; None for any
    * other root.
    */
+  /** OFFSET's base when it computes its reference: a call, a LET or a LET name. */
+  private[formula] def computesReference(expr: TExpr[?]): Boolean = expr match
+    case _: TExpr.Call[?] | _: TExpr.BindingRef | _: TExpr.CoercedBindingRef[?] | _: TExpr.Let[?] =>
+      true
+    case TExpr.Coerced(inner, _) => computesReference(inner)
+    case _ => false
+
   private[formula] def offsetRoot(expr: TExpr[?]): Option[TExpr.Call[?]] = expr match
     case call: TExpr.Call[?] if call.spec.name == "OFFSET" => Some(call)
     case TExpr.Coerced(inner, _) => offsetRoot(inner)
@@ -2636,9 +2643,20 @@ private class EvaluatorImpl(
             case _: RangeOperand => Left(EvalError.ErrorValue(CellError.Value))
             case other => Right(other)
           }
+        // a computed base (`OFFSET(INDEX(A:A,MATCH(x,B:B,0)),ROW(1:1000)-1,0)`) is resolved once,
+        // not once per element
+        val base = call.spec.argSpec.scalarSlots(call.args).headOption.map(_._1)
+        val pinnedBase = base.filter(Evaluator.computesReference).flatMap { expr =>
+          ctx.evalReference(expr.asInstanceOf[TExpr[Any]]).toOption.collect {
+            case RangeOperand(target, range) if target.name == sheet.name => TExpr.RangeRef(range)
+            case RangeOperand(target, range) if workbook.exists(_(target.name).isRight) =>
+              TExpr.SheetRange(target.name, range)
+          }
+        }
         evalLiftedCall(call, Evaluator.offsetInputsLift, ctx, sheet, clock, workbook, currentCell)(
           unlifted,
-          Option.when(offsetArrayInputs)(rootElement)
+          Option.when(offsetArrayInputs)(rootElement),
+          keepAs = expr => pinnedBase.filter(_ => base.exists(_ eq expr)).getOrElse(expr)
         )
       else
         call.spec.flags.lift match
@@ -2823,7 +2841,9 @@ private class EvaluatorImpl(
   )(
     unlifted: call.spec.Args => Either[EvalError, Any],
     // what one element of an array slot computes, when it is not the function's value (#1118)
-    perElement: Option[call.spec.Args => Either[EvalError, Any]] = None
+    perElement: Option[call.spec.Args => Either[EvalError, Any]] = None,
+    // what an unlifted slot's expression is replaced by in each call (OFFSET's resolved base)
+    keepAs: TExpr[?] => TExpr[?] = identity
   ): Either[EvalError, Any] =
     import ctx.given
     import ArrayLifting.SlotValue
@@ -2867,7 +2887,7 @@ private class EvaluatorImpl(
             plan.foldLeft((Vector.empty[TExpr[?]], elements)) {
               case ((acc, remaining), (expr, kind, value)) =>
                 value match
-                  case SlotValue.Keep => (acc :+ expr, remaining)
+                  case SlotValue.Keep => (acc :+ keepAs(expr), remaining)
                   case SlotValue.Scalar(v, fromCell) =>
                     (acc :+ ArrayLifting.substitute(v, kind, fromCell), remaining)
                   case SlotValue.ErrorArg(code) => (acc :+ TExpr.ErrorLit(code), remaining)
