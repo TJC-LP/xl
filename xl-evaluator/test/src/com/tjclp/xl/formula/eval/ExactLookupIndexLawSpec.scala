@@ -431,6 +431,46 @@ class ExactLookupIndexLawSpec extends ScalaCheckSuite:
     assert(cache.lookupEqIndex(second).isDefined)
   }
 
+  test("concurrent lookups of one column build its index once (#1155)") {
+    val sheet = keyed(SheetName.unsafe("R"), 2000)
+    val cache = pass(eager)
+    val slice = cache.slice(sheet, 0, 0, 1999, EvalPosition.at(0)) match
+      case PassCache.SliceAnswer.Use(s) => s
+      case other => fail(other.toString)
+    val workers = 16
+    val start = new java.util.concurrent.CountDownLatch(1)
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(workers)
+    try
+      val answers = (1 to workers).map { _ =>
+        pool.submit(
+          new java.util.concurrent.Callable[Option[EqIndex]]:
+            def call(): Option[EqIndex] =
+              start.await()
+              cache.lookupEqIndex(slice)
+        )
+      }
+      start.countDown()
+      val results = answers.map(_.get())
+      assert(results.forall(_.isDefined))
+      assert(results.forall(_.exists(_ eq results.head.get)), "every worker got the one index")
+      assertEquals(cache.equalityIndexBuilds, 1L)
+    finally pool.shutdownNow()
+  }
+
+  test("a lookup refused by its half budget leaves the full budget to a criteria call (#1155)") {
+    val sheet = keyed(SheetName.unsafe("H"), 600)
+    def sliceOn(cache: PassCache): ColumnSlice =
+      cache.slice(sheet, 0, 0, 599, EvalPosition.at(0)) match
+        case PassCache.SliceAnswer.Use(slice) => slice
+        case other => fail(other.toString)
+    val bytes = EqIndex.build(sliceOn(pass(eager))).bytes
+    val cache = pass(eager.copy(maxIndexBytes = bytes + bytes / 2))
+    val slice = sliceOn(cache)
+    assertEquals(cache.lookupEqIndex(slice), None)
+    assertEquals(cache.lookupEqIndex(slice), None, "the refusal is remembered for lookups")
+    assert(cache.eqIndex(slice).isDefined, "a criteria call still builds under the full budget")
+  }
+
   test("a column read by one lookup stays a lazy scan; the second lookup builds the slice (#692)") {
     val cache = pass(eager.copy(boxDemand = 2))
     val sheet = keyed(SheetName.unsafe("D"), 40)
