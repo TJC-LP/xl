@@ -77,6 +77,9 @@ class OffsetArrayInputsSpec extends FunSuite:
     assertEquals(plain("=SUMPRODUCT(N(OFFSET(A1,2,0)))"), Right(number(3)))
     assertEquals(plain("=N(OFFSET(A1,ROW(A2:A3),0))"), Right(number(3)))
     assertEquals(plain("=SUMPRODUCT(OFFSET(A1,0,0,3))"), Right(number(6)))
+    // an omitted height stays omitted (the base's own) on both paths
+    assertEquals(plain("=SUMPRODUCT(N(OFFSET(A1,{0;1},1,,2)))"), Right(number(30)))
+    assertEquals(spill("=OFFSET(A1,0,0,,2)"), Right(Vector(number(1), number(10))))
   }
 
   // ===== #1118: the root's #VALUE! spill and on-demand readers =====
