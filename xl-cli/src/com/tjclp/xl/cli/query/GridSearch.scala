@@ -332,22 +332,82 @@ object GridSearch:
         top + i
     }.toSet
 
-    // Section headings: the leftmost cell of a row with no number below the title rows, a text
-    // label with words (its outline mark dropped) or one that names a span (`LTM`)
-    val headings: TreeMap[Int, Lab] =
-      TreeMap.from(grid.rows.iterator.zipWithIndex.flatMap { (cells, i) =>
+    val bottom = grid.range.end.row.index0
+    val firstCol = grid.range.start.col.index0
+    // The filled columns of each row
+    val filledCols: Map[Int, Set[Int]] = grid.rows.iterator.zipWithIndex.map { (cells, i) =>
+      (top + i) -> cells.iterator.filterNot(_.isEmpty).map(_.ref.col.index0).toSet
+    }.toMap
+    def filled(row: Int, col: Int): Boolean = filledCols.get(row).exists(_.contains(col))
+
+    def dataCell(row: Int, col: Int): Boolean =
+      record(row, col).exists(isNumeric) && !labs.contains((row, col))
+
+    /**
+     * Whether a text label heads its own table on its row: its table is the run of columns the
+     * label's row and the three rows below fill, bounded by a column all four leave empty (a
+     * gutter); the label is the table's leftmost cell on the row, the table's columns are empty
+     * there, and a row below holds a label in its column (or indented) with a number in the table.
+     * Numbers right of the table are another table's when a text cell sits before them on the row,
+     * or the period header row of the label's table names no period above them (a year block after
+     * a spacer column is the same table).
+     */
+    def headsOwnTable(l: Lab): Boolean =
+      val window = l.row to math.min(l.row + 3, bottom)
+      def gutter(c: Int): Boolean = window.forall(r => !filled(r, c))
+      val leftmost = ((l.col - 1) to firstCol by -1).iterator
+        .takeWhile(c => !gutter(c))
+        .forall(c => !filled(l.row, c))
+      lazy val run = ((l.col + 1) to lastCol).find(c => !gutter(c)).map { s =>
+        (s, ((s + 1) to lastCol).find(gutter).fold(lastCol)(_ - 1))
+      }
+      leftmost && run.exists { (s, hi) =>
+        val ownEmpty = (s to hi).forall(c => !filled(l.row, c))
+        val labelsBelow = window.drop(1).exists { r =>
+          (l.col until s).exists(c => labs.get((r, c)).exists(_.textual)) &&
+          (s to hi).exists(dataCell(r, _))
+        }
+        lazy val foreign = filledCols
+          .getOrElse(l.row, Set.empty)
+          .filter(c => c > hi && dataCell(l.row, c))
+        def periodAt(r: Int, c: Int) = labs.get((r, c)).exists(_.period.exists(_.hasTime))
+        lazy val headerRow = ((l.row - 1) to math.max(top, l.row - HeadingRows) by -1)
+          .find(r => (s to hi).exists(periodAt(r, _)))
+        lazy val sameBlock = foreign.minOption.exists { first =>
+          !((hi + 1) until first).exists(c => record(l.row, c).exists(isText)) &&
+          headerRow.exists(h => foreign.exists(periodAt(h, _)))
+        }
+        ownEmpty && labelsBelow && !sameBlock
+      }
+
+    def asHeading(l: Lab): Option[Lab] =
+      analyse(outlineMark.replaceFirstIn(l.text, ""))
+        .filter((tokens, period) => tokens.nonEmpty || period.exists(_.special.isDefined))
+        .map((tokens, period) => l.copy(tokens = tokens, period = period))
+
+    // Section headings below the title rows: the leftmost cell of a row with no number, and a
+    // label that heads its own table on a row it shares with other tables (a schedule beside it,
+    // a pivot to its left); a text label with words (its outline mark dropped) or one that names a
+    // span (`LTM`)
+    val headings: TreeMap[Int, Vector[Lab]] =
+      val leftmost = grid.rows.iterator.zipWithIndex.flatMap { (cells, i) =>
         val r = top + i
         Option
           .when(r >= top + TitleRows && !dataRows.contains(r))(cells.find(!_.isEmpty))
           .flatten
           .filter(isText)
           .flatMap(x => labs.get((r, x.ref.col.index0)).filter(_.textual))
-          .flatMap { l =>
-            analyse(outlineMark.replaceFirstIn(l.text, ""))
-              .filter((tokens, period) => tokens.nonEmpty || period.exists(_.special.isDefined))
-              .map((tokens, period) => r -> l.copy(tokens = tokens, period = period))
-          }
-      })
+      }.toVector
+      val own = labs.values.iterator
+        .filter(l => l.textual && l.row >= top + TitleRows && headsOwnTable(l))
+        .toVector
+      TreeMap.from(
+        (leftmost ++ own)
+          .flatMap(asHeading)
+          .groupBy(_.row)
+          .view
+          .mapValues(_.distinctBy(_.col).sortBy(_.col))
+      )
 
     // Rows with no cell at all: a blank row after a block's first row ends the block
     val blankRows: Set[Int] = grid.rows.iterator.zipWithIndex.collect {
@@ -355,8 +415,16 @@ object GridSearch:
     }.toSet
 
     /**
-     * The nearest heading above a row label, at or left of its column, while its block lasts: a
-     * blank row after the heading's first labelled row ends it.
+     * A heading and a row label of one table: no filled cell between them on the heading's row nor
+     * on the label's row (a pivot left of a report is another table).
+     */
+    def sameTable(h: Lab, l: Lab): Boolean =
+      ((h.col + 1) to l.col).forall(c => !filled(h.row, c)) &&
+        (h.col until l.col).forall(c => !filled(l.row, c))
+
+    /**
+     * The nearest heading above a row label, at or left of its column in the same table, while its
+     * block lasts: a blank row after the heading's first labelled row ends it.
      */
     def headingOf(l: Lab): Option[Lab] =
       headings
@@ -364,7 +432,8 @@ object GridSearch:
         .values
         .toVector
         .reverseIterator
-        .find(_.col <= l.col)
+        .flatMap(_.reverseIterator.find(h => h.col <= l.col && sameTable(h, l)))
+        .nextOption()
         .filter { h =>
           ((h.row + 1) until l.row)
             .dropWhile(blankRows.contains)

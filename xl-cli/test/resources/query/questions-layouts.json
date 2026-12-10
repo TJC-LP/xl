@@ -504,6 +504,104 @@
       "cell": "AB6",
       "value": 254.0,
       "tests": "works today with a TRUNCATED warning; the warning must go"
+    },
+    {
+      "id": "lr01",
+      "question": "Quillon term loan B ending balance FY2026",
+      "expect": "answer",
+      "file": "quillon_lbo_model.xlsx",
+      "sheet": "Model",
+      "cell": "G12",
+      "value": 180.0,
+      "tests": "fix 1: block heading 'Term Loan B' shares its row with a tax-loss schedule's numbers in another table"
+    },
+    {
+      "id": "lr02",
+      "question": "Quillon senior notes ending FY2025",
+      "expect": "answer",
+      "file": "quillon_lbo_model.xlsx",
+      "sheet": "Model",
+      "cell": "F16",
+      "value": 150.0,
+      "tests": "fix 1: second debt block, heading row also holds the other table's numbers"
+    },
+    {
+      "id": "lr03",
+      "question": "Quillon sponsor IRR at 9.0x exit",
+      "expect": "answer",
+      "file": "quillon_lbo_model.xlsx",
+      "sheet": "Returns",
+      "cell": "E12",
+      "value": 0.19,
+      "tests": "fix 1: the multiple heading's row holds a number of the price x multiple grid beside it"
+    },
+    {
+      "id": "lr04",
+      "question": "Quillon sponsor IRR at 11.0x exit",
+      "expect": "not_found",
+      "tests": "fix 1 trap: no 11.0x block"
+    },
+    {
+      "id": "lr05",
+      "question": "Vantor new market revenue FY2027",
+      "expect": "answer",
+      "file": "vantor_plan_model.xlsx",
+      "sheet": "Plan",
+      "cell": "H7",
+      "value": 18.0,
+      "tests": "fix 1 twin: a line item with plan numbers only is a row, not a heading"
+    },
+    {
+      "id": "lr06",
+      "question": "Vantor new market EBITDA FY2027",
+      "expect": "not_found",
+      "tests": "fix 1 trap: the plan-only line item must not head the EBITDA row below it (same year header row across the spacer)"
+    },
+    {
+      "id": "lr07",
+      "question": "Vantor EBITDA FY2027",
+      "expect": "answer",
+      "file": "vantor_plan_model.xlsx",
+      "sheet": "Plan",
+      "cell": "H8",
+      "value": 42.0,
+      "tests": "fix 1 twin: EBITDA keeps no heading"
+    },
+    {
+      "id": "lr08",
+      "question": "Wexford industrial revenue FY2025",
+      "expect": "answer",
+      "file": "wexford_segment_report.xlsx",
+      "sheet": "Report",
+      "cell": "H11",
+      "value": 520.0,
+      "tests": "fix 1: a report heading on a row where the pivot beside it holds a number"
+    },
+    {
+      "id": "lr09",
+      "question": "Wexford marine gross margin FY2024",
+      "expect": "answer",
+      "file": "wexford_segment_report.xlsx",
+      "sheet": "Report",
+      "cell": "G16",
+      "value": 150.0,
+      "tests": "fix 1: same, last block"
+    },
+    {
+      "id": "lr10",
+      "question": "Wexford construction revenue FY2025",
+      "expect": "not_found",
+      "tests": "fix 1 trap: 'Construction' is a pivot subtotal label left of the report, another table"
+    },
+    {
+      "id": "lr11",
+      "question": "Wexford overall revenue FY2025",
+      "expect": "answer",
+      "file": "wexford_segment_report.xlsx",
+      "sheet": "Report",
+      "cell": "H7",
+      "value": 960.0,
+      "tests": "fix 1: the report's own heading wins over the pivot's label on the same row"
     }
   ]
 }
