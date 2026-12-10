@@ -718,6 +718,78 @@
         }
       ],
       "tests": "fix 3 trap: an undated 'Revenue' input and a 'Revenue' row over years match equally: still a period list"
+    },
+    {
+      "id": "lr20",
+      "question": "Birchwood revenue Q3 2026",
+      "expect": "answer",
+      "file": "birchwood_summary_pl.xlsx",
+      "sheet": "Summary P&L",
+      "cell": "K15",
+      "value": 420.0,
+      "tests": "fix 4: a quarterly row under the monthly header, filled only at quarter-end months: Sep-26 is Q3"
+    },
+    {
+      "id": "lr21",
+      "question": "Birchwood gross margin Q3 2026",
+      "expect": "answer",
+      "file": "birchwood_summary_pl.xlsx",
+      "sheet": "Summary P&L",
+      "cell": "K17",
+      "value": 0.4,
+      "tests": "fix 4: '% Margin' under 'Total Gross Profit' meets 'gross margin'; quarterly row"
+    },
+    {
+      "id": "lr22",
+      "question": "Birchwood revenue Sep 2026",
+      "expect": "answer",
+      "file": "birchwood_summary_pl.xlsx",
+      "sheet": "Summary P&L",
+      "cell": "K9",
+      "value": 145.0,
+      "tests": "fix 4 twin: a month question reads the monthly row, not the quarter total in the same column"
+    },
+    {
+      "id": "lr23",
+      "question": "Birchwood dividends Q3 2026",
+      "expect": "not_found",
+      "tests": "fix 4 trap: one quarter-end value is no quarterly row"
+    },
+    {
+      "id": "lr24",
+      "question": "Birchwood dividends Sep 2026",
+      "expect": "answer",
+      "file": "birchwood_summary_pl.xlsx",
+      "sheet": "Summary P&L",
+      "cell": "K24",
+      "value": 15.0,
+      "tests": "fix 4 twin: that value stays its month"
+    },
+    {
+      "id": "lr25",
+      "question": "Birchwood headcount Q3 2026",
+      "expect": "not_found",
+      "tests": "fix 4 trap: a mid-quarter month filled (Aug) keeps the row monthly"
+    },
+    {
+      "id": "lr26",
+      "question": "Birchwood EBITDA margin Q3 2026",
+      "expect": "answer",
+      "file": "birchwood_summary_pl.xlsx",
+      "sheet": "Summary P&L",
+      "cell": "K20",
+      "value": 0.14285714285714285,
+      "tests": "fix 4: '% Margin' under 'Total EBITDA', quarterly; gross is not EBITDA"
+    },
+    {
+      "id": "lr27",
+      "question": "Birchwood gross margin Sep 2026",
+      "expect": "answer",
+      "file": "birchwood_summary_pl.xlsx",
+      "sheet": "Summary P&L",
+      "cell": "K11",
+      "value": 0.4,
+      "tests": "fix 4: 'gross margin' meets the monthly '% Margin' under 'Total Gross Profit'"
     }
   ]
 }

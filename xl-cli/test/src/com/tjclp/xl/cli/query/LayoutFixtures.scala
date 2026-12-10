@@ -15,13 +15,14 @@ import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.numfmt.NumFmt
 
 /**
- * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): thirteen made-up
+ * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): fourteen made-up
  * workbooks, each built around a layout that defeats a plain row-label x column-header match —
  * block headings over generic row labels, quarter subtotals labelled by their quarter-end month, a
  * year group header over months, year headers shown by a number format, a link chain, a sheet wider
  * than 200 columns, SUMIFS over names, TEXT() headers, hidden blocks, a data table, and tables
  * side by side on the same rows (a schedule, a sensitivity grid, a pivot beside a report) and
- * `$`/`%` twins, an undated input beside a weaker row over years. Every
+ * `$`/`%` twins, an undated input beside a weaker row over years, and quarter totals filled
+ * only in the quarter-end columns of a monthly header. Every
  * formula carries its cache explicitly (closed forms), so nothing is recalculated.
  */
 object LayoutFixtures:
@@ -618,6 +619,54 @@ object LayoutFixtures:
     }
     Workbook(Vector(model, projections))
 
+  // --- birchwood: a monthly block and a quarterly block under one shared monthly header row;
+  //     the quarterly rows fill only the quarter-end month columns. `% Margin` rows under `Total
+  //     Gross Profit` and `Total EBITDA`; a row with one quarter-end value and a row with a stray
+  //     mid-quarter value stay monthly ----------------------------------------------------------
+
+  private def birchwood: Workbook =
+    def rev(m: Int) = 100 + 5 * m
+    def gp(m: Int) = 40 + 2 * m
+    def ebitda(m: Int) = 12 + m
+    val head = (1 to 12).foldLeft(
+      Sheet("Summary P&L")
+        .text("B1", "Birchwood Foods")
+        .text("B2", "Summary P&L ($ in thousands)")
+        .text("B8", "I. Monthly Summary")
+        .text("B9", "Total Revenue")
+        .text("B10", "Total Gross Profit")
+        .text("B11", "% Margin")
+        .text("B14", "II. Quarterly Summary")
+        .text("B15", "Total Revenue")
+        .text("B16", "Total Gross Profit")
+        .text("B17", "% Margin")
+        .text("B19", "Total EBITDA")
+        .text("B20", "% Margin")
+        .text("B23", "Headcount")
+        .text("B24", "Dividends")
+    ) { (s, m) =>
+      val c = col(2 + m)
+      s.date(s"${c}6", eom(2026, m), monthYear)
+        .n(s"${c}9", rev(m))
+        .n(s"${c}10", gp(m))
+        .fx(s"${c}11", s"${c}10/${c}9", gp(m).toDouble / rev(m), Some(pct))
+    }
+    val quarters = (1 to 4).foldLeft(head) { (s, q) =>
+      val ms = (3 * q - 2) to (3 * q)
+      val c = col(2 + 3 * q)
+      val (a, b) = (col(2 + 3 * q - 2), c)
+      val (r, g, e) = (ms.map(rev).sum, ms.map(gp).sum, ms.map(ebitda).sum)
+      s.fx(s"${c}15", s"SUM(${a}9:${b}9)", r)
+        .fx(s"${c}16", s"SUM(${a}10:${b}10)", g)
+        .fx(s"${c}17", s"${c}16/${c}15", g.toDouble / r, Some(pct))
+        .n(s"${c}19", e)
+        .fx(s"${c}20", s"${c}19/${c}15", e.toDouble / r, Some(pct))
+        .n(s"${c}23", 200.0 + 10 * q)
+    }
+    // a stray August headcount, and one dividend in September
+    val sheet = quarters.n("J23", 228).n("K24", 15)
+    Workbook(Vector(sheet))
+
   /** `(file name, workbook)` for every layout fixture. */
   val all: Vector[(String, () => Workbook)] = Vector(
     "larkspur_monthly_model.xlsx" -> (() => larkspur),
@@ -632,7 +681,8 @@ object LayoutFixtures:
     "vantor_plan_model.xlsx" -> (() => vantor),
     "wexford_segment_report.xlsx" -> (() => wexford),
     "yarrow_annual_summary.xlsx" -> (() => yarrow),
-    "zinnia_lbo_model.xlsx" -> (() => zinnia)
+    "zinnia_lbo_model.xlsx" -> (() => zinnia),
+    "birchwood_summary_pl.xlsx" -> (() => birchwood)
   )
 
   /** Write every layout fixture into `dir` (created if missing). */
