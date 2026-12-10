@@ -48,5 +48,9 @@ class QueryEvalSpec extends CatsEffectSuite:
     QueryEval.run(layouts(), QueryEval.layoutQuestionsFile).map { report =>
       assert(report.score >= 13, s"\n${report.table}")
       assertEquals(report.wrongOk.map(_.id), Vector.empty, s"\n${report.table}")
+      // The probes of the side-by-side tables, $/% twins, open periods and sparse quarter rows
+      // (`lr…`), and their trap twins, are each answered as expected
+      val missed = report.probes.filter(p => p.id.startsWith("lr") && !p.correct).map(_.id)
+      assertEquals(missed, Vector.empty, s"\n${report.table}")
     }
   }

@@ -15,11 +15,12 @@ import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.numfmt.NumFmt
 
 /**
- * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): eight made-up
+ * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): eleven made-up
  * workbooks, each built around a layout that defeats a plain row-label x column-header match —
  * block headings over generic row labels, quarter subtotals labelled by their quarter-end month, a
  * year group header over months, year headers shown by a number format, a link chain, a sheet wider
- * than 200 columns, SUMIFS over names, TEXT() headers, hidden blocks and a data table. Every
+ * than 200 columns, SUMIFS over names, TEXT() headers, hidden blocks, a data table, and tables
+ * side by side on the same rows (a schedule, a sensitivity grid, a pivot beside a report). Every
  * formula carries its cache explicitly (closed forms), so nothing is recalculated.
  */
 object LayoutFixtures:
@@ -426,6 +427,138 @@ object LayoutFixtures:
       Workbook(Vector(opex, ledger, sensitivity))
     ) { case (wb, (name, c)) => wb.withDefinedName(name, s"Ledger!$$$c$$2:$$$c$$13") }
 
+  // --- quillon: a debt schedule and a returns block, each with another table on the same rows
+  //     (a tax-loss schedule right of the debt blocks, a price x multiple grid right of the
+  //     returns): block headings share their rows with the other table's numbers -----------------
+
+  private def quillon: Workbook =
+    val years = Vector("E", "F", "G", "H").zip(2024 to 2027)
+    val fy = style("\"FY\"0\"P\"")
+    val head = years.foldLeft(
+      Sheet("Model")
+        .text("B1", "Quillon Marine")
+        .text("B2", "LBO Model ($ in millions)")
+        .text("K4", "Tax Schedule")
+    ) { case (s, (c, y)) => s.n(s"${c}5", y, Some(fy)) }
+    val tax = Vector(7 -> "Losses Used", 9 -> "Ending Losses", 11 -> "Taxable Income", 14 -> "Losses Created")
+      .zipWithIndex
+      .foldLeft(head) { case (s, ((r, t), i)) =>
+        Vector("M", "N", "O", "P").zipWithIndex.foldLeft(s.text(s"K$r", t)) { case (acc, (c, j)) =>
+          acc.n(s"$c$r", 3.0 + i + j)
+        }
+      }
+    val debt = Vector(
+      7 -> "I. DEBT SCHEDULE",
+      9 -> "Term Loan B",
+      10 -> "Beginning",
+      11 -> "less: Repayment",
+      12 -> "Ending",
+      14 -> "Senior Notes",
+      15 -> "Beginning",
+      16 -> "Ending"
+    ).foldLeft(tax) { case (s, (r, t)) => s.text(s"C$r", t) }
+    val model = years.zipWithIndex.foldLeft(debt) { case (s, ((c, _), i)) =>
+      val b = 300.0 - 40 * i
+      s.n(s"${c}10", b).n(s"${c}11", -40).fx(s"${c}12", s"${c}10+${c}11", b - 40)
+        .n(s"${c}15", 150).fx(s"${c}16", s"${c}15", 150)
+    }
+    val rYears = Vector("G", "H", "I", "J").zip(2024 to 2027)
+    val rHead = rYears.foldLeft(
+      Sheet("Returns")
+        .text("B1", "Quillon Marine")
+        .text("C4", "Returns:")
+        .text("E5", "IRR")
+        .text("F5", "MOIC")
+        .text("L4", "Entry")
+        .text("L5", "Price")
+        .n("M5", 8)
+        .n("N5", 9)
+        .n("O5", 10)
+    ) { case (s, (c, y)) => s.n(s"${c}5", y, Some(fy)) }
+    val returns = Vector("8.0x", "9.0x", "10.0x").zipWithIndex.foldLeft(rHead) {
+      case (s, (mult, bi)) =>
+        val r0 = 7 + 4 * bi
+        val grid = s
+          .text(s"C$r0", s"$mult Exit Multiple")
+          .n(s"L$r0", 7.5 + bi)
+          .n(s"L${r0 + 1}", 400.0 + 25 * bi)
+          .n(s"L${r0 + 2}", 8.0 + bi)
+        Vector("Sponsor", "Management").zipWithIndex.foldLeft(grid) { case (acc, (who, wi)) =>
+          val r = r0 + 1 + wi
+          val irr = BigDecimal(16 + 3 * bi + 5 * wi) / 100
+          val withGrid = Vector("M", "N", "O").zipWithIndex.foldLeft(acc) { case (g, (c, j)) =>
+            g.put(at(s"$c$r"), CellValue.Number(BigDecimal(20 + j - 2 * bi - wi) / 100), pct)
+          }
+          rYears.zipWithIndex
+            .foldLeft(
+              withGrid
+                .text(s"C$r", who)
+                .put(at(s"E$r"), CellValue.Number(irr), pct)
+                .put(at(s"F$r"), CellValue.Number(BigDecimal(20 + 3 * bi + wi) / 10), times)
+            ) { case (g, ((c, _), k)) => g.n(s"$c$r", if k == 0 then -100.0 else 0.0) }
+        }
+    }
+    Workbook(Vector(model, returns))
+
+  // --- vantor: actual and plan year blocks split by an empty spacer column; one line item has
+  //     plan numbers only (it is no heading: its numbers sit under the same year header row) -----
+
+  private def vantor: Workbook =
+    val actual = Vector("C", "D", "E").zip(Vector("FY2023A", "FY2024A", "FY2025A"))
+    val plan = Vector("G", "H", "I").zip(Vector("FY2026B", "FY2027B", "FY2028B"))
+    val head = (actual ++ plan).foldLeft(
+      Sheet("Plan")
+        .text("B1", "Vantor Foods")
+        .text("B2", "Five-Year Plan ($ in millions)")
+        .text("B6", "Revenue")
+        .text("B7", "New Market Revenue")
+        .text("B8", "EBITDA")
+        .text("B9", "Capex")
+    ) { case (s, (c, h)) => s.text(s"${c}4", h) }
+    val cols = (actual ++ plan).map(_._1).zipWithIndex
+    val filled = cols.foldLeft(head) { case (s, (c, i)) =>
+      s.n(s"${c}6", 200.0 + 15 * i).n(s"${c}8", 30.0 + 3 * i).n(s"${c}9", 8.0 + i)
+    }
+    val sheet = plan.map(_._1).zipWithIndex.foldLeft(filled) { case (s, (c, i)) =>
+      s.n(s"${c}7", 12.0 + 6 * i)
+    }
+    Workbook(Vector(sheet))
+
+  // --- wexford: a pivot in A:D on every row, a segment report in F:H beside it; pivot subtotal
+  //     rows hold no number, so a pivot segment name sits on rows of the report ----------------
+
+  private def wexford: Workbook =
+    val segs = Vector("Construction", "Industrial", "Marine")
+    val pivotHead = Sheet("Report")
+      .text("A1", "Wexford Polymers")
+      .text("F1", "Segment Report ($ in thousands)")
+      .text("A5", "Segment")
+      .text("B5", "Line")
+      .text("C5", "Year")
+      .text("D5", "Volume (t)")
+    // pivot rows 6..29: a subtotal label row (no number) every fourth row
+    val pivot = (6 to 29).foldLeft(pivotHead) { (s, r) =>
+      val seg = segs((r - 6) / 8)
+      if (r - 6) % 4 == 0 then s.text(s"A$r", seg)
+      else s.text(s"A$r", seg).text(s"B$r", "Volume (t)").text(s"C$r", "FY2025").n(s"D$r", 10.0 * r)
+    }
+    val report = Vector(
+      6 -> "Overall",
+      7 -> "Revenue",
+      8 -> "Gross Margin",
+      10 -> "Industrial",
+      11 -> "Revenue",
+      12 -> "Gross Margin",
+      14 -> "Marine",
+      15 -> "Revenue",
+      16 -> "Gross Margin"
+    ).foldLeft(pivot.text("G5", "FY2024").text("H5", "FY2025")) { case (s, (r, t)) =>
+      s.text(s"F$r", t)
+    }
+    val values = Vector(7 -> (900, 960), 8 -> (300, 330), 11 -> (500, 520), 12 -> (150, 160), 15 -> (400, 440), 16 -> (150, 170))
+    val sheet = values.foldLeft(report) { case (s, (r, (a, b))) => s.n(s"G$r", a).n(s"H$r", b) }
+    Workbook(Vector(sheet))
+
   /** `(file name, workbook)` for every layout fixture. */
   val all: Vector[(String, () => Workbook)] = Vector(
     "larkspur_monthly_model.xlsx" -> (() => larkspur),
@@ -435,7 +568,10 @@ object LayoutFixtures:
     "redwood_returns_summary.xlsx" -> (() => redwood),
     "saffron_segment_kpis.xlsx" -> (() => saffron),
     "tamarack_monthly_history.xlsx" -> (() => tamarack),
-    "umber_lbo_scenarios.xlsx" -> (() => umber)
+    "umber_lbo_scenarios.xlsx" -> (() => umber),
+    "quillon_lbo_model.xlsx" -> (() => quillon),
+    "vantor_plan_model.xlsx" -> (() => vantor),
+    "wexford_segment_report.xlsx" -> (() => wexford)
   )
 
   /** Write every layout fixture into `dir` (created if missing). */
