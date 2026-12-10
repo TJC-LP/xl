@@ -1112,6 +1112,54 @@
       "cell": "H16",
       "value": 0.0,
       "tests": "round 4: all-zero quarter-end values are no quarter totals"
+    },
+    {
+      "id": "lr69",
+      "question": "Norbury South product total FY2025",
+      "expect": "not_found",
+      "tests": "round 5 trap: a '\u2026 total' row is a roll-up and takes no region name"
+    },
+    {
+      "id": "lr70",
+      "question": "Norbury South revenue total FY2025",
+      "expect": "not_found",
+      "tests": "round 5 trap: same"
+    },
+    {
+      "id": "lr71",
+      "question": "Norbury South grand total revenue FY2025",
+      "expect": "not_found",
+      "tests": "round 5 trap: a 'Grand total' row is a roll-up"
+    },
+    {
+      "id": "lr72",
+      "question": "Norbury South product FY2025",
+      "expect": "answer",
+      "file": "norbury_regions.xlsx",
+      "sheet": "Regions",
+      "cell": "D9",
+      "value": 65.0,
+      "tests": "round 5 twin: the region's own row, not listed with the total"
+    },
+    {
+      "id": "lr73",
+      "question": "Norbury revenue total FY2026",
+      "expect": "answer",
+      "file": "norbury_regions.xlsx",
+      "sheet": "Regions",
+      "cell": "E13",
+      "value": 235.0,
+      "tests": "round 5 twin: the roll-up row itself"
+    },
+    {
+      "id": "lr74",
+      "question": "Inchmore total sites Sep 2026",
+      "expect": "answer",
+      "file": "inchmore_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "K17",
+      "value": 5.0,
+      "tests": "round 5: 'Total sites' shares only the generic 'total' with 'Total new hires', whose months it happens to sum: it stays a month"
     }
   ]
 }

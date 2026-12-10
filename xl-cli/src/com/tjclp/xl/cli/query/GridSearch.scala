@@ -118,8 +118,12 @@ object GridSearch:
   val UnmatchedFactor: Double = 0.8
   val MaxUnmatched: Int = 2
 
-  /** The first word of a roll-up row label. */
-  private val rollUpText = "(?i)^\\s*(?:total|consolidated)\\b".r
+  /** A label that starts with `Consolidated` rolls up the blocks above it. */
+  private val consolidatedText = "(?i)^\\s*consolidated\\b".r
+
+  /** Words two labels may share without naming the same thing (`Total sites`, `Total hires`). */
+  private val genericWords: Set[String] =
+    Set("total", "subtotal", "sub", "grand", "net", "other", "adjusted")
 
   /** An outline mark before a heading (`II.`, `a)`, `3.`), dropped from the heading's words. */
   private val outlineMark = "(?i)^\\s*(?:[ivxlc]+|[a-z]|\\d{1,2})[.)]\\s+".r
@@ -418,8 +422,10 @@ object GridSearch:
         )
         .nextOption()
 
-    /** A roll-up row: `Total …`, `Consolidated …`. */
-    def rollUp(l: Lab): Boolean = rollUpText.findPrefixOf(l.text).isDefined
+    /** A roll-up row: `Total …`, `Grand total …`, `… total`, `Subtotal`, `Consolidated …`. */
+    def rollUp(l: Lab): Boolean =
+      l.tokens.exists(t => t == "total" || t == "subtotal") ||
+        consolidatedText.findPrefixOf(l.text).isDefined
 
     /** A child indented deeper than its label (or in a column right of it). */
     def deeper(child: Lab, l: Lab): Boolean =
@@ -566,8 +572,8 @@ object GridSearch:
     def contextOf(l: Lab): Context = contexts.getOrElse((l.row, l.col), noContext)
 
     /**
-     * The words a row's heading covers for it: none for a roll-up row (`Total …`, `Consolidated
-     * …`): a total that sums the blocks above it is not named by the last block's heading.
+     * The words a row's heading covers for it: none for a roll-up row (see `rollUp`): a total that
+     * sums the blocks above it is not named by the last block's heading.
      */
     def headingCover(row: Lab, context: Context): Vector[String] =
       if rollUp(row) then Vector.empty
@@ -710,12 +716,15 @@ object GridSearch:
             if ok then inRow else Map.empty
           def sumOfMonths(r: Int): Boolean =
             val quarters = sparse(r).filter((c, _) => numberAt(r, c).isDefined)
-            // Not all zero, and the summed row shares a word with this one (`Revenue` and `Net
-            // Revenue`): a coincidental sum (`Site count` = `New hires`) is no quarter total
+            // Not all zero, and the summed row shares a word with this one beyond generic words
+            // (`Revenue` and `Net Revenue`): a coincidental sum (`Site count` = `New hires`,
+            // `Total sites` = `Total new hires`) is no quarter total
             quarters.exists((c, _) => numberAt(r, c).exists(_ != 0)) &&
             labs.get((r, labelCol)).filter(_.textual).exists { l =>
               labsByCol.getOrElse(labelCol, Vector.empty).exists { m =>
-                m.row != r && m.tokens.exists(l.tokens.contains) && quarters.forall { (c, i) =>
+                m.row != r && m.tokens
+                  .exists(t => !genericWords.contains(t) && l.tokens.contains(t)) &&
+                quarters.forall { (c, i) =>
                   val parts =
                     Vector(i - 2, i - 1, i).flatMap(byIndex.get).flatMap(numberAt(m.row, _))
                   numberAt(r, c).exists(v =>
