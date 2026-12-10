@@ -146,7 +146,14 @@ object Ranking:
     pool.headOption match
       case None => Ranking(QueryStatus.NotFound, Some(QueryReason.NoLabel), None, Vector.empty)
       case Some(best) =>
-        val underPeriods = pool.filter(_.underspecified).flatMap(_.period.map(_.resolved)).distinct
+        // An open period counts only on cells whose labels (before the period discount) match
+        // about as well as the best: a weaker row over several years leaves an exact one alone
+        def labelScore(c: Candidate): Double = c.labelScore.getOrElse(c.score)
+        val bestLabel = pool.map(labelScore).maxOption.getOrElse(best.score)
+        val underPeriods = pool
+          .filter(c => c.underspecified && labelScore(c) >= bestLabel - Margin)
+          .flatMap(_.period.map(_.resolved))
+          .distinct
         val periodAmbiguous = underPeriods.size >= 2
         val band = pool.takeWhile(_.score >= best.score - Margin)
 
