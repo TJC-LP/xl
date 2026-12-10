@@ -602,6 +602,74 @@
       "cell": "H7",
       "value": 960.0,
       "tests": "fix 1: the report's own heading wins over the pivot's label on the same row"
+    },
+    {
+      "id": "lr12",
+      "question": "Yarrow revenue change vs prior year",
+      "expect": "ambiguous",
+      "reason": "close_scores",
+      "mustInclude": [
+        {
+          "file": "yarrow_annual_summary.xlsx",
+          "sheet": "Summary",
+          "cell": "F7"
+        },
+        {
+          "file": "yarrow_annual_summary.xlsx",
+          "sheet": "Summary",
+          "cell": "G7"
+        }
+      ],
+      "tests": "fix 2 trap: '$ Change' and '% Change' over the same header; the question names neither"
+    },
+    {
+      "id": "lr13",
+      "question": "Yarrow revenue % change vs prior year",
+      "expect": "answer",
+      "file": "yarrow_annual_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "G7",
+      "value": 0.1,
+      "tests": "fix 2: '%' picks the percent twin"
+    },
+    {
+      "id": "lr14",
+      "question": "Yarrow revenue $ change vs prior year",
+      "expect": "answer",
+      "file": "yarrow_annual_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "F7",
+      "value": 82.0,
+      "tests": "fix 2: '$' picks the money twin"
+    },
+    {
+      "id": "lr15",
+      "question": "Yarrow contribution FY2025",
+      "expect": "ambiguous",
+      "reason": "close_scores",
+      "mustInclude": [
+        {
+          "file": "yarrow_annual_summary.xlsx",
+          "sheet": "Summary",
+          "cell": "D10"
+        },
+        {
+          "file": "yarrow_annual_summary.xlsx",
+          "sheet": "Summary",
+          "cell": "D11"
+        }
+      ],
+      "tests": "fix 2 trap: 'Contribution $' and 'Contribution %' rows"
+    },
+    {
+      "id": "lr16",
+      "question": "Yarrow contribution percent FY2025",
+      "expect": "answer",
+      "file": "yarrow_annual_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "D11",
+      "value": 0.145,
+      "tests": "fix 2: 'percent' picks the percent row"
     }
   ]
 }

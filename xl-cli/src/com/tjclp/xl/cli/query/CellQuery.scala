@@ -229,7 +229,8 @@ object CellQuery:
                 candidates,
                 request.maxCandidates,
                 request.runnersUp || unsearched > 0,
-                foldAcrossFiles = query.entity.nonEmpty
+                foldAcrossFiles = query.entity.nonEmpty,
+                unitNamed = Ranking.namesMoneyOrPercent(query)
               )
             // With matching workbooks left unopened the best cell is a guess (list it instead) and
             // no match is not known
