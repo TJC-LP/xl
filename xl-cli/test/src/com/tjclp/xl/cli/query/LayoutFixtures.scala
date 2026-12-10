@@ -15,14 +15,15 @@ import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.numfmt.NumFmt
 
 /**
- * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): fourteen made-up
+ * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): fifteen made-up
  * workbooks, each built around a layout that defeats a plain row-label x column-header match —
  * block headings over generic row labels, quarter subtotals labelled by their quarter-end month, a
  * year group header over months, year headers shown by a number format, a link chain, a sheet wider
  * than 200 columns, SUMIFS over names, TEXT() headers, hidden blocks, a data table, and tables
  * side by side on the same rows (a schedule, a sensitivity grid, a pivot beside a report) and
  * `$`/`%` twins, an undated input beside a weaker row over years, and quarter totals filled
- * only in the quarter-end columns of a monthly header. Every
+ * only in the quarter-end columns of a monthly header, and empty line items inside lists of rows.
+ * Every
  * formula carries its cache explicitly (closed forms), so nothing is recalculated.
  */
 object LayoutFixtures:
@@ -667,6 +668,78 @@ object LayoutFixtures:
     val sheet = quarters.n("J23", 228).n("K24", 15)
     Workbook(Vector(sheet))
 
+  // --- ashgrove: line items with no values inside lists of rows, beside a key-stats table or a
+  //     header-less check column on the same rows (they head nothing); a discontinued segment
+  //     name above the total rows ----------------------------------------------------------------
+
+  private def ashgrove: Workbook =
+    val years = Vector("C", "D", "E").zip(Vector("FY2024", "FY2025", "FY2026"))
+    def heads(s: Sheet): Sheet = years.foldLeft(s) { case (acc, (c, h)) => acc.text(s"${c}4", h) }
+    def row(s: Sheet, r: Int, label: String, base: Double, step: Double): Sheet =
+      years.map(_._1).zipWithIndex.foldLeft(s.text(s"B$r", label)) { case (acc, (c, i)) =>
+        acc.n(s"$c$r", base + step * i)
+      }
+    val regions = Vector(
+      (6, "North America", 510.0, 30.0),
+      (8, "Asia Pacific", 120.0, 30.0),
+      (9, "Total revenue", 630.0, 60.0)
+    ).foldLeft(
+      heads(
+        Sheet("Regions")
+          .text("B2", "Ashgrove Instruments")
+          .text("B3", "Regional plan ($ in thousands)")
+          .text("H4", "Key stats")
+          .text("B5", "Revenue by region")
+          .text("H5", "Employees")
+          .n("I5", 320)
+          .text("B7", "Europe")
+          .text("H7", "Plants")
+          .n("I7", 4)
+          .text("H8", "Customers")
+          .n("I8", 95)
+      )
+    ) { case (s, (r, l, b, st)) => row(s, r, l, b, st) }
+    val divisions = Vector(
+      (6, "  Revenue", 210.0, 15.0),
+      (7, "  EBITDA", 40.0, 4.0),
+      (9, "  Revenue", 90.0, 10.0),
+      (10, "  EBITDA", 12.0, 2.0),
+      (12, "Total revenue", 300.0, 25.0),
+      (13, "Total EBITDA", 52.0, 6.0)
+    ).foldLeft(
+      heads(
+        Sheet("Divisions")
+          .text("B2", "Ashgrove Instruments")
+          .text("H4", "Key stats")
+          .text("B5", "Coatings")
+          .text("H5", "Sites")
+          .n("I5", 3)
+          .text("B8", "Sealants")
+          .text("H8", "Lines")
+          .n("I8", 7)
+          .text("B11", "Pigments (sold)")
+          .text("H11", "Patents")
+          .n("I11", 12)
+      )
+    ) { case (s, (r, l, b, st)) => row(s, r, l, b, st) }
+    val memo = Vector(
+      (5, "Revenue", 100.0, 4.0),
+      (8, "Store count", 40.0, 2.0),
+      (10, "Openings", 2.0, 1.0),
+      (11, "Capex", 6.0, 0.5)
+    ).foldLeft(
+      heads(
+        Sheet("Memo")
+          .text("B2", "Ashgrove Instruments")
+          .text("B7", "Memo")
+          .text("B9", "Closures")
+          .n("H9", 0)
+          .n("H10", 0)
+          .n("H11", 0)
+      )
+    ) { case (s, (r, l, b, st)) => row(s, r, l, b, st) }
+    Workbook(Vector(regions, divisions, memo))
+
   /** `(file name, workbook)` for every layout fixture. */
   val all: Vector[(String, () => Workbook)] = Vector(
     "larkspur_monthly_model.xlsx" -> (() => larkspur),
@@ -682,7 +755,8 @@ object LayoutFixtures:
     "wexford_segment_report.xlsx" -> (() => wexford),
     "yarrow_annual_summary.xlsx" -> (() => yarrow),
     "zinnia_lbo_model.xlsx" -> (() => zinnia),
-    "birchwood_summary_pl.xlsx" -> (() => birchwood)
+    "birchwood_summary_pl.xlsx" -> (() => birchwood),
+    "ashgrove_segments.xlsx" -> (() => ashgrove)
   )
 
   /** Write every layout fixture into `dir` (created if missing). */

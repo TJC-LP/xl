@@ -382,6 +382,44 @@ object GridSearch:
         ownEmpty && labelsBelow && !sameBlock
       }
 
+    lazy val labsByColKey: Map[(Int, String), Vector[Lab]] =
+      labs.values.toVector.groupBy(l => (l.col, l.key))
+
+    /** How far a label is indented: leading spaces, and about three per alignment indent level. */
+    def indentOf(l: Lab): Int =
+      record(l.row, l.col).fold(0) { r =>
+        r.raw.takeWhile(_.isWhitespace).length + 3 * r.style.fold(0)(_.align.indent)
+      }
+
+    def labelledDataRow(l: Lab): Boolean =
+      l.textual && l.tokens.nonEmpty && ((l.col + 1) to lastCol).exists(dataCell(l.row, _))
+
+    /**
+     * A line item with no values inside a list of rows, not a heading: the row right above is a
+     * labelled data row in the same column at the same indent, and the label right below is not
+     * indented deeper. Unless that label below starts a repeated block (it also sits right below
+     * another label with no values and other words: `Construction / Volume` after `Overall /
+     * Volume`).
+     */
+    def listItem(l: Lab): Boolean =
+      val indent = indentOf(l)
+      val above = labs.get((l.row - 1, l.col))
+      val below = labs.get((l.row + 1, l.col)).filter(_.textual)
+      above.exists(a => labelledDataRow(a) && indentOf(a) == indent) &&
+      below.forall(b => indentOf(b) <= indent) &&
+      !below.exists { b =>
+        labsByColKey
+          .getOrElse((b.col, b.key), Vector.empty)
+          .exists(o =>
+            o.row != b.row && o.textual &&
+              labs
+                .get((o.row - 1, o.col))
+                .exists(h =>
+                  h.textual && h.tokens.nonEmpty && h.key != l.key && !labelledDataRow(h)
+                )
+          )
+      }
+
     def asHeading(l: Lab): Option[Lab] =
       analyse(outlineMark.replaceFirstIn(l.text, ""))
         .filter((tokens, period) => tokens.nonEmpty || period.exists(_.special.isDefined))
@@ -405,6 +443,7 @@ object GridSearch:
         .toVector
       TreeMap.from(
         (leftmost ++ own)
+          .filterNot(listItem)
           .flatMap(asHeading)
           .groupBy(_.row)
           .view
@@ -486,6 +525,14 @@ object GridSearch:
       case (at, l) if l.textual => at -> Context(parentOf(l), headingOf(l))
     }
     def contextOf(l: Lab): Context = contexts.getOrElse((l.row, l.col), noContext)
+
+    /**
+     * The words a row's heading covers for it: none for a `Total …` row (a total sums the blocks
+     * above it; the last block's heading does not name it).
+     */
+    def headingCover(row: Lab, context: Context): Vector[String] =
+      if row.tokens.contains("total") then Vector.empty
+      else context.heading.fold(Vector.empty[String])(coverTokens)
 
     // How often each label text repeats in its column (a data column, not a label column)
     val repeats: Map[(Int, String), Int] =
@@ -829,7 +876,7 @@ object GridSearch:
       val context = contextOf(row)
       val open = terms.filter(t => !matches(t, row.tokens) && !matches(t, stackTokens))
       val parentWords = context.parent.fold(Vector.empty[String])(coverTokens)
-      val headingWords = context.heading.fold(Vector.empty[String])(coverTokens)
+      val headingWords = headingCover(row, context)
       val byParent = open.filter(matches(_, parentWords))
       val byHeading = open.filterNot(byParent.contains).filter(matches(_, headingWords))
       val uncovered = open.filterNot(t => byParent.contains(t) || byHeading.contains(t))
@@ -989,7 +1036,7 @@ object GridSearch:
     def rowCovers(l: Lab): Boolean =
       val context = contextOf(l)
       val cellWords = l.tokens ++ context.parent.fold(Vector.empty[String])(coverTokens) ++
-        context.heading.fold(Vector.empty[String])(coverTokens)
+        headingCover(l, context)
       val open = terms.filter(t => !matches(t, cellWords))
       open.isEmpty || (open.size <= MaxUnmatched && open.forall(soft) &&
         breakdownOpen(open, cellWords) && Labels.hardExtras(scored, l.tokens).isEmpty)
