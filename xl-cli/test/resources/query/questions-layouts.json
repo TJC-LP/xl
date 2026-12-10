@@ -790,6 +790,72 @@
       "cell": "K11",
       "value": 0.4,
       "tests": "fix 4: 'gross margin' meets the monthly '% Margin' under 'Total Gross Profit'"
+    },
+    {
+      "id": "lr28",
+      "question": "Ashgrove Europe revenue FY2025",
+      "expect": "not_found",
+      "tests": "fix 1 trap: 'Europe' has no values inside a list of regions (stats table on its row); it heads nothing"
+    },
+    {
+      "id": "lr29",
+      "question": "Ashgrove Europe total revenue FY2026",
+      "expect": "not_found",
+      "tests": "fix 1 trap: same, the total row"
+    },
+    {
+      "id": "lr30",
+      "question": "Ashgrove Asia Pacific revenue FY2025",
+      "expect": "answer",
+      "file": "ashgrove_segments.xlsx",
+      "sheet": "Regions",
+      "cell": "D8",
+      "value": 150.0,
+      "tests": "fix 1 twin: the region rows keep the section heading 'Revenue by region'"
+    },
+    {
+      "id": "lr31",
+      "question": "Ashgrove pigments revenue FY2025",
+      "expect": "not_found",
+      "tests": "fix 1 trap: a sold segment's name above the total rows does not name them"
+    },
+    {
+      "id": "lr32",
+      "question": "Ashgrove pigments EBITDA FY2026",
+      "expect": "not_found",
+      "tests": "fix 1 trap: same, total EBITDA"
+    },
+    {
+      "id": "lr33",
+      "question": "Ashgrove sealants EBITDA FY2026",
+      "expect": "answer",
+      "file": "ashgrove_segments.xlsx",
+      "sheet": "Divisions",
+      "cell": "E10",
+      "value": 16.0,
+      "tests": "fix 1 twin: an indented block keeps its heading"
+    },
+    {
+      "id": "lr34",
+      "question": "Ashgrove closures openings FY2024",
+      "expect": "not_found",
+      "tests": "fix 1 trap: an empty line item beside a header-less check column heads nothing"
+    },
+    {
+      "id": "lr35",
+      "question": "Ashgrove closures capex FY2026",
+      "expect": "not_found",
+      "tests": "fix 1 trap: same"
+    },
+    {
+      "id": "lr36",
+      "question": "Ashgrove openings FY2025",
+      "expect": "answer",
+      "file": "ashgrove_segments.xlsx",
+      "sheet": "Memo",
+      "cell": "D10",
+      "value": 3.0,
+      "tests": "fix 1 twin: the row itself"
     }
   ]
 }
