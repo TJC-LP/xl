@@ -15,12 +15,13 @@ import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.numfmt.NumFmt
 
 /**
- * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): eleven made-up
+ * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): twelve made-up
  * workbooks, each built around a layout that defeats a plain row-label x column-header match —
  * block headings over generic row labels, quarter subtotals labelled by their quarter-end month, a
  * year group header over months, year headers shown by a number format, a link chain, a sheet wider
  * than 200 columns, SUMIFS over names, TEXT() headers, hidden blocks, a data table, and tables
- * side by side on the same rows (a schedule, a sensitivity grid, a pivot beside a report). Every
+ * side by side on the same rows (a schedule, a sensitivity grid, a pivot beside a report) and
+ * `$`/`%` twins. Every
  * formula carries its cache explicitly (closed forms), so nothing is recalculated.
  */
 object LayoutFixtures:
@@ -559,6 +560,35 @@ object LayoutFixtures:
     val sheet = values.foldLeft(report) { case (s, (r, (a, b))) => s.n(s"G$r", a).n(s"H$r", b) }
     Workbook(Vector(sheet))
 
+  // --- yarrow: `$ Change` and `% Change` columns over the same `vs. PY` header, and a `$` and a
+  //     `%` row of one metric: twins a question must name `$` or `%` to pick from -------------
+
+  private def yarrow: Workbook =
+    val rows = Vector(7 -> ("Revenue", 820.0, 902.0), 8 -> ("Gross Profit", 246.0, 280.0))
+    val head = Sheet("Summary")
+      .text("B1", "Yarrow Outfitters")
+      .text("B2", "Annual Summary ($ in thousands)")
+      .text("C5", "FY2024")
+      .text("D5", "FY2025")
+      .text("F4", "$ Change")
+      .text("G4", "% Change")
+      .text("F5", "vs. PY")
+      .text("G5", "vs. PY")
+      .text("B10", "Contribution $")
+      .n("C10", 120)
+      .n("D10", 131)
+      .text("B11", "Contribution %")
+      .n("C11", 0.146, Some(pct))
+      .n("D11", 0.145, Some(pct))
+    val sheet = rows.foldLeft(head) { case (s, (r, (label, a, b))) =>
+      s.text(s"B$r", label)
+        .n(s"C$r", a)
+        .n(s"D$r", b)
+        .fx(s"F$r", s"D$r-C$r", b - a)
+        .fx(s"G$r", s"F$r/C$r", (b - a) / a, Some(pct))
+    }
+    Workbook(Vector(sheet))
+
   /** `(file name, workbook)` for every layout fixture. */
   val all: Vector[(String, () => Workbook)] = Vector(
     "larkspur_monthly_model.xlsx" -> (() => larkspur),
@@ -571,7 +601,8 @@ object LayoutFixtures:
     "umber_lbo_scenarios.xlsx" -> (() => umber),
     "quillon_lbo_model.xlsx" -> (() => quillon),
     "vantor_plan_model.xlsx" -> (() => vantor),
-    "wexford_segment_report.xlsx" -> (() => wexford)
+    "wexford_segment_report.xlsx" -> (() => wexford),
+    "yarrow_annual_summary.xlsx" -> (() => yarrow)
   )
 
   /** Write every layout fixture into `dir` (created if missing). */

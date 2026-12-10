@@ -101,15 +101,44 @@ object Ranking:
         x == y || (x - y).abs <= (x.abs.max(y.abs) * BigDecimal("1e-9"))
       case (x, y) => x == y
 
+  private val moneyOrPercent = "[$%]".r
+
+  /** A label's text with `$` and `%` made one mark, lowercased and trimmed. */
+  private def unitBlind(text: String): String =
+    moneyOrPercent.replaceAllIn(text.trim.toLowerCase(java.util.Locale.ROOT), "\u0000")
+
+  private def labelTexts(c: Candidate): Vector[String] =
+    c.rowLabel.map(_.text).toList.toVector ++
+      c.columnLabel.toList.toVector.flatMap(l => l.text +: l.parents.map(_.text))
+
+  /**
+   * Two cells of one sheet whose labels differ only by `$` against `%` (`$ Change vs. / LY` and
+   * `% Change vs. / LY`, `Material Margin $` and `Material Margin %`): a question that names
+   * neither cannot pick one.
+   */
+  def unitTwins(a: Candidate, b: Candidate): Boolean =
+    a.file == b.file && a.sheet == b.sheet && a.ref != b.ref && {
+      val (ta, tb) = (labelTexts(a), labelTexts(b))
+      ta != tb && ta.map(unitBlind) == tb.map(unitBlind)
+    }
+
+  /** Whether a question names a money amount or a percent (`$`, `dollars`, `%`, `percent`). */
+  def namesMoneyOrPercent(q: ParsedQuery): Boolean =
+    q.text.contains('$') || q.terms.contains("%") ||
+      "(?i)\\bdollars?\\b".r.findFirstIn(q.text).isDefined
+
   /**
    * Rank `all`. `maxCandidates` caps the list; `runnersUp` asks for that list beside an `ok` answer
-   * too; `foldAcrossFiles` lets equal values in different workbooks count as one fact.
+   * too; `foldAcrossFiles` lets equal values in different workbooks count as one fact; `unitNamed`
+   * says the question names `$` or `%` (without it a `$`/`%` twin of the best cell makes the result
+   * a list).
    */
   def rank(
     all: Vector[Candidate],
     maxCandidates: Int,
     runnersUp: Boolean,
-    foldAcrossFiles: Boolean = false
+    foldAcrossFiles: Boolean = false,
+    unitNamed: Boolean = true
   ): Ranking =
     // Near matches (a weak word left unmatched) count only when no cell matches every word
     val full = all.filter(c => c.full && c.score >= Min)
@@ -179,7 +208,22 @@ object Ranking:
         if periodAmbiguous then
           Ranking(QueryStatus.Ambiguous, Some(QueryReason.Period), None, listed(Set.empty))
         else
+          // A `$`/`%` twin of the only answer, when the question names neither: both, as a list
+          val twin = ranked match
+            case Vector(only) if !unitNamed =>
+              pool.find(c => !folded.contains(c) && unitTwins(only.candidate, c))
+            case _ => None
           ranked match
+            case Vector(only) if twin.isDefined =>
+              val list = listed(Set.empty)
+              val withTwin =
+                if list.exists(r => twin.contains(r.candidate)) then list
+                else
+                  (list.take(1) ++ twin.map(Ranked(_, Vector.empty)).toList.toVector ++ list.drop(
+                    1
+                  ))
+                    .take(math.max(maxCandidates, 2))
+              Ranking(QueryStatus.Ambiguous, Some(QueryReason.CloseScores), None, withTwin)
             case Vector(only) =>
               val others = if runnersUp then listed(Set(only.candidate)) else Vector.empty
               Ranking(QueryStatus.Ok, None, Some(only), others)
