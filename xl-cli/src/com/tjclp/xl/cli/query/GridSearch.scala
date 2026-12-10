@@ -456,13 +456,28 @@ object GridSearch:
     def dependent(l: Lab): Boolean =
       l.tokens.nonEmpty && l.tokens.forall(dependentWords.contains)
 
-    /** The row a dependent row qualifies: a data row label just above it in its column. */
+    /**
+     * The row a dependent row qualifies: a data row label just above it in its column. A `Gross
+     * Profit` parent of a margin row also covers `gross` (`gross margin`).
+     */
     def parentOf(l: Lab): Option[Lab] =
       if !dependent(l) then None
       else
         ((l.row - 1) to math.max(top, l.row - 2) by -1).iterator
           .flatMap(r => labs.get((r, l.col)))
           .find(p => p.textual && p.tokens.nonEmpty && dataRows.contains(p.row) && !dependent(p))
+          .map(p =>
+            if l.tokens.contains("margin") && p.tokens.contains("grossprofit") &&
+              !p.tokens.contains("gross")
+            then p.copy(tokens = p.tokens :+ "gross")
+            else p
+          )
+
+    /** A label's tokens with `gross` and `grossprofit` counted once: the one the question names. */
+    def grossOnce(tokens: Vector[String]): Vector[String] =
+      if tokens.contains("gross") && tokens.contains("grossprofit") then
+        tokens.filterNot(_ == (if scored.contains("grossprofit") then "gross" else "grossprofit"))
+      else tokens
 
     final case class Context(parent: Option[Lab], heading: Option[Lab]):
       def key: String = parent.fold("")(_.key) + "/" + heading.fold("")(_.key)
@@ -540,6 +555,41 @@ object GridSearch:
             }
         }
         .toMap
+
+    // Plain month columns of each header row (no cadence of their own): column -> month index
+    val plainMonths: Map[Int, Map[Int, Int]] =
+      labs.values
+        .flatMap(l =>
+          for
+            p <- l.period
+            if p.quarter.isEmpty && l.tokens.isEmpty && !cadences.contains((l.row, l.col))
+            y <- p.year
+            m <- p.month
+          yield (l.row, l.col, y * 12 + m - 1)
+        )
+        .groupBy(_._1)
+        .view
+        .mapValues(_.map((_, c, i) => c -> i).toMap)
+        .toMap
+    val sparseMemo = scala.collection.mutable.HashMap.empty[(Int, Int), Boolean]
+
+    /**
+     * A row of quarter totals under a monthly header row (a quarterly block reusing the monthly
+     * header): it fills at least two quarter-end month columns, each after its two months, and no
+     * other month column of the header.
+     */
+    def quarterTotalsRow(headerRow: Int, row: Int): Boolean =
+      sparseMemo.getOrElseUpdate(
+        (headerRow, row), {
+          val months = plainMonths.getOrElse(headerRow, Map.empty)
+          val byIndex = months.map((c, i) => i -> c)
+          val inRow = months.filter((c, _) => record(row, c).isDefined)
+          inRow.count((c, _) => record(row, c).exists(isNumeric)) >= 2 &&
+          inRow.forall { (_, i) =>
+            i % 3 == 2 && Vector(i - 1, i - 2).forall(byIndex.contains)
+          }
+        }
+      )
 
     def hiddenAt(row: Int, col: Int): Option[Boolean] =
       Option.when(ctx.hiddenKnown)(grid.hiddenRows.contains(row) || grid.hiddenCols.contains(col))
@@ -647,19 +697,29 @@ object GridSearch:
         // total is the year
         // A subtotal or year total holds nothing its month column lacks: a repeated month under
         // another scenario, span or word (`Mar-25 / Budget` after `Mar-25 / Actual`) stays its month
+        // A quarter-end month column of a row of quarter totals (see `quarterTotalsRow`) is the
+        // quarter, as a subtotal is
         val cadence =
           if all.exists(_.period.exists(_.quarter.isDefined)) then None
           else
             all
               .find(_.period.exists(_.month.isDefined))
               .flatMap { m =>
-                cadences.get((m.row, m.col)).collect {
-                  case (k, refCol) if k == Cadence.Quarterly || {
-                        val own = columnWords(m.row, col, labelCol, xRow)
-                        own.subsetOf(columnWords(m.row, refCol, labelCol, xRow))
-                      } =>
-                    k
-                }
+                cadences
+                  .get((m.row, m.col))
+                  .collect {
+                    case (k, refCol) if k == Cadence.Quarterly || {
+                          val own = columnWords(m.row, col, labelCol, xRow)
+                          own.subsetOf(columnWords(m.row, refCol, labelCol, xRow))
+                        } =>
+                      k
+                  }
+                  .orElse(
+                    Option.when(
+                      m.col == col && plainMonths.get(m.row).exists(_.contains(col)) &&
+                        quarterTotalsRow(m.row, xRow)
+                    )(Cadence.Subtotal)
+                  )
               }
         def quarterOf(p: Period): Option[Int] = p.month.map(m => (m - 1) / 3 + 1)
         val paced = cadence match
@@ -868,8 +928,8 @@ object GridSearch:
         val contextUsed = context.parent.filter(_ => byParent.nonEmpty).toList ++
           context.heading.filter(_ => byHeading.nonEmpty).toList
         val contextFactor = contextUsed.map { l =>
-          ContextFactor *
-            (1.0 - ContextExtraCost * Labels.hardExtras(scored, l.tokens).size / l.tokens.size)
+          val ts = grossOnce(l.tokens)
+          ContextFactor * (1.0 - ContextExtraCost * Labels.hardExtras(scored, ts).size / ts.size)
         }.product
         val labelScore = Labels.score(scored, row.tokens) *
           stack.fold(1.0)(s => Labels.score(scored, s.tokens)) * structure * names *
