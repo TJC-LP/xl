@@ -359,6 +359,11 @@ class SheetRenamerSpec extends ScalaCheckSuite:
           renamed.metadata.definedNames.find(_.name == "Calc").map(_.formula),
           Some("FORMULATEXT(Data!$A$1)")
         )
+        // #1159: the conditional-format rule is rewritten too
+        renamed(Sheet2).toOption.map(_.typedConditionalFormats.flatMap(_.rules)) match
+          case Some(Vector(CfRule.Expression(expr, _, _, _))) =>
+            assertEquals(expr, "FORMULATEXT(Data!A1)<>\"\"")
+          case other => fail(s"expected the rewritten rule, got $other")
       case other => fail(s"expected the rename to succeed, got $other")
   }
 

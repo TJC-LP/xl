@@ -72,6 +72,49 @@ private[printer] object FormulaSpans:
       j
 
     /**
+     * #1159: the range end `Data!A1:Data!B2` repeats its sheet (the parser takes it, #669): `s2` is
+     * where the second end's qualifier starts. Its qualifier is recorded like the first; the scan
+     * gives up on anything else (an end without a first qualifier, a 3-D end, a second end that is
+     * no cell). Returns the index after the second end.
+     */
+    def repeatedEnd(q: Option[Qualifier], first: CellToken, s2: Int): Int =
+      val quoted = charAt(s2) == '\''
+      val name = new StringBuilder
+      var j = if quoted then s2 + 1 else wordEnd(s2)
+      if quoted then
+        var closed = false
+        while !closed && j < n do
+          if text.charAt(j) == '\'' then
+            if charAt(j + 1) == '\'' then
+              name.append('\'')
+              j += 2
+            else
+              closed = true
+              j += 1
+          else
+            name.append(text.charAt(j))
+            j += 1
+        if !closed then j = -1
+      else name.append(text.substring(s2, j))
+      val cellStart = j + 1
+      val cellEnd = if j < 0 then -1 else wordEnd(cellStart)
+      val second =
+        if j < 0 || q.isEmpty || name.isEmpty || name.contains(':') || charAt(j) != '!' then None
+        // the parser refuses ends on different sheets (`Data!A1:Other!B1`): so does the scan
+        else if !q.exists(_.name.equalsIgnoreCase(name.toString)) then None
+        else if charAt(cellEnd) == '(' then None
+        else cellToken(text.substring(cellStart, cellEnd), cellStart)
+      second match
+        case Some(token) =>
+          if !external then
+            quals += Qualifier(s2, j, name.toString)
+            refs += Reference(q, first, Some(token))
+          cellEnd
+        case None =>
+          ok = false
+          math.max(s2, cellEnd)
+
+    /**
      * After a `!` at `bang`: the reference it qualifies, recorded under `q`; returns the next
      * index.
      */
@@ -83,9 +126,7 @@ private[printer] object FormulaSpans:
           if charAt(end) == ':' then
             val s2 = end + 1
             val e2 = wordEnd(s2)
-            if charAt(e2) == '!' || charAt(e2) == '\'' then
-              ok = false
-              e2
+            if charAt(e2) == '!' || charAt(e2) == '\'' then repeatedEnd(q, first, s2)
             else
               cellToken(text.substring(s2, e2), s2) match
                 case Some(second) =>

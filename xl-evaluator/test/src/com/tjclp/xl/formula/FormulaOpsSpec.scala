@@ -181,6 +181,34 @@ class FormulaOpsSpec extends FunSuite:
     )
   }
 
+  test(
+    "renameSheet rewrites a range whose second end repeats the sheet, with an unknown call (#1159)"
+  ) {
+    val Inputs = SheetName.unsafe("Inputs")
+    def rename(text: String, from: SheetName = Sheet1) = FormulaOps.renameSheet(text, from, Inputs)
+    assertEquals(
+      rename("MYADDIN(Sheet1!A1:Sheet1!B2)"),
+      Right("MYADDIN(Inputs!A1:Inputs!B2)"): XLResult[String]
+    )
+    assertEquals(
+      rename("MYADDIN('My Data'!$A$1:'My Data'!B2,1)", SheetName.unsafe("My Data")),
+      Right("MYADDIN(Inputs!$A$1:Inputs!B2,1)"): XLResult[String]
+    )
+  }
+
+  test("a range whose ends name different sheets is still refused, whatever the call (#1159)") {
+    assert(FormulaOps.renameSheet("MYADDIN(1)+Sheet1!A1:Other!B1", Sheet1, Data).isLeft)
+    assert(FormulaOps.renameSheet("MYADDIN(Sheet1!A1:'Other'!B1)", Sheet1, Data).isLeft)
+  }
+
+  test("the refusal for an unplaceable reference does not blame the unknown function (#1159)") {
+    FormulaOps.renameSheet("MYADDIN(1)+Sheet1:Sheet3!A1", Sheet1, Data) match
+      case Left(XLError.FormulaError(_, reason)) =>
+        assert(reason.contains("cannot place a reference to 'Sheet1'"), reason)
+        assert(!reason.contains("Unknown function"), reason)
+      case other => fail(s"expected FormulaError, got $other")
+  }
+
   test("renameSheet still refuses what it cannot place: a 3-D reference with an unknown call") {
     assert(FormulaOps.renameSheet("FORMULATEXT(Sheet1:Sheet3!A1)", Sheet1, Data).isLeft)
     // text with no unknown call that fails to parse is refused as before (see above)
