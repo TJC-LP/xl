@@ -262,10 +262,20 @@ object Evaluator:
       )
     )
 
+  /** #1116/#1118: OFFSET's numeric inputs (rows, cols, height, width) lift; its base does not. */
+  private[formula] val offsetInputsLift: ArrayLift.On = ArrayLift.On(Some(Set(1, 2, 3, 4)), true)
+
   /**
    * #732: the OFFSET call a formula's root is, under the parser's conversion wrappers; None for any
    * other root.
    */
+  /** OFFSET's base when it computes its reference: a call, a LET or a LET name. */
+  private[formula] def computesReference(expr: TExpr[?]): Boolean = expr match
+    case _: TExpr.Call[?] | _: TExpr.BindingRef | _: TExpr.CoercedBindingRef[?] | _: TExpr.Let[?] =>
+      true
+    case TExpr.Coerced(inner, _) => computesReference(inner)
+    case _ => false
+
   private[formula] def offsetRoot(expr: TExpr[?]): Option[TExpr.Call[?]] = expr match
     case call: TExpr.Call[?] if call.spec.name == "OFFSET" => Some(call)
     case TExpr.Coerced(inner, _) => offsetRoot(inner)
@@ -1302,7 +1312,9 @@ object Evaluator:
             memo = Some(memo),
             workbookPath = workbookPath,
             aggregateMemo = aggregateMemo,
-            guard = memo.placement
+            guard = memo.placement,
+            // #1118: the anchor's own result, as its top-level evaluation (TotalEvaluator) has it
+            offsetSpillRoot = offsetRoot(expr)
           )
             .eval(expr, targetSheet, clock, workbook, currentCell) match
             case Right(result) => Right(EvalResult.toCellValue(result))
@@ -1385,7 +1397,9 @@ object Evaluator:
                   memo = Some(memo),
                   workbookPath = workbookPath,
                   aggregateMemo = aggregateMemo,
-                  guard = memo.placement
+                  guard = memo.placement,
+                  // #1118: as evalCrossSheetFormula
+                  offsetSpillRoot = offsetRoot(expr)
                 ).eval(expr, targetSheet, clock, workbook, Some(anchor))
           }
 
@@ -2414,7 +2428,8 @@ private class EvaluatorImpl(
     workbook: Option[Workbook],
     currentCell: Option[ARef],
     selectsReference: Boolean,
-    liftConstantSelector: Boolean = false
+    liftConstantSelector: Boolean = false,
+    liftOffsetInputs: Boolean = false
   )(using DateSystem): Either[EvalError, Any] =
     if arrayRangeBounds.isDefined && !call.spec.flags.entersArrayRangeBounds then
       outsideArrayRangeBounds.evalCallNode(
@@ -2424,7 +2439,8 @@ private class EvaluatorImpl(
         workbook,
         currentCell,
         selectsReference,
-        liftConstantSelector
+        liftConstantSelector,
+        liftOffsetInputs
       )
     else
       evalCallNode(
@@ -2434,7 +2450,8 @@ private class EvaluatorImpl(
         workbook,
         currentCell,
         selectsReference,
-        liftConstantSelector
+        liftConstantSelector,
+        liftOffsetInputs
       )
 
   /** This evaluator without SUMPRODUCT's shared extent (see [[evalCall]]). */
@@ -2462,7 +2479,9 @@ private class EvaluatorImpl(
     workbook: Option[Workbook],
     currentCell: Option[ARef],
     selectsReference: Boolean,
-    liftConstantSelector: Boolean = false
+    liftConstantSelector: Boolean = false,
+    // #1116: OFFSET under N or T in array mode, which reads each reference of an array of offsets
+    liftOffsetInputs: Boolean = false
   )(using DateSystem): Either[EvalError, Any] =
     // GH-302: scalar argument positions COLLAPSE ArrayResults (implicit intersection:
     // top-left value, Empty when empty) instead of rejecting them. Typed positions
@@ -2480,17 +2499,16 @@ private class EvaluatorImpl(
     // through operators, coercions, names, LET and nested element-wise calls. Supported ArrayLift
     // substitutes one element before this boundary. Selector conditions retain legacy scalar rules;
     // their selected results travel through the reference callback, whole and lazily.
-    // #732: OFFSET's numeric inputs are value-typed and its result one reference, so an array
-    // formula whose root is OFFSET over an array of offsets or sizes is #VALUE! (Excel 365), never
-    // its first element, spilled over the shape of the first array input (`OFFSET(A1,ROW(A1:A3),0)`
-    // is three #VALUE! cells; arguments short-circuit there, so a second array input's shape is not
-    // seen). Only at the root: an OFFSET under N, SUMPRODUCT or any other call, in an array formula
-    // or a plain cell, keeps its earlier behaviour.
+    // #732/#1118: OFFSET's numeric inputs are value-typed and its result one reference, so over an
+    // array of offsets or sizes it returns one reference per element of the inputs' broadcast
+    // shape. At the root of an array formula a cell cannot hold a reference: each element is
+    // #VALUE! (Excel 365; `OFFSET(A1,{1;2},{1,2,3})` is a 2x3 block), an element whose own
+    // inputs fail keeps their error. Under N or T (`liftOffsetInputs`, #1116) each reference is
+    // read. Under any other call OFFSET keeps its earlier behaviour (the first element).
     val offsetArrayInputs =
       allowArrayResults && !selectsReference && offsetSpillRoot.exists(_ eq call)
-    val offsetArrayShape = new java.util.concurrent.atomic.AtomicReference[(Int, Int)]((1, 1))
     val referenceScalar = !call.spec.flags.selector &&
-      (preserveInputArrays || offsetArrayInputs ||
+      (preserveInputArrays ||
         (selectsReference && ReferenceFunctionNames.computing.contains(call.spec.name)))
     val scalarEvaluator =
       if referenceScalar then shapePreservingInputs
@@ -2539,10 +2557,7 @@ private class EvaluatorImpl(
       result
         .flatMap {
           case ar: ArrayResult if referenceScalar =>
-            if (ar.rows != 1 || ar.cols != 1) && offsetArrayInputs then
-              offsetArrayShape.getAndUpdate((r, c) => (r.max(ar.rows), c.max(ar.cols)))
-              Left(EvalError.ErrorValue(CellError.Value))
-            else if (ar.rows != 1 || ar.cols != 1) && keepsFirstOfConstant(expr) then
+            if (ar.rows != 1 || ar.cols != 1) && keepsFirstOfConstant(expr) then
               // #1154: Excel's legacy plain-cell rule keeps an array constant's first element
               // where the call does not lift (`INDEX(r,{1,3})` is `INDEX(r,1)`)
               val kind = TExpr.scalarKind(expr)
@@ -2632,20 +2647,44 @@ private class EvaluatorImpl(
       if selectsReference then call.spec.reference(args, ctx).getOrElse(call.spec.eval(args, ctx))
       else call.spec.eval(args, ctx)
     val arrayOverride = if allowArrayResults then call.spec.evalArray(call.args, ctx) else None
-    val result = arrayOverride.getOrElse {
-      call.spec.flags.lift match
-        case ArrayLift.Off => unlifted(call.args)
-        // in array mode the result may be an ArrayResult: its consumers handle one (the
-        // array-mode typing invariant)
-        case lift @ ArrayLift.On(_, _, _) =>
-          evalLiftedCall(call, lift, ctx, sheet, clock, workbook, currentCell)(unlifted)
+    arrayOverride.getOrElse {
+      if offsetArrayInputs || liftOffsetInputs then
+        // a reference at the root is #VALUE!; an error the element computes instead keeps its code
+        def rootElement(args: call.spec.Args): Either[EvalError, Any] =
+          call.spec.reference(args, ctx).getOrElse(call.spec.eval(args, ctx)).flatMap {
+            case _: RangeOperand => Left(EvalError.ErrorValue(CellError.Value))
+            case other => Right(other)
+          }
+        // N and T read one cell of each reference: its first, never the whole block
+        def firstCell(args: call.spec.Args): Either[EvalError, Any] =
+          call.spec.reference(args, ctx).getOrElse(call.spec.eval(args, ctx)).flatMap {
+            case RangeOperand(target, range) =>
+              materializeRange(CellRange(range.start, range.start), target, clock, workbook)
+            case other => Right(other)
+          }
+        // a computed base (`OFFSET(INDEX(A:A,MATCH(x,B:B,0)),ROW(1:1000)-1,0)`) is resolved once,
+        // not once per element, and only when an input is an array (evalLiftedCall's `keepAs`)
+        val base = call.spec.argSpec.scalarSlots(call.args).headOption.map(_._1)
+        lazy val pinnedBase = base.filter(Evaluator.computesReference).flatMap { expr =>
+          ctx.evalReference(expr.asInstanceOf[TExpr[Any]]).toOption.collect {
+            case RangeOperand(target, range) if target.name == sheet.name => TExpr.RangeRef(range)
+            case RangeOperand(target, range) if workbook.exists(_(target.name).isRight) =>
+              TExpr.SheetRange(target.name, range)
+          }
+        }
+        evalLiftedCall(call, Evaluator.offsetInputsLift, ctx, sheet, clock, workbook, currentCell)(
+          unlifted,
+          Some(if offsetArrayInputs then rootElement else firstCell),
+          keepAs = expr => pinnedBase.filter(_ => base.exists(_ eq expr)).getOrElse(expr)
+        )
+      else
+        call.spec.flags.lift match
+          case ArrayLift.Off => unlifted(call.args)
+          // in array mode the result may be an ArrayResult: its consumers handle one (the
+          // array-mode typing invariant)
+          case lift @ ArrayLift.On(_, _, _) =>
+            evalLiftedCall(call, lift, ctx, sheet, clock, workbook, currentCell)(unlifted)
     }
-    result match
-      case Left(EvalError.ErrorValue(CellError.Value, _)) if offsetArrayInputs =>
-        val (rows, cols) = offsetArrayShape.get
-        if rows == 1 && cols == 1 then result
-        else Right(ArrayResult.constant(rows, cols, CellValue.Error(CellError.Value)))
-      case _ => result
 
   /**
    * #942: the operands a defined name's body reads with on `definingSheet` — what [[evalNameBody]]
@@ -2818,7 +2857,14 @@ private class EvaluatorImpl(
     clock: Clock,
     workbook: Option[Workbook],
     currentCell: Option[ARef]
-  )(unlifted: call.spec.Args => Either[EvalError, Any]): Either[EvalError, Any] =
+  )(
+    unlifted: call.spec.Args => Either[EvalError, Any],
+    // what one element of an array slot computes, when it is not the function's value (#1118)
+    perElement: Option[call.spec.Args => Either[EvalError, Any]] = None,
+    // what an unlifted slot's expression is replaced by in each per-element call (OFFSET's
+    // resolved base); the call without array slots keeps the expression
+    keepAs: TExpr[?] => TExpr[?] = identity
+  ): Either[EvalError, Any] =
     import ctx.given
     import ArrayLifting.SlotValue
     val slots = call.spec.argSpec.scalarSlots(call.args).zipWithIndex.map {
@@ -2857,12 +2903,13 @@ private class EvaluatorImpl(
       }
       planned.flatMap { plan =>
         // the slot expressions for one call; `elements` holds one element per array slot, in order
-        def argsFor(elements: Vector[CellValue]) =
+        def argsFor(elements: Vector[CellValue], perElementCall: Boolean = true) =
           val (replacements, _) =
             plan.foldLeft((Vector.empty[TExpr[?]], elements)) {
               case ((acc, remaining), (expr, kind, value)) =>
                 value match
-                  case SlotValue.Keep => (acc :+ expr, remaining)
+                  case SlotValue.Keep =>
+                    (acc :+ (if perElementCall then keepAs(expr) else expr), remaining)
                   case SlotValue.Scalar(v, fromCell) =>
                     (acc :+ ArrayLifting.substitute(v, kind, fromCell), remaining)
                   case SlotValue.ErrorArg(code) => (acc :+ TExpr.ErrorLit(code), remaining)
@@ -2872,7 +2919,7 @@ private class EvaluatorImpl(
             }
           call.spec.argSpec.replaceScalarSlots(call.args, replacements.toList)._1
         val arrays = plan.collect { case (_, _, SlotValue.Elements(array, _)) => array }
-        if arrays.isEmpty then unlifted(argsFor(Vector.empty))
+        if arrays.isEmpty then unlifted(argsFor(Vector.empty, perElementCall = false))
         else
           // #750: a sparse array's fill cells share one call; a call that draws a random number
           // (itself, or in an argument it evaluates per element) must draw for every cell instead
@@ -2896,7 +2943,8 @@ private class EvaluatorImpl(
             }
           val perCell = !arrays.forall(_.isDense) && drawsPerElement
           ArrayArithmetic.broadcastN(arrays, perCell) { elements =>
-            ArrayLifting.elementResult(call.spec.eval(argsFor(elements), ctx))
+            val args = argsFor(elements)
+            ArrayLifting.elementResult(perElement.fold(call.spec.eval(args, ctx))(_(args)))
           }
       }
 
@@ -2965,7 +3013,20 @@ private class EvaluatorImpl(
             EvalError.toErrorValue(failure).fold(SlotValue.Keep)(SlotValue.ErrorArg(_))
       else if !allowArrayResults then SlotValue.Keep
       else
-        evalMaybeArray(peeled, sheet, clock, workbook, currentCell) match
+        val evaluated = Evaluator.offsetRoot(peeled) match
+          // #1116: N and T read each reference OFFSET returns over an array of offsets or sizes
+          case Some(offset) if fnName == "N" || fnName == "T" =>
+            evalCall(
+              offset,
+              sheet,
+              clock,
+              workbook,
+              currentCell,
+              selectsReference = false,
+              liftOffsetInputs = true
+            )
+          case _ => evalMaybeArray(peeled, sheet, clock, workbook, currentCell)
+        evaluated match
           case Right(array: ArrayResult) => ArrayLifting.fromArray(array, fromCells = false)
           case Right(value) => SlotValue.Scalar(value, fromCell = false)
           case Left(failure) =>
