@@ -57,7 +57,8 @@ final case class SearchLimits(range: Option[CellRange] = None, headerRow: Option
  * no unit from its labels and no `sheetUnit`. `unmatched` holds the weak question words no label
  * matched (a candidate with any is used only when no candidate matches every word). `origin` is the
  * cell a link reads from; `matchedAt` is set when the reported cell is that origin and names the
- * link whose labels matched.
+ * link whose labels matched. `labelScore` is the score before any period discount (how well the
+ * labels alone match).
  */
 final case class Candidate(
   file: String,
@@ -75,7 +76,8 @@ final case class Candidate(
   sheetUnit: Option[String] = None,
   unmatched: Vector[String] = Vector.empty,
   origin: Option[LinkOrigin] = None,
-  matchedAt: Option[String] = None
+  matchedAt: Option[String] = None,
+  labelScore: Option[Double] = None
 ) derives CanEqual:
 
   /** Every question word is matched by a label (a full match, not a near one). */
@@ -869,9 +871,10 @@ object GridSearch:
           ContextFactor *
             (1.0 - ContextExtraCost * Labels.hardExtras(scored, l.tokens).size / l.tokens.size)
         }.product
-        val score = Labels.score(scored, row.tokens) *
-          stack.fold(1.0)(s => Labels.score(scored, s.tokens)) * periodFactor * structure *
-          names * contextFactor * math.pow(UnmatchedFactor, unmatched.size.toDouble)
+        val labelScore = Labels.score(scored, row.tokens) *
+          stack.fold(1.0)(s => Labels.score(scored, s.tokens)) * structure * names *
+          contextFactor * math.pow(UnmatchedFactor, unmatched.size.toDouble)
+        val score = labelScore * periodFactor
         Candidate(
           file = ctx.file,
           sheet = ctx.sheet,
@@ -901,7 +904,8 @@ object GridSearch:
           hidden = hidden,
           unit = ownUnit,
           sheetUnit = Option.unless(ownUnit.isDefined || unitless)(sheetUnit).flatten,
-          unmatched = unmatched
+          unmatched = unmatched,
+          labelScore = Some(labelScore)
         )
 
     // A text cell that is itself a hit or names a period (`Actual`, `Var`) is a header

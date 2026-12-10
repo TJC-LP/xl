@@ -670,6 +670,54 @@
       "cell": "D11",
       "value": 0.145,
       "tests": "fix 2: 'percent' picks the percent row"
+    },
+    {
+      "id": "lr17",
+      "question": "Zinnia purchase price",
+      "expect": "answer",
+      "file": "zinnia_lbo_model.xlsx",
+      "sheet": "Model",
+      "cell": "C5",
+      "value": 480.0,
+      "tests": "fix 3: an undated exact input; a weaker 'Purchase Price Multiple' row over years does not make it a period list"
+    },
+    {
+      "id": "lr18",
+      "question": "Zinnia purchase price multiple",
+      "expect": "ambiguous",
+      "reason": "period",
+      "mustInclude": [
+        {
+          "file": "zinnia_lbo_model.xlsx",
+          "sheet": "Projections",
+          "cell": "D7"
+        },
+        {
+          "file": "zinnia_lbo_model.xlsx",
+          "sheet": "Projections",
+          "cell": "E7"
+        }
+      ],
+      "tests": "fix 3 trap: the multiple row over years is the best match, its period is open: list"
+    },
+    {
+      "id": "lr19",
+      "question": "Zinnia revenue",
+      "expect": "ambiguous",
+      "reason": "period",
+      "mustInclude": [
+        {
+          "file": "zinnia_lbo_model.xlsx",
+          "sheet": "Model",
+          "cell": "C8"
+        },
+        {
+          "file": "zinnia_lbo_model.xlsx",
+          "sheet": "Projections",
+          "cell": "D5"
+        }
+      ],
+      "tests": "fix 3 trap: an undated 'Revenue' input and a 'Revenue' row over years match equally: still a period list"
     }
   ]
 }

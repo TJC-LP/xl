@@ -15,13 +15,13 @@ import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.numfmt.NumFmt
 
 /**
- * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): twelve made-up
+ * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): thirteen made-up
  * workbooks, each built around a layout that defeats a plain row-label x column-header match —
  * block headings over generic row labels, quarter subtotals labelled by their quarter-end month, a
  * year group header over months, year headers shown by a number format, a link chain, a sheet wider
  * than 200 columns, SUMIFS over names, TEXT() headers, hidden blocks, a data table, and tables
  * side by side on the same rows (a schedule, a sensitivity grid, a pivot beside a report) and
- * `$`/`%` twins. Every
+ * `$`/`%` twins, an undated input beside a weaker row over years. Every
  * formula carries its cache explicitly (closed forms), so nothing is recalculated.
  */
 object LayoutFixtures:
@@ -589,6 +589,35 @@ object LayoutFixtures:
     }
     Workbook(Vector(sheet))
 
+  // --- zinnia: an undated purchase price input, and a weaker `Purchase Price Multiple` row over
+  //     projection years on another sheet; `Revenue` both as an input and over the years -------
+
+  private def zinnia: Workbook =
+    val model = Sheet("Model")
+      .text("B1", "Zinnia Health")
+      .text("B2", "Transaction ($ in millions)")
+      .text("B4", "Uses:")
+      .text("B5", "Purchase Price")
+      .n("C5", 480)
+      .text("B6", "Fees")
+      .n("C6", 12)
+      .text("B8", "Revenue")
+      .n("C8", 300)
+    val years = Vector("D", "E", "F").zip(Vector("FY2025E", "FY2026E", "FY2027E")).zipWithIndex
+    val projections = years.foldLeft(
+      Sheet("Projections")
+        .text("B1", "Zinnia Health")
+        .text("B5", "Revenue")
+        .text("B6", "EBITDA")
+        .text("B7", "Purchase Price Multiple")
+    ) { case (s, ((c, h), i)) =>
+      s.text(s"${c}4", h)
+        .n(s"${c}5", 320.0 + 20 * i)
+        .n(s"${c}6", 48.0 + 4 * i)
+        .n(s"${c}7", 10.0 - 0.5 * i, Some(times))
+    }
+    Workbook(Vector(model, projections))
+
   /** `(file name, workbook)` for every layout fixture. */
   val all: Vector[(String, () => Workbook)] = Vector(
     "larkspur_monthly_model.xlsx" -> (() => larkspur),
@@ -602,7 +631,8 @@ object LayoutFixtures:
     "quillon_lbo_model.xlsx" -> (() => quillon),
     "vantor_plan_model.xlsx" -> (() => vantor),
     "wexford_segment_report.xlsx" -> (() => wexford),
-    "yarrow_annual_summary.xlsx" -> (() => yarrow)
+    "yarrow_annual_summary.xlsx" -> (() => yarrow),
+    "zinnia_lbo_model.xlsx" -> (() => zinnia)
   )
 
   /** Write every layout fixture into `dir` (created if missing). */
