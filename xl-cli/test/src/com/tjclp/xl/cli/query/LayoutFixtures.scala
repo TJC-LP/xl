@@ -15,15 +15,15 @@ import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.numfmt.NumFmt
 
 /**
- * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): fifteen made-up
+ * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): sixteen made-up
  * workbooks, each built around a layout that defeats a plain row-label x column-header match —
  * block headings over generic row labels, quarter subtotals labelled by their quarter-end month, a
  * year group header over months, year headers shown by a number format, a link chain, a sheet wider
  * than 200 columns, SUMIFS over names, TEXT() headers, hidden blocks, a data table, and tables
  * side by side on the same rows (a schedule, a sensitivity grid, a pivot beside a report) and
  * `$`/`%` twins, an undated input beside a weaker row over years, and quarter totals filled
- * only in the quarter-end columns of a monthly header, and empty line items inside lists of rows.
- * Every
+ * only in the quarter-end columns of a monthly header (and their traps: empty line items in a
+ * list, a fiscal year off the calendar). Every
  * formula carries its cache explicitly (closed forms), so nothing is recalculated.
  */
 object LayoutFixtures:
@@ -637,6 +637,7 @@ object LayoutFixtures:
         .text("B9", "Total Revenue")
         .text("B10", "Total Gross Profit")
         .text("B11", "% Margin")
+        .text("B12", "Total EBITDA")
         .text("B14", "II. Quarterly Summary")
         .text("B15", "Total Revenue")
         .text("B16", "Total Gross Profit")
@@ -645,12 +646,14 @@ object LayoutFixtures:
         .text("B20", "% Margin")
         .text("B23", "Headcount")
         .text("B24", "Dividends")
+        .text("B26", "Net Leverage")
     ) { (s, m) =>
       val c = col(2 + m)
       s.date(s"${c}6", eom(2026, m), monthYear)
         .n(s"${c}9", rev(m))
         .n(s"${c}10", gp(m))
         .fx(s"${c}11", s"${c}10/${c}9", gp(m).toDouble / rev(m), Some(pct))
+        .n(s"${c}12", ebitda(m))
     }
     val quarters = (1 to 4).foldLeft(head) { (s, q) =>
       val ms = (3 * q - 2) to (3 * q)
@@ -663,8 +666,10 @@ object LayoutFixtures:
         .n(s"${c}19", e)
         .fx(s"${c}20", s"${c}19/${c}15", e.toDouble / r, Some(pct))
         .n(s"${c}23", 200.0 + 10 * q)
+        .n(s"${c}26", 4.5 - 0.25 * q, Some(times))
     }
-    // a stray August headcount, and one dividend in September
+    // a stray August headcount, and one dividend in September; net leverage only at quarter ends
+    // with no monthly row it sums (it stays a month reading)
     val sheet = quarters.n("J23", 228).n("K24", 15)
     Workbook(Vector(sheet))
 
@@ -740,6 +745,28 @@ object LayoutFixtures:
     ) { case (s, (r, l, b, st)) => row(s, r, l, b, st) }
     Workbook(Vector(regions, divisions, memo))
 
+  // --- elmstead: a fiscal year ending June 30, months Jul-25..Jun-26, a quarterly row filled
+  //     only at the quarter-end months (fiscal quarters: no calendar quarter reading) ------------
+
+  private def elmstead: Workbook =
+    val months = (0 until 12).map(k => (k, if k < 6 then (2025, 7 + k) else (2026, k - 5)))
+    def rev(k: Int) = 80 + 2 * k
+    val monthly = months.foldLeft(
+      Sheet("PL")
+        .text("B2", "Elmstead Brewing")
+        .text("B3", "Fiscal year ending June 30 ($ in thousands)")
+        .text("B5", "Revenue")
+        .text("B7", "Quarterly")
+        .text("B8", "Revenue")
+    ) { case (s, (k, (y, m))) =>
+      s.date(s"${col(3 + k)}4", eom(y, m), monthYear).n(s"${col(3 + k)}5", rev(k))
+    }
+    val sheet = (0 until 4).foldLeft(monthly) { (s, q) =>
+      val c = col(3 + 3 * q + 2)
+      s.fx(s"${c}8", s"SUM(${col(3 + 3 * q)}5:${c}5)", (0 until 3).map(j => rev(3 * q + j)).sum)
+    }
+    Workbook(Vector(sheet))
+
   /** `(file name, workbook)` for every layout fixture. */
   val all: Vector[(String, () => Workbook)] = Vector(
     "larkspur_monthly_model.xlsx" -> (() => larkspur),
@@ -756,7 +783,8 @@ object LayoutFixtures:
     "yarrow_annual_summary.xlsx" -> (() => yarrow),
     "zinnia_lbo_model.xlsx" -> (() => zinnia),
     "birchwood_summary_pl.xlsx" -> (() => birchwood),
-    "ashgrove_segments.xlsx" -> (() => ashgrove)
+    "ashgrove_segments.xlsx" -> (() => ashgrove),
+    "elmstead_fiscal_pl.xlsx" -> (() => elmstead)
   )
 
   /** Write every layout fixture into `dir` (created if missing). */

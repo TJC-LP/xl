@@ -618,23 +618,65 @@ object GridSearch:
         .view
         .mapValues(_.map((_, c, i) => c -> i).toMap)
         .toMap
-    val sparseMemo = scala.collection.mutable.HashMap.empty[(Int, Int), Boolean]
+    val sparseMemo = scala.collection.mutable.HashMap.empty[(Int, Int, Int), Boolean]
+
+    // A title note naming a fiscal year end other than December (`Fiscal year ending June 30`,
+    // `FYE July 31`): its quarters are not calendar quarters
+    val offCalendarYear: Boolean =
+      val note = "(?i)(?:year\\s+end(?:s|ed|ing)?|fye)\\s*:?\\s*([a-z]+)".r
+      grid.rows.iterator
+        .take(UnitRows)
+        .flatMap(_.iterator)
+        .filter(isText)
+        .flatMap(r => note.findAllMatchIn(r.raw).map(_.group(1).toLowerCase))
+        .exists(m =>
+          Vector("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov")
+            .exists(m.startsWith)
+        )
+
+    def numberAt(row: Int, col: Int): Option[BigDecimal] =
+      record(row, col).flatMap(_.value match
+        case CellValue.Number(n) => Some(n)
+        case _ => None)
 
     /**
      * A row of quarter totals under a monthly header row (a quarterly block reusing the monthly
      * header): it fills at least two quarter-end month columns, each after its two months, and no
-     * other month column of the header.
+     * other month column of the header; each of those cells is the sum of its three months in a row
+     * with the same label in the label column (a `% Margin` row: when its parent row is such a
+     * row). Only for calendar quarters: the header's months start in January and no title note
+     * names another fiscal year end.
      */
-    def quarterTotalsRow(headerRow: Int, row: Int): Boolean =
+    def quarterTotalsRow(headerRow: Int, row: Int, labelCol: Int): Boolean =
       sparseMemo.getOrElseUpdate(
-        (headerRow, row), {
+        (headerRow, row, labelCol), {
           val months = plainMonths.getOrElse(headerRow, Map.empty)
           val byIndex = months.map((c, i) => i -> c)
-          val inRow = months.filter((c, _) => record(row, c).isDefined)
-          inRow.count((c, _) => record(row, c).exists(isNumeric)) >= 2 &&
-          inRow.forall { (_, i) =>
-            i % 3 == 2 && Vector(i - 1, i - 2).forall(byIndex.contains)
-          }
+          def sparse(r: Int): Map[Int, Int] =
+            val inRow = months.filter((c, _) => record(r, c).isDefined)
+            val ok = inRow.count((c, _) => numberAt(r, c).isDefined) >= 2 &&
+              inRow.forall((_, i) => i % 3 == 2 && Vector(i - 1, i - 2).forall(byIndex.contains))
+            if ok then inRow else Map.empty
+          def sumOfMonths(r: Int): Boolean =
+            val quarters = sparse(r).filter((c, _) => numberAt(r, c).isDefined)
+            quarters.nonEmpty && labs.get((r, labelCol)).filter(_.textual).exists { l =>
+              labsByColKey.getOrElse((labelCol, l.key), Vector.empty).exists { m =>
+                m.row != r && quarters.forall { (c, i) =>
+                  val parts =
+                    Vector(i - 2, i - 1, i).flatMap(byIndex.get).flatMap(numberAt(m.row, _))
+                  numberAt(r, c).exists(v =>
+                    parts.size == 3 && (parts.sum - v).abs <= BigDecimal("1e-6") * v.abs.max(1)
+                  )
+                }
+              }
+            }
+          val calendar = !offCalendarYear && months.minByOption(_._1).exists(_._2 % 12 == 0)
+          calendar && sparse(row).nonEmpty && (sumOfMonths(row) ||
+            labs
+              .get((row, labelCol))
+              .filter(dependent)
+              .flatMap(parentOf)
+              .exists(p => sumOfMonths(p.row)))
         }
       )
 
@@ -764,7 +806,7 @@ object GridSearch:
                   .orElse(
                     Option.when(
                       m.col == col && plainMonths.get(m.row).exists(_.contains(col)) &&
-                        quarterTotalsRow(m.row, xRow)
+                        quarterTotalsRow(m.row, xRow, labelCol)
                     )(Cadence.Subtotal)
                   )
               }
