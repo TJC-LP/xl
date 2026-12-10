@@ -856,6 +856,57 @@
       "cell": "D10",
       "value": 3.0,
       "tests": "fix 1 twin: the row itself"
+    },
+    {
+      "id": "lr37",
+      "question": "Elmstead revenue Q1 2026",
+      "expect": "not_found",
+      "tests": "fix 4 trap: fiscal year ends June 30; a quarter-end-only row is not read as calendar quarters"
+    },
+    {
+      "id": "lr38",
+      "question": "Elmstead revenue Q1 FY2026",
+      "expect": "not_found",
+      "tests": "fix 4 trap: same, fiscal quarter asked"
+    },
+    {
+      "id": "lr39",
+      "question": "Elmstead revenue Dec 2025",
+      "expect": "ambiguous",
+      "reason": "close_scores",
+      "mustInclude": [
+        {
+          "file": "elmstead_fiscal_pl.xlsx",
+          "sheet": "PL",
+          "cell": "H5"
+        },
+        {
+          "file": "elmstead_fiscal_pl.xlsx",
+          "sheet": "PL",
+          "cell": "H8"
+        }
+      ],
+      "tests": "fix 4 twin: off the calendar the quarter-end-only row stays a month reading, so the month question lists both rows"
+    },
+    {
+      "id": "lr40",
+      "question": "Birchwood net leverage Jun 2026",
+      "expect": "answer",
+      "file": "birchwood_summary_pl.xlsx",
+      "sheet": "Summary P&L",
+      "cell": "H26",
+      "value": 4.0,
+      "tests": "fix 4 twin: a quarter-end-only row that sums no monthly row stays monthly"
+    },
+    {
+      "id": "lr41",
+      "question": "Birchwood EBITDA Sep 2026",
+      "expect": "answer",
+      "file": "birchwood_summary_pl.xlsx",
+      "sheet": "Summary P&L",
+      "cell": "K12",
+      "value": 21.0,
+      "tests": "fix 4 twin: the monthly EBITDA row, not the quarter total in the same column"
     }
   ]
 }
