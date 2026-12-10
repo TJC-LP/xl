@@ -529,3 +529,44 @@ class RowColumnArraySpec extends FunSuite:
       assertEquals(plain(formula), Right(expected), formula)
     }
   }
+
+  test(
+    "#1154: INDEX, VLOOKUP, HLOOKUP and XLOOKUP keep the first element of an array constant"
+  ) {
+    // Excel for Mac 16.115.3, plain cells over A1:A3 = 1,2,3 and B1:B3 = 10,20,30
+    val first = List(
+      "=SUM(INDEX(B1:B3,{1,3}))" -> number(10),
+      "=SUM(INDEX(B1:B3,{1;3}))" -> number(10),
+      "=SUM(INDEX(B1:B3,{3,1}))" -> number(30),
+      "=SUM(INDEX(B1:B3,{2,2,2}))" -> number(20),
+      "=SUM(INDEX(A1:B3,{1,2},{1,2}))" -> number(1),
+      "=SUM(INDEX(A1:B3,0,{1,2}))" -> number(6),
+      "=SUM(INDEX(A1:B3,2,{1,2}))" -> number(2),
+      "=SUM(INDEX(A1:B3,{1,3},2))" -> number(10),
+      "=SUM(INDEX({10,20,30},{1,3}))" -> number(10),
+      "=SUM(VLOOKUP({1,2},A1:B3,2,0))" -> number(10),
+      "=SUM(VLOOKUP(1,A1:B3,{1,2},0))" -> number(1),
+      "=SUM(VLOOKUP(1,A1:B3,2,{0,0}))" -> number(10),
+      "=SUM(HLOOKUP({1,2},A1:B3,2,0))" -> number(2),
+      "=SUM(XLOOKUP({1,2},A1:A3,B1:B3))" -> number(10)
+    )
+    first.foreach { (formula, expected) =>
+      assertEquals(plain(formula), Right(expected), formula)
+    }
+  }
+
+  test("#1154: neighbours that lift in a plain cell, and the array formula, are unchanged") {
+    val unchanged = List(
+      "=SUM(MATCH({1,2},A1:A3,0))" -> number(3),
+      "=SUM(XMATCH({1,2},A1:A3))" -> number(3),
+      "=SUM(SWITCH(1,1,{5,6},2,0))" -> number(11),
+      "=SUM(IF({1,0},A1:A3,B1:B3))" -> number(66)
+    )
+    unchanged.foreach { (formula, expected) =>
+      assertEquals(plain(formula), Right(expected), formula)
+    }
+    // as array formulas INDEX and VLOOKUP lift over the constant, in Excel and in xl
+    assertEquals(evala("=SUM(INDEX(B1:B3,{1,3}))"), Right(BigDecimal(40)))
+    assertEquals(evala("=SUM(VLOOKUP({1,2},A1:B3,2,0))"), Right(BigDecimal(30)))
+    assertEquals(evala("=SUM(INDEX(A1:B3,{1,2},{1,2}))"), Right(BigDecimal(21)))
+  }

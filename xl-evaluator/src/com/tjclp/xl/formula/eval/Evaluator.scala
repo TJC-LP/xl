@@ -2514,6 +2514,13 @@ private class EvaluatorImpl(
       if referenceScalar then shapePreservingInputs
       else if preserveInputArrays && call.spec.flags.selector then ordinaryScalarInputs
       else this
+    @scala.annotation.tailrec
+    def keepsFirstOfConstant(expr: TExpr[?]): Boolean = expr match
+      case TExpr.Coerced(inner, _) => keepsFirstOfConstant(inner)
+      case other =>
+        !allowArrayResults && !call.spec.flags.lift.constantsLift && Evaluator.isArrayConstant(
+          other
+        )
     def evalArg[A](expr: TExpr[A])(using DateSystem): Either[EvalError, A] =
       val result: Either[EvalError, Any] =
         if referenceScalar then
@@ -2550,7 +2557,12 @@ private class EvaluatorImpl(
       result
         .flatMap {
           case ar: ArrayResult if referenceScalar =>
-            if ar.rows != 1 || ar.cols != 1 then
+            if (ar.rows != 1 || ar.cols != 1) && keepsFirstOfConstant(expr) then
+              // #1154: Excel's legacy plain-cell rule keeps an array constant's first element
+              // where the call does not lift (`INDEX(r,{1,3})` is `INDEX(r,1)`)
+              val kind = TExpr.scalarKind(expr)
+              ScalarCoercion.collapseTo(kind.fold("argument")(coercionLabel), ar, kind)
+            else if ar.rows != 1 || ar.cols != 1 then
               Left(
                 EvalError.EvalFailed(
                   s"${call.spec.name}: array-valued scalar inputs cannot produce a single reference",
@@ -2670,7 +2682,7 @@ private class EvaluatorImpl(
           case ArrayLift.Off => unlifted(call.args)
           // in array mode the result may be an ArrayResult: its consumers handle one (the
           // array-mode typing invariant)
-          case lift @ ArrayLift.On(_, _) =>
+          case lift @ ArrayLift.On(_, _, _) =>
             evalLiftedCall(call, lift, ctx, sheet, clock, workbook, currentCell)(unlifted)
     }
 
@@ -2865,7 +2877,8 @@ private class EvaluatorImpl(
       if allowArrayResults then !ArrayLifting.isScalarCertain(expr, bindings)
       else
         val peeled = ArrayLifting.peel(expr, kind)._1
-        ArrayLifting.referenceLocation(peeled).isDefined || Evaluator.isArrayConstant(peeled)
+        ArrayLifting.referenceLocation(peeled).isDefined ||
+        (lift.constants && Evaluator.isArrayConstant(peeled))
     if !slots.exists((expr, kind, lifted) => lifted && mayLift(expr, kind)) then unlifted(call.args)
     else
       val planned = slots.foldLeft[Either[EvalError, Vector[(TExpr[?], LiftSlot, SlotValue)]]](
