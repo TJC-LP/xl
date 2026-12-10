@@ -19,12 +19,12 @@ import com.tjclp.xl.styles.numfmt.NumFmt
  * workbooks, each built around a layout that defeats a plain row-label x column-header match —
  * block headings over generic row labels, quarter subtotals labelled by their quarter-end month, a
  * year group header over months, year headers shown by a number format, a link chain, a sheet wider
- * than 200 columns, SUMIFS over names, TEXT() headers, hidden blocks, a data table, and tables
- * side by side on the same rows (a schedule, a sensitivity grid, a pivot beside a report) and
- * `$`/`%` twins, an undated input beside a weaker row over years, and quarter totals filled
- * only in the quarter-end columns of a monthly header (and their traps: empty line items in a
- * list, a fiscal year off the calendar). Every
- * formula carries its cache explicitly (closed forms), so nothing is recalculated.
+ * than 200 columns, SUMIFS over names, TEXT() headers, hidden blocks, a data table, and tables side
+ * by side on the same rows (a schedule, a sensitivity grid, a pivot beside a report) and `$`/`%`
+ * twins, an undated input beside a weaker row over years, and quarter totals filled only in the
+ * quarter-end columns of a monthly header (and their traps: empty line items in a list, a fiscal
+ * year off the calendar). Every formula carries its cache explicitly (closed forms), so nothing is
+ * recalculated.
  */
 object LayoutFixtures:
 
@@ -443,8 +443,12 @@ object LayoutFixtures:
         .text("B2", "LBO Model ($ in millions)")
         .text("K4", "Tax Schedule")
     ) { case (s, (c, y)) => s.n(s"${c}5", y, Some(fy)) }
-    val tax = Vector(7 -> "Losses Used", 9 -> "Ending Losses", 11 -> "Taxable Income", 14 -> "Losses Created")
-      .zipWithIndex
+    val tax = Vector(
+      7 -> "Losses Used",
+      9 -> "Ending Losses",
+      11 -> "Taxable Income",
+      14 -> "Losses Created"
+    ).zipWithIndex
       .foldLeft(head) { case (s, ((r, t), i)) =>
         Vector("M", "N", "O", "P").zipWithIndex.foldLeft(s.text(s"K$r", t)) { case (acc, (c, j)) =>
           acc.n(s"$c$r", 3.0 + i + j)
@@ -462,8 +466,11 @@ object LayoutFixtures:
     ).foldLeft(tax) { case (s, (r, t)) => s.text(s"C$r", t) }
     val model = years.zipWithIndex.foldLeft(debt) { case (s, ((c, _), i)) =>
       val b = 300.0 - 40 * i
-      s.n(s"${c}10", b).n(s"${c}11", -40).fx(s"${c}12", s"${c}10+${c}11", b - 40)
-        .n(s"${c}15", 150).fx(s"${c}16", s"${c}15", 150)
+      s.n(s"${c}10", b)
+        .n(s"${c}11", -40)
+        .fx(s"${c}12", s"${c}10+${c}11", b - 40)
+        .n(s"${c}15", 150)
+        .fx(s"${c}16", s"${c}15", 150)
     }
     val rYears = Vector("G", "H", "I", "J").zip(2024 to 2027)
     val rHead = rYears.foldLeft(
@@ -558,7 +565,14 @@ object LayoutFixtures:
     ).foldLeft(pivot.text("G5", "FY2024").text("H5", "FY2025")) { case (s, (r, t)) =>
       s.text(s"F$r", t)
     }
-    val values = Vector(7 -> (900, 960), 8 -> (300, 330), 11 -> (500, 520), 12 -> (150, 160), 15 -> (400, 440), 16 -> (150, 170))
+    val values = Vector(
+      7 -> (900, 960),
+      8 -> (300, 330),
+      11 -> (500, 520),
+      12 -> (150, 160),
+      15 -> (400, 440),
+      16 -> (150, 170)
+    )
     val sheet = values.foldLeft(report) { case (s, (r, (a, b))) => s.n(s"G$r", a).n(s"H$r", b) }
     Workbook(Vector(sheet))
 
