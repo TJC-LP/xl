@@ -15,7 +15,7 @@ import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.numfmt.NumFmt
 
 /**
- * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): twenty-one made-up
+ * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): twenty-two made-up
  * workbooks, each built around a layout that defeats a plain row-label x column-header match —
  * block headings over generic row labels, quarter subtotals labelled by their quarter-end month, a
  * year group header over months, year headers shown by a number format, a link chain, a sheet wider
@@ -888,11 +888,72 @@ object LayoutFixtures:
       s.n(s"${c}9", ms.map(rev).sum).n(s"${c}10", ms.map(opex).sum).n(s"${c}11", 4.6 - 0.2 * q)
     }
 
+  // inchmore also holds quarter-end-only rows that only coincidentally equal a sum of three months
+  // of another row (`Site count` = `New hires`, zero `Dividends declared` = zero `Other income`):
+  // they stay months
   private def inchmore: Workbook =
-    Workbook(Vector(quarterly("Net Revenue", "Inchmore Dairy", "($ in thousands)")))
+    val hires = Vector(1, 1, 1, 2, 1, 1, 1, 2, 2, 1, 1, 1)
+    val base = quarterly("Net Revenue", "Inchmore Dairy", "($ in thousands)")
+      .text("B13", "New hires")
+      .text("B14", "Site count")
+      .text("B15", "Other income")
+      .text("B16", "Dividends declared")
+    val monthly = (1 to 12).foldLeft(base) { (s, m) =>
+      s.n(s"${col(2 + m)}13", hires(m - 1)).n(s"${col(2 + m)}15", 0)
+    }
+    val sheet = (1 to 4).foldLeft(monthly) { (s, q) =>
+      val c = col(2 + 3 * q)
+      s.n(s"${c}14", ((3 * q - 3) until 3 * q).map(hires).sum).n(s"${c}16", 0)
+    }
+    Workbook(Vector(sheet))
 
   private def kelsall: Workbook =
     Workbook(Vector(quarterly("Revenue", "Kelsall Mills", "Year ended 30 June ($ in thousands)")))
+
+  // --- marchbank: an empty `Europe` over an indented total row; market blocks ending at a total
+  //     row; region blocks whose `Operating income` and `Net income` are ordinary line items -----
+
+  private def marchbank: Workbook =
+    val years = Vector("C", "D", "E").zip(Vector("FY2024", "FY2025", "FY2026"))
+    def sheet(base: Sheet, labels: Vector[(Int, String)], rows: Vector[(Int, String, Double)]) =
+      val head = (labels :+ (2 -> "Marchbank Cycles")).foldLeft(
+        years.foldLeft(base) { case (s, (c, h)) => s.text(s"${c}4", h) }
+      ) { case (s, (r, t)) => s.text(s"B$r", t) }
+      rows.foldLeft(head) { case (s, (r, t, base)) =>
+        years.map(_._1).zipWithIndex.foldLeft(s.text(s"B$r", t)) { case (acc, (c, i)) =>
+          acc.n(s"$c$r", base + 10.0 * i)
+        }
+      }
+    val sales = sheet(
+      Sheet("Sales"),
+      Vector(6 -> "Europe"),
+      Vector((5, "North America", 510.0), (7, "  Total revenue", 510.0), (9, "EBITDA", 90.0))
+    )
+    val markets = sheet(
+      Sheet("Markets"),
+      Vector(5 -> "Construction", 8 -> "Automotive"),
+      Vector(
+        (6, "Volume", 4000.0),
+        (7, "Revenue", 1600.0),
+        (9, "Volume", 3500.0),
+        (10, "Revenue", 1400.0),
+        (11, "Total volume", 7500.0),
+        (12, "Total revenue", 3000.0)
+      )
+    )
+    val regions = sheet(
+      Sheet("Regions"),
+      Vector(5 -> "North", 10 -> "South"),
+      Vector(
+        (6, "  Revenue", 200.0),
+        (7, "  Operating income", 40.0),
+        (8, "  Net income", 25.0),
+        (11, "  Revenue", 150.0),
+        (12, "  Operating income", 24.0),
+        (13, "  Net income", 14.0)
+      )
+    )
+    Workbook(Vector(sales, markets, regions))
 
   /** `(file name, workbook)` for every layout fixture. */
   val all: Vector[(String, () => Workbook)] = Vector(
@@ -916,7 +977,8 @@ object LayoutFixtures:
     "glenrock_segments.xlsx" -> (() => glenrock),
     "holloway_regions.xlsx" -> (() => holloway),
     "inchmore_summary.xlsx" -> (() => inchmore),
-    "kelsall_fy_summary.xlsx" -> (() => kelsall)
+    "kelsall_fy_summary.xlsx" -> (() => kelsall),
+    "marchbank_sales_model.xlsx" -> (() => marchbank)
   )
 
   /** Write every layout fixture into `dir` (created if missing). */

@@ -990,22 +990,14 @@
     {
       "id": "lr54",
       "question": "Holloway South total revenue FY2025",
-      "expect": "answer",
-      "file": "holloway_regions.xlsx",
-      "sheet": "Regions",
-      "cell": "D13",
-      "value": 90.0,
-      "tests": "round 3: a total row that ends its block keeps the block's heading"
+      "expect": "not_found",
+      "tests": "round 4: a total row takes no words from a heading, even when it ends the block (the narrower rule failed on an empty region over an indented total)"
     },
     {
       "id": "lr55",
       "question": "Holloway North total revenue FY2026",
-      "expect": "answer",
-      "file": "holloway_regions.xlsx",
-      "sheet": "Regions",
-      "cell": "E8",
-      "value": 150.0,
-      "tests": "round 3: same, first block"
+      "expect": "not_found",
+      "tests": "round 4: a total row takes no words from a heading, even when it ends the block (the narrower rule failed on an empty region over an indented total)"
     },
     {
       "id": "lr56",
@@ -1052,6 +1044,74 @@
       "cell": "E5",
       "value": 86.0,
       "tests": "round 3 twin: the monthly row answers the month; the unread quarterly namesake under 'Quarterly' is no answer"
+    },
+    {
+      "id": "lr61",
+      "question": "Marchbank Europe total revenue FY2025",
+      "expect": "not_found",
+      "tests": "round 4 trap: an indented total row is no child that makes the empty 'Europe' open a block"
+    },
+    {
+      "id": "lr62",
+      "question": "Marchbank Europe revenue FY2025",
+      "expect": "not_found",
+      "tests": "round 4 trap: same"
+    },
+    {
+      "id": "lr63",
+      "question": "Marchbank automotive total revenue FY2025",
+      "expect": "not_found",
+      "tests": "round 4 trap: the grand total after the last market block takes no market name"
+    },
+    {
+      "id": "lr64",
+      "question": "Marchbank automotive revenue FY2025",
+      "expect": "answer",
+      "file": "marchbank_sales_model.xlsx",
+      "sheet": "Markets",
+      "cell": "D10",
+      "value": 1410.0,
+      "tests": "round 4 twin: the block's own revenue row"
+    },
+    {
+      "id": "lr65",
+      "question": "Marchbank North operating income FY2026",
+      "expect": "answer",
+      "file": "marchbank_sales_model.xlsx",
+      "sheet": "Regions",
+      "cell": "E7",
+      "value": 60.0,
+      "tests": "round 4: 'Operating income' is an ordinary line item under its region"
+    },
+    {
+      "id": "lr66",
+      "question": "Marchbank South net income FY2025",
+      "expect": "answer",
+      "file": "marchbank_sales_model.xlsx",
+      "sheet": "Regions",
+      "cell": "D13",
+      "value": 24.0,
+      "tests": "round 4: same, 'Net income'"
+    },
+    {
+      "id": "lr67",
+      "question": "Inchmore site count Sep 2026",
+      "expect": "answer",
+      "file": "inchmore_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "K14",
+      "value": 5.0,
+      "tests": "round 4: a quarter-end-only row that only coincidentally sums another row's months stays its month"
+    },
+    {
+      "id": "lr68",
+      "question": "Inchmore dividends declared Jun 2026",
+      "expect": "answer",
+      "file": "inchmore_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "H16",
+      "value": 0.0,
+      "tests": "round 4: all-zero quarter-end values are no quarter totals"
     }
   ]
 }
