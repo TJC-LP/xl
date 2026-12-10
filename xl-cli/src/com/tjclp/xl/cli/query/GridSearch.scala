@@ -118,6 +118,9 @@ object GridSearch:
   val UnmatchedFactor: Double = 0.8
   val MaxUnmatched: Int = 2
 
+  /** The first word of a roll-up row label. */
+  private val rollUpText = "(?i)^\\s*(?:total|consolidated)\\b".r
+
   /** An outline mark before a heading (`II.`, `a)`, `3.`), dropped from the heading's words. */
   private val outlineMark = "(?i)^\\s*(?:[ivxlc]+|[a-z]|\\d{1,2})[.)]\\s+".r
 
@@ -415,6 +418,9 @@ object GridSearch:
         )
         .nextOption()
 
+    /** A roll-up row: `Total …`, `Consolidated …`. */
+    def rollUp(l: Lab): Boolean = rollUpText.findPrefixOf(l.text).isDefined
+
     /** A child indented deeper than its label (or in a column right of it). */
     def deeper(child: Lab, l: Lab): Boolean =
       child.col > l.col || indentOf(child) > indentOf(l)
@@ -429,7 +435,8 @@ object GridSearch:
      */
     def listItem(l: Lab): Boolean =
       val below = labs.get((l.row + 1, l.col)).filter(_.textual)
-      val opens = childOf(l).exists(deeper(_, l)) || record(l.row - 1, l.col).isEmpty ||
+      val opens = childOf(l).exists(c => deeper(c, l) && !rollUp(c)) ||
+        record(l.row - 1, l.col).isEmpty ||
         outlineMark.findPrefixOf(l.text).isDefined
       val repeated = below.exists { b =>
         labsByColKey
@@ -558,16 +565,12 @@ object GridSearch:
     }
     def contextOf(l: Lab): Context = contexts.getOrElse((l.row, l.col), noContext)
 
-    val rollUp = "(?i)^\\s*(?:total|net|group|operating|consolidated)\\b".r
-
     /**
-     * The words a row's heading covers for it: none for a roll-up row (`Total …`, `Net …`, `Group
-     * …`, `Operating …`) unless the heading's block ends at it (a blank row or the sheet's end
-     * after it): a total that sums the blocks above it is not named by the last block's heading.
+     * The words a row's heading covers for it: none for a roll-up row (`Total …`, `Consolidated
+     * …`): a total that sums the blocks above it is not named by the last block's heading.
      */
     def headingCover(row: Lab, context: Context): Vector[String] =
-      val endsBlock = row.row >= bottom || blankRows.contains(row.row + 1)
-      if rollUp.findPrefixOf(row.text).isDefined && !endsBlock then Vector.empty
+      if rollUp(row) then Vector.empty
       else context.heading.fold(Vector.empty[String])(coverTokens)
 
     // How often each label text repeats in its column (a data column, not a label column)
@@ -707,9 +710,12 @@ object GridSearch:
             if ok then inRow else Map.empty
           def sumOfMonths(r: Int): Boolean =
             val quarters = sparse(r).filter((c, _) => numberAt(r, c).isDefined)
-            quarters.nonEmpty && labs.get((r, labelCol)).filter(_.textual).exists { _ =>
+            // Not all zero, and the summed row shares a word with this one (`Revenue` and `Net
+            // Revenue`): a coincidental sum (`Site count` = `New hires`) is no quarter total
+            quarters.exists((c, _) => numberAt(r, c).exists(_ != 0)) &&
+            labs.get((r, labelCol)).filter(_.textual).exists { l =>
               labsByCol.getOrElse(labelCol, Vector.empty).exists { m =>
-                m.row != r && quarters.forall { (c, i) =>
+                m.row != r && m.tokens.exists(l.tokens.contains) && quarters.forall { (c, i) =>
                   val parts =
                     Vector(i - 2, i - 1, i).flatMap(byIndex.get).flatMap(numberAt(m.row, _))
                   numberAt(r, c).exists(v =>
