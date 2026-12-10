@@ -15,16 +15,17 @@ import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.numfmt.NumFmt
 
 /**
- * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): twenty-two made-up
- * workbooks, each built around a layout that defeats a plain row-label x column-header match —
- * block headings over generic row labels, quarter subtotals labelled by their quarter-end month, a
- * year group header over months, year headers shown by a number format, a link chain, a sheet wider
- * than 200 columns, SUMIFS over names, TEXT() headers, hidden blocks, a data table, and tables side
- * by side on the same rows (a schedule, a sensitivity grid, a pivot beside a report) and `$`/`%`
- * twins, an undated input beside a weaker row over years, and quarter totals filled only in the
- * quarter-end columns of a monthly header (and their traps: empty line items in a list, roll-up
- * rows after segment blocks, a quarter row named unlike its monthly row, a fiscal year off the
- * calendar). Every formula carries its cache explicitly (closed forms), so nothing is recalculated.
+ * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): twenty-three
+ * made-up workbooks, each built around a layout that defeats a plain row-label x column-header
+ * match — block headings over generic row labels, quarter subtotals labelled by their quarter-end
+ * month, a year group header over months, year headers shown by a number format, a link chain, a
+ * sheet wider than 200 columns, SUMIFS over names, TEXT() headers, hidden blocks, a data table, and
+ * tables side by side on the same rows (a schedule, a sensitivity grid, a pivot beside a report)
+ * and `$`/`%` twins, an undated input beside a weaker row over years, and quarter totals filled
+ * only in the quarter-end columns of a monthly header (and their traps: empty line items in a list,
+ * roll-up rows after segment blocks, a quarter row named unlike its monthly row, a fiscal year off
+ * the calendar). Every formula carries its cache explicitly (closed forms), so nothing is
+ * recalculated.
  */
 object LayoutFixtures:
 
@@ -889,21 +890,23 @@ object LayoutFixtures:
     }
 
   // inchmore also holds quarter-end-only rows that only coincidentally equal a sum of three months
-  // of another row (`Site count` = `New hires`, zero `Dividends declared` = zero `Other income`):
-  // they stay months
+  // of another row (`Site count` and `Total sites` = `Total new hires`, zero `Dividends declared` =
+  // zero `Other income`): they stay months
   private def inchmore: Workbook =
     val hires = Vector(1, 1, 1, 2, 1, 1, 1, 2, 2, 1, 1, 1)
     val base = quarterly("Net Revenue", "Inchmore Dairy", "($ in thousands)")
-      .text("B13", "New hires")
+      .text("B13", "Total new hires")
       .text("B14", "Site count")
       .text("B15", "Other income")
       .text("B16", "Dividends declared")
+      .text("B17", "Total sites")
     val monthly = (1 to 12).foldLeft(base) { (s, m) =>
       s.n(s"${col(2 + m)}13", hires(m - 1)).n(s"${col(2 + m)}15", 0)
     }
     val sheet = (1 to 4).foldLeft(monthly) { (s, q) =>
       val c = col(2 + 3 * q)
-      s.n(s"${c}14", ((3 * q - 3) until 3 * q).map(hires).sum).n(s"${c}16", 0)
+      val sum = ((3 * q - 3) until 3 * q).map(hires).sum
+      s.n(s"${c}14", sum).n(s"${c}16", 0).n(s"${c}17", sum)
     }
     Workbook(Vector(sheet))
 
@@ -955,6 +958,30 @@ object LayoutFixtures:
     )
     Workbook(Vector(sales, markets, regions))
 
+  // --- norbury: region blocks, then roll-ups named `… total` and a `Grand total` row --------
+
+  private def norbury: Workbook =
+    val years = Vector("C", "D", "E").zip(Vector("FY2024", "FY2025", "FY2026"))
+    val rows = Vector(
+      (6, "Product", 100.0),
+      (7, "Service", 40.0),
+      (9, "Product", 60.0),
+      (10, "Service", 25.0),
+      (11, "Product total", 160.0),
+      (12, "Service total", 65.0),
+      (13, "Revenue total", 225.0),
+      (15, "Grand total revenue", 240.0)
+    )
+    val head = years.foldLeft(
+      Sheet("Regions").text("B2", "Norbury Dairy").text("B5", "North").text("B8", "South")
+    ) { case (s, (c, h)) => s.text(s"${c}4", h) }
+    val sheet = rows.foldLeft(head) { case (s, (r, t, base)) =>
+      years.map(_._1).zipWithIndex.foldLeft(s.text(s"B$r", t)) { case (acc, (c, i)) =>
+        acc.n(s"$c$r", base + 5.0 * i)
+      }
+    }
+    Workbook(Vector(sheet))
+
   /** `(file name, workbook)` for every layout fixture. */
   val all: Vector[(String, () => Workbook)] = Vector(
     "larkspur_monthly_model.xlsx" -> (() => larkspur),
@@ -978,7 +1005,8 @@ object LayoutFixtures:
     "holloway_regions.xlsx" -> (() => holloway),
     "inchmore_summary.xlsx" -> (() => inchmore),
     "kelsall_fy_summary.xlsx" -> (() => kelsall),
-    "marchbank_sales_model.xlsx" -> (() => marchbank)
+    "marchbank_sales_model.xlsx" -> (() => marchbank),
+    "norbury_regions.xlsx" -> (() => norbury)
   )
 
   /** Write every layout fixture into `dir` (created if missing). */
