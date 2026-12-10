@@ -387,6 +387,9 @@ object GridSearch:
         .filter(l => l.textual && l.tokens.contains("total"))
         .groupMap(_.col)(_.tokens.toSet)
 
+    lazy val labsByCol: Map[Int, Vector[Lab]] =
+      labs.values.toVector.filter(_.textual).groupBy(_.col)
+
     lazy val labsByColKey: Map[(Int, String), Vector[Lab]] =
       labs.values.toVector.groupBy(l => (l.col, l.key))
 
@@ -656,7 +659,8 @@ object GridSearch:
     // A title note naming a fiscal year end other than December (`Fiscal year ending June 30`,
     // `FYE July 31`): its quarters are not calendar quarters
     val offCalendarYear: Boolean =
-      val note = "(?i)(?:year\\s+end(?:s|ed|ing)?|fye)\\s*:?\\s*([a-z]+)".r
+      val note =
+        "(?i)(?:year\\s+end(?:s|ed|ing)?|fy\\s+end(?:s|ed|ing)?|fye)\\s*:?\\s*(?:\\d{1,2}(?:st|nd|rd|th)?\\s+)?([a-z]+)".r
       grid.rows.iterator
         .take(UnitRows)
         .flatMap(_.iterator)
@@ -666,6 +670,17 @@ object GridSearch:
           Vector("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov")
             .exists(m.startsWith)
         )
+
+    /**
+     * Whether a row fills at least two quarter-end month columns of a monthly header row, each
+     * after its two months, and no other month column of it.
+     */
+    def quarterEndOnly(headerRow: Int, row: Int): Boolean =
+      val months = plainMonths.getOrElse(headerRow, Map.empty)
+      val byIndex = months.map((c, i) => i -> c)
+      val inRow = months.filter((c, _) => record(row, c).isDefined)
+      inRow.count((c, _) => numberAt(row, c).isDefined) >= 2 &&
+      inRow.forall((_, i) => i % 3 == 2 && Vector(i - 1, i - 2).forall(byIndex.contains))
 
     def numberAt(row: Int, col: Int): Option[BigDecimal] =
       record(row, col).flatMap(_.value match
@@ -692,8 +707,8 @@ object GridSearch:
             if ok then inRow else Map.empty
           def sumOfMonths(r: Int): Boolean =
             val quarters = sparse(r).filter((c, _) => numberAt(r, c).isDefined)
-            quarters.nonEmpty && labs.get((r, labelCol)).filter(_.textual).exists { l =>
-              labsByColKey.getOrElse((labelCol, l.key), Vector.empty).exists { m =>
+            quarters.nonEmpty && labs.get((r, labelCol)).filter(_.textual).exists { _ =>
+              labsByCol.getOrElse(labelCol, Vector.empty).exists { m =>
                 m.row != r && quarters.forall { (c, i) =>
                   val parts =
                     Vector(i - 2, i - 1, i).flatMap(byIndex.get).flatMap(numberAt(m.row, _))
@@ -802,55 +817,72 @@ object GridSearch:
           l.col == col && l.period.exists(lp => lp.hasTime && p.merge(lp).isEmpty)
         )
       )
-      core.filterNot(_ => contradicted).map { corePeriod =>
-        val all = head +: (below ++ parents)
-        val merged =
-          parents.foldLeft(corePeriod)((p, l) => l.period.flatMap(p.merge).getOrElse(p))
-        // A quarter over its months (`Q3 2025` merged over `Jul | Aug | Sep`) is the months' group,
-        // not their period: it names the column only when it is the column's own cell (`Sep-25 /
-        // Q3 2025`)
-        val ownQuarter = all.exists(l => l.period.exists(_.quarter.isDefined) && !spread(l, col))
-        val period =
-          if merged.month.isDefined && merged.quarter.isDefined && !ownQuarter then
-            merged.copy(quarter = None)
-          else merged
-        // A month column's cadence, when no label of the stack names a quarter: a quarterly
-        // column is also its quarter; a quarter subtotal is the quarter, not the month; a year
-        // total is the year
-        // A subtotal or year total holds nothing its month column lacks: a repeated month under
-        // another scenario, span or word (`Mar-25 / Budget` after `Mar-25 / Actual`) stays its month
-        // A quarter-end month column of a row of quarter totals (see `quarterTotalsRow`) is the
-        // quarter, as a subtotal is
-        val cadence =
-          if all.exists(_.period.exists(_.quarter.isDefined)) then None
-          else
-            all
-              .find(_.period.exists(_.month.isDefined))
-              .flatMap { m =>
-                cadences
-                  .get((m.row, m.col))
-                  .collect {
-                    case (k, refCol) if k == Cadence.Quarterly || {
-                          val own = columnWords(m.row, col, labelCol, xRow)
-                          own.subsetOf(columnWords(m.row, refCol, labelCol, xRow))
-                        } =>
-                      k
-                  }
-                  .orElse(
-                    Option.when(
-                      m.col == col && plainMonths.get(m.row).exists(_.contains(col)) &&
-                        quarterTotalsRow(m.row, xRow, labelCol)
-                    )(Cadence.Subtotal)
-                  )
-              }
-        def quarterOf(p: Period): Option[Int] = p.month.map(m => (m - 1) / 3 + 1)
-        val paced = cadence match
-          case Some(Cadence.Quarterly) => period.copy(quarter = quarterOf(period))
-          case Some(Cadence.Subtotal) => period.copy(quarter = quarterOf(period), month = None)
-          case Some(Cadence.AnnualTotal) => period.copy(quarter = None, month = None)
-          case None => period
-        Stack(head, below ++ parents, paced, all.flatMap(_.tokens).distinct)
-      }
+      core
+        .filterNot(_ => contradicted)
+        .map { corePeriod =>
+          val all = head +: (below ++ parents)
+          val merged =
+            parents.foldLeft(corePeriod)((p, l) => l.period.flatMap(p.merge).getOrElse(p))
+          // A quarter over its months (`Q3 2025` merged over `Jul | Aug | Sep`) is the months' group,
+          // not their period: it names the column only when it is the column's own cell (`Sep-25 /
+          // Q3 2025`)
+          val ownQuarter = all.exists(l => l.period.exists(_.quarter.isDefined) && !spread(l, col))
+          val period =
+            if merged.month.isDefined && merged.quarter.isDefined && !ownQuarter then
+              merged.copy(quarter = None)
+            else merged
+          // A month column's cadence, when no label of the stack names a quarter: a quarterly
+          // column is also its quarter; a quarter subtotal is the quarter, not the month; a year
+          // total is the year
+          // A subtotal or year total holds nothing its month column lacks: a repeated month under
+          // another scenario, span or word (`Mar-25 / Budget` after `Mar-25 / Actual`) stays its month
+          // A quarter-end month column of a row of quarter totals (see `quarterTotalsRow`) is the
+          // quarter, as a subtotal is
+          val cadence =
+            if all.exists(_.period.exists(_.quarter.isDefined)) then None
+            else
+              all
+                .find(_.period.exists(_.month.isDefined))
+                .flatMap { m =>
+                  cadences
+                    .get((m.row, m.col))
+                    .collect {
+                      case (k, refCol) if k == Cadence.Quarterly || {
+                            val own = columnWords(m.row, col, labelCol, xRow)
+                            own.subsetOf(columnWords(m.row, refCol, labelCol, xRow))
+                          } =>
+                        k
+                    }
+                    .orElse(
+                      Option.when(
+                        m.col == col && plainMonths.get(m.row).exists(_.contains(col)) &&
+                          quarterTotalsRow(m.row, xRow, labelCol)
+                      )(Cadence.Subtotal)
+                    )
+                }
+          def quarterOf(p: Period): Option[Int] = p.month.map(m => (m - 1) / 3 + 1)
+          val paced = cadence match
+            case Some(Cadence.Quarterly) => period.copy(quarter = quarterOf(period))
+            case Some(Cadence.Subtotal) => period.copy(quarter = quarterOf(period), month = None)
+            case Some(Cadence.AnnualTotal) => period.copy(quarter = None, month = None)
+            case None => period
+          // A quarter-end-only row under a `Quarterly` heading, with a namesake row elsewhere in its
+          // column (the monthly `Revenue`), that is not read as quarter totals (its months are not
+          // calendar quarters, or it sums no row) names neither its month nor a quarter: the column
+          // is no answer for it
+          val unreadQuarter = cadence.isEmpty && all
+            .find(_.period.exists(_.month.isDefined))
+            .exists(m => m.col == col && quarterEndOnly(m.row, xRow)) &&
+            labs.get((xRow, labelCol)).filter(_.textual).exists { l =>
+              labsByColKey.getOrElse((l.col, l.key), Vector.empty).exists(_.row != l.row) &&
+              contextOf(l).heading
+                .exists(h => h.tokens.exists(t => t == "quarterly" || t == "quarter"))
+            }
+          Option.unless(unreadQuarter)(
+            Stack(head, below ++ parents, paced, all.flatMap(_.tokens).distinct)
+          )
+        }
+        .flatten
 
     // Title rows: they cover non-finance words (`Acme Robotics`)
     val titleRecords =

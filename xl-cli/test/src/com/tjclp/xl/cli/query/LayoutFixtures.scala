@@ -15,7 +15,7 @@ import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.numfmt.NumFmt
 
 /**
- * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): nineteen made-up
+ * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): twenty-one made-up
  * workbooks, each built around a layout that defeats a plain row-label x column-header match —
  * block headings over generic row labels, quarter subtotals labelled by their quarter-end month, a
  * year group header over months, year headers shown by a number format, a link chain, a sheet wider
@@ -23,8 +23,8 @@ import com.tjclp.xl.styles.numfmt.NumFmt
  * by side on the same rows (a schedule, a sensitivity grid, a pivot beside a report) and `$`/`%`
  * twins, an undated input beside a weaker row over years, and quarter totals filled only in the
  * quarter-end columns of a monthly header (and their traps: empty line items in a list, roll-up
- * rows after segment blocks, a fiscal year off the calendar). Every formula carries its cache
- * explicitly (closed forms), so nothing is recalculated.
+ * rows after segment blocks, a quarter row named unlike its monthly row, a fiscal year off the
+ * calendar). Every formula carries its cache explicitly (closed forms), so nothing is recalculated.
  */
 object LayoutFixtures:
 
@@ -861,6 +861,39 @@ object LayoutFixtures:
     }
     Workbook(Vector(sheet))
 
+  // --- inchmore: monthly `Net Revenue`, a quarterly `Revenue` row under its own label (it sums
+  //     the monthly row), a quarter-end-only covenant row; kelsall: a June fiscal year shown in
+  //     calendar months (`Year ended 30 June`) ---------------------------------------------------
+
+  private def quarterly(name: String, title: String, note: String): Sheet =
+    def rev(m: Int) = 80 + 2 * m
+    def opex(m: Int) = 12 + m
+    val monthly = (1 to 12).foldLeft(
+      Sheet("Summary")
+        .text("B2", title)
+        .text("B3", note)
+        .text("B5", name)
+        .text("B6", "Opex")
+        .text("B8", "Quarterly")
+        .text("B9", "Revenue")
+        .text("B10", "Opex")
+        .text("B11", "Covenant leverage")
+    ) { (s, m) =>
+      val c = col(2 + m)
+      s.date(s"${c}4", eom(2026, m), monthYear).n(s"${c}5", rev(m)).n(s"${c}6", opex(m))
+    }
+    (1 to 4).foldLeft(monthly) { (s, q) =>
+      val ms = (3 * q - 2) to (3 * q)
+      val c = col(2 + 3 * q)
+      s.n(s"${c}9", ms.map(rev).sum).n(s"${c}10", ms.map(opex).sum).n(s"${c}11", 4.6 - 0.2 * q)
+    }
+
+  private def inchmore: Workbook =
+    Workbook(Vector(quarterly("Net Revenue", "Inchmore Dairy", "($ in thousands)")))
+
+  private def kelsall: Workbook =
+    Workbook(Vector(quarterly("Revenue", "Kelsall Mills", "Year ended 30 June ($ in thousands)")))
+
   /** `(file name, workbook)` for every layout fixture. */
   val all: Vector[(String, () => Workbook)] = Vector(
     "larkspur_monthly_model.xlsx" -> (() => larkspur),
@@ -881,7 +914,9 @@ object LayoutFixtures:
     "elmstead_fiscal_pl.xlsx" -> (() => elmstead),
     "fernhill_plan_model.xlsx" -> (() => fernhill),
     "glenrock_segments.xlsx" -> (() => glenrock),
-    "holloway_regions.xlsx" -> (() => holloway)
+    "holloway_regions.xlsx" -> (() => holloway),
+    "inchmore_summary.xlsx" -> (() => inchmore),
+    "kelsall_fy_summary.xlsx" -> (() => kelsall)
   )
 
   /** Write every layout fixture into `dir` (created if missing). */
