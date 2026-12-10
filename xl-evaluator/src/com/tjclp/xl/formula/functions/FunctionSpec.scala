@@ -116,7 +116,22 @@ enum ArrayArguments derives CanEqual:
  */
 enum ArrayLift derives CanEqual:
   case Off
-  case On(slots: Option[Set[Int]], rangeRefs: Boolean)
+  case On(slots: Option[Set[Int]], rangeRefs: Boolean, constants: Boolean = true)
+
+  /** Whether a plain cell lifts this call over an array constant (see [[keepingConstants]]). */
+  def constantsLift: Boolean = this match
+    case on: ArrayLift.On => on.constants
+    case ArrayLift.Off => true
+
+  /**
+   * #1154: in a plain cell this call keeps the first element of an array constant in a lifted slot
+   * instead of lifting over it (`SUM(INDEX(B1:B3,{1,3}))` is `B1`, not `B1+B3`, in Excel's legacy
+   * evaluation, as are VLOOKUP, HLOOKUP and XLOOKUP; MATCH and XMATCH lift). An array formula lifts
+   * as before.
+   */
+  def keepingConstants: ArrayLift = this match
+    case on: ArrayLift.On => on.copy(constants = false)
+    case ArrayLift.Off => ArrayLift.Off
 
 object ArrayLift:
   /** Every scalar slot lifts; range references lift like arrays. */

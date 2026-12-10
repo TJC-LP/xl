@@ -186,11 +186,28 @@ class ArrayLiftingLawsSpec extends ScalaCheckSuite:
   )
 
   test("the lifted roster is pinned: 82 functions with their slot policies") {
-    val byPolicy = lifted.groupMap(_.flags.lift)(_.name.toUpperCase).view.mapValues(_.toSet).toMap
+    // #1154: INDEX, VLOOKUP, HLOOKUP and XLOOKUP lift as these policies do in an array formula
+    // and keep an array constant's first element in a plain cell; the roster compares the slots
+    val byPolicy = lifted
+      .groupMap(spec =>
+        spec.flags.lift match
+          case on: ArrayLift.On => on.copy(constants = true)
+          case other => other
+      )(_.name.toUpperCase)
+      .view
+      .mapValues(_.toSet)
+      .toMap
     assertEquals(byPolicy.getOrElse(ArrayLift.all, Set.empty), liftedAll)
     assertEquals(byPolicy.getOrElse(ArrayLift.arraysOnly, Set.empty), liftedArraysOnly)
     assertEquals(byPolicy.getOrElse(ArrayLift.slots(0), Set.empty), liftedFirstSlot)
     assertEquals(lifted.size, 82)
+  }
+
+  test("#1154: the functions that keep an array constant's first element in a plain cell") {
+    assertEquals(
+      lifted.filter(!_.flags.lift.constantsLift).map(_.name.toUpperCase).toSet,
+      Set("INDEX", "VLOOKUP", "HLOOKUP", "XLOOKUP")
+    )
   }
 
   test("the excluded functions do not lift") {
@@ -324,7 +341,7 @@ class ArrayLiftingLawsSpec extends ScalaCheckSuite:
   private def liftsAt(template: String): Boolean =
     parseCall(template.replace("#", "Z9:Z10")).exists { call =>
       call.spec.flags.lift match
-        case ArrayLift.On(slots, _) =>
+        case ArrayLift.On(slots, _, _) =>
           call.spec.argSpec.scalarSlots(call.args).map(_._1).zipWithIndex.exists { (slot, i) =>
             containsRange(slot) && slots.forall(_.contains(i))
           }

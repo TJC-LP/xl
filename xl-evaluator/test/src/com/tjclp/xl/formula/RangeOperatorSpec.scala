@@ -286,8 +286,6 @@ class RangeOperatorSpec extends FunSuite:
     ("E8", "SUM(A1:CHOOSE(1,5,B2))", E("#VALUE!")),
     ("E9", "ROWS(A1:INDEX(A:A,3))", N("3")),
     ("E10", "SUM(A1:B1:C3)", N("666")),
-    ("E11", "SUM(INDEX(B1:C3,{1;2},1))", N("30")),
-    ("E12", "SUM(INDEX(B1:B3,{1;2}))", N("30")),
     ("E13", "SUM($A$1:INDEX($A:$A,COUNTA($A:$A)))", N("6")),
     ("E14", "COLUMNS(A1:INDEX(C1:C3,2))", N("3")),
     ("E15", "SUM(A1:INDEX(C1:C3,2))", N("333")),
@@ -309,6 +307,12 @@ class RangeOperatorSpec extends FunSuite:
     ("F5", "B1:INDEX(B1:B3,3)", E("#VALUE!")),
     ("G2", "A1:INDEX(B1:B3,3)", E("#VALUE!"))
   )
+
+  test("#1154: a plain cell's INDEX keeps an array constant's first element, as Excel does") {
+    // LibreOffice lifts these (30); Excel for Mac 16.115.3's legacy evaluation gives B1 (10)
+    assertEquals(plain("E11", "SUM(INDEX(B1:C3,{1;2},1))"), Right(N("10")))
+    assertEquals(plain("E12", "SUM(INDEX(B1:B3,{1;2}))"), Right(N("10")))
+  }
 
   test("GH-713: computed ranges agree with LibreOffice") {
     libreOffice.foreach((at, formula, expected) =>
