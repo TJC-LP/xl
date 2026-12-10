@@ -872,21 +872,12 @@
     {
       "id": "lr39",
       "question": "Elmstead revenue Dec 2025",
-      "expect": "ambiguous",
-      "reason": "close_scores",
-      "mustInclude": [
-        {
-          "file": "elmstead_fiscal_pl.xlsx",
-          "sheet": "PL",
-          "cell": "H5"
-        },
-        {
-          "file": "elmstead_fiscal_pl.xlsx",
-          "sheet": "PL",
-          "cell": "H8"
-        }
-      ],
-      "tests": "fix 4 twin: off the calendar the quarter-end-only row stays a month reading, so the month question lists both rows"
+      "expect": "answer",
+      "file": "elmstead_fiscal_pl.xlsx",
+      "sheet": "PL",
+      "cell": "H5",
+      "value": 90.0,
+      "tests": "fix 4 twin: off the calendar the quarter-end-only 'Revenue' under 'Quarterly' (a namesake of the monthly row) is no answer; the monthly row answers the month"
     },
     {
       "id": "lr40",
@@ -1015,6 +1006,52 @@
       "cell": "E8",
       "value": 150.0,
       "tests": "round 3: same, first block"
+    },
+    {
+      "id": "lr56",
+      "question": "Inchmore revenue Sep 2026",
+      "expect": "answer",
+      "file": "inchmore_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "K5",
+      "value": 98.0,
+      "tests": "round 3: the quarterly 'Revenue' row sums the monthly 'Net Revenue' row, so its Sep-26 cell is Q3, not the month"
+    },
+    {
+      "id": "lr57",
+      "question": "Inchmore revenue Q3 2026",
+      "expect": "answer",
+      "file": "inchmore_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "K9",
+      "value": 288.0,
+      "tests": "round 3: the quarter total"
+    },
+    {
+      "id": "lr58",
+      "question": "Inchmore covenant leverage Sep 2026",
+      "expect": "answer",
+      "file": "inchmore_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "K11",
+      "value": 4.0,
+      "tests": "round 3 twin: a quarter-end-only row with no namesake keeps its month"
+    },
+    {
+      "id": "lr59",
+      "question": "Kelsall revenue Q1 2026",
+      "expect": "not_found",
+      "tests": "round 3 trap: 'Year ended 30 June' names a June fiscal year: no calendar quarter reading"
+    },
+    {
+      "id": "lr60",
+      "question": "Kelsall revenue Mar 2026",
+      "expect": "answer",
+      "file": "kelsall_fy_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "E5",
+      "value": 86.0,
+      "tests": "round 3 twin: the monthly row answers the month; the unread quarterly namesake under 'Quarterly' is no answer"
     }
   ]
 }
