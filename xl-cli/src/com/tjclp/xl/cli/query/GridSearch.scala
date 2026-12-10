@@ -382,6 +382,11 @@ object GridSearch:
         ownEmpty && labelsBelow && !sameBlock
       }
 
+    lazy val totalsByCol: Map[Int, Vector[Set[String]]] =
+      labs.values.toVector
+        .filter(l => l.textual && l.tokens.contains("total"))
+        .groupMap(_.col)(_.tokens.toSet)
+
     lazy val labsByColKey: Map[(Int, String), Vector[Lab]] =
       labs.values.toVector.groupBy(l => (l.col, l.key))
 
@@ -395,19 +400,35 @@ object GridSearch:
       l.textual && l.tokens.nonEmpty && ((l.col + 1) to lastCol).exists(dataCell(l.row, _))
 
     /**
-     * A line item with no values inside a list of rows, not a heading: the row right above is a
-     * labelled data row in the same column at the same indent, and the label right below is not
-     * indented deeper. Unless that label below starts a repeated block (it also sits right below
+     * The first row label below a label (within three rows), in its column or up to two right of
+     * it: its child. Header cells (a bare period) are skipped.
+     */
+    def childOf(l: Lab): Option[Lab] =
+      ((l.row + 1) to math.min(l.row + 3, bottom)).iterator
+        .flatMap(r =>
+          (l.col to math.min(l.col + 2, lastCol)).iterator
+            .flatMap(c => labs.get((r, c)))
+            .find(x => x.textual && x.tokens.nonEmpty)
+        )
+        .nextOption()
+
+    /** A child indented deeper than its label (or in a column right of it). */
+    def deeper(child: Lab, l: Lab): Boolean =
+      child.col > l.col || indentOf(child) > indentOf(l)
+
+    /**
+     * A label with no values in its table is a heading only when it opens a block: the label below
+     * it is indented deeper, the cell above it is empty (a blank row, a header row), it carries an
+     * outline mark (`II.`), or the label below starts a repeated block (it also sits right below
      * another label with no values and other words: `Construction / Volume` after `Overall /
-     * Volume`).
+     * Volume`). Otherwise it is a line item with no values inside a list of rows (`Europe` between
+     * `North America` and `Asia Pacific`, `Warranty` after `Logistics`, `EMEA` after `  Canada`).
      */
     def listItem(l: Lab): Boolean =
-      val indent = indentOf(l)
-      val above = labs.get((l.row - 1, l.col))
       val below = labs.get((l.row + 1, l.col)).filter(_.textual)
-      above.exists(a => labelledDataRow(a) && indentOf(a) == indent) &&
-      below.forall(b => indentOf(b) <= indent) &&
-      !below.exists { b =>
+      val opens = childOf(l).exists(deeper(_, l)) || record(l.row - 1, l.col).isEmpty ||
+        outlineMark.findPrefixOf(l.text).isDefined
+      val repeated = below.exists { b =>
         labsByColKey
           .getOrElse((b.col, b.key), Vector.empty)
           .exists(o =>
@@ -419,6 +440,7 @@ object GridSearch:
                 )
           )
       }
+      !opens && !repeated
 
     def asHeading(l: Lab): Option[Lab] =
       analyse(outlineMark.replaceFirstIn(l.text, ""))
@@ -480,6 +502,13 @@ object GridSearch:
             .dropWhile(blankRows.contains)
             .forall(r => !blankRows.contains(r))
         }
+        // A heading whose children are indented stops at the first row back at its own indent
+        .filter { h =>
+          !childOf(h).exists(deeper(_, h)) ||
+          ((h.row + 1) to l.row).forall(r =>
+            labs.get((r, h.col)).filter(_.textual).forall(x => indentOf(x) > indentOf(h))
+          )
+        }
 
     /**
      * The words a heading or parent row covers: a word it names only to exclude it (`Net of Cash`,
@@ -526,12 +555,16 @@ object GridSearch:
     }
     def contextOf(l: Lab): Context = contexts.getOrElse((l.row, l.col), noContext)
 
+    val rollUp = "(?i)^\\s*(?:total|net|group|operating|consolidated)\\b".r
+
     /**
-     * The words a row's heading covers for it: none for a `Total …` row (a total sums the blocks
-     * above it; the last block's heading does not name it).
+     * The words a row's heading covers for it: none for a roll-up row (`Total …`, `Net …`, `Group
+     * …`, `Operating …`) unless the heading's block ends at it (a blank row or the sheet's end
+     * after it): a total that sums the blocks above it is not named by the last block's heading.
      */
     def headingCover(row: Lab, context: Context): Vector[String] =
-      if row.tokens.contains("total") then Vector.empty
+      val endsBlock = row.row >= bottom || blankRows.contains(row.row + 1)
+      if rollUp.findPrefixOf(row.text).isDefined && !endsBlock then Vector.empty
       else context.heading.fold(Vector.empty[String])(coverTokens)
 
     // How often each label text repeats in its column (a data column, not a label column)
@@ -938,7 +971,13 @@ object GridSearch:
       val excluded =
         (context.parent.toList ++ context.heading.toList).flatMap(excludedWords).toVector
       val excludedRow = terms.exists(t => matches(t, row.tokens) && matches(t, excluded))
+      // `total` left open is no near match when a `Total …` row of the same words sits in the
+      // label's column (`Revenue` under `Software` beside `Total revenue`)
+      val totalSibling = unmatched.contains("total") && totalsByCol
+        .getOrElse(row.col, Vector.empty)
+        .exists(t => row.tokens.forall(t.contains))
       val near = unmatched.nonEmpty && unmatched.size <= MaxUnmatched && !excludedRow &&
+        !totalSibling &&
         unmatched.forall(soft) && !(freeOpen && (bySheet.nonEmpty || byFile.nonEmpty)) &&
         breakdownOpen(unmatched, cellWords) &&
         Labels.hardExtras(scored, row.tokens).isEmpty &&

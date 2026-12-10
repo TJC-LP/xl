@@ -907,6 +907,114 @@
       "cell": "K12",
       "value": 21.0,
       "tests": "fix 4 twin: the monthly EBITDA row, not the quarter total in the same column"
+    },
+    {
+      "id": "lr42",
+      "question": "Fernhill trade net sales FY2025",
+      "expect": "not_found",
+      "tests": "round 3 trap: the first item under a heading, with no values, heads nothing; a roll-up row takes no heading words"
+    },
+    {
+      "id": "lr43",
+      "question": "Fernhill returns marketing FY2025",
+      "expect": "not_found",
+      "tests": "round 3 trap: the second of two empty items heads nothing"
+    },
+    {
+      "id": "lr44",
+      "question": "Fernhill returns operating costs FY2025",
+      "expect": "not_found",
+      "tests": "round 3 trap: same, the roll-up row"
+    },
+    {
+      "id": "lr45",
+      "question": "Fernhill Atlantic revenue FY2026",
+      "expect": "not_found",
+      "tests": "round 3 trap: an empty item after indented sub-rows heads nothing"
+    },
+    {
+      "id": "lr46",
+      "question": "Fernhill Atlantic group revenue FY2026",
+      "expect": "not_found",
+      "tests": "round 3 trap: same"
+    },
+    {
+      "id": "lr47",
+      "question": "Fernhill marketing FY2025",
+      "expect": "answer",
+      "file": "fernhill_plan_model.xlsx",
+      "sheet": "Plan",
+      "cell": "D15",
+      "value": 64.2,
+      "tests": "round 3 twin: the row itself"
+    },
+    {
+      "id": "lr48",
+      "question": "Fernhill group revenue FY2026",
+      "expect": "answer",
+      "file": "fernhill_plan_model.xlsx",
+      "sheet": "Plan",
+      "cell": "E22",
+      "value": 570.0,
+      "tests": "round 3 twin: the roll-up row itself"
+    },
+    {
+      "id": "lr49",
+      "question": "Glenrock support headcount FY2025",
+      "expect": "not_found",
+      "tests": "round 3 trap: a segment name with no values above consolidated rows names none of them"
+    },
+    {
+      "id": "lr50",
+      "question": "Glenrock analytics headcount FY2025",
+      "expect": "not_found",
+      "tests": "round 3 trap: a heading with indented children stops at the first row back at its indent"
+    },
+    {
+      "id": "lr51",
+      "question": "Glenrock analytics total revenue FY2025",
+      "expect": "not_found",
+      "tests": "round 3 trap: 'total' asked, a 'Total revenue' row exists: the segment's own revenue row is no near match"
+    },
+    {
+      "id": "lr52",
+      "question": "Glenrock analytics revenue FY2025",
+      "expect": "answer",
+      "file": "glenrock_segments.xlsx",
+      "sheet": "Segments",
+      "cell": "D9",
+      "value": 100.0,
+      "tests": "round 3 twin: the indented child keeps its heading"
+    },
+    {
+      "id": "lr53",
+      "question": "Glenrock headcount FY2025",
+      "expect": "answer",
+      "file": "glenrock_segments.xlsx",
+      "sheet": "Segments",
+      "cell": "D14",
+      "value": 420.0,
+      "tests": "round 3 twin: the consolidated row itself"
+    },
+    {
+      "id": "lr54",
+      "question": "Holloway South total revenue FY2025",
+      "expect": "answer",
+      "file": "holloway_regions.xlsx",
+      "sheet": "Regions",
+      "cell": "D13",
+      "value": 90.0,
+      "tests": "round 3: a total row that ends its block keeps the block's heading"
+    },
+    {
+      "id": "lr55",
+      "question": "Holloway North total revenue FY2026",
+      "expect": "answer",
+      "file": "holloway_regions.xlsx",
+      "sheet": "Regions",
+      "cell": "E8",
+      "value": 150.0,
+      "tests": "round 3: same, first block"
     }
   ]
 }
