@@ -15,16 +15,16 @@ import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.numfmt.NumFmt
 
 /**
- * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): sixteen made-up
+ * The layout fixtures of the second `xl query` eval (`questions-layouts.json`): nineteen made-up
  * workbooks, each built around a layout that defeats a plain row-label x column-header match —
  * block headings over generic row labels, quarter subtotals labelled by their quarter-end month, a
  * year group header over months, year headers shown by a number format, a link chain, a sheet wider
  * than 200 columns, SUMIFS over names, TEXT() headers, hidden blocks, a data table, and tables side
  * by side on the same rows (a schedule, a sensitivity grid, a pivot beside a report) and `$`/`%`
  * twins, an undated input beside a weaker row over years, and quarter totals filled only in the
- * quarter-end columns of a monthly header (and their traps: empty line items in a list, a fiscal
- * year off the calendar). Every formula carries its cache explicitly (closed forms), so nothing is
- * recalculated.
+ * quarter-end columns of a monthly header (and their traps: empty line items in a list, roll-up
+ * rows after segment blocks, a fiscal year off the calendar). Every formula carries its cache
+ * explicitly (closed forms), so nothing is recalculated.
  */
 object LayoutFixtures:
 
@@ -781,6 +781,86 @@ object LayoutFixtures:
     }
     Workbook(Vector(sheet))
 
+  // --- fernhill: empty line items as the first item under a heading, two in a row, and after
+  //     indented sub-rows; roll-up rows (`Net sales`, `Operating costs`, `Group revenue`) ---------
+
+  private def fernhill: Workbook =
+    val years = Vector("C", "D", "E").zip(Vector("FY2024", "FY2025", "FY2026"))
+    val rows = Vector(
+      (7, "Direct", 300.0),
+      (8, "Web", 120.0),
+      (9, "Net sales", 420.0),
+      (12, "Production", 200.0),
+      (15, "Marketing", 60.0),
+      (16, "Operating costs", 260.0),
+      (18, "Pacific", 500.0),
+      (19, "  Japan", 400.0),
+      (20, "  Korea", 100.0),
+      (22, "Group revenue", 500.0)
+    )
+    val empty = Vector(5 -> "Sales by channel", 6 -> "Trade", 11 -> "Costs by function")
+      ++ Vector(13 -> "Freight", 14 -> "Returns", 21 -> "Atlantic")
+    val head = (years.foldLeft(
+      Sheet("Plan").text("B2", "Fernhill Outdoor").text("B3", "($ in thousands)")
+    ) { case (s, (c, h)) => s.text(s"${c}4", h) })
+    val labelled = empty.foldLeft(head) { case (s, (r, t)) => s.text(s"B$r", t) }
+    val sheet = rows.foldLeft(labelled) { case (s, (r, t, base)) =>
+      years.map(_._1).zipWithIndex.foldLeft(s.text(s"B$r", t)) { case (acc, (c, i)) =>
+        acc.n(s"$c$r", base * (1 + 0.07 * i))
+      }
+    }
+    Workbook(Vector(sheet))
+
+  // --- glenrock: segment blocks with indented children, then a segment name with no values above
+  //     the consolidated rows (totals, headcount) ------------------------------------------------
+
+  private def glenrock: Workbook =
+    val years = Vector("C", "D", "E").zip(Vector("FY2024", "FY2025", "FY2026"))
+    val rows = Vector(
+      (6, "  Revenue", 200.0),
+      (7, "  Gross profit", 70.0),
+      (9, "  Revenue", 90.0),
+      (10, "  Gross profit", 60.0),
+      (12, "Total revenue", 290.0),
+      (13, "Total gross profit", 130.0),
+      (14, "Headcount", 410.0)
+    )
+    val head = years.foldLeft(
+      Sheet("Segments")
+        .text("B2", "Glenrock Systems")
+        .text("B5", "Instruments")
+        .text("B8", "Analytics")
+        .text("B11", "Support")
+    ) { case (s, (c, h)) => s.text(s"${c}4", h) }
+    val sheet = rows.foldLeft(head) { case (s, (r, t, base)) =>
+      years.map(_._1).zipWithIndex.foldLeft(s.text(s"B$r", t)) { case (acc, (c, i)) =>
+        acc.n(s"$c$r", base + 10.0 * i)
+      }
+    }
+    Workbook(Vector(sheet))
+
+  // --- holloway: region blocks that each end at their total row --------------------------------
+
+  private def holloway: Workbook =
+    val years = Vector("C", "D", "E").zip(Vector("FY2024", "FY2025", "FY2026"))
+    val rows = Vector(
+      (6, "Product", 100.0),
+      (7, "Service", 40.0),
+      (8, "Total revenue", 140.0),
+      (11, "Product", 60.0),
+      (12, "Service", 25.0),
+      (13, "Total revenue", 85.0)
+    )
+    val head = years.foldLeft(
+      Sheet("Regions").text("B2", "Holloway Foods").text("B5", "North").text("B10", "South")
+    ) { case (s, (c, h)) => s.text(s"${c}4", h) }
+    val sheet = rows.foldLeft(head) { case (s, (r, t, base)) =>
+      years.map(_._1).zipWithIndex.foldLeft(s.text(s"B$r", t)) { case (acc, (c, i)) =>
+        acc.n(s"$c$r", base + 5.0 * i)
+      }
+    }
+    Workbook(Vector(sheet))
+
   /** `(file name, workbook)` for every layout fixture. */
   val all: Vector[(String, () => Workbook)] = Vector(
     "larkspur_monthly_model.xlsx" -> (() => larkspur),
@@ -798,7 +878,10 @@ object LayoutFixtures:
     "zinnia_lbo_model.xlsx" -> (() => zinnia),
     "birchwood_summary_pl.xlsx" -> (() => birchwood),
     "ashgrove_segments.xlsx" -> (() => ashgrove),
-    "elmstead_fiscal_pl.xlsx" -> (() => elmstead)
+    "elmstead_fiscal_pl.xlsx" -> (() => elmstead),
+    "fernhill_plan_model.xlsx" -> (() => fernhill),
+    "glenrock_segments.xlsx" -> (() => glenrock),
+    "holloway_regions.xlsx" -> (() => holloway)
   )
 
   /** Write every layout fixture into `dir` (created if missing). */
