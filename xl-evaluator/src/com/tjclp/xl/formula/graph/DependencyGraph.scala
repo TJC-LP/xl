@@ -875,7 +875,7 @@ object DependencyGraph:
   private[xl] def fromWorkbookDependencyIndex(
     workbook: com.tjclp.xl.workbooks.Workbook
   ): QualifiedDependencyIndex =
-    fromWorkbookDependencyIndexWithParses(workbook)._1
+    buildDependencyIndex(workbook, keepParses = false)._1
 
   /**
    * #864: [[fromWorkbookDependencyIndex]] and the parses of the formulas that [[dynamicCells]] will
@@ -890,6 +890,12 @@ object DependencyGraph:
    */
   private[xl] def fromWorkbookDependencyIndexWithParses(
     workbook: com.tjclp.xl.workbooks.Workbook
+  ): (QualifiedDependencyIndex, FormulaParses) =
+    buildDependencyIndex(workbook, keepParses = true)
+
+  private def buildDependencyIndex(
+    workbook: com.tjclp.xl.workbooks.Workbook,
+    keepParses: Boolean
   ): (QualifiedDependencyIndex, FormulaParses) =
     val kept = scala.collection.mutable.HashMap.empty[QualifiedRef, (String, TExpr[?])]
     val keepTokens = FunctionRegistry.dynamicFunctionNames ++
@@ -914,8 +920,9 @@ object DependencyGraph:
               case scala.util.Left(_) => ()
               case scala.util.Right(expr) =>
                 val dependent = QualifiedRef(sheet.name, cellRef)
-                val upperText = expression.toUpperCase(java.util.Locale.ROOT)
-                if keepTokens.exists(upperText.contains) then kept(dependent) = (expression, expr)
+                if keepParses then
+                  val upperText = expression.toUpperCase(java.util.Locale.ROOT)
+                  if keepTokens.exists(upperText.contains) then kept(dependent) = (expression, expr)
                 val ranges = scala.collection.mutable.HashSet.empty[(SheetName, ARef, ARef)]
                 val recordRange: (SheetName, CellRange) => Set[QualifiedRef] =
                   (targetSheet, range) =>
