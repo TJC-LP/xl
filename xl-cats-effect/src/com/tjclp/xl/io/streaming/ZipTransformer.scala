@@ -1,17 +1,27 @@
 package com.tjclp.xl.io.streaming
 
-import cats.effect.Sync
-import cats.syntax.all.*
-import java.io.{ByteArrayInputStream, ByteArrayOutputStream, FileInputStream, FileOutputStream}
+import java.io.{
+  BufferedInputStream,
+  BufferedOutputStream,
+  ByteArrayInputStream,
+  ByteArrayOutputStream,
+  FileInputStream,
+  FileOutputStream,
+  FilterInputStream
+}
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files as JFiles, Path}
 import java.util.zip.{ZipEntry, ZipFile, ZipInputStream, ZipOutputStream}
+
+import scala.collection.mutable
+import scala.util.Using
+
+import cats.effect.Sync
+
 import com.tjclp.xl.addressing.{ARef, CellRange}
 import com.tjclp.xl.cells.CellValue
 import com.tjclp.xl.ooxml.{ContentTypes, OutputFileMode, Relationships, XmlSecurity, XmlUtil}
 import com.tjclp.xl.styles.CellStyle
-import scala.collection.mutable
-import scala.util.Using
 
 /**
  * ZIP-level transformer for streaming worksheet modifications.
@@ -159,7 +169,7 @@ object ZipTransformer:
     worksheetMetadata: StreamingTransform.WorksheetMetadata,
     updatedStylesXml: Option[String] = None
   ): F[TransformResult] =
-    Sync[F].delay {
+    Sync[F].blocking {
       transformWithMetadataSync(
         source,
         output,
@@ -212,7 +222,6 @@ object ZipTransformer:
   /**
    * Synchronous implementation of transform with worksheet metadata.
    */
-  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
   private def transformWithMetadataSync(
     source: Path,
     output: Path,
@@ -221,26 +230,44 @@ object ZipTransformer:
     worksheetMetadata: StreamingTransform.WorksheetMetadata,
     updatedStylesXml: Option[String]
   ): TransformResult =
-    updatedStylesXml match
-      case Some(stylesXml) =>
-        transformZipWithMetadata(
-          source,
-          output,
-          worksheetPath,
-          stylesXml,
-          patches,
-          worksheetMetadata
-        )
-      case None =>
-        transformZipNoStyleChangesWithMetadata(
-          source,
-          output,
-          worksheetPath,
-          patches,
-          worksheetMetadata
-        )
+    val target = normalizeWorksheetPath(worksheetPath)
+    val parent = Option(output.getParent).getOrElse(Path.of("."))
+    val tempPath = JFiles.createTempFile(parent, ".xl-stream-", ".tmp")
 
-    TransformResult(patches.size.toLong, 0)
+    try
+      Using.resources(
+        new ZipInputStream(new BufferedInputStream(JFiles.newInputStream(source), bufferSize)),
+        new ZipOutputStream(new BufferedOutputStream(JFiles.newOutputStream(tempPath), bufferSize))
+      ) { (zipIn, zipOut) =>
+        zipOut.setLevel(1)
+        val entries = Iterator.continually(Option(zipIn.getNextEntry)).takeWhile(_.nonEmpty).flatten
+        entries.foreach { entry =>
+          (entry.getName, updatedStylesXml) match
+            case ("xl/styles.xml", Some(styles)) =>
+              writeEntry(zipOut, entry.getName, styles.getBytes(StandardCharsets.UTF_8))
+              zipIn.closeEntry()
+            case (`target`, _) =>
+              transformWorksheetEntryWithMetadata(zipIn, zipOut, target, patches, worksheetMetadata)
+            case _ => copyEntryDroppingCalcChain(zipIn, zipOut, entry)
+        }
+      }
+
+      OutputFileMode.prepare(tempPath, output) // GH-868: umask mode, or the replaced file's
+      try
+        JFiles.move(
+          tempPath,
+          output,
+          java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+          java.nio.file.StandardCopyOption.ATOMIC_MOVE
+        )
+      catch
+        case _: java.nio.file.AtomicMoveNotSupportedException =>
+          JFiles.move(tempPath, output, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      TransformResult(patches.size.toLong, 0)
+    catch
+      case e: Exception =>
+        JFiles.deleteIfExists(tempPath)
+        throw e
 
   /**
    * Synchronous implementation of streaming style transform.
@@ -482,149 +509,32 @@ object ZipTransformer:
         JFiles.deleteIfExists(tempPath)
         throw e
 
-  /**
-   * Transform ZIP file with worksheet metadata, modifying both styles.xml and worksheet.
-   *
-   * Used when both styles and structural elements (cols, mergeCells) need modification.
-   */
-  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-  private def transformZipWithMetadata(
-    source: Path,
-    output: Path,
-    worksheetPath: String,
-    stylesXml: String,
-    patches: Map[ARef, StreamingTransform.CellPatch],
-    worksheetMetadata: StreamingTransform.WorksheetMetadata
-  ): Unit =
-    val normalizedWorksheetPath = normalizeWorksheetPath(worksheetPath)
-
-    val parent = Option(output.getParent).getOrElse(Path.of("."))
-    val tempPath = JFiles.createTempFile(parent, ".xl-stream-", ".tmp")
-
-    try
-      val zipIn = new ZipInputStream(new FileInputStream(source.toFile))
-      val zipOut = new ZipOutputStream(new FileOutputStream(tempPath.toFile))
-      zipOut.setLevel(1)
-
-      try
-        var entry = zipIn.getNextEntry
-        while entry != null do
-          val entryName = entry.getName
-
-          if entryName == "xl/styles.xml" then
-            writeEntry(zipOut, entryName, stylesXml.getBytes(StandardCharsets.UTF_8))
-            zipIn.closeEntry()
-          else if entryName == normalizedWorksheetPath then
-            val transformed = transformWorksheetEntryWithMetadata(zipIn, patches, worksheetMetadata)
-            writeEntry(zipOut, entryName, transformed)
-            zipIn.closeEntry()
-          else copyEntryDroppingCalcChain(zipIn, zipOut, entry)
-
-          entry = zipIn.getNextEntry
-      finally
-        zipIn.close()
-        zipOut.close()
-
-      OutputFileMode.prepare(tempPath, output) // GH-868: umask mode, or the replaced file's
-      try
-        JFiles.move(
-          tempPath,
-          output,
-          java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-          java.nio.file.StandardCopyOption.ATOMIC_MOVE
-        )
-      catch
-        case _: java.nio.file.AtomicMoveNotSupportedException =>
-          JFiles.move(tempPath, output, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-    catch
-      case e: Exception =>
-        JFiles.deleteIfExists(tempPath)
-        throw e
+  private val bufferSize = 64 * 1024
 
   /**
-   * Transform ZIP file with worksheet metadata, without modifying styles.xml.
-   *
-   * Used for structural changes (cols, mergeCells) without style changes.
+   * A metadata rewrite must reach the worksheet tail (e.g. existing merges). Let SAX pull directly
+   * from the current ZIP entry, whose EOF is a hard boundary. The parser closes its input even at
+   * normal EOF, so shield the archive from close. Batch the XML writer's many tiny writes before
+   * compression and drain that buffer before moving to the next entry.
    */
-  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-  private def transformZipNoStyleChangesWithMetadata(
-    source: Path,
-    output: Path,
-    worksheetPath: String,
-    patches: Map[ARef, StreamingTransform.CellPatch],
-    worksheetMetadata: StreamingTransform.WorksheetMetadata
-  ): Unit =
-    val normalizedWorksheetPath = normalizeWorksheetPath(worksheetPath)
-
-    val parent = Option(output.getParent).getOrElse(Path.of("."))
-    val tempPath = JFiles.createTempFile(parent, ".xl-stream-", ".tmp")
-
-    try
-      val zipIn = new ZipInputStream(new FileInputStream(source.toFile))
-      val zipOut = new ZipOutputStream(new FileOutputStream(tempPath.toFile))
-      zipOut.setLevel(1)
-
-      try
-        var entry = zipIn.getNextEntry
-        while entry != null do
-          val entryName = entry.getName
-
-          if entryName == normalizedWorksheetPath then
-            val transformed = transformWorksheetEntryWithMetadata(zipIn, patches, worksheetMetadata)
-            writeEntry(zipOut, entryName, transformed)
-            zipIn.closeEntry()
-          else copyEntryDroppingCalcChain(zipIn, zipOut, entry)
-
-          entry = zipIn.getNextEntry
-      finally
-        zipIn.close()
-        zipOut.close()
-
-      OutputFileMode.prepare(tempPath, output) // GH-868: umask mode, or the replaced file's
-      try
-        JFiles.move(
-          tempPath,
-          output,
-          java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-          java.nio.file.StandardCopyOption.ATOMIC_MOVE
-        )
-      catch
-        case _: java.nio.file.AtomicMoveNotSupportedException =>
-          JFiles.move(tempPath, output, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-    catch
-      case e: Exception =>
-        JFiles.deleteIfExists(tempPath)
-        throw e
-
-  /**
-   * Transform worksheet entry with metadata (cols, mergeCells, row properties).
-   *
-   * Note: Early-abort is disabled when worksheet metadata is present because we need to properly
-   * read the entire file to collect existing merges and emit the corrected cols/mergeCells
-   * elements.
-   */
-  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
   private def transformWorksheetEntryWithMetadata(
     zipIn: ZipInputStream,
+    zipOut: ZipOutputStream,
+    name: String,
     patches: Map[ARef, StreamingTransform.CellPatch],
     worksheetMetadata: StreamingTransform.WorksheetMetadata
-  ): Array[Byte] =
-    // Read entry into buffer first (SAX doesn't work well with ZipInputStream)
-    val entryBuffer = new ByteArrayOutputStream()
-    val buffer = new Array[Byte](8192)
-    var read = zipIn.read(buffer)
-    while read != -1 do
-      entryBuffer.write(buffer, 0, read)
-      read = zipIn.read(buffer)
-
-    val entryBytes = entryBuffer.toByteArray
-
-    // Never use early-abort with worksheet metadata - we need to process the entire file
-    // to properly collect existing merges and emit the corrected structural elements
-    val entryIn = new ByteArrayInputStream(entryBytes)
-    val baos = new ByteArrayOutputStream()
-    StreamingTransform.transformWorksheetWithMetadata(entryIn, baos, patches, worksheetMetadata)
-    baos.toByteArray
+  ): Unit =
+    val input = new FilterInputStream(zipIn):
+      override def close(): Unit = ()
+    val output = new BufferedOutputStream(zipOut, bufferSize)
+    val entry = new ZipEntry(name)
+    entry.setTime(0L)
+    entry.setMethod(ZipEntry.DEFLATED)
+    zipOut.putNextEntry(entry)
+    StreamingTransform.transformWorksheetWithMetadata(input, output, patches, worksheetMetadata)
+    output.flush()
+    zipOut.closeEntry()
+    zipIn.closeEntry()
 
   /**
    * Transform worksheet entry using streaming transform with early-abort optimization.
@@ -632,8 +542,7 @@ object ZipTransformer:
    * For patches targeting only early rows, this aborts SAX parsing after processing target rows and
    * splices the remaining bytes directly (mergeCells, pageMargins, etc.).
    *
-   * Note: We read the entry into a buffer first because SAX parsers don't work well with
-   * ZipInputStream directly - they may try to close/read past the entry.
+   * This path retains the original bytes so the early-abort transform can splice its suffix.
    */
   @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
   private def transformWorksheetEntry(

@@ -66,6 +66,22 @@ class XlsbSharedStringIndexSpec extends CatsEffectSuite:
     }
   }
 
+  test("read-ahead crosses offset and payload boundaries and bypasses oversized entries") {
+    dir { p =>
+      val values = Vector.tabulate(3000) { i =>
+        CellValue.Text(if i == 1000 then "Ω" * 32767 else s"row $i 😀")
+      }
+      XlsbSharedStringIndex.load("sst", input(sst(values)), fonts, ReaderConfig(), Some(p)).use {
+        index =>
+          IO.blocking {
+            values.indices.foreach(i => assertEquals(index.get(i), Some(values(i))))
+          } *> List(2047, 0, 1000, 2999, 2048, 3, 999, 1001).parTraverse_ { i =>
+            IO.blocking(assertEquals(index.get(i), Some(values(i))))
+          }
+      }
+    }
+  }
+
   test(
     "incomplete, over-counted and under-counted SSTs fail during acquisition and remove both spills"
   ) {

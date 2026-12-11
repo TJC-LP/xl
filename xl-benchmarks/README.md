@@ -24,6 +24,7 @@ This module provides comprehensive benchmarks to:
 
 ### Run Specific Benchmark Suite
 ```bash
+./mill xl-benchmarks.runJmh ".*StreamingBenchmark.*"  # XLSX and XLSB row streams
 ./mill xl-benchmarks.runJmh ".*ReadWrite.*"    # Read/Write operations
 ./mill xl-benchmarks.runJmh ".*Patch.*"        # Patch operations
 ./mill xl-benchmarks.runJmh ".*Style.*"        # Style operations
@@ -49,6 +50,31 @@ This module provides comprehensive benchmarks to:
 ```
 
 ## Benchmark Suites
+
+### StreamingBenchmark
+
+Measure complete ExcelIO operations on 100,000 rows of eight cells. Each trial creates a
+temporary input file and checks the full and range cell counts before timing starts.
+
+| Method | Work included |
+| --- | --- |
+| `readRows` | Open the workbook and count every occupied cell |
+| `readTail` | Read B:C for the final 10% of rows, including the scan to reach them |
+| `writeRows` | Generate rows in chunks of 256, write the worksheet body and assemble the ZIP |
+
+The `numeric` case writes eight numbers. The `mixed` case writes six numbers, a boolean and
+one of 64 labels. The `unique` case changes the label on every row. Both formats use the
+default writer settings. For XLSX, the shared string table grows with distinct labels.
+For XLSB, string lookup uses temporary files.
+
+To compare revisions, use the same JDK, heap, temporary volume and parameters. Run each
+revision separately with other builds stopped. JMH reports milliseconds per workbook.
+The GC profiler also reports allocation per operation.
+
+```bash
+./mill xl-benchmarks.runJmh -p format=xlsx,xlsb -p data=mixed -p rows=100000 \
+  -jvmArgs "-Xms512m -Xmx512m" -prof gc ".*StreamingBenchmark.*"
+```
 
 ### 1. ReadWriteBenchmark
 Tests read/write throughput for varying row counts (1k, 10k, 100k).

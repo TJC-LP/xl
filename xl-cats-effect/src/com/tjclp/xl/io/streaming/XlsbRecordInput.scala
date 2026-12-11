@@ -25,6 +25,7 @@ private[streaming] final class XlsbRecordInput(
   import XlsbRecordInput.Header
 
   private val scratch = new Array[Byte](8192)
+  private val view = ByteBuffer.wrap(scratch).order(ByteOrder.LITTLE_ENDIAN)
   private var offset = 0L
   def position: Long = offset
   private var extensionEnds = List.empty[Int]
@@ -76,10 +77,25 @@ private[streaming] final class XlsbRecordInput(
     if h.size < 8 then Left(invalid(h.offset, "truncated cell header"))
     else
       in.mark(4)
-      val prefix = in.readNBytes(4)
+      val n = in.readNBytes(scratch, 0, 4)
       in.reset()
-      if prefix.length != 4 then Left(invalid(h.offset, "truncated cell column"))
-      else Right(ByteBuffer.wrap(prefix).order(ByteOrder.LITTLE_ENDIAN).getInt(0))
+      if n != 4 then Left(invalid(h.offset, "truncated cell column"))
+      else Right(view.getInt(0))
+
+  def fitsScratch(h: Header): Boolean = h.size <= scratch.length
+
+  /**
+   * The row scanner decodes each record before the next read. Borrow the discard buffer for small
+   * records, including row headers with column spans. The result is invalidated by the next input
+   * operation. Large payloads retain the incremental allocation of readNBytes.
+   */
+  def readTransient(h: Header, max: Int = Int.MaxValue): XLResult[Biff12.Record] =
+    if !fitsScratch(h) then if h.size > max then prefix(h, max) else read(h)
+    else
+      val n = in.readNBytes(scratch, 0, h.size)
+      offset += n
+      if n < h.size then Left(invalid(h.offset, "truncated record payload"))
+      else Right(new Biff12.Record(h.kind, path, 0, view, 0, n.min(max), h.offset))
 
   def atEnd: Boolean = in.read() < 0
 

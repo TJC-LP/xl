@@ -37,9 +37,18 @@ private[xl] final class Biff12Out private (out: ByteArrayOutputStream):
       byte(value | 0x80)
       variable(value >>> 7)
 
-  def record(kind: Int, payload: Array[Byte] = Array.emptyByteArray): Unit =
+  def recordHeader(kind: Int, size: Int): Unit =
     variable(kind)
-    variable(payload.length)
+    variable(size)
+
+  /** A full Cell record. The caller appends exactly valueSize bytes of scalar data. */
+  def cellHeader(kind: Int, col: Int, xf: Int, valueSize: Int): Unit =
+    recordHeader(kind, 8 + valueSize)
+    int(col)
+    int(xf)
+
+  def record(kind: Int, payload: Array[Byte] = Array.emptyByteArray): Unit =
+    recordHeader(kind, payload.length)
     bytes(payload)
 
 private[xl] object Biff12Out:

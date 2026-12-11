@@ -280,10 +280,15 @@ private[xl] object XlsbRowWriter:
           throw XLException(XLError.InvalidRow(row0, "out-of-order or off-grid streamed row"))
         drainBefore(row0, out)
         lastRow = row0
-        val cols = (row.cells.keysIterator ++ row.cellStyles.iterator.collect {
-          case (col, id) if styles.indices.contains(id) => col
-        }).toVector.distinct.sorted
-        val stored = cols.map { col =>
+        val cols =
+          if styles.isEmpty || row.cellStyles.isEmpty then row.cells.keysIterator.toArray
+          else
+            (row.cells.keysIterator ++ row.cellStyles.iterator.collect {
+              case (col, id) if styles.indices.contains(id) && !row.cells.contains(col) => col
+            }).toArray
+        java.util.Arrays.sort(cols)
+        val stored = Vector.tabulate(cols.length) { i =>
+          val col = cols(i)
           if col < 0 || col > Column.MaxIndex0 then
             throw XLException(
               XLError.InvalidWorkbook(s"off-grid column in streamed row ${row.rowIndex}")
@@ -331,12 +336,11 @@ private[xl] object XlsbRowWriter:
 
       private def rowBytes(row0: Int, stored: Vector[Cell]): XLResult[Array[Byte]] = boundary:
         val batch = groups.cells(row0, stored).fold(e => break(Left(e)), identity)
-        val cols = batch.map(_._1.col.index0)
-        if cols.nonEmpty then
+        val spans = XlsbWriter.rowSpans(batch)
+        if spans.nonEmpty then
           minRow = minRow.min(row0); maxRow = row0
-          minCol = minCol.min(cols(0)); maxCol = maxCol.max(cols(cols.size - 1))
-        val spans =
-          cols.groupBy(_ / 1024).toVector.sortBy(_._1).map { (_, cs) => (cs(0), cs(cs.size - 1)) }
+          minCol = minCol.min(spans(0)._1)
+          maxCol = maxCol.max(spans(spans.size - 1)._2)
         val header = XlsbSheetLayout
           .rowHeader(sheet, row0, spans, Map.empty)
           .fold(e => break(Left(e)), identity)
@@ -348,7 +352,7 @@ private[xl] object XlsbRowWriter:
               .getOrElse(c.value match
                 case _: CellValue.DateTime => xfIds(styles.size)
                 case _ => 0)
-            val cellHeader = Biff12Out.encode(p => { p.int(c.col.index0); p.int(xf) })
+            def cellHeader = Biff12Out.encode(p => { p.int(c.col.index0); p.int(xf) })
             group match
               case Some(g) =>
                 val master = c.ref == g.range.start
@@ -381,8 +385,11 @@ private[xl] object XlsbRowWriter:
                     sst match
                       case Some(dict) =>
                         val id = dict.intern(payload).fold(e => break(Left(e)), identity)
-                        out.record(7, Biff12Out.encode(p => { p.bytes(cellHeader); p.int(id) }))
-                      case None => out.record(62, cellHeader ++ payload)
+                        out.cellHeader(7, c.col.index0, xf, 4)
+                        out.int(id)
+                      case None =>
+                        out.cellHeader(62, c.col.index0, xf, payload.length)
+                        out.bytes(payload)
                   case f: CellValue.Formula =>
                     out.bytes(
                       XlsbCalculation
@@ -390,10 +397,9 @@ private[xl] object XlsbRowWriter:
                         .fold(e => break(Left(e)), identity)
                     )
                   case _ =>
-                    out.bytes(
-                      XlsbWriter
-                        .literalRecord(c.value, cellHeader, false)
-                        .fold(e => break(Left(e)), identity)
-                    )
+                    XlsbWriter
+                      .writeLiteral(out, c.value, c.col.index0, xf, date1904 = false)
+                      .left
+                      .foreach(e => break(Left(e)))
           }
         })

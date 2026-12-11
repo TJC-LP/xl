@@ -173,6 +173,61 @@ class XlsbRowReaderSpec extends CatsEffectSuite:
       }
   }
 
+  test("a failed batch still exposes its complete rows before the typed error") {
+    val data = sheet(row(0) ++ rk(0, 1) ++ row(1) ++ rk(0, 2) ++ row(2) ++ rk(0, 3))
+    val limited = rows(resource(data), limit = cfg.copy(maxCellCount = 2))
+    for
+      prefix <- limited.take(2).compile.toList
+      all <- limited.attempt.compile.toList
+    yield
+      assertEquals(prefix.map(_.rowIndex), List(1, 2))
+      assertEquals(all.flatMap(_.toOption), prefix)
+      assertEquals(all.size, 3)
+      assert(all.lastOption.exists {
+        case Left(e: XLException) => e.error.isInstanceOf[XLError.SecurityError]
+        case _ => false
+      })
+  }
+
+  test("borrowed buffers preserve mixed compact cells and large inline text across batches") {
+    val expected = Vector.tabulate(300)(i => if i == 42 then "λ" * 5000 else s"text $i")
+    val body = expected.zipWithIndex.flatMap { (s, i) =>
+      val text = rec(6) { w => w.int(3); w.int(0); w.wideString(s) }
+      val compact = rec(13) { w => w.int(1); w.int((i << 2) | 2) }
+      row(i) ++ text ++ compact
+    }.toArray
+    rows(resource(sheet(body))).chunks.compile.toVector.map { chunks =>
+      assert(chunks.exists(_.size > 1))
+      val all = chunks.flatMap(_.toVector)
+      assertEquals(all.size, expected.size)
+      all.zipWithIndex.foreach { (r, i) =>
+        assertEquals(r.cells(3), CellValue.Text(expected(i)))
+        assertEquals(r.cells(4), CellValue.Number(i))
+        assertEquals(r.cellStyles, Map(4 -> 1))
+      }
+    }
+  }
+
+  test("small shared string references cannot accumulate a batch of large decoded strings") {
+    val ref = rec(7) { w => w.int(0); w.int(0); w.int(0) }
+    val data = sheet((0 until 20).flatMap(i => row(i) ++ ref).toArray)
+    val long = CellValue.Text("x" * 32767)
+    XlsbRowReader
+      .rows[IO](
+        "sheet",
+        resource(data),
+        _ => Some(long),
+        XlsbFormula.Context(),
+        Vector.empty,
+        1,
+        cfg
+      )
+      .chunks
+      .compile
+      .toList
+      .map(chunks => assertEquals(chunks.map(_.size), List.fill(20)(1)))
+  }
+
   test(
     "truncated framing, a stale range, physical cell-count and inflation limits surface typed errors"
   ) {

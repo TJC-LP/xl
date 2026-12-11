@@ -8,7 +8,7 @@ import fs2.{Chunk, Pull, Stream}
 import org.xml.sax.SAXParseException
 
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
-import com.tjclp.xl.cells.DateSystem
+import com.tjclp.xl.cells.{CellValue, DateSystem}
 import com.tjclp.xl.cli.contract.{CliError, CliException, ErrorCode, Location, Warning}
 import com.tjclp.xl.error.{XLError, XLException}
 import com.tjclp.xl.io.{ExcelIO, RowData, WorkbookFile}
@@ -85,6 +85,14 @@ final class StreamingSource private (
         StreamingSource.dense(recordsFor(sheet, Some(window)), sheet, window, st, system)
       )
       .handleErrorWith(e => Stream.raiseError[IO](located(sheet)(e)))
+
+  override private[read] def foldNumbers[A](sheet: SheetName, window: CellRange, initial: A)(
+    add: (A, BigDecimal) => A
+  ): IO[A] =
+    // Load the same parts as rows, in the same order, so malformed styles and metadata still fail.
+    val rows = recordsFor(sheet, Some(window))
+    (styles *> dateSystem *> StreamingSource.foldNumbers(rows, window, initial)(add))
+      .adaptError(located(sheet))
 
   def hiddenLines(sheet: SheetName, window: CellRange): IO[(Set[Int], Set[Int])] =
     IO.pure((Set.empty, Set.empty))
@@ -284,6 +292,36 @@ object StreamingSource:
     }
 
   /**
+   * Stats can skip holes and avoid building display records. The reader can repeat rows, so as in
+   * dense the first occurrence wins, even when it is empty. Preserve left-to-right order within
+   * each row because decimal addition may round. Probe dense columns directly and sort only the
+   * occupied keys of widely spaced cells.
+   */
+  private[read] def foldNumbers[A](streamed: Stream[IO, RowData], window: CellRange, initial: A)(
+    add: (A, BigDecimal) => A
+  ): IO[A] =
+    val cols = window.start.col.index0 to window.end.col.index0
+    val last = window.end.row.index1
+    def foldRow(acc: A, row: RowData): A =
+      def visit(state: A, col: Int): A =
+        row.cells.getOrElse(col, CellValue.Empty) match
+          case CellValue.Number(n) => add(state, n)
+          case CellValue.Formula(_, Some(CellValue.Number(n)), _) => add(state, n)
+          case _ => state
+      if row.cells.isEmpty then acc
+      else if row.cells.size * 4 >= cols.size then cols.foldLeft(acc)(visit)
+      else row.cells.keysIterator.filter(cols.contains).toArray.sorted.foldLeft(acc)(visit)
+
+    streamed
+      .takeWhile(_.rowIndex <= last)
+      .compile
+      .fold((window.start.row.index1, initial)) { (state, row) =>
+        if row.rowIndex < state._1 then state
+        else (row.rowIndex + 1, foldRow(state._2, row))
+      }
+      .map(_._2)
+
+  /**
    * The streamed rows of a window as dense records: every row of the window in order, the rows the
    * reader never emitted (no cells) filled with empty records, every column of the window present.
    */
@@ -315,9 +353,13 @@ object StreamingSource:
             )
           case None => CellRecord.empty(sheet, ref, hidden = None, None)
       }
+    // A sparse worksheet can omit nearly a million rows. Bound both rows and cells per gap chunk.
+    val gapRows = (4096 / cols.size.max(1)).max(1).min(256)
     def gap(from: Int, until: Int): Pull[IO, Vector[CellRecord], Unit] =
       if from >= until then Pull.done
-      else Pull.output(Chunk.from((from until until).map(emptyRow)))
+      else
+        val end = (from + gapRows).min(until)
+        Pull.output(Chunk.from((from until end).map(emptyRow))) >> gap(end, until)
     def go(next: Int, s: Stream[IO, RowData]): Pull[IO, Vector[CellRecord], Unit] =
       s.pull.uncons1.flatMap {
         case Some((row, tail)) =>

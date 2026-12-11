@@ -1,5 +1,6 @@
 package com.tjclp.xl.io.streaming
 
+import java.io.{ByteArrayOutputStream, RandomAccessFile}
 import java.nio.file.{Files, Path}
 import java.time.LocalDateTime
 import java.util.concurrent.atomic.AtomicInteger
@@ -11,11 +12,11 @@ import cats.syntax.all.*
 import fs2.Stream
 import munit.CatsEffectSuite
 import com.tjclp.xl.addressing.{ARef, CellRange}
-import com.tjclp.xl.cells.{CellValue, FormulaKind}
+import com.tjclp.xl.cells.{CellError, CellValue, FormulaKind}
 import com.tjclp.xl.error.{XLError, XLException}
 import com.tjclp.xl.io.{ExcelIO, RowData}
 import com.tjclp.xl.ooxml.{Compression, SstPolicy, WriterConfig}
-import com.tjclp.xl.ooxml.xlsb.{Biff12, XlsbFormula, XlsbParts, XlsbStyles}
+import com.tjclp.xl.ooxml.xlsb.{Biff12, Biff12Out, XlsbFormula, XlsbParts, XlsbStyles}
 import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.numfmt.NumFmt
 
@@ -118,6 +119,49 @@ class XlsbRowWriterSpec extends CatsEffectSuite:
     }
   }
 
+  test("scalar records and column spans match BIFF12 bytes across sparse style-only cells") {
+    files { (path, spill) =>
+      val label = "🧮" * 40
+      val row = RowData(
+        2,
+        Map(
+          16383 -> CellValue.Error(CellError.NA),
+          1024 -> CellValue.Bool(true),
+          1023 -> CellValue.Number(BigDecimal("12.5")),
+          1070 -> CellValue.Text(label)
+        ),
+        Map(1023 -> 0, 2 -> 0, 9000 -> 1)
+      )
+      val expected = Biff12Out.encode { w =>
+        w.record(129)
+        w.record(145)
+        w.record(
+          0,
+          Biff12Out.encode { h =>
+            h.int(1); h.int(0); h.short(300); h.short(0); h.byte(0)
+            h.int(3); h.int(2); h.int(1023); h.int(1024); h.int(1070); h.int(16383); h.int(16383)
+          }
+        )
+        w.record(1, Biff12Out.encode { p => p.int(2); p.int(1) })
+        w.record(5, Biff12Out.encode { p => p.int(1023); p.int(1); p.double(12.5) })
+        w.record(4, Biff12Out.encode { p => p.int(1024); p.int(0); p.byte(1) })
+        w.record(6, Biff12Out.encode { p => p.int(1070); p.int(0); p.wideString(label) })
+        w.record(3, Biff12Out.encode { p => p.int(16383); p.int(0); p.byte(42) })
+        w.record(146)
+        w.record(130)
+      }
+      XlsbRowWriter.write(
+        path,
+        Vector(Input("Data", 1, Stream.emit[IO, RowData](row), Some(None))),
+        Vector(CellStyle.default.withNumFmt(NumFmt.Percent)),
+        cfg.copy(sstPolicy = SstPolicy.Never),
+        Some(spill)
+      ) *> IO.blocking(entries(path) { z =>
+        assertEquals(part(z, "xl/worksheets/sheet1.bin").toVector, expected.toVector)
+      })
+    }
+  }
+
   test("streamed SST deduplicates complete payloads, compares collisions, and Never emits inline") {
     files { (path, spill) =>
       // These two UTF-16LE payloads have the same Arrays.hashCode.
@@ -154,6 +198,29 @@ class XlsbRowWriterSpec extends CatsEffectSuite:
         wb.fold(e => fail(e.message), identity).sheets(0).cells.iterator.map(_.value).toVector,
         Vector("⁁", "ł", "⁁", "ł", "⁁").map(CellValue.Text.apply)
       )
+    }
+  }
+
+  test("SST collisions span buffered and flushed entries, including an oversized string") {
+    files { (_, spill) =>
+      IO.blocking {
+        Using.resource(new RandomAccessFile(spill.resolve("dictionary").toFile, "rw")) { file =>
+          val dict = new XlsbDiskStrings(file)
+          val large = "Ω" * 32767
+          val unique = Vector("⁁", large, "ł") ++ Vector.tabulate(2400)(i => s"item $i")
+          def check(i: Int): Unit =
+            val payload = Biff12Out.encode { w => w.byte(0); w.wideString(unique(i)) }
+            assertEquals(dict.intern(payload), Right(i))
+          // The two short labels have identical hashes. The large record forces the first
+          // onto disk before the second enters the write buffer.
+          List(0, 1, 2, 0, 2, 1).foreach(check)
+          unique.indices.drop(3).foreach(check)
+          List(0, 2, 0, 1, 3, 1500).foreach(check)
+          val out = new ByteArrayOutputStream()
+          dict.emit(out)
+          assertEquals(XlsbParts.strings("sst", out.toByteArray, 32767), Right(unique))
+        }
+      }
     }
   }
 
