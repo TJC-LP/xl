@@ -951,29 +951,32 @@ object ArrayArithmetic:
     val readCost = operands.foldLeft(1) { (cost, operand) =>
       math.min(ArrayResult.MaxLazyReadCost + 1, cost + operand.lazyReadCost)
     }
+    // a broadcast over a bounded lazy operand (or one that opts in) may not span more positions
+    // than a walk can finish, whichever branch below evaluates it
+    val bounded = walkCap != Long.MaxValue || operands.exists(_.isWalkBounded)
+    val cap = math.min(walkCap, ArrayResult.MaxLazyWalkCells)
     if outRows <= 0 || outCols <= 0 then Right(ArrayResult.empty)
+    else if bounded && outCells > cap then
+      Left(ArrayResult.tooManyPositions(outRows.toLong, outCols.toLong))
     else if pureFill && !perCell && readCost <= ArrayResult.MaxLazyReadCost &&
       operands.forall(_.isDense) && operands.exists(_.hasLazyDenseBox)
     then
       // Validate in row-major order, just like computeBox. Known-pure operators may then
       // recompute a cell without storing the full result; public callbacks never enter here.
       def value(r: Int, c: Int) = elem(operands.map(op => getWithBroadcastCV(op, r, c)))
-      // the walk below visits every position (nothing is stored): a whole column against a whole row
-      // is 17 billion, a whole column against 17 columns 18 million
+      // the walk visits every position, and a consumer's pass does too (nothing is stored); a
+      // bounded fill was refused above when it spans more than a walk can finish
       val failure =
-        if outCells > walkCap then
-          Some(ArrayResult.tooLarge("array operation", outRows.toLong, outCols.toLong))
-        else
-          (0 until outRows).iterator
-            .flatMap { r =>
-              (0 until outCols).iterator.map(c => value(r, c))
-            }
-            .collectFirst { case Left(err) => err }
+        (0 until outRows).iterator
+          .flatMap { r =>
+            (0 until outCols).iterator.map(c => value(r, c))
+          }
+          .collectFirst { case Left(err) => err }
       failure match
         case Some(err) => Left(err)
         case None =>
           Right(
-            ArrayResult.lazyDense(outRows, outCols, readCost)((r, c) =>
+            ArrayResult.lazyDense(outRows, outCols, readCost, bounded)((r, c) =>
               value(r, c).fold(_ => CellValue.Empty, identity)
             )
           )

@@ -320,7 +320,12 @@ class RecalcPerfSpec extends FunSuite:
       "=CHOOSE(1+(ROW(A:A)>0),COLUMN(1:1),0)",
       // 200 columns: past what a walk finishes in about 30 s
       "=IF(ROW(A:A)>0,COLUMN(A:GR),0)",
-      "=IF(ROW(A:A)>0,MOD(COLUMN(1:1),2),0)"
+      "=IF(ROW(A:A)>0,MOD(COLUMN(1:1),2),0)",
+      // a bounded lazy operand taints every broadcast above it
+      "=IF(ROW(A:A)>0,1,0)*COLUMN(1:1)",
+      "=IF(ROW(A:A)>0,1,0)=COLUMN(1:1)",
+      "=(IF(ROW(A:A)>0,1,0)*COLUMN(1:1))+1",
+      "=-IF(ROW(A:A)>0,1,0)*COLUMN(1:1)"
     ).foreach { text =>
       val parsed = FormulaParser.parse(text).fold(e => fail(e.toString), identity)
       val started = System.nanoTime()
@@ -328,7 +333,7 @@ class RecalcPerfSpec extends FunSuite:
         Evaluator.arrayInstance.eval(parsed, template, Clock.system, Some(Workbook(template)), None)
       val millis = (System.nanoTime() - started) / 1000000
       result match
-        case Left(err) => assert(err.toString.contains("exceeds"), s"$text: $err")
+        case Left(err) => assert(err.toString.contains("134,217,728"), s"$text: $err")
         case Right(_) => fail(s"$text: expected the box to be refused")
       assert(millis < 5000, s"$text took $millis ms to refuse")
     }
@@ -341,7 +346,8 @@ class RecalcPerfSpec extends FunSuite:
     List(
       s"=ROW(A:A)*$wide" -> num(BigDecimal(1048576) * 17),
       "=(ROW(A:A)>0)*COLUMN(A:Q)" -> num(17),
-      "=IF(ROW(A:A)>0,COLUMN(A:Q),0)" -> num(17)
+      "=IF(ROW(A:A)>0,COLUMN(A:Q),0)" -> num(17),
+      "=IF(ROW(A:A)>0,1,0)*COLUMN(A:Q)" -> num(17)
     ).foreach { (text, last) =>
       val array = templateArray(template, text)
       assertEquals(array.retainedBoxCells, 0L, text)
