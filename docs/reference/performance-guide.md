@@ -11,7 +11,7 @@ XL provides two distinct I/O implementations with different performance characte
 | **< 10k rows** | Any | In-memory | In-memory | ~10MB | Excellent |
 | **10k-50k rows** | Full styling | In-memory | In-memory | ~25-50MB | Good |
 | **50k-100k rows** | Full styling | In-memory | In-memory | ~50-100MB | Fair |
-| **100k+ rows** | Minimal | **Streaming** (sequential) | **Streaming** | ~10-50MB (SST dependent) | Excellent |
+| **100k+ rows** | Minimal | **Streaming** (sequential) | **Streaming** | Row buffers and workbook metadata | Excellent |
 | **100k+ rows** | Full styling / metadata | In-memory | `writeWorkbookStream` if already materialized | O(n) workbook, lower writer allocation | Good |
 
 ## I/O Modes Explained
@@ -61,8 +61,9 @@ excel.read(path).map { wb =>
 **Use For**: Large data generation (100k+ rows) — values, shared strings and a declared style table.
 
 **Characteristics**:
-- O(1) constant memory for worksheet data (~10MB regardless of row count), plus O(distinct strings) for the shared strings table.
-- fs2‑data‑xml event streaming; no intermediate XML trees.
+- The writer encodes rows directly into a buffered stream. Limit the size of upstream chunks as well.
+- Shared strings keep their first-occurrence IDs across sheets. XLSX dictionaries switch to a temporary file above 4,096 distinct strings or 262,144 UTF-16 code units. XLSB uses the same entry limit and a 64 KiB budget for encoded strings. These thresholds are implementation details.
+- The on-disk dictionary compares complete entries, including formatting runs for binary strings. Hash collisions cannot merge different strings.
 - Styles: `writeStream` / `writeStreamWithAutoDetect` write the minimal (default-only) table; `writeStreamStyled` / `writeStreamStyledWithAutoDetect` take a `Vector[CellStyle]` that `StyledRowData.cellStyles` indexes (GH-223, GH-675).
 - **Limitations**: no API for workbook metadata such as merged cells.
 - For an already-materialized workbook that needs metadata preservation with lower writer allocation, use `ExcelIO.writeWorkbookStream`.
@@ -88,28 +89,16 @@ Stream.range(1, 1_000_001)
 // Memory: ~10MB constant!
 ```
 
-**Memory Profile**:
-```
-100k rows:  ~10MB (constant)
-1M rows:    ~10MB (constant)
-10M rows:   ~10MB (constant)
-```
-
-**Performance**:
-- Write: ~88k rows/sec in benchmarks.
-- In practice, ~4–5x faster and vastly more memory‑efficient than typical in‑memory POI usage for large datasets.
-
-**Tradeoffs**:
-- ✅ Constant memory for worksheet data.
-- ✅ Excellent throughput at high row counts.
-- ✅ Shared strings by default (`SstPolicy.Never` keeps inline strings).
-- ✅ Per-cell styles from a table declared up front (`writeStreamStyled`, `writeStreamStyledWithAutoDetect`).
+Use `SstPolicy.Never` to write plain text inline. This avoids the dictionary and its disk
+lookups, but repeating a label in every cell can increase the worksheet body's size. The
+styled APIs take an in-memory style table. Large input chunks, wide rows and workbook-level
+catalogs still contribute to peak heap use.
 
 **Where the scratch file goes**: all row writers (`writeStream`, `writeStreamStyled`,
 `writeStreamsSeq` and their auto-detect variants) consume each input once into a temporary worksheet
 body, then assemble the ZIP with the metadata its dynamic-array anchors need (#749). Auto-detect
 also tracks bounds to emit `<dimension>`; explicit hints are kept verbatim. Temporary disk use is
-O(worksheet XML), one file per sheet, deleted when the write ends, success or failure. It lands in `java.io.tmpdir` by default. Redirect it when that directory is small,
+proportional to the uncompressed worksheet bodies plus the spilled dictionary. XL deletes these files on completion, cancellation or error. It lands in `java.io.tmpdir` by default. Redirect it when that directory is small,
 read-only, or slower than the output volume:
 
 ```scala
@@ -121,18 +110,13 @@ one write interpreter — for its two-pass CSV import and for the resvg rasteriz
 (`docs/reference/cli.md`, "Where a streamed write spills"); the library itself never reads the
 environment.
 
-Constant-memory holds either way — the spill is disk, not heap — but a 1M-row write moves real
-bytes through it, so on a container with a tiny `/tmp` this is the difference between working and
-`No space left on device`. The destination ZIP is written after the input has been consumed.
+A memory-backed temporary volume counts toward a container’s memory limit. For a large
+write, allow space on a disk-backed volume for both the scratch data and the output file. The destination ZIP is written after the input has been consumed.
 The metadata accumulator itself holds at most two dynamic-array variants.
 
-Two things you inherit by redirecting it. The scratch file holds the worksheet body in cleartext
-until the write ends; it is created `rw-------` on POSIX either way, but the *directory's*
-permissions become your call, and the natural targets for this setting (a shared scratch mount, a
-big fast volume) are often group- or world-traversable — prefer a directory the process owns. And
-the spill is deleted by the write's own bracket, not registered with `deleteOnExit` (which leaks in
-long-lived JVMs), so a `SIGKILL` or OOM-kill mid-write strands it: in `java.io.tmpdir` the OS
-eventually sweeps it, on a persistent volume it stays until you do.
+Use a private directory. Temporary files can contain cleartext cell data, even when the
+final file is encrypted. A forced process exit can leave files behind. Plan cleanup for
+persistent scratch volumes.
 
 ---
 
@@ -602,7 +586,7 @@ excel.read(largeFile)
 ### Current (as of 0.12.2)
 
 > ⚠️ Throughput figures here are indicative, captured on an earlier release; see [STATUS.md](../STATUS.md) for the benchmark tables and caveats.
-- ✅ Streaming write: O(1) memory, ~88k rows/sec
+- ✅ Streaming writes with bounded row buffers
 - ✅ Streaming read: O(1) memory via `fs2.io.readInputStream` (+ SST materialized once)
 - ✅ Lazy optimizations: 30-75% speedup (memoized canonicalKey, single-pass usedRange)
 
@@ -617,7 +601,7 @@ excel.read(largeFile)
 ### SAX/StAX OOXML Writer
 - ✅ Lower-allocation `writeWorkbookStream` path for already-materialized workbooks
 - ✅ Preserves full OOXML metadata handled by `XlsxWriter`
-- ✅ Pure row-stream writers remain available for true O(1) row input
+- ✅ Pure row-stream writers remain available for incremental row input
 
 ### Future (Post-1.0)
 - ⬜ Parallel XML serialization (4-8 threads)

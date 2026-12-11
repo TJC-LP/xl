@@ -951,7 +951,7 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
       case None => s"_rels/$fileName.rels"
 
   /**
-   * Streaming write with constant O(1) memory.
+   * Streaming write with bounded row and shared-string buffers.
    *
    * Consumes the rows once into a temporary worksheet body, then assembles the ZIP with the
    * metadata its dynamic-array anchors need (GH-749). Temporary disk use is proportional to the
@@ -960,8 +960,8 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
    *
    * Shared strings (GH-223): unless `config.sstPolicy` is `SstPolicy.Never`, plain-text cells are
    * deduplicated through a shared strings table — indices are assigned in first-occurrence order
-   * while rows stream, and xl/sharedStrings.xml is emitted after the worksheet. Memory cost is
-   * O(distinct strings). `SstPolicy.Never` keeps the previous inline-string dialect.
+   * while rows stream, and xl/sharedStrings.xml is emitted after the worksheet. Large tables spill
+   * to temporary disk under [[spillDir]]. `SstPolicy.Never` writes inline strings.
    *
    * `RowData.cellStyles` is ignored (it holds source-workbook xf indices); to style cells use
    * [[writeStreamStyled]] / [[writeStreamStyledWithAutoDetect]] with [[StyledRowData]].
@@ -1054,47 +1054,17 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
           Some(dimension)
         )
 
-  /** GH-223: SST accumulation policy for streaming writes — Auto/Always dedup, Never inline. */
-  private def sstAccumulatorFor(config: com.tjclp.xl.ooxml.WriterConfig): Option[SstAccumulator] =
-    config.sstPolicy match
-      case SstPolicy.Never => None
-      case _ => Some(new SstAccumulator)
-
-  /** Emit xl/sharedStrings.xml from the accumulated table (pass 2 of GH-223). */
-  private def writeSharedStringsSync(
-    zip: ZipOutputStream,
-    sst: SstAccumulator,
+  /**
+   * One dictionary per run, shared across sheets and released on success, error or cancellation.
+   */
+  private def streamingStrings(
     config: com.tjclp.xl.ooxml.WriterConfig
-  ): Unit =
-    // Stored entries need a size and CRC up front. Retain the generic renderer for them
-    // and for pretty-printing. In the usual case avoid copying the dictionary into a second
-    // index, a DOM, a document-sized String and then a UTF-8 array just to feed the ZIP.
-    val name = "xl/sharedStrings.xml"
-    if config.prettyPrint || config.compression == com.tjclp.xl.ooxml.Compression.Stored || sst.uniqueCount == 0
-    then writePartSync(zip, name, sst.toSharedStrings.toXml, config)
-    else
-      val entry = new ZipEntry(name)
-      entry.setTime(0L)
-      zip.putNextEntry(entry)
-      val out = new BufferedWriter(new OutputStreamWriter(zip, StandardCharsets.UTF_8), 65536)
-      out.write("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
-      out.write("\n")
-      out.write(
-        s"""<sst xmlns="${XmlUtil.nsSpreadsheetML}" uniqueCount="${sst.uniqueCount}" count="${sst.referenceCount}">"""
+  ): Stream[F, Option[XlsxSst]] =
+    Stream.bracket(Sync[F].delay {
+      Option.when(config.sstPolicy != SstPolicy.Never)(
+        new XlsxSst(() => createSpillFile("xl-sst-"))
       )
-      val buffer = new StringBuilder
-      sst.strings.foreach { text =>
-        val escaped = XmlUtil.escapeXstring(text)
-        buffer.clear()
-        if XmlUtil.needsXmlSpacePreserve(escaped) then
-          buffer.append("""<si><t xml:space="preserve">""")
-        else buffer.append("<si><t>")
-        XmlUtil.escapeText(escaped, buffer).append("</t></si>")
-        out.write(buffer.toString)
-      }
-      out.write("</sst>")
-      out.flush()
-      zip.closeEntry()
+    })(sst => Sync[F].blocking(sst.foreach(_.close())))
 
   /**
    * Streaming write with automatic dimension detection.
@@ -1145,8 +1115,8 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
    * the default then first occurrence) and each row's indices are remapped before `s="N"` is
    * written. An index that is negative, past the table, or resolves to the default emits no `s`
    * attribute (the cell takes the default style). Every declared style is emitted whether or not a
-   * row uses it — valid OOXML (a streamed CSV with no dates carries one unused Date xf). Memory
-   * stays O(1) in the row count plus O(distinct strings) for the shared strings table.
+   * row uses it — valid OOXML (a streamed CSV with no dates carries one unused Date xf). Shared
+   * strings follow the bounded spill policy of [[writeStream]].
    */
   def writeStreamStyledWithAutoDetect(
     path: Path,
@@ -1214,38 +1184,39 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
         .flatMap { case (tempFile, bounds) =>
           // GH-223: SST indices are assigned during phase 1 (first occurrence), so the temp-file
           // body already carries final t="s" references; phase 2 just emits the table.
-          val sst = sstAccumulatorFor(config)
-          val metadata = new StreamingCellMetadata
+          streamingStrings(config).flatMap { sst =>
+            val metadata = new StreamingCellMetadata
 
-          // Phase 1: Stream rows to temp file, track bounds
-          val encoder = new RowEncoder(
-            config.formulaInjectionPolicy,
-            sst,
-            metadata,
-            Option.when(dimensionOverride.isEmpty)(bounds)
-          )
-          val writeTemp = rowsToTempXml(tempFile, rows) { (row, out) =>
-            writeRow(encoder, row, out)
-          }
+            // Phase 1: Stream rows to temp file, track bounds
+            val encoder = new RowEncoder(
+              config.formulaInjectionPolicy,
+              sst,
+              metadata,
+              Option.when(dimensionOverride.isEmpty)(bounds)
+            )
+            val writeTemp = rowsToTempXml(tempFile, rows) { (row, out) =>
+              writeRow(encoder, row, out)
+            }
 
-          // Phase 2: Assemble final ZIP with dimension
-          val assembleZip = Stream.eval(
-            Sync[F].defer(
-              assembleWorksheetZip(
-                path,
-                tempFile,
-                dimensionOverride.getOrElse(bounds.dimension),
-                sheetName,
-                sheetIndex,
-                config,
-                sst,
-                styles,
-                metadata.part
+            // Phase 2: Assemble final ZIP with dimension
+            val assembleZip = Stream.eval(
+              Sync[F].defer(
+                assembleWorksheetZip(
+                  path,
+                  tempFile,
+                  dimensionOverride.getOrElse(bounds.dimension),
+                  sheetName,
+                  sheetIndex,
+                  config,
+                  sst,
+                  styles,
+                  metadata.part
+                )
               )
             )
-          )
 
-          writeTemp ++ assembleZip
+            writeTemp ++ assembleZip
+          }
         }
         .drain
 
@@ -1278,7 +1249,7 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     sheetName: String,
     sheetIndex: Int,
     config: com.tjclp.xl.ooxml.WriterConfig,
-    sst: Option[SstAccumulator],
+    sst: Option[XlsxSst],
     styles: OoxmlStyles,
     metadata: Option[String]
   ): F[Unit] =
@@ -1315,7 +1286,7 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
         zip.closeEntry()
 
         // 3. Emit the SST accumulated during phase 1 (GH-223)
-        sst.foreach(writeSharedStringsSync(zip, _, config))
+        sst.foreach(_.writePart(zip, config))
         writeCellMetadataSync(zip, metadata, config)
       finally zip.close()
     }
@@ -1445,7 +1416,7 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     zip.closeEntry()
 
   /**
-   * Write multiple sheets sequentially with constant memory.
+   * Write multiple sheets sequentially with bounded row and shared-string buffers.
    *
    * Consumes each sheet once into a temporary worksheet body before ZIP assembly. Dimensions can be
    * provided per-sheet for instant metadata queries.
@@ -1564,32 +1535,33 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
           }
           .flatMap { resources =>
             // GH-223: ONE workbook-global SST; indices assigned during phase 1 are final
-            val sst = sstAccumulatorFor(config)
-            val metadata = new StreamingCellMetadata
+            streamingStrings(config).flatMap { sst =>
+              val metadata = new StreamingCellMetadata
 
-            // Phase 1: Stream each sheet's rows to its temp file
-            val writePhase = Stream
-              .emits(sheetsWithIndices.zip(resources))
-              .flatMap { case ((_, _, rows), (_, _, tempFile, bounds)) =>
-                val encoder = new RowEncoder(
-                  config.formulaInjectionPolicy,
-                  sst,
-                  metadata,
-                  Option.when(dimensions.isEmpty)(bounds)
-                )
-                rowsToTempXml(tempFile, rows) { (row, out) =>
-                  encoder.write(row, out)
+              // Phase 1: Stream each sheet's rows to its temp file
+              val writePhase = Stream
+                .emits(sheetsWithIndices.zip(resources))
+                .flatMap { case ((_, _, rows), (_, _, tempFile, bounds)) =>
+                  val encoder = new RowEncoder(
+                    config.formulaInjectionPolicy,
+                    sst,
+                    metadata,
+                    Option.when(dimensions.isEmpty)(bounds)
+                  )
+                  rowsToTempXml(tempFile, rows) { (row, out) =>
+                    encoder.write(row, out)
+                  }
                 }
-              }
 
-            // Phase 2: Assemble final ZIP with all worksheets
-            val assemblePhase = Stream.eval(
-              Sync[F].defer(
-                assembleMultiSheetZip(path, resources, config, sst, metadata.part, dimensions)
+              // Phase 2: Assemble final ZIP with all worksheets
+              val assemblePhase = Stream.eval(
+                Sync[F].defer(
+                  assembleMultiSheetZip(path, resources, config, sst, metadata.part, dimensions)
+                )
               )
-            )
 
-            writePhase ++ assemblePhase
+              writePhase ++ assemblePhase
+            }
           }
           .compile
           .drain
@@ -1602,7 +1574,7 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
    * so workbook metadata such as merges, comments, tables, row/column properties, and freeze panes
    * is preserved.
    *
-   * For true O(1) row input, use `writeStream`, `writeStreamsSeq`, or
+   * For incremental row input, use `writeStream`, `writeStreamsSeq`, or
    * `writeStreamsSeqWithAutoDetect`.
    */
   def writeWorkbookStream(
@@ -1619,7 +1591,7 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     path: Path,
     resources: Seq[(String, Int, Path, BoundsAccumulator)],
     config: com.tjclp.xl.ooxml.WriterConfig,
-    sst: Option[SstAccumulator],
+    sst: Option[XlsxSst],
     metadata: Option[String],
     dimensions: Option[Seq[Option[CellRange]]]
   ): F[Unit] =
@@ -1659,7 +1631,7 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
         }
 
         // 3. Emit the SST accumulated during phase 1 (GH-223)
-        sst.foreach(writeSharedStringsSync(zip, _, config))
+        sst.foreach(_.writePart(zip, config))
         writeCellMetadataSync(zip, metadata, config)
       finally zip.close()
     }
