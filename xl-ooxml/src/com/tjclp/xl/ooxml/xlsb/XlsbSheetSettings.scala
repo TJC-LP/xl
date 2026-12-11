@@ -107,18 +107,37 @@ private[xl] object XlsbSheetSettings:
   yield Rule(ranges, bits & 0x1ff)
 
   def fromBinary(path: String, bytes: Array[Byte]): XLResult[Values] =
+    fromBinaryWithLosses(path, bytes).flatMap((v, losses) => losses.headOption.toLeft(v))
+
+  /** A bad optional record can be omitted independently of the other worksheet settings. */
+  def fromBinaryWithLosses(path: String, bytes: Array[Byte]): XLResult[(Values, Vector[XLError])] =
     final case class Pending(group: XlsbPageBreaks.Group, count: Int)
     final case class State(
       values: Values = Values(),
       inIgnored: Boolean = false,
-      page: Option[Pending] = None
-    )
+      // Retain the first error until the collection ends, so one bad group yields one loss.
+      page: Option[XLResult[Pending]] = None,
+      losses: Vector[XLError] = Vector.empty
+    ):
+      def omit(error: XLError): State = copy(losses = losses :+ error)
+      def finishPage(result: XLResult[XlsbPageBreaks.Group]): State =
+        val closed = copy(page = None)
+        result.fold(
+          closed.omit,
+          g => closed.copy(values = values.copy(breaks = values.breaks :+ g))
+        )
+      def finishIncomplete: State = page.fold(this)(p =>
+        finishPage(
+          p.flatMap(_ => Left(XLError.ParseError(path, "unterminated page break collection")))
+        )
+      )
+
     Biff12
       .fold(path, bytes, 129, 130, State()) { (s, r) =>
         val v = s.values
         r.kind match
           case 625 =>
-            for
+            val property = for
               name <- r.string(0, 65535)
               offset = 4 + 2 * name.length
               id <- r.string(offset, 255)
@@ -127,34 +146,49 @@ private[xl] object XlsbSheetSettings:
                 (),
                 r.invalid("invalid sheet custom property")
               )
-            yield s.copy(values = v.copy(properties = v.properties :+ Property(name, id)))
-          case 392 | 394 if s.page.isEmpty && !v.breaks.exists(_.begin == r.kind) =>
-            for
-              count <- r.int(0); manual <- r.int(4)
+            yield Property(name, id)
+            Right(
+              property.fold(s.omit, p => s.copy(values = v.copy(properties = v.properties :+ p)))
+            )
+          case 392 | 394 =>
+            val pending = for
+              count <- r.int(0)
+              manual <- r.int(4)
               _ <- Either.cond(
-                r.payloadSize == 8 && count >= 0 && count <= 1023 && manual >= 0 && manual <= count,
+                r.payloadSize == 8 && count >= 0 && count <= XlsbPageBreaks.maxReadable &&
+                  manual >= 0 && manual <= count,
                 (),
                 r.invalid("invalid page break count")
               )
-            yield s
-              .copy(page = Some(Pending(XlsbPageBreaks.Group(r.kind == 392, Vector.empty), count)))
-          case 396 =>
-            for
-              active <- s.page
-                .filter(p => p.group.entries.size < p.count)
-                .toRight(r.invalid("unexpected page break"))
-              br <- XlsbPageBreaks.entry(r)
-            yield s.copy(page =
-              Some(active.copy(group = active.group.copy(entries = active.group.entries :+ br)))
-            )
-          case 393 | 395 =>
-            s.page
-              .filter(p =>
-                r.kind == p.group.begin + 1 && p.group.entries.size == p.count && r.payloadSize == 0
+              _ <- Either.cond(
+                !v.breaks.exists(_.begin == r.kind),
+                (),
+                r.invalid("duplicate page break collection")
               )
-              .toRight(r.invalid("invalid page break collection end"))
-              .map(p => s.copy(values = v.copy(breaks = v.breaks :+ p.group), page = None))
-          case 392 | 394 => Left(r.invalid("duplicate page break collection"))
+            yield Pending(XlsbPageBreaks.Group(r.kind == 392, Vector.empty), count)
+            Right(s.finishIncomplete.copy(page = Some(pending)))
+          case 396 =>
+            val pending = for
+              active <- s.page.getOrElse(Left(r.invalid("unexpected page break")))
+              _ <- Either.cond(
+                active.group.entries.size < active.count,
+                (),
+                r.invalid("unexpected page break")
+              )
+              br <- XlsbPageBreaks.entry(r)
+            yield active.copy(group = active.group.copy(entries = active.group.entries :+ br))
+            Right(s.copy(page = Some(pending)))
+          case 393 | 395 =>
+            val group = s.page
+              .getOrElse(Left(r.invalid("unexpected page break collection end")))
+              .flatMap { p =>
+                Either.cond(
+                  r.kind == p.group.begin + 1 && p.group.entries.size == p.count && r.payloadSize == 0,
+                  p.group,
+                  r.invalid("invalid page break collection end")
+                )
+              }
+            Right(s.finishPage(group))
           case 663 if v.recalculate.isEmpty && r.payloadSize == 1 =>
             r.byte(0).map(n => s.copy(values = v.copy(recalculate = Some((n & 1) != 0))))
           case 648 if !s.inIgnored && v.ignored.isEmpty && r.payloadSize == 0 =>
@@ -167,13 +201,14 @@ private[xl] object XlsbSheetSettings:
             Left(r.invalid("invalid worksheet settings record sequence"))
           case _ => Right(s)
       }
-      .flatMap(s =>
+      .flatMap { s =>
+        val done = s.finishIncomplete
         Either.cond(
-          !s.inIgnored && s.page.isEmpty,
-          s.values,
-          XLError.ParseError(path, "unterminated worksheet settings collection")
+          !done.inIgnored,
+          done.values -> done.losses,
+          XLError.ParseError(path, "unterminated ignored errors")
         )
-      )
+      }
 
   private[xlsb] def ruleBytes(rule: Rule): Array[Byte] = Biff12Out.encode { out =>
     out.int(rule.flags); out.int(rule.ranges.size);
@@ -239,7 +274,9 @@ private[xl] object XlsbSheetSettings:
     }
 
   def toBinary(path: String, bytes: Array[Byte], v: Values): XLResult[Array[Byte]] =
-    if v == Values() then Right(bytes)
+    if v.breaks.exists(_.entries.size > XlsbPageBreaks.maxWritable) then
+      Left(XLError.InvalidWorkbook(s"XLSB page break count exceeds ${XlsbPageBreaks.maxWritable}"))
+    else if v == Values() then Right(bytes)
     else
       XlsbWorksheetSpans.collect(path, bytes).flatMap { recs =>
         val calc = v.recalculate.map(on =>

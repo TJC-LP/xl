@@ -19,16 +19,16 @@ private[xl] final class XlsbRemovedNames(count: Int, removed: Set[Int], localXti
   /** A token scan is unnecessary when none of its possible name operands are present. */
   private def couldRefer(bytes: Array[Byte]): Boolean =
     val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-    var i = 0
-    while i <= bytes.length - 5 do
-      val tag = bytes(i) & 255
-      if (tag == 0x23 || tag == 0x43 || tag == 0x63) && indices.contains(b.getInt(i + 1)) then
-        return true
-      if i <= bytes.length - 7 && (tag == 0x39 || tag == 0x59 || tag == 0x79) &&
-        localXtis(b.getShort(i + 1) & 0xffff) && indices.contains(b.getInt(i + 3))
-      then return true
-      i += 1
-    false
+    @scala.annotation.tailrec
+    def scan(i: Int): Boolean =
+      if i > bytes.length - 5 then false
+      else
+        val tag = bytes(i) & 255
+        val local = (tag == 0x23 || tag == 0x43 || tag == 0x63) && indices.contains(b.getInt(i + 1))
+        val qualified = i <= bytes.length - 7 && (tag == 0x39 || tag == 0x59 || tag == 0x79) &&
+          localXtis(b.getShort(i + 1) & 0xffff) && indices.contains(b.getInt(i + 3))
+        local || qualified || scan(i + 1)
+    scan(0)
 
   def rewrite(
     path: String,
@@ -43,10 +43,9 @@ private[xl] final class XlsbRemovedNames(count: Int, removed: Set[Int], localXti
     val uids =
       if workbook then ok(XlsbStyleUids.read(path, bytes, owner = 39))
       else Map.empty[Int, XlsbStyleUids.Uid]
-    var nameId = 0
-    ok(Biff12.foldWithContext(path, bytes, ()) { (_, r, blocks) =>
+    ok(Biff12.foldWithContext(path, bytes, 0) { (previousId, r, blocks) =>
       val ordinary = blocks.isEmpty
-      if workbook && ordinary && r.kind == 39 then nameId += 1
+      val nameId = if workbook && ordinary && r.kind == 39 then previousId + 1 else previousId
       if workbook && ordinary && r.kind == 39 && removed(nameId) then
         changes += Replacement(
           uids.get(r.frameOffset).fold(r.frameOffset)(_.start),
@@ -82,15 +81,15 @@ private[xl] final class XlsbRemovedNames(count: Int, removed: Set[Int], localXti
             case 427 if grid => parsed(16)
             case 351 | 352 if table => parsed(1)
             case 463 if grid =>
-              var at = ok(XlsbRuleFields.nullable(r, 42, 32767))._2
-              Vector(30, 34, 38).foreach(off =>
-                if ok(r.int(off)) > 0 then at = parsed(at, Some(off))
-              )
+              val first = ok(XlsbRuleFields.nullable(r, 42, 32767))._2
+              Vector(30, 34, 38).foldLeft(first) { (at, off) =>
+                if ok(r.int(off)) > 0 then parsed(at, Some(off)) else at
+              }
             case 471 if grid && ok(r.int(20)) > 0 => parsed(24, Some(20))
             case 64 if grid =>
-              var at = ok(XlsbRuleFields.sqref(r, 4))._2
-              Vector(32, 225, 32, 255).foreach(max =>
-                at = ok(XlsbRuleFields.nullable(r, at, max))._2
+              val first = ok(XlsbRuleFields.sqref(r, 4))._2
+              val at = Vector(32, 225, 32, 255).foldLeft(first)((pos, max) =>
+                ok(XlsbRuleFields.nullable(r, pos, max))._2
               )
               parsed(parsed(at))
             case _ if inspectUnmodeled && couldRefer(r.payloadBytes) =>
@@ -112,7 +111,7 @@ private[xl] final class XlsbRemovedNames(count: Int, removed: Set[Int], localXti
             r.endOffset,
             Biff12Out.encode(_.record(r.kind, payload))
           )
-      Right(())
+      Right(nameId)
     })
     val updates = changes.result()
     Right(if updates.isEmpty then bytes else XlsbRecordEdits.replace(bytes, updates))

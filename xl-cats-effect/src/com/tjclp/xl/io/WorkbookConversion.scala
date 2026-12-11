@@ -852,20 +852,35 @@ object WorkbookConversion:
       metricParts.foreach { (from, to) =>
         val codec = com.tjclp.xl.ooxml.xlsb.XlsbSheetSettings
         val originalSettings =
-          if sourceBinary then take(codec.fromBinary(from, take(source.part(from))))
+          if sourceBinary then
+            val (values, errors) = take(codec.fromBinaryWithLosses(from, take(source.part(from))))
+            errors.foreach(e => loss(from, e.message))
+            values
           else take(codec.fromXml(from, take(source.xmlPart(from))))
-        val settings = originalSettings.copy(properties = originalSettings.properties.map { prop =>
-          val rel = take(
-            rels(from)
+        val properties = originalSettings.properties.flatMap { prop =>
+          val copied = for
+            rel <- rels(from)
               .findById(prop.rid)
               .filter(_.`type` == codec.customPropertyRel)
               .toRight(
                 XLError.ParseError(from, s"missing custom property relationship ${prop.rid}")
               )
-          )
-          val moved = take(out.transfer(source, manifest, dest(from, rel)))
-          prop.copy(rid = take(out.attach(to, codec.customPropertyRel, moved, Some(prop.rid))))
-        })
+            path <- source.target(from, rel)
+            moved <- out.transfer(source, manifest, path)
+          yield moved
+          copied match
+            case Right(moved) =>
+              Some(
+                prop.copy(rid =
+                  take(out.attach(to, codec.customPropertyRel, moved, Some(prop.rid)))
+                )
+              )
+            case Left(e: XLError.SecurityError) => break(Left(e))
+            case Left(e) =>
+              loss(from, s"custom property '${prop.name}' (${prop.rid}): ${e.message}")
+              None
+        }
+        val settings = originalSettings.copy(properties = properties)
         if settings != codec.Values() then
           if binary then take(out.editBinary(to)(bytes => codec.toBinary(to, bytes, settings)))
           else take(out.editXml(to)(codec.toXml(_, settings)))

@@ -208,6 +208,8 @@ private[xl] object XlsbCellTable:
    * Rebuild the optional worksheet index after occupancy changes. Offset fields point to the first
    * actual cell in each populated 1024-column segment of each 32-row block.
    */
+  // Keep row, column and metadata offsets in local cursors during the single pass over cells.
+  @SuppressWarnings(Array("org.wartremover.warts.Var"))
   def index(path: String, bytes: Array[Byte]): XLResult[Array[Byte]] =
     final case class RowIndex(row: Int, first: mutable.LinkedHashMap[Int, Int])
     val rows = mutable.ArrayBuffer.empty[RowIndex]

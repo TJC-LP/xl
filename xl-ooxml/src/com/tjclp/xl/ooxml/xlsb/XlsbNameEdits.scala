@@ -46,43 +46,44 @@ private[xl] object XlsbNameEdits:
     val definitions =
       take(book.tables.definitions(book.tabs, external, tables)).map(n => key(n) -> n).toMap
     val cuts = Vector.newBuilder[XlsbRecordEdits.Replacement]
-    var insertAt = 0
-    var ordinal = 0
-    take(Biff12.fold(path, source, 131, 132, ()) { (_, r) =>
-      if r.kind == 144 || r.kind == 666 || r.kind == 354 || r.kind == 39 then insertAt = r.endOffset
-      if r.kind == 39 then
-        val old =
-          take(book.tables.names.lift(ordinal).toRight(r.invalid("missing source name ordinal")))
-        ordinal += 1
-        val id = key(old.name, old.scope)
-        byKey.get(id).flatMap(_.headOption).foreach { next =>
-          if !definitions.contains(id) then
-            break(
-              Left(
-                XLError.UnsupportedCapability(
-                  "edit XLSB defined name",
-                  next.name,
-                  "Its source definition contains unmodeled formula tokens."
+    val (insertAt, _) = take(Biff12.fold(path, source, 131, 132, (0, 0)) {
+      case ((position, ordinal), r) =>
+        val nextPosition =
+          if r.kind == 144 || r.kind == 666 || r.kind == 354 || r.kind == 39 then r.endOffset
+          else position
+        if r.kind == 39 then
+          val old =
+            take(book.tables.names.lift(ordinal).toRight(r.invalid("missing source name ordinal")))
+          val id = key(old.name, old.scope)
+          byKey.get(id).flatMap(_.headOption).foreach { next =>
+            if !definitions.contains(id) then
+              break(
+                Left(
+                  XLError.UnsupportedCapability(
+                    "edit XLSB defined name",
+                    next.name,
+                    "Its source definition contains unmodeled formula tokens."
+                  )
                 )
               )
-            )
-          if !definitions.get(id).contains(next) then
-            val ctx = contexts(old.scope)
-            // For a formula-only edit preserve every flag, comment and macro procedure string.
-            val payload = if definitions.get(id).exists(_.copy(formula = next.formula) == next) then
-              val n = take(r.int(9))
-              val start = 13 + 2 * n
-              val length = if old.formula.isEmpty then 8 else old.formula.size
-              val frame =
-                if next.formula.isEmpty then new Array[Byte](8)
-                else take(XlsbFormula.encode(next.formula, ARef.from0(0, 0), ctx))
-              val bytes = r.payloadBytes
-              bytes.take(start) ++ frame ++ bytes.drop(start + length)
-            else take(XlsbCalculation.nameRecord(next, ctx))
-            cuts += XlsbRecordEdits
-              .Replacement(r.frameOffset, r.endOffset, Biff12Out.encode(_.record(39, payload)))
-        }
-      Right(())
+            if !definitions.get(id).contains(next) then
+              val ctx = contexts(old.scope)
+              // For a formula-only edit preserve every flag, comment and macro procedure string.
+              val payload =
+                if definitions.get(id).exists(_.copy(formula = next.formula) == next) then
+                  val n = take(r.int(9))
+                  val start = 13 + 2 * n
+                  val length = if old.formula.isEmpty then 8 else old.formula.size
+                  val frame =
+                    if next.formula.isEmpty then new Array[Byte](8)
+                    else take(XlsbFormula.encode(next.formula, ARef.from0(0, 0), ctx))
+                  val bytes = r.payloadBytes
+                  bytes.take(start) ++ frame ++ bytes.drop(start + length)
+                else take(XlsbCalculation.nameRecord(next, ctx))
+              cuts += XlsbRecordEdits
+                .Replacement(r.frameOffset, r.endOffset, Biff12Out.encode(_.record(39, payload)))
+          }
+        Right((nextPosition, if r.kind == 39 then ordinal + 1 else ordinal))
     })
     if added.nonEmpty then
       if insertAt == 0 then

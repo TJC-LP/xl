@@ -431,6 +431,8 @@ object XmlUtil:
   /** Attribute whitespace is emitted as XML character references by the serializer. */
   def escapeXstringAttr(s: String): String = encodeXstring(s, attribute = true)
 
+  // Scan once to find the first escape; ordinary cell strings return without allocating.
+  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
   private def encodeXstring(s: String, attribute: Boolean): String =
     def needsEscape(i: Int): Boolean =
       val c = s.charAt(i)

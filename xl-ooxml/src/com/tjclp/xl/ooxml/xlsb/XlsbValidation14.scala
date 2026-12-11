@@ -63,6 +63,8 @@ private[xl] object XlsbValidation14:
   )
   final case class Group(disablePrompts: Boolean, x: Int, y: Int, rules: Vector[Rule])
 
+  // A single sheet scan carries the active group and pending prefixes across record callbacks.
+  @SuppressWarnings(Array("org.wartremover.warts.Var"))
   def fromBinary(path: String, bytes: Array[Byte], ctx: XlsbFormula.Context): XLResult[Group] =
     boundary:
       def ok[A](v: XLResult[A]): A = v.fold(e => break(Left(e)), identity)
@@ -163,16 +165,16 @@ private[xl] object XlsbValidation14:
         if v.exists(_.length > limit) then fail(s"extended validation $k exceeds $limit code units")
         v
       }
-      var list = Option.empty[String]
-      val children = kids(r).flatMap { n =>
-        if n.namespace == mc && n.label == "AlternateContent" then
-          kids(n) match
-            case Vector(choice, fallback)
-                if choice.namespace == mc && choice.label == "Choice" && fallback.namespace == mc && fallback.label == "Fallback" && choice.scope
-                  .getURI(choice \@ "Requires") == ac && list.isEmpty =>
-              list = Some(XmlUtil.decodeXstring(only(choice, ac, "list").text)); kids(fallback)
-            case _ => fail("unmodeled alternate validation list")
-        else Vector(n)
+      val (children, list) = kids(r).foldLeft((Vector.empty[Elem], Option.empty[String])) {
+        case ((seen, list), n) =>
+          if n.namespace == mc && n.label == "AlternateContent" then
+            kids(n) match
+              case Vector(choice, fallback)
+                  if choice.namespace == mc && choice.label == "Choice" && fallback.namespace == mc && fallback.label == "Fallback" && choice.scope
+                    .getURI(choice \@ "Requires") == ac && list.isEmpty =>
+                (seen ++ kids(fallback), Some(XmlUtil.decodeXstring(only(choice, ac, "list").text)))
+              case _ => fail("unmodeled alternate validation list")
+          else (seen :+ n, list)
       }
       val (forms, refs) =
         children.span(n => n.namespace == x14 && Set("formula1", "formula2")(n.label))

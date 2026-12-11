@@ -1622,6 +1622,106 @@ class WorkbookConversionSpec extends CatsEffectSuite:
     }
   }
 
+  test(
+    "lossy conversion omits only the malformed break group and untransferable custom properties"
+  ) {
+    import com.tjclp.xl.macros.ref
+    import com.tjclp.xl.sheets.Sheet
+    import com.tjclp.xl.workbooks.Workbook
+    import com.tjclp.xl.ooxml.xlsb.{Biff12Out, XlsbSheetSettings, XlsbWriter}
+    (tmp(".xlsb"), tmp(".xlsx")).tupled.use { (src, target) =>
+      IO.blocking {
+        val base = check(
+          XlsbWriter.parts(
+            Workbook(Sheet("Data").put(ref"A1", com.tjclp.xl.cells.CellValue.Text("kept")))
+          )
+        ).toMap
+        val sheet = "xl/worksheets/sheet1.bin"
+        val end = Biff12Out.encode(_.record(130))
+        assert(base(sheet).endsWith(end))
+        val records = Biff12Out.encode { o =>
+          o.record(663, Array[Byte](1))
+          o.record(392, Biff12Out.encode(p => { p.int(1); p.int(1) }))
+          o.record(396, Array[Byte](0))
+          o.record(393)
+          o.record(394, Biff12Out.encode(p => { p.int(1); p.int(1) }))
+          o.record(396, Biff12Out.encode(p => Vector(3, 0, 99, 1, 0).foreach(p.int)))
+          o.record(395)
+          o.record(625, Array[Byte](0))
+          for (name, rid) <- Vector(
+              "Missing" -> "absent",
+              "Broken" -> "bad",
+              "Repeated" -> "bad",
+              "Region" -> "good"
+            )
+          do o.record(625, Biff12Out.encode(p => { p.wideString(name); p.wideString(rid) }))
+        }
+        val typ = XlsbSheetSettings.customPropertyRel
+        val rels =
+          s"""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="good" Type="$typ" Target="../good.bin"/><Relationship Id="bad" Type="$typ" Target="../bad.bin"/></Relationships>"""
+        val brokenRels =
+          """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="child" Type="urn:test:child" Target="missing.bin"/></Relationships>"""
+        val overrides = Vector("good", "bad")
+          .map(n =>
+            s"""<Override PartName="/xl/$n.bin" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.customProperty"/>"""
+          )
+          .mkString
+        val types =
+          new String(base("[Content_Types].xml"), UTF_8).replace("</Types>", overrides + "</Types>")
+        write(
+          src,
+          base ++ Map(
+            sheet -> (base(sheet).dropRight(end.length) ++ records ++ end),
+            "[Content_Types].xml" -> types.getBytes(UTF_8),
+            "xl/worksheets/_rels/sheet1.bin.rels" -> rels.getBytes(UTF_8),
+            "xl/_rels/bad.bin.rels" -> brokenRels.getBytes(UTF_8),
+            "xl/bad.bin" -> Array[Byte](13),
+            "xl/good.bin" -> Array[Byte](42)
+          )
+        )
+        Files.writeString(target, "prior destination")
+        val wb = read(src)
+        val strict = WorkbookConversion.writeSync(
+          wb,
+          target,
+          WorkbookConversion.Policy.Strict,
+          WriterConfig.default
+        )
+        strict match
+          case Left(com.tjclp.xl.error.XLError.UnsupportedCapability(_, feature, _)) =>
+            assert(
+              feature.contains("record 396") && feature.contains("record 625") && feature.contains(
+                "Broken"
+              ),
+              feature
+            )
+          case other => fail(s"expected a strict loss report, got $other")
+        assertEquals(Files.readString(target), "prior destination")
+        val report = check(
+          WorkbookConversion.writeSync(
+            wb,
+            target,
+            WorkbookConversion.Policy.AllowLoss,
+            WriterConfig.default
+          )
+        )
+        val losses = report.losses.filter(_.part == sheet).map(_.feature)
+        for expected <- Vector("record 396", "record 625", "Missing", "Broken", "Repeated") do
+          assert(losses.exists(_.contains(expected)), losses.toString)
+        val parts = zipParts(target)
+        val result = scala.xml.XML.loadString(new String(parts("xl/worksheets/sheet1.xml"), UTF_8))
+        assert((result \ "rowBreaks").isEmpty)
+        assertEquals((result \ "colBreaks" \ "brk") \@ "id", "3")
+        assertEquals((result \ "sheetCalcPr") \@ "fullCalcOnLoad", "1")
+        assertEquals((result \\ "customPr").map(_ \@ "name").toVector, Vector("Region"))
+        assertEquals(parts("xl/good.bin").toVector, Vector[Byte](42))
+        assert(!parts.contains("xl/bad.bin"))
+        assert(!parts.contains("xl/_rels/bad.bin.rels"))
+        assertEquals(read(target).sheets(0)(ref"A1").value, wb.sheets(0)(ref"A1").value)
+      }
+    }
+  }
+
   test("strict conversion keeps sort order, direction and custom lists") {
     (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx")).tupled.use { (src, bin, out) =>
       IO.blocking {

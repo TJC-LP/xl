@@ -106,36 +106,45 @@ private[io] final class ConversionPackage(
     replacement: Option[String] = None
   ): XLResult[String] = boundary:
     val queue = mutable.Queue.empty[String]
-    def allocated(path: String): String = transferred.getOrElseUpdate(
-      path, {
-        val name =
-          if path == root && replacement.nonEmpty then replacement.getOrElse(path)
-          else if !reserved.contains(path) then path
-          else
-            val dir = parent(path)
-            val leaf = path.drop(dir.length)
-            Iterator
-              .from(1)
-              .map(i => s"${dir}xlTransfer${i}_$leaf")
-              .dropWhile(p => reserved.contains(p))
-              .next()
-        reserved += name
-        queue.enqueue(path)
-        name
-      }
+    // Publish the entire relationship closure together. A failed optional transfer must
+    // leave its names reusable and its incomplete parts out of a lossy conversion.
+    val planned = mutable.LinkedHashMap.empty[String, String]
+    val newNames = mutable.Set.empty[String]
+    val parts = Vector.newBuilder[(String, Array[Byte], String)]
+    val relationships = Vector.newBuilder[(String, String, Array[Byte])]
+    def taken(name: String): Boolean = reserved(name) || newNames(name)
+    def allocated(path: String): String = transferred.getOrElse(
+      path,
+      planned.getOrElseUpdate(
+        path, {
+          val name =
+            if path == root && replacement.nonEmpty then replacement.getOrElse(path)
+            else if !taken(path) then path
+            else
+              val dir = parent(path)
+              val leaf = path.drop(dir.length)
+              Iterator
+                .from(1)
+                .map(i => s"${dir}xlTransfer${i}_$leaf")
+                .dropWhile(taken)
+                .next()
+          newNames += name
+          queue.enqueue(path)
+          name
+        }
+      )
     )
     val targetRoot = allocated(root)
     while queue.nonEmpty do
       val from = queue.dequeue()
-      val to = transferred(from)
+      val to = planned(from)
       val typ = mime(sourceTypes, from).getOrElse(
         break(Left(XLError.ParseError(from, "missing content type")))
       )
       val data = source.part(from).fold(e => break(Left(e)), identity)
-      add(to, data, typ)
+      parts += ((to, data, typ))
       val relFile = relsPath(from)
       if source.entry(relFile).isDefined then
-        transferredRels += relFile
         val old = source.relationships(relFile).fold(e => break(Left(e)), identity)
         val changed = old.relationships.map { r =>
           // An Excel shape can point to a cell or defined name in this workbook with a
@@ -152,7 +161,13 @@ private[io] final class ConversionPackage(
           if changed == old.relationships then
             source.part(relFile).fold(e => break(Left(e)), identity)
           else xmlBytes(Relationships(changed).toXml)
-        entries.update(relsPath(to), raw)
+        relationships += ((relFile, relsPath(to), raw))
+    parts.result().foreach((name, data, typ) => add(name, data, typ))
+    relationships.result().foreach { (from, to, data) =>
+      entries.update(to, data)
+      transferredRels += from
+    }
+    transferred ++= planned
     Right(targetRoot)
 
   /** The workbook/sheet VBA code name is embedded in the main binary property record. */

@@ -111,6 +111,8 @@ private[xl] object XlsbPivotTable:
           "s" -> ((b >>> 8) & 1).toString
         ) ++ Option.when(x >= 0)("x" -> x.toString) ++ caption
       )
+    // Consume nested extension frames directly from the pivot stream without buffering their payloads.
+    @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
     def field(): Elem =
       val e = props.readField(s.read(285));
       val members = Vector.newBuilder[Elem]

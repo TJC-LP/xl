@@ -137,6 +137,8 @@ private[xl] object XlsbSortState:
       State(range(required(e, "ref")), bool(e, "columnSort"), bool(e, "caseSensitive"), keys)
     )
 
+  // Read keys into the result builder until the cursor reaches BrtEndSortState.
+  @SuppressWarnings(Array("org.wartremover.warts.While"))
   def fromBinary(path: String, bytes: Array[Byte]): XLResult[State] = boundary:
     def ok[A](r: XLResult[A]): A = r.fold(e => break(Left(e)), identity)
     val sheet = ok(XlsbWorksheetSpans.collect(path, bytes))

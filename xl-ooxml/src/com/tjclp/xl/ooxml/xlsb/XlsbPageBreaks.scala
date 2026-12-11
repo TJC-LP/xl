@@ -8,6 +8,10 @@ import com.tjclp.xl.ooxml.XmlUtil
 
 /** The RWBRK and COLBRK productions use the same BrtBrk wire layout. */
 private[xlsb] object XlsbPageBreaks:
+  // Excel accepts 1,026 breaks per axis. The BIFF12 header fields are limited to 1,023.
+  val maxReadable = 1026
+  val maxWritable = 1023
+
   final case class Entry(id: Int, min: Int, max: Int, manual: Boolean, pivot: Boolean):
     def valid: Boolean =
       id >= 0 && id <= Row.MaxIndex0 && min >= 0 && min <= max && max <= Row.MaxIndex0
@@ -15,6 +19,7 @@ private[xlsb] object XlsbPageBreaks:
   final case class Group(rows: Boolean, entries: Vector[Entry]):
     val begin: Int = if rows then 392 else 394
     def binary: Array[Byte] = Biff12Out.encode { o =>
+      // MS-XLSB §§2.4.25, 2.4.197 require both header counts to match, even for mixed fMan flags.
       o.record(begin, Biff12Out.encode { p => p.int(entries.size); p.int(entries.size) })
       entries.foreach { e =>
         o.record(
@@ -83,6 +88,8 @@ private[xlsb] object XlsbPageBreaks:
           b = Entry(id, min, max, manual, pivot) if b.valid
         yield b
       }
-      if rows.size <= 1023 && e.attribute("count").forall(_.text.toIntOption.contains(rows.size)) &&
+      if rows.size <= maxWritable && e
+        .attribute("count")
+        .forall(_.text.toIntOption.contains(rows.size)) &&
         e.attribute("manualBreakCount").forall(_.text.toIntOption.contains(rows.count(_.manual)))
     yield Group(e.label == "rowBreaks", rows)
