@@ -36,6 +36,7 @@ private[io] object ConversionAudit:
     "sheetProtection",
     "phoneticPr",
     "autoFilter",
+    "sortState",
     "mergeCells",
     "conditionalFormatting",
     "dataValidations",
@@ -59,7 +60,9 @@ private[io] object ConversionAudit:
     path: String,
     binary: Boolean,
     sheet: Boolean,
-    registerSlicers: Vector[XlsbSlicerRefs.Ref] => Unit = _ => ()
+    registerSlicers: Vector[XlsbSlicerRefs.Ref] => Unit = _ => (),
+    registerSort: () => Unit = () => (),
+    registerValidations: () => Unit = () => ()
   ): XLResult[Vector[String]] =
     def inventory(ids: XLResult[Vector[XlsbSlicerRefs.Ref]]): Vector[String] = ids match
       case Left(error) => Vector(error.message)
@@ -67,12 +70,22 @@ private[io] object ConversionAudit:
 
     if !binary then
       source.xmlPart(path).map { root =>
+        if sheet && ((root \ "sortState").nonEmpty || (root \ "autoFilter" \ "sortState").nonEmpty)
+        then registerSort()
+
+        if sheet && (root \ "extLst" \ "ext").exists {
+            case e: scala.xml.Elem => com.tjclp.xl.ooxml.xlsb.XlsbValidation14.matches(e)
+            case _ => false
+          }
+        then registerValidations()
         val sparklineLosses =
           if sheet then
-            (root \ "extLst" \ "ext")
-              .collect { case e: scala.xml.Elem if com.tjclp.xl.ooxml.SparklineXml.matches(e) => e }
-              .flatMap(com.tjclp.xl.ooxml.SparklineXml.unsupported)
-              .toVector
+            val extensions = (root \ "extLst" \ "ext").collect {
+              case e: scala.xml.Elem if com.tjclp.xl.ooxml.SparklineXml.matches(e) => e
+            }
+            if extensions.size > 1 then
+              Vector("multiple worksheet sparkline extensions cannot be represented")
+            else extensions.flatMap(com.tjclp.xl.ooxml.SparklineXml.unsupported).toVector
           else Vector.empty
         val known = if sheet then sheetXml else bookXml
         val slicers = inventory(XlsbSlicerRefs.refsXml(path, root, !sheet))
@@ -89,7 +102,13 @@ private[io] object ConversionAudit:
           if sheet then
             (root \ "autoFilter")
               .collect { case e: scala.xml.Elem => e }
-              .flatMap(com.tjclp.xl.ooxml.worksheet.AutoFilterCodec.conversionLosses)
+              .flatMap(e =>
+                com.tjclp.xl.ooxml.worksheet.AutoFilterCodec.conversionLosses(
+                  e.copy(child =
+                    e.child.filterNot(n => n.label == "sortState" && n.namespace == e.namespace)
+                  )
+                )
+              )
               .toVector
           else Vector.empty
         root.child.collect {
@@ -110,7 +129,9 @@ private[io] object ConversionAudit:
               if sheet && e.label == "extLst" && e.child
                 .collect { case ext: scala.xml.Elem => ext }
                 .exists(ext =>
-                  !com.tjclp.xl.ooxml.SparklineXml.matches(ext) && !XlsbSlicerRefs
+                  !com.tjclp.xl.ooxml.SparklineXml.matches(
+                    ext
+                  ) && !com.tjclp.xl.ooxml.xlsb.XlsbValidation14.matches(ext) && !XlsbSlicerRefs
                     .isExtension(ext, false)
                 ) =>
             "unconverted worksheet extension"
@@ -126,14 +147,17 @@ private[io] object ConversionAudit:
     else
       source.part(path).flatMap { bytes =>
         val known =
-          if sheet then sheetRecords ++ Set(535, 537, 648, 649, 650, 663, 678)
+          if sheet then
+            sheetRecords ++ Set(392, 393, 394, 395, 396, 625, 535, 537, 648, 649, 650, 663, 678)
           else bookRecords ++ bookProtection ++ Set(154, 549, 553)
         val unknown = mutable.LinkedHashSet.empty[String]
+        var addinSupplier = false
         var inFilter = false
         var hasCriteria = false
         var inColumn = false
         var hasSlicers = false
         var inSparklines = false
+        var inValidations14 = false
         Biff12
           .foldWithContext(path, bytes, ()) { (_, r, blocks) =>
             if sheet && blocks.isEmpty && r.kind == 137 then
@@ -148,6 +172,8 @@ private[io] object ConversionAudit:
             else
               r.kind match
                 case k if XlsbSlicerRefs.record(k, blocks, !sheet) => hasSlicers = true
+                case 530 if sheet && blocks.isEmpty => registerSort()
+                case 531 | 532 | 533 if sheet && blocks.isEmpty => ()
                 case 161 if sheet && blocks.isEmpty => inFilter = true
                 case 162 if sheet && blocks.isEmpty => inFilter = false
                 case 163 if inFilter && blocks.isEmpty => inColumn = true; hasCriteria = true
@@ -161,6 +187,12 @@ private[io] object ConversionAudit:
                       .modernRecordKinds(k) && blocks.forall(_.includesExcel) ||
                       Biff12.excelBlock(blocks, 37) && XlsbFilters.columnRecordKinds(k)) =>
                   hasCriteria = true
+                case 1054 if sheet && Biff12.excelBlock(blocks, 35) =>
+                  registerValidations(); inValidations14 = true
+                case 1053 if inValidations14 && Biff12.excelBlock(blocks, 35) => ()
+                case 681 | 3072 if inValidations14 && blocks.forall(_.includesExcel) => ()
+                case 1154 if inValidations14 && Biff12.excelBlock(blocks, 35) =>
+                  inValidations14 = false
                 case 1058 if sheet && Biff12.excelBlock(blocks, 35) => inSparklines = true
                 case 1059 if inSparklines && Biff12.excelBlock(blocks, 35) => inSparklines = false
                 case k
@@ -175,9 +207,11 @@ private[io] object ConversionAudit:
                   ()
                 case 1024 | 1045 if Biff12.excelBlock(blocks, 37) && sheet => ()
                 case 5135 if !sheet && XlsbCompatibilityVersion.owns(blocks) => ()
-                // This empty supplier marker establishes an index in the formula lookup table.
-                // Its placeholder-name records are audited separately.
-                case 667 if !sheet && blocks.isEmpty && r.payloadSize == 0 => ()
+                // The XML expression carries the XLL/COM name (including its ProgID).
+                // BrtPlaceholderName is the supplier's lookup slot for that same spelling.
+                case 667 if !sheet && blocks.isEmpty && r.payloadSize == 0 => addinSupplier = true
+                case 355 | 357 | 358 | 354 if !sheet && blocks.isEmpty => addinSupplier = false
+                case 361 if !sheet && blocks.isEmpty && addinSupplier => ()
                 case 2071 if Biff12.excelBlock(blocks, 37) && !sheet => ()
                 case 1117 | 2091 | 5095 | 5096 | 5097 if Biff12.excelBlock(blocks, 35) && !sheet =>
                   ()

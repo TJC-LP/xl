@@ -81,16 +81,19 @@ object XlsbWriter:
     storedNotes: Map[Int, com.tjclp.xl.ooxml.OoxmlComments] = Map.empty,
     packageHasFormulas: Boolean = false,
     externalDefinitions: Map[Int, XlsbExternalNames.Symbols] = Map.empty,
-    conversionStyleMapping: Boolean = false
+    conversionStyleMapping: Boolean = false,
+    preparedCalculation: Option[XlsbCalculation] = None
   ): XLResult[Vector[(String, Array[Byte])]] =
     for
       _ <- validateBook(wb)
-      calculation = new XlsbCalculation(
-        wb,
-        stream.exists(_.hasFormulas) || packageHasFormulas,
-        stream.fold(Vector.empty[String])(_.generatedNames),
-        externalBooks,
-        externalDefinitions
+      calculation = preparedCalculation.getOrElse(
+        new XlsbCalculation(
+          wb,
+          stream.exists(_.hasFormulas) || packageHasFormulas,
+          stream.fold(Vector.empty[String])(_.generatedNames),
+          externalBooks,
+          externalDefinitions
+        )
       )
       calculationRecords <- calculation.workbookRecords
       sharing <- wb.metadata.fileSharing
@@ -489,9 +492,15 @@ object XlsbWriter:
     header: Array[Byte],
     date1904: Boolean
   ): XLResult[Array[Byte]] =
-    if header.length != 8 then
-      Left(XLError.InvalidWorkbook("an XLSB Cell header must be eight bytes"))
-    else encodeLiteral(value, header, date1904, "XLSB cell")
+    encodeLiteral(value, header, date1904, "XLSB cell")
+
+  /** What-if table results use ordinary scalar records but have binary64 cache semantics. */
+  private[xl] def cachedScalarRecord(
+    value: CellValue,
+    header: Array[Byte],
+    date1904: Boolean
+  ): XLResult[Array[Byte]] =
+    encodeLiteral(value, header, date1904, "formula cache", cached = true)
 
   private def writeCell(
     out: Biff12Out,
@@ -522,7 +531,7 @@ object XlsbWriter:
                 g.calculate || cache.isEmpty,
                 date1904
               )
-            else literalRecord(cache.getOrElse(CellValue.Empty), header, date1904)
+            else cachedScalarRecord(cache.getOrElse(CellValue.Empty), header, date1904)
           record.map { bytes =>
             out.bytes(bytes)
             if master then out.bytes(g.master)
@@ -536,7 +545,7 @@ object XlsbWriter:
                 .map(i => out.record(7, Biff12Out.encode { p => p.bytes(header); p.int(i) }))
             case CellValue.Formula(_, cache, d: com.tjclp.xl.cells.FormulaKind.DataTable)
                 if c.ref != d.ref.start =>
-              literalRecord(cache.getOrElse(CellValue.Empty), header, date1904).map(out.bytes)
+              cachedScalarRecord(cache.getOrElse(CellValue.Empty), header, date1904).map(out.bytes)
             case f: CellValue.Formula =>
               XlsbCalculation
                 .formulaRecord(f, c.ref, header, formulaContext, date1904)
@@ -548,7 +557,8 @@ object XlsbWriter:
     value: CellValue,
     header: Array[Byte],
     date1904: Boolean,
-    location: String
+    location: String,
+    cached: Boolean = false
   ): XLResult[Array[Byte]] =
     def emit(kind: Int)(fields: Biff12Out => Unit): XLResult[Array[Byte]] =
       Right(
@@ -562,17 +572,23 @@ object XlsbWriter:
           )
         )
       )
-    value match
-      case CellValue.Empty => emit(1)(_ => ())
-      case CellValue.Bool(b) => emit(4)(_.byte(if b then 1 else 0))
-      case CellValue.Error(e) =>
-        errorCodes.get(e).toRight(unsupported(e.toExcel)).flatMap(code => emit(3)(_.byte(code)))
-      case CellValue.Number(n) =>
-        XlsbNumber.exact(n, location).flatMap(d => emit(5)(_.double(d)))
-      case CellValue.Text(s) if s.length > 32767 =>
-        Left(XLError.InvalidWorkbook(s"$location exceeds 32767 UTF-16 code units"))
-      case CellValue.Text(s) => emit(6)(_.wideString(s))
-      case CellValue.DateTime(dt) =>
-        emit(5)(_.double(CellValue.dateTimeToExcelSerial(dt, date1904)))
-      case _: CellValue.Formula => Left(unsupported(s"formula at $location"))
-      case _: CellValue.RichText => Left(unsupported(s"rich text at $location"))
+    if header.length != 8 then
+      Left(XLError.InvalidWorkbook("an XLSB Cell header must be eight bytes"))
+    else
+      value match
+        case CellValue.Empty => emit(1)(_ => ())
+        case CellValue.Bool(b) => emit(4)(_.byte(if b then 1 else 0))
+        case CellValue.Error(e) =>
+          errorCodes.get(e).toRight(unsupported(e.toExcel)).flatMap(code => emit(3)(_.byte(code)))
+        case CellValue.Number(n) =>
+          val number =
+            if cached then XlsbNumber.nearest(n, location).map(_.value)
+            else XlsbNumber.exact(n, location)
+          number.flatMap(d => emit(5)(_.double(d)))
+        case CellValue.Text(s) if s.length > 32767 =>
+          Left(XLError.InvalidWorkbook(s"$location exceeds 32767 UTF-16 code units"))
+        case CellValue.Text(s) => emit(6)(_.wideString(s))
+        case CellValue.DateTime(dt) =>
+          emit(5)(_.double(CellValue.dateTimeToExcelSerial(dt, date1904)))
+        case _: CellValue.Formula => Left(unsupported(s"formula at $location"))
+        case _: CellValue.RichText => Left(unsupported(s"rich text at $location"))

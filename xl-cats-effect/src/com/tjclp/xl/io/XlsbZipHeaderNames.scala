@@ -5,6 +5,7 @@ import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Path, StandardOpenOption}
+import java.time.ZoneOffset
 import java.util.zip.{ZipEntry, ZipFile}
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
@@ -27,12 +28,102 @@ private[io] object XlsbZipHeaderNames:
   private val uintMax = 0xffffffffL
   private final case class Patch(at: Long, name: Array[Byte], sameLength: Boolean)
 
+  private final case class SourceTime(dos: Int, modified: Long, access: Long, created: Long)
+  final class Source private[XlsbZipHeaderNames] (
+    val regenerate: Vector[String],
+    times: Map[String, SourceTime]
+  ):
+    /**
+     * ZipFS adds a UTC timestamp to the directory even for untouched DOS-only entries. Reconcile
+     * the generated directory with the original wall clock without touching compressed data.
+     */
+    def restoreTimes(path: Path, changed: Set[String]): Unit =
+      Using.resource(new ZipFile(path.toFile)) { zip =>
+        Using.resource(FileChannel.open(path, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+          ch =>
+            val patches = Vector.newBuilder[(Long, Array[Byte])]
+            val scanned = inspect(
+              ch,
+              zip.size,
+              zip.entries().asScala,
+              (e, at, dos) =>
+                times.get(e.getName).filterNot(_ => changed(e.getName)).foreach { t =>
+                  def le(n: Int) = ByteBuffer.allocate(n).order(ByteOrder.LITTLE_ENDIAN)
+                  if dos != t.dos then patches += (at + 12) -> le(4).putInt(t.dos).array()
+                  val extras = Option(e.getExtra).getOrElse(Array.emptyByteArray)
+                  val fields = ByteBuffer.wrap(extras).order(ByteOrder.LITTLE_ENDIAN)
+                  val start = at + 46 + e.getName.getBytes(StandardCharsets.UTF_8).length
+                  foreachExtra(fields) { (kind, offset, size) =>
+                    if kind == 0x5455 && size >= 5 && (fields.get(offset) & 1) != 0 then
+                      val seconds = (t.modified / 1000).toInt
+                      if fields.getInt(offset + 1) != seconds then
+                        patches += (start + offset + 1) -> le(4).putInt(seconds).array()
+                    else if kind == 10 && size == 32 && fields.getShort(offset + 4) == 1 && fields
+                        .getShort(offset + 6) == 24
+                    then
+                      val b = le(24)
+                      Vector(t.modified, t.access, t.created)
+                        .foreach(ms => b.putLong((ms + 11644473600000L) * 10000L))
+                      patches += (start + offset + 8) -> b.array()
+                  }
+                }
+            )
+            if scanned.isEmpty then
+              throw new IOException("Unable to locate staged XLSB ZIP timestamps")
+            patches.result().foreach((at, data) => write(ch, at, data))
+        }
+      }
+
+  private def foreachExtra(fields: ByteBuffer)(visit: (Int, Int, Int) => Unit): Unit =
+    var i = 0
+    while i <= fields.limit() - 4 do
+      val size = fields.getShort(i + 2) & 0xffff
+      if size <= fields.limit() - i - 4 then visit(fields.getShort(i) & 0xffff, i + 4, size)
+      i += size + 4
+
+  private def write(ch: FileChannel, at: Long, bytes: Array[Byte]): Unit =
+    val data = ByteBuffer.wrap(bytes)
+    while data.hasRemaining do
+      if ch.write(data, at + data.position()) <= 0 then
+        throw new IOException("Unable to update the staged ZIP header")
+
   /** Called only on the verified scratch archive used by the source-edit transaction. */
-  def reconcile(path: Path): Vector[String] =
+  def reconcile(path: Path): Source =
     Using.resource(new ZipFile(path.toFile)) { zip =>
       Using.resource(FileChannel.open(path, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
         ch =>
-          inspect(ch, zip.size, zip.entries().asScala) match
+          val times = Map.newBuilder[String, SourceTime]
+          val entries = inspect(
+            ch,
+            zip.size,
+            zip.entries().asScala,
+            (e, _, dos) => {
+              var absolute = false
+              foreachExtra(
+                ByteBuffer
+                  .wrap(Option(e.getExtra).getOrElse(Array.emptyByteArray))
+                  .order(ByteOrder.LITTLE_ENDIAN)
+              ) { (kind, _, size) =>
+                if (kind == 0x5455 && size >= 5) || (kind == 10 && size >= 32) then absolute = true
+              }
+              val modified =
+                if absolute then e.getLastModifiedTime.toMillis
+                else
+                  // Some Excel-compatible producers leave the DOS month/day fields zero.
+                  // Keep those source bits and use the epoch for the synthesized UTC field.
+                  scala.util
+                    .Try(e.getTimeLocal.toInstant(ZoneOffset.UTC).toEpochMilli)
+                    .getOrElse(0L)
+              times += e.getName -> SourceTime(
+                dos,
+                modified,
+                Option(e.getLastAccessTime).fold(modified)(_.toMillis),
+                Option(e.getCreationTime).fold(modified)(_.toMillis)
+              )
+              ()
+            }
+          )
+          val regenerate = entries match
             case None =>
               // The JDK has already accepted this directory. On an unfamiliar layout its own
               // ZIP writer can regenerate the local headers from the central entries.
@@ -40,20 +131,19 @@ private[io] object XlsbZipHeaderNames:
             case Some(patches) =>
               patches.flatMap { p =>
                 if p.sameLength then
-                  val data = ByteBuffer.wrap(p.name)
-                  while data.hasRemaining do
-                    if ch.write(data, p.at + data.position()) <= 0 then
-                      throw new IOException("Unable to update the staged ZIP header")
+                  write(ch, p.at, p.name)
                   None
                 else Some(new String(p.name, StandardCharsets.UTF_8))
               }
+          new Source(regenerate, times.result())
       }
     }
 
   private def inspect(
     ch: FileChannel,
     expected: Int,
-    entries: Iterator[? <: ZipEntry]
+    entries: Iterator[? <: ZipEntry],
+    visit: (ZipEntry, Long, Int) => Unit
   ): Option[Vector[Patch]] = boundary:
     val length = ch.size()
     def unknown(): Nothing = break(None)
@@ -131,6 +221,7 @@ private[io] object XlsbZipHeaderNames:
       ranges += ((address, dataAt + compressed))
       if ln != cn || !java.util.Arrays.equals(name, bytes(address + 30, ln).array()) then
         result += Patch(address + 30, name, ln == cn)
+      visit(expectedEntry, cursor, cen.getInt(12))
       scanned += 1; cursor = next
     val patches = result.result()
     if patches.exists(_.sameLength) then

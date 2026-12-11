@@ -304,22 +304,80 @@ private[xl] object XlsbNamedStyles:
           val from = value(id(e, "xfId"));
           set(out, "xfId", ids.getOrElse(from, error(s"missing named-style master $from")).toString)
         }
-      val masterIds = intern(masters, source(masters).map(x => xf(x, None)))
-      val cellIds = intern(cells, source(cells).map(x => xf(x, Some(masterIds))))
-      val mergedNames = mutable.ArrayBuffer.from(target(names))
       def identityOf(e: Elem) = prop(e, "name").map(_.toLowerCase(Locale.ROOT))
       def builtinOf(e: Elem) =
         prop(e, "builtinId").map(i => (i, if i == "1" || i == "2" then prop(e, "iLevel") else None))
+
+      // Two named styles may look identical today. Their master XF identities determine which
+      // cells change when the user edits one of those styles in Excel.
+      val masterRows = mutable.ArrayBuffer.from(result.getOrElse(masters, Vector.empty))
+      val targetByName =
+        target(names).flatMap(e => identityOf(e).map(_ -> value(id(e, "xfId")))).toMap
+      val targetByBuiltin =
+        target(names).flatMap(e => builtinOf(e).map(_ -> value(id(e, "xfId")))).toMap
+      val srcNames = source(names).groupBy(e => value(id(e, "xfId")))
+      val claimed = mutable.Set.empty[Int]
+      val masterIds = source(masters).zipWithIndex.map { (raw, i) =>
+        val row = xf(raw, None)
+        val existing = srcNames
+          .getOrElse(i, Vector.empty)
+          .iterator
+          .flatMap { n =>
+            identityOf(n)
+              .flatMap(targetByName.get)
+              .orElse(builtinOf(n).flatMap(targetByBuiltin.get))
+          }
+          .find(j =>
+            !claimed(j) && masterRows.lift(j).exists(old => key(masters, old) == key(masters, row))
+          )
+        val slot = existing.getOrElse {
+          val j = masterRows.size; masterRows += row; j
+        }
+        claimed += slot
+        i -> slot
+      }.toMap
+      val cellIds = intern(
+        cells,
+        source(cells).map(x => xf(x, Some(if masterIds.isEmpty then Map(0 -> 0) else masterIds)))
+      )
+      val mergedNames = mutable.ArrayBuffer.from(target(names))
+      // Match the earliest target slot by either identity, including after replacement.
+      val nameSlots = mutable.Map.empty[Option[String], mutable.TreeSet[Int]]
+      val builtinSlots = mutable.Map.empty[(String, Option[String]), mutable.TreeSet[Int]]
+      def slots[K](index: mutable.Map[K, mutable.TreeSet[Int]], key: K) =
+        index.getOrElseUpdate(key, mutable.TreeSet.empty[Int])
+      def indexName(e: Elem, i: Int): Unit =
+        slots(nameSlots, identityOf(e)) += i
+        builtinOf(e).foreach(k => slots(builtinSlots, k) += i)
+      mergedNames.indices.foreach(i => indexName(mergedNames(i), i))
       source(names).foreach { e =>
         val src = value(id(e, "xfId"));
         val dst = masterIds.getOrElse(src, error(s"missing named style master $src"))
         val name = set(e, "xfId", dst.toString)
-        val pos = mergedNames.indexWhere(x =>
-          identityOf(x) == identityOf(e) || builtinOf(e).exists(b => builtinOf(x).contains(b))
-        )
-        if pos >= 0 then mergedNames.update(pos, name) else mergedNames += name
+        val byName = nameSlots.get(identityOf(e)).flatMap(_.headOption)
+        val byBuiltin = builtinOf(e).flatMap(builtinSlots.get).flatMap(_.headOption)
+        val pos = (byName.toList ++ byBuiltin.toList).minOption.getOrElse(mergedNames.size)
+        if pos == mergedNames.size then mergedNames += name
+        else
+          val previous = mergedNames(pos)
+          slots(nameSlots, identityOf(previous)) -= pos
+          builtinOf(previous).foreach(k => slots(builtinSlots, k) -= pos)
+          mergedNames.update(pos, name)
+        indexName(name, pos)
       }
-      result.update(names, mergedNames.toVector)
+      // A few producers share one XF across several named styles. BIFF12 requires each
+      // BrtStyle.ixf to be unique. Give each alias an identical, independently editable master.
+      val nameMasters = mutable.Set.empty[Int]
+      val finalNames = mergedNames.toVector.map { n =>
+        val i = value(id(n, "xfId"))
+        if !binaryTarget || nameMasters.add(i) then n
+        else
+          val j = masterRows.size
+          masterRows += masterRows.lift(i).getOrElse(error(s"missing named style master $i"))
+          set(n, "xfId", j.toString)
+      }
+      result.update(masters, masterRows.toVector)
+      result.update(names, finalNames)
       if binaryTarget && (result(fonts).size > 65491 || result(fills).size > 65431 || result(
           borders
         ).size > 65430 ||

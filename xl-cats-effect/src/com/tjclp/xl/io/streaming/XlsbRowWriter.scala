@@ -365,7 +365,12 @@ private[xl] object XlsbRowWriter:
                       g.calculate || cache.isEmpty,
                       false
                     )
-                  else XlsbWriter.literalRecord(cache.getOrElse(CellValue.Empty), cellHeader, false)
+                  else
+                    XlsbWriter.cachedScalarRecord(
+                      cache.getOrElse(CellValue.Empty),
+                      cellHeader,
+                      false
+                    )
                 out.bytes(record.fold(e => break(Left(e)), identity))
                 if master then out.bytes(g.master)
               case None =>

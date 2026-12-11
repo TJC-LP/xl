@@ -49,6 +49,14 @@ class XlsbTabSpec extends CatsEffectSuite:
           CellValue.Formula("'Data Set'!B1*2", Some(CellValue.Number(222)))
         )
         Using.resource(new ZipFile(dest.toFile)) { zip =>
+          val rels =
+            Using.resource(zip.getInputStream(zip.getEntry("xl/_rels/workbook.bin.rels"))) { in =>
+              scala.xml.XML.load(in)
+            }
+          val worksheets =
+            (rels \\ "Relationship").filter(r => (r \\ "@Type").text.endsWith("/worksheet"))
+          assertEquals(worksheets.size, 3)
+          assert(worksheets.forall(r => (r \\ "@Target").text.startsWith("worksheets/")))
           assert(Option(zip.getEntry("xl/worksheets/sheet2.bin")).isEmpty)
           assert(Option(zip.getEntry("xl/worksheets/_rels/sheet2.bin.rels")).isEmpty)
           assert(Option(zip.getEntry("xl/worksheets/binaryIndex2.bin")).isEmpty)

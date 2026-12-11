@@ -73,3 +73,83 @@ class XlsbNativeDefinedNameEditSpec extends FunSuite:
         _.iterator.asScala.toVector.reverse.foreach(Files.deleteIfExists)
       )
   }
+
+  test("source names can be appended, rebound and used by another name in the same save") {
+    val dir = Files.createTempDirectory("xl-native-name-append")
+    try
+      val src = dir.resolve("source.xlsb")
+      Using.resource(
+        Option(getClass.getResourceAsStream("/fixtures/sheetjs-defined-udf.xlsb"))
+          .getOrElse(fail("UDF fixture"))
+      )(Files.copy(_, src))
+      val source = Excel.read(src.toString)
+      val original = physical(src)
+      val first = dir.resolve("first.xlsb")
+      val sheet = SheetName.unsafe("Sheet0")
+      val edited = ok(
+        source
+          .withDefinedName("GlobalRate", "Sheet0!$A$1")
+          .withDefinedName("LocalRate", "GlobalRate*2", sheet)
+      )
+      ok(Excel.writeXlsb(edited, first.toString))
+      val saved = Excel.read(first.toString)
+      assertEquals(
+        saved.metadata.definedNames.find(_.name == "LocalRate").map(_.formula),
+        Some("GlobalRate*2")
+      )
+      val savedRecords = physical(first)
+      original.foreach((key, raw) => assertEquals(savedRecords(key), raw))
+      val second = dir.resolve("second.xlsb")
+      ok(Excel.writeXlsb(saved.withDefinedName("GlobalRate", "3"), second.toString))
+      assertEquals(
+        Excel
+          .read(second.toString)
+          .metadata
+          .definedNames
+          .find(_.name == "GlobalRate")
+          .map(_.formula),
+        Some("3")
+      )
+      assertEquals(physical(first)("LocalRate"), physical(second)("LocalRate"))
+    finally
+      Using.resource(Files.walk(dir))(
+        _.iterator.asScala.toVector.reverse.foreach(Files.deleteIfExists)
+      )
+  }
+
+  test("removing a local name reindexes surviving name and cell formulas on another worksheet") {
+    import com.tjclp.xl.cells.CellValue
+    import com.tjclp.xl.macros.ref
+    import com.tjclp.xl.sheets.Sheet
+    val dir = Files.createTempDirectory("xl-native-name-removal")
+    try
+      val src = dir.resolve("source.xlsb")
+      val results = Sheet(SheetName.unsafe("Results"))
+        .put(ref"A1", CellValue.Formula("Kept+1", Some(CellValue.Number(4))))
+      val drop = SheetName.unsafe("Obsolete")
+      val base = ok(Workbook(Vector(Sheet(drop), results)).withDefinedName("Local", "42", drop))
+        .withDefinedName("Kept", "3")
+        .withDefinedName("Alias", "Kept*2")
+      ok(Excel.writeXlsb(base, src.toString))
+      val source = Excel.read(src.toString)
+      val out = dir.resolve("out.xlsb")
+      ok(Excel.writeXlsb(ok(source.remove(drop)), out.toString))
+      val round = Excel.read(out.toString)
+      assertEquals(
+        round.metadata.definedNames.map(n => n.name -> n.formula),
+        Vector("Kept" -> "3", "Alias" -> "Kept*2")
+      )
+      assertEquals(round.sheets(0)(ref"A1").value, results(ref"A1").value)
+      val again = dir.resolve("removed.xlsb")
+      ok(Excel.writeXlsb(round.removeDefinedName("Kept"), again.toString))
+      val last = Excel.read(again.toString)
+      assertEquals(last.metadata.definedNames.map(_.name), Vector("Alias"))
+      assert(
+        last.metadata.definedNames.head.formula.contains("#"),
+        last.metadata.definedNames.toString
+      )
+    finally
+      Using.resource(Files.walk(dir))(
+        _.iterator.asScala.toVector.reverse.foreach(Files.deleteIfExists)
+      )
+  }

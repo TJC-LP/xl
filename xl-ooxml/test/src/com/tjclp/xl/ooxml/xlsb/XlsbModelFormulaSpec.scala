@@ -150,6 +150,11 @@ class XlsbModelFormulaSpec extends FunSuite:
         assertEquals(n, BigDecimal(17)); assertEquals(tokens, raw.toVector)
       case value => fail(value.toString)
     assert(s.cells.hasOpaqueBinaryFormulas)
+    val view = com.tjclp.xl.ooxml.worksheet.OoxmlWorksheet
+    assert(view.fromDomainChecked(s).isLeft)
+    val xml = view.fromDomain(s).toXml
+    assert((xml \\ "f").isEmpty)
+    assertEquals(BigDecimal((xml \\ "v").text), BigDecimal(17))
     assert(
       XlsxWriter
         .writeToBytes(Workbook(s))
@@ -178,7 +183,10 @@ class XlsbModelFormulaSpec extends FunSuite:
     assertEquals(ctx.names, Map(1 -> "Quote", 2 -> "Sales!Local"))
     assertEquals(b.context(b.tabs(1)).names(2), "Local")
     assertEquals(
-      b.definedNames.map(n => (n.name, n.formula, n.localSheetId)),
+      b.tables
+        .definitions(b.tabs, Map.empty)
+        .fold(e => fail(e.message), identity)
+        .map(n => (n.name, n.formula, n.localSheetId)),
       Vector(("Quote", "0.08", None), ("Local", "1+2", Some(1)))
     )
     assertEquals(

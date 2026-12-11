@@ -337,8 +337,12 @@ object SheetCommands:
       _ <- IO
         .raiseError(duplicateSheet(targetName, s"Sheet '$targetName' already exists"))
         .whenA(hasSheetNamed(wb, targetSheetName))
-      copiedSheet = sourceSheet.copy(name = targetSheetName)
-      updatedWb = wb.put(copiedSheet)
+      updatedWb <- IO.fromEither(
+        com.tjclp.xl.formula.eval.SheetCopier
+          .append(wb, sourceSheet, targetSheetName)
+          .left
+          .map(domain(_))
+      )
       _ <- writeWorkbook(updatedWb, outputPath, config, stream)
     yield s"Copied: $sourceName → $targetName\n${Format.saveSuffix(outputPath, stream)}"
 

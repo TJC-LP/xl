@@ -18,6 +18,13 @@ private[xl] object XlsbFutureHeaders:
   final case class Family(kind: Int, producers: List[(Int, Vector[Biff12.ProductVersion])])
   final case class Slot(family: Family, ordinal: Int)
   private final case class Origin(before: ARef, after: Option[ARef])
+  // Excel nests revision UIDs and alternate validation lists within FRT blocks.
+  // BrtUid is a bare GUID and BrtDValList starts directly with a wide string,
+  // even when its first DWORD happens to look like a dependency mask.
+  private[xlsb] def hasHeader(r: Biff12.Record, blocks: List[Biff12.Extension]): Boolean =
+    blocks.exists(_.kind == 35) && r.payloadSize >= 4 &&
+      !((r.kind == 3072 || r.kind == 681) && blocks.headOption.exists(_.includesExcel))
+
   private def slot(
     r: Biff12.Record,
     blocks: List[Biff12.Extension],
@@ -39,7 +46,7 @@ private[xl] object XlsbFutureHeaders:
           if !blocks.exists(_.kind == 35) then Right(())
           else
             val key = slot(r, blocks, counts)
-            if r.payloadSize < 4 then Right(())
+            if !hasHeader(r, blocks) then Right(())
             else
               r.int(0)
                 .flatMap(flags =>
@@ -106,7 +113,7 @@ private[xl] object XlsbFutureHeaders:
         else None
       val nativeProtection = worksheet && excel && (r.kind == 1103 || r.kind == 1104)
       val allowed = !inFuture || retained.forall(mask => mask(slot(r, blocks, counts)))
-      if !inFuture || !allowed || nativeProtection || r.payloadSize < 4 then Right(())
+      if !allowed || nativeProtection || !hasHeader(r, blocks) then Right(())
       else
         r.int(0).flatMap { header =>
           if (header & 7) == 0 then Right(())

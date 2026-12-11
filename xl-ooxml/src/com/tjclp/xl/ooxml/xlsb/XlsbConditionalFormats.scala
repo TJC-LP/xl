@@ -208,7 +208,7 @@ private[xl] object XlsbConditionalFormats:
         case ConditionalFormat.Rules(rs, rules, pivot) =>
           for
             base <- anchor(rs)
-            parts <- rules.traverse(rule => writeRule(rule, base, rs(0).start, encode, dxfIds))
+            parts <- rules.traverse(rule => writeRule(rule, base, encode, dxfIds))
             _ <- Either.cond(
               parts.nonEmpty,
               (),
@@ -234,7 +234,6 @@ private[xl] object XlsbConditionalFormats:
   private def writeRule(
     rule: CfRule,
     base: ARef,
-    first: ARef,
     encode: Encode,
     ids: Map[Dxf, Int]
   ): XLResult[Array[Byte]] =
@@ -269,7 +268,7 @@ private[xl] object XlsbConditionalFormats:
             d,
             stop,
             text = Some(text),
-            formulas = Vector(CfTextOp.formula(op, text, first.toA1))
+            formulas = Vector(CfTextOp.formula(op, text, base.toA1))
           )
         )
       case CfRule.Top10(rank, percent, bottom, d, priority, stop) =>

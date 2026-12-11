@@ -1,6 +1,5 @@
 package com.tjclp.xl.ooxml.xlsb
 
-import java.nio.charset.StandardCharsets.UTF_16LE
 import scala.collection.mutable
 import scala.util.boundary, boundary.break
 import scala.xml.{Elem, NamespaceBinding, Null, PrefixedAttribute}
@@ -127,7 +126,8 @@ private[xl] object XlsbSlicerRefs:
             val n = c.word()
             if n < 1 || n > 255 || r.payloadSize != 6 + 2 * n then
               fail("invalid slicer relationship ID")
-            ids += Ref(new String(r.payloadBytes, 6, 2 * n, UTF_16LE), table); g.count += 1
+            ids += Ref(Biff12.codeUnits(java.nio.ByteBuffer.wrap(r.payloadBytes), 6, n), table);
+            g.count += 1
             if !compact then g.state = 2
           else if !compact && r.kind == start + 3 && g.state == 2 && r.payloadSize == 0 then
             g.state = 1

@@ -204,7 +204,9 @@ private[xl] object SparklineXml:
           Vector(s"sparkline ${e.label} child ${c.label}")
         else inspect(c)
       }
-    inspect(ext).distinct
+    (inspect(ext) ++ accepted(ext).zipWithIndex.collect { case ((_, None), i) =>
+      s"sparkline group ${i + 1} cannot be represented"
+    }).distinct
 
   private def group(e: Elem): XLResult[SparklineGroup] = boundary:
     def bad(s: String): Nothing = break(Left(XLError.InvalidWorkbook("sparkline group: " + s)))

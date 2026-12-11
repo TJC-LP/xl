@@ -58,9 +58,50 @@ object WorkbookConversion:
     reader: XlsxReader.ReaderConfig = XlsxReader.ReaderConfig.default,
     writer: WriterConfig = WriterConfig.default
   ): F[XLResult[Report]] =
-    Sync[F].blocking(
-      WorkbookFile.read(source, reader).flatMap(r => writeSync(r.workbook, target, policy, writer))
-    )
+    Sync[F].blocking {
+      if writer == WriterConfig.default && WorkbookFile.binaryDestination(target) && WorkbookFile
+          .binary(source, reader)
+      then copyBinary(source, target, reader)
+      else
+        WorkbookFile
+          .read(source, reader)
+          .flatMap(r => writeSync(r.workbook, target, policy, writer))
+    }
+
+  /**
+   * Identity conversion operates on a validated snapshot; no cell or style graph needs building.
+   */
+  private[xl] def copyBinary(
+    source: Path,
+    target: Path,
+    reader: XlsxReader.ReaderConfig
+  ): XLResult[Report] =
+    XlsbFiles
+      .atomicWrite(target) { staged =>
+        Files.copy(source, staged, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        XlsbImport.withPackage(staged, reader) { pkg =>
+          pkg.catalog(model = false).flatMap { _ =>
+            val sink = java.io.OutputStream.nullOutputStream()
+            pkg.zip.entries().asScala.filterNot(_.isDirectory).foldLeft[XLResult[Unit]](Right(())) {
+              (status, e) =>
+                status.flatMap(_ =>
+                  pkg.openPart(e.getName).flatMap { in =>
+                    scala.util.Using.resource(in) { raw =>
+                      val crc = new java.util.zip.CRC32()
+                      val n = new java.util.zip.CheckedInputStream(raw, crc).transferTo(sink)
+                      Either.cond(
+                        n == e.getSize && crc.getValue == e.getCrc,
+                        (),
+                        XLError.ParseError(e.getName, "ZIP size or CRC mismatch")
+                      )
+                    }
+                  }
+                )
+            }
+          }
+        }
+      }
+      .map(_ => Report(Vector.empty, Vector.empty))
 
   def write[F[_]: Sync](
     wb: Workbook,
@@ -185,6 +226,8 @@ object WorkbookConversion:
       consumed += main
       val slicerIds = mutable.Map.empty[String, Vector[com.tjclp.xl.ooxml.xlsb.XlsbSlicerRefs.Ref]]
       val slicerOwners = mutable.Set.empty[String]
+      val sortedSheets = mutable.Set.empty[String]
+      val validationSheets = mutable.Set.empty[String]
       take(
         ConversionAudit.parts(
           source,
@@ -374,7 +417,11 @@ object WorkbookConversion:
         if Set("core-properties", "extended-properties", "custom-properties", "ui/extensibility")(
             tail
           ) || r.`type`.endsWith("/ui/extensibility") || (r.targetMode.forall(_ == "Internal") &&
-            r.`type` == "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail")
+            Set(
+              "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail",
+              "http://schemas.microsoft.com/office/2011/relationships/webextensiontaskpanes",
+              "http://schemas.microsoft.com/office/2020/02/relationships/classificationlabels"
+            ).contains(r.`type`))
         then assets += (("", r.`type`, dest("", r)))
         else loss("_rels/.rels", s"root relationship ${r.`type`}")
       }
@@ -397,7 +444,9 @@ object WorkbookConversion:
             sheet,
             sourceBinary,
             sheet = true,
-            registerSlicers = ids => slicerIds.update(sheet, ids)
+            registerSlicers = ids => slicerIds.update(sheet, ids),
+            registerSort = () => { sortedSheets += sheet; () },
+            registerValidations = () => { validationSheets += sheet; () }
           )
         )
           .foreach(loss(sheet, _))
@@ -406,6 +455,8 @@ object WorkbookConversion:
           if r.`type` == XmlUtil.relTypeDrawing then donors.update(name, dest(sheet, r))
           else if r.`type` == XmlUtil.relTypeVmlDrawing then legacy.update(name, dest(sheet, r))
           else if r.`type` == XmlUtil.relTypeHyperlink && r.targetMode.contains("External") then ()
+          else if r.`type` == com.tjclp.xl.ooxml.xlsb.XlsbSheetSettings.customPropertyRel then
+            () // transferred with its BrtBigName declaration
           else if knownSheet(r.`type`) then consumed += dest(sheet, r)
           else if r.`type` == XmlUtil.relTypeHyperlink then ()
           else loss(sheet, s"worksheet relationship ${r.`type`}")
@@ -613,6 +664,64 @@ object WorkbookConversion:
       }
       val externalBooks = externals.map { (n, b, _) => s"rIdExternal$n" -> b.tabs }
       val externalDefinitions = externals.map((n, b, _) => n -> b.symbols).toMap
+      val validationCodec = com.tjclp.xl.ooxml.xlsb.XlsbValidation14
+      lazy val sourceTables = take(source.tableCatalog(take(source.catalog(model = true))))
+      lazy val sourceExternal =
+        catalog.fold(Map.empty[String, Vector[String]])(c => take(source.externalTabs(c)))
+      val validationGroups = tabs.toVector
+        .sortBy(_._1)
+        .collect {
+          case (name, path) if validationSheets(path) =>
+            val result = catalog match
+              case Some(c) =>
+                c.worksheets
+                  .find(_._2 == path)
+                  .toRight(XLError.ParseError(path, "missing validation worksheet"))
+                  .flatMap { (tab, _) =>
+                    source
+                      .part(path)
+                      .flatMap(b =>
+                        validationCodec.fromBinary(
+                          path,
+                          b,
+                          c.book
+                            .context(tab, sourceExternal)
+                            .copy(tables = sourceTables, currentSheet = Some(name))
+                        )
+                      )
+                  }
+              case None =>
+                source
+                  .xmlPart(path)
+                  .flatMap(root =>
+                    (root \ "extLst" \ "ext").collect {
+                      case e: Elem if validationCodec.matches(e) => e
+                    }.toVector match
+                      case Vector(ext) => validationCodec.fromXml(path, ext)
+                      case _ =>
+                        Left(
+                          XLError.ParseError(path, "expected one extended validation collection")
+                        )
+                  )
+            result match
+              case Right(group) => Some(name -> group)
+              case Left(e) => loss(path, e.message); None
+        }
+        .flatten
+      val validationCalculation = Option.when(binary && validationGroups.nonEmpty) {
+        val symbols = validationGroups
+          .flatMap((_, g) =>
+            g.rules.flatMap(_.formulas.flatMap(com.tjclp.xl.ooxml.xlsb.XlsbCalculation.symbols))
+          )
+          .distinct
+        new com.tjclp.xl.ooxml.xlsb.XlsbCalculation(
+          fresh,
+          true,
+          symbols,
+          externalBooks,
+          externalDefinitions
+        )
+      }
       val raw =
         if binary then
           val rich =
@@ -626,7 +735,8 @@ object WorkbookConversion:
               runFonts = Some(rich),
               storedNotes = storedNotes,
               externalDefinitions = externalDefinitions,
-              conversionStyleMapping = true
+              conversionStyleMapping = true,
+              preparedCalculation = validationCalculation
             )
           )
         else ConversionPackage.unzip(take(XlsxWriter.writeToBytes(fresh, config)))
@@ -741,12 +851,51 @@ object WorkbookConversion:
       }
       metricParts.foreach { (from, to) =>
         val codec = com.tjclp.xl.ooxml.xlsb.XlsbSheetSettings
-        val settings =
-          if sourceBinary then take(codec.fromBinary(from, take(source.part(from))))
+        val originalSettings =
+          if sourceBinary then
+            val (values, errors) = take(codec.fromBinaryWithLosses(from, take(source.part(from))))
+            errors.foreach(e => loss(from, e.message))
+            values
           else take(codec.fromXml(from, take(source.xmlPart(from))))
+        val properties = originalSettings.properties.flatMap { prop =>
+          val copied = for
+            rel <- rels(from)
+              .findById(prop.rid)
+              .filter(_.`type` == codec.customPropertyRel)
+              .toRight(
+                XLError.ParseError(from, s"missing custom property relationship ${prop.rid}")
+              )
+            path <- source.target(from, rel)
+            moved <- out.transfer(source, manifest, path)
+          yield moved
+          copied match
+            case Right(moved) =>
+              Some(
+                prop.copy(rid =
+                  take(out.attach(to, codec.customPropertyRel, moved, Some(prop.rid)))
+                )
+              )
+            case Left(e: XLError.SecurityError) => break(Left(e))
+            case Left(e) =>
+              loss(from, s"custom property '${prop.name}' (${prop.rid}): ${e.message}")
+              None
+        }
+        val settings = originalSettings.copy(properties = properties)
         if settings != codec.Values() then
           if binary then take(out.editBinary(to)(bytes => codec.toBinary(to, bytes, settings)))
           else take(out.editXml(to)(codec.toXml(_, settings)))
+      }
+      validationGroups.foreach { (name, g) =>
+        val n = destIndices(name)
+        val target = s"xl/worksheets/sheet${n + 1}.$destExt"
+        validationCalculation match
+          case Some(calc) =>
+            out.editBinary(target)(
+              validationCodec.toBinary(target, _, g, calc.context(Some(n)))
+            ) match
+              case Left(e) => loss(target, e.message)
+              case Right(()) => ()
+          case None => take(out.editXml(target)(validationCodec.toXml(_, g)))
       }
       take(ThreadedCommentParts.project(source, out, manifest, main, destMain, metricParts, loss))
       val dialogs = nonGrid.filter(_.dialog).map(_.path).toSet
@@ -811,8 +960,65 @@ object WorkbookConversion:
         }
       copyHint(main, destMain, false)
       copyProtection(main, destMain, XlsbProtection.Owner.Book)
+      val sortPalette = new ConversionStylePalette(
+        source,
+        out,
+        main,
+        destMain,
+        bookRels,
+        sourceBinary,
+        binary,
+        styleMap.fold(Map.empty[Int, Int])(_.numFmtForSource)
+      )
       tabs.foreach { (name, p) =>
         val dst = s"xl/worksheets/sheet${destIndices(name) + 1}.$destExt"
+        if sortedSheets(p) then
+          val sort = com.tjclp.xl.ooxml.xlsb.XlsbSortState
+          val state =
+            if sourceBinary then source.part(p).flatMap(sort.fromBinary(p, _))
+            else
+              source.xmlPart(p).flatMap { root =>
+                ((root \ "sortState") ++ (root \ "autoFilter" \ "sortState")).collect {
+                  case e: Elem => e
+                }.toVector match
+                  case Vector(e) => sort.fromXml(p, e)
+                  case _ => Left(XLError.InvalidWorkbook("multiple sort states on one worksheet"))
+              }
+          state.flatMap(st => sortPalette.importDxfs(st.keys.flatMap(_.dxf)).map(st.remap)) match
+            case Left(error) => loss(p, error.message)
+            case Right(st) =>
+              if binary then take(out.editBinary(dst)(st.insertBinary(dst, _)))
+              else
+                take(
+                  out.editXml(dst)(root =>
+                    insert(
+                      root,
+                      st.xml.copy(scope = root.scope),
+                      Set(
+                        "dataConsolidate",
+                        "customSheetViews",
+                        "mergeCells",
+                        "phoneticPr",
+                        "conditionalFormatting",
+                        "dataValidations",
+                        "hyperlinks",
+                        "printOptions",
+                        "pageMargins",
+                        "pageSetup",
+                        "headerFooter",
+                        "rowBreaks",
+                        "colBreaks",
+                        "customProperties",
+                        "cellWatches",
+                        "ignoredErrors",
+                        "drawing",
+                        "legacyDrawing",
+                        "tableParts",
+                        "extLst"
+                      )
+                    )
+                  )
+                )
         styleMap.foreach { overlay =>
           val positions = new ConversionStylePositions
           val capture =
@@ -842,6 +1048,7 @@ object WorkbookConversion:
         if print.options.nonEmpty || setup.nonEmpty then
           take(out.setPrint(dst, binary, print.copy(setup = setup)))
       }
+      sortPalette.flush()
       chartPaths.toVector.sortBy(p => destIndices(p._1)).foreach { (name, p) =>
         val index = destIndices(name) + 1
         val chartPath = s"xl/chartsheets/sheet$index.$destExt"

@@ -253,3 +253,43 @@ class XlsbNamedStylesSpec extends FunSuite:
       )
     }
   }
+
+  test("named style names containing forbidden XML characters and literal escapes round-trip") {
+    val nonXml = "Forecast" + 0xffff.toChar + "_x000D_"
+    val encodedName = com.tjclp.xl.ooxml.XmlUtil.escapeXstringAttr(nonXml)
+    val source = new String(plain, StandardCharsets.UTF_8)
+      .replace("name=\"Normal\"", s"""name="$encodedName"""")
+    val bin = ok(
+      XlsbNamedStyles.transcode("styles", source.getBytes(StandardCharsets.UTF_8), false, native)
+    ).bytes
+    val nativeNames = ok(Biff12.foldFrames("styles", bin, Vector.empty[String]) { (v, r) =>
+      if r.kind == 48 then r.string(8, 255).map(v :+ _) else Right(v)
+    })
+    assert(nativeNames.contains(nonXml), nativeNames.toString)
+    val round = xml(ok(XlsbNamedStyles.transcode("styles", bin, true, plain)).bytes)
+    assert(styleNames(round).contains(encodedName))
+  }
+
+  test("identical-looking named styles retain separate masters for independent edits in Excel") {
+    val doc = xml(plain)
+    val master = (doc \ "cellStyleXfs" \ "xf").head
+    val xfs = <cellStyleXfs count="3">{Vector.fill(3)(master)}</cellStyleXfs>
+    val names =
+      <cellStyles count="3"><cellStyle name="Normal" builtinId="0" xfId="0"/><cellStyle name="Actuals" xfId="1"/><cellStyle name="Budget" xfId="2"/></cellStyles>
+    val source = doc.copy(child = doc.child.map {
+      case e: Elem if e.label == "cellStyleXfs" => xfs
+      case e: Elem if e.label == "cellStyles" => names
+      case n => n
+    })
+    val bytes = ok(
+      XlsbNamedStyles.transcode(
+        "source",
+        source.toString.getBytes(StandardCharsets.UTF_8),
+        false,
+        native
+      )
+    ).bytes
+    val round = xml(ok(XlsbNamedStyles.transcode("styles", bytes, true, plain)).bytes)
+    val ids = styleNames(round)
+    assertEquals(Set(ids("Actuals"), ids("Budget"), ids("Normal")).size, 3)
+  }

@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- XLSB saves accept calculated numeric caches such as `=1/3`. Added worksheets, styles and drawings use relative package relationships. Binary lint follows cell metadata prefixes and honors `--max-size`.
+- XLSB conversion preserves PivotTable value-sort scopes, Office task panes, classification labels and named styles containing XML-forbidden characters. Named styles retain independent editable formats, including when two styles look identical.
+- Source-backed XLSB edits add, update and remove defined names. Sheet copies rebind their local names and table formulas. Conversion carries Office 2010 validations, page breaks, worksheet custom properties and supported sort conditions. Same-format file conversion verifies archive checksums and copies the original bytes.
+- Fresh SpreadsheetML sheet-format records emit `baseColWidth` in attribute-name order. The worksheet XML bytes change when a base column width is present.
 - SWITCH over an array constant (or, in an array formula, any array) picks element by element, as in Excel: `=SUM(SWITCH({1,2},1,5,2,6))` is 11 and `=SWITCH({1,2},1,5,2,6)` spills `{5,6}` (#1161). **Behaviour change:** these were 5 (the first element) before.
 - INDEX, VLOOKUP, HLOOKUP and XLOOKUP in a plain cell keep the first element of an array constant held in a defined name, as for an inline constant; `=SUM(INDEX(B1:B3,Ks))` with `Ks` = `{1,3}` is 10 instead of an error (#1166). **Behaviour change:** the error result is gone.
 - In a plain cell, INDEX, VLOOKUP, HLOOKUP and XLOOKUP keep the first element of an array constant, as Excel's legacy evaluation does (#1154). **Behaviour change:** `=SUM(INDEX(B1:B3,{1,3}))` is 10 (was 40) and `=SUM(VLOOKUP({1,2},A1:B3,2,0))` is 10 (was 30); array formulas are unchanged.

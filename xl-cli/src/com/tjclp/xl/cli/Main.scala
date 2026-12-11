@@ -821,9 +821,8 @@ EXIT CODES:
   2 = usage (no file, or a file given both ways)
   3 = error (unreadable file, missing/malformed core part, ...)
 
-Docs: xl lint is read-only; it never repairs or rewrites the file. It
-applies no uncompressed-size limit, so --max-size is accepted and changes
-nothing (`xl --max-size 0 -f F lint` runs the lint).
+Docs: xl lint is read-only. For XLSB, --max-size sets the BIFF12 reader limit
+in MB. Use --max-size 0 to lint a large trusted workbook.
 
 EXAMPLES:
   xl lint deliverable.xlsx && echo "safe to send"        # repair-clean
@@ -2935,14 +2934,15 @@ EXAMPLES:
     io: CliIO = CliIO.system,
     mode: OutputMode = OutputMode.Text,
     stream: Boolean = false,
-    strict: Boolean = false
+    strict: Boolean = false,
+    config: ReaderConfig = ReaderConfig.default
   ): IO[ExitCode] =
     // GH-638: --stream SAX-scans the sheet-class parts instead of parsing them (the same findings,
     // pinned by the lint parity suite), so a million-row book lints in O(1) memory. GH-663: the
     // evaluator's parser is the `formula-unparseable` oracle (xl-ooxml carries none).
     val lint =
-      if com.tjclp.xl.io.WorkbookFile.binary(file, ReaderConfig.default) then
-        com.tjclp.xl.io.XlsbPackageLint.lint(file)
+      if com.tjclp.xl.io.WorkbookFile.binary(file, config) then
+        com.tjclp.xl.io.XlsbPackageLint.lint(file, config)
       else if stream then WorkbookLint.lintStream(file, LintCommands.formulaCheck)
       else WorkbookLint.lint(file, LintCommands.formulaCheck)
     IO.blocking(lint).flatMap {
@@ -4066,10 +4066,15 @@ EXAMPLES:
             WorkbookPasswords
               .input(source, io, config) { (actual, secret) =>
                 Ref.of[IO, Vector[Warning]](Vector.empty).flatMap { collected =>
-                  val excel = readerCollecting(collected, MemoryGuard.heapFor(actual), config)
+                  def convert =
+                    if name.endsWith(".xlsb") && com.tjclp.xl.io.WorkbookFile.binary(actual, config)
+                    then IO.blocking(WorkbookConversion.copyBinary(actual, out, config))
+                    else
+                      val excel = readerCollecting(collected, MemoryGuard.heapFor(actual), config)
+                      readWorkbook(excel, actual, config)
+                        .flatMap(wb => WorkbookConversion.write[IO](wb, out, policy))
                   for
-                    wb <- readWorkbook(excel, actual, config)
-                    report <- WorkbookConversion.write[IO](wb, out, policy).flatMap { result =>
+                    report <- convert.flatMap { result =>
                       IO.fromEither(
                         result.leftMap(e =>
                           CliException(

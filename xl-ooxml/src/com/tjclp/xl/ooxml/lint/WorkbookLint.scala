@@ -1978,6 +1978,12 @@ object WorkbookLint:
     val entries = nestedElems(wbElem, "definedNames", "definedName").map { dn =>
       (XmlUtil.getAttrOpt(dn, "name").getOrElse(""), XmlUtil.getAttrOpt(dn, "localSheetId"))
     }
+    definedNameValidityFindings(workbookPart, entries)
+
+  private[xl] def definedNameValidityFindings(
+    part: String,
+    entries: Vector[(String, Option[String])]
+  ): Vector[Finding] =
     val collisions = entries
       .groupBy((name, scope) => (definedNameFold(name), scope))
       .toVector
@@ -1987,7 +1993,7 @@ object WorkbookLint:
         val shown = names.map(n => s""""$n"""").mkString(", ")
         val where = scope.fold("workbook scope")(id => s"sheet scope localSheetId=$id")
         Finding(
-          workbookPart,
+          part,
           LintCategory.DefinedNameInvalid,
           s"""<definedName name="${names.headOption.getOrElse("")}">""",
           s"${names.size} defined names collide under Excel's case/width/kana-insensitive " +
@@ -2004,7 +2010,7 @@ object WorkbookLint:
       ).flatten
       problems.map { problem =>
         Finding(
-          workbookPart,
+          part,
           LintCategory.DefinedNameInvalid,
           s"""<definedName name="${name.take(40)}">""",
           s"""Defined name "${name.take(40)}" $problem — Excel repairs the file by removing it"""

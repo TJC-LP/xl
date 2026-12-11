@@ -381,3 +381,32 @@ class RenameSheetSpec extends CatsEffectSuite:
       result <- excel.read(out)
     yield assertEquals(sheetNamed(result, "Sheet2")(ref"A1").value, f("Data!A1*2", Some(num(999))))
   }
+
+  test("a binary sheet copy rebinds table formulas and copies sheet-local names") {
+    import com.tjclp.xl.tables.{TableColumn, TableSpec}
+    val original = Sheet("Sales")
+      .put(ref"A1", CellValue.Text("Amount"))
+      .put(ref"A2", num(7))
+      .withTable(TableSpec("Orders", "Orders", ref"A1:A2", Vector(TableColumn(1, "Amount"))))
+      .put(ref"C2", f("SUM(Orders[Amount])+Rate", Some(num(10))))
+      .put(ref"D2", f("IF(TRUE,\"Orders[Amount]\",\"\")", Some(CellValue.Text("Orders[Amount]"))))
+    val wb = Workbook(original)
+      .withDefinedName("Rate", "3", original.name)
+      .fold(e => fail(e.message), identity)
+    val src = Files.createTempFile("copy-tables", ".xlsb")
+    val dest = Files.createTempFile("copy-tables-out", ".xlsb")
+    for
+      _ <- excel.write(wb, src)
+      source <- excel.read(src)
+      _ <- SheetCommands.copySheet(source, "Sales", "Copy", dest, config)
+      round <- excel.read(dest)
+    yield
+      val copy = round.sheets(1)
+      assertEquals(copy.allTables.map(_.name).toVector, Vector("Orders_2"))
+      assertEquals(copy(ref"C2").value, f("SUM(Orders_2[Amount])+Rate", Some(num(10))))
+      assertEquals(copy(ref"D2").value, original(ref"D2").value)
+      assertEquals(
+        round.metadata.definedNames.filter(_.name == "Rate").map(_.localSheetId),
+        Vector(Some(0), Some(1))
+      )
+  }

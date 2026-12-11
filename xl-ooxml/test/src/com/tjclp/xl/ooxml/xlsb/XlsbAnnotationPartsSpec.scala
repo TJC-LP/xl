@@ -22,11 +22,13 @@ class XlsbAnnotationPartsSpec extends FunSuite:
   private val fonts = Vector(Font.default)
   private val a = ARef.from0(1, 2)
   private def expect[A](v: XLResult[A]): A = v.fold(e => fail(e.message), identity)
+  private def target(owner: String, r: Relationship): String =
+    java.net.URI.create("/" + owner).resolve(r.target).getPath.stripPrefix("/")
   private def access(parts: Map[String, Array[Byte]]) = XlsbObjectReader.Access(
     name => parts.get(name).toRight(XLError.ParseError(name, "missing test part")),
     _ => Right(Relationships.empty),
     _ => false,
-    (_, r) => Right(r.target.stripPrefix("/"))
+    (owner, r) => Right(target(owner, r))
   )
 
   test(
@@ -54,7 +56,7 @@ class XlsbAnnotationPartsSpec extends FunSuite:
     val v = created.relationships
       .findByType(XmlUtil.relTypeVmlDrawing)
       .getOrElse(fail("missing VML relationship"))
-    val cp = c.target.stripPrefix("/"); val vp = v.target.stripPrefix("/")
+    val cp = target(path, c); val vp = target(path, v)
     assertEquals(cp, "xl/comments2.bin")
     assert(created.relationships.findById("rIdXlAnnotation1").contains(reserved.relationships(0)))
     assertEquals(
@@ -118,7 +120,7 @@ class XlsbAnnotationPartsSpec extends FunSuite:
     val c = added.relationships.findByType(XmlUtil.relTypeComments).getOrElse(fail("no comments"))
     val v =
       added.relationships.findByType(XmlUtil.relTypeVmlDrawing).getOrElse(fail("no legacy drawing"))
-    val vp = v.target.stripPrefix("/"); val cp = c.target.stripPrefix("/")
+    val vp = target(path, v); val cp = target(path, c)
     val control = """<v:shape id="Control42"><x:ClientData ObjectType="Button"/></v:shape>"""
     val edited = new String(added.parts(vp), StandardCharsets.UTF_8)
       .replace("</xml>", control + "</xml>")

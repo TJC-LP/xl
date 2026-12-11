@@ -1,7 +1,6 @@
 package com.tjclp.xl.ooxml.xlsb
 
 import java.nio.{ByteBuffer, ByteOrder}
-import java.nio.charset.StandardCharsets
 import scala.util.boundary
 import scala.util.boundary.break
 
@@ -153,7 +152,8 @@ object XlsbFormula:
   )
 
   private[xlsb] def spelling(n: Double): String =
-    java.math.BigDecimal.valueOf(n).stripTrailingZeros.toString
+    com.tjclp.xl.ooxml.XmlUtil
+      .plainNumber(BigDecimal(java.math.BigDecimal.valueOf(n).stripTrailingZeros))
 
   private[xlsb] def quote(s: String): String = "\"" + s.replace("\"", "\"\"") + "\""
 
@@ -177,7 +177,7 @@ object XlsbFormula:
       if n.isFinite then n else fail("non-finite formula number")
     def string(): String =
       val n = u16()
-      new String(data.array(), take(n * 2), n * 2, StandardCharsets.UTF_16LE)
+      Biff12.codeUnits(data, take(n * 2), n)
 
   /** `shared` selects the origin-relative 3-D coordinate encoding used in shared formulas. */
   @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
@@ -306,13 +306,8 @@ object XlsbFormula:
             val id = tokens.i32()
             val a = tokens.u16()
             val b = tokens.u16()
-            if (flags & 0x1000) != 0 || ((flags & 0x2000) == 0 && context.deletedXtis(ixti)) then
-              push(Expr("#REF!"))
-            else if (flags & 0x2000) != 0 then
-              val book = context.bookXtis.getOrElse(
-                ixti,
-                opaque(s"unresolved external table workbook in XTI $ixti")
-              )
+            val invalid = (flags & 0x1000) != 0 || context.deletedXtis(ixti)
+            if (flags & 0x2000) != 0 then
               val hasColumns = extra.u8(); val rows = extra.u16() & 31; val table = extra.string()
               if table.isEmpty || table.length > 255 then bad("invalid external table name")
               val columns = hasColumns match
@@ -328,9 +323,16 @@ object XlsbFormula:
                     if name.isEmpty then bad("empty external table column"); name
                   }
                 case _ => bad("invalid external table column flag")
-              val reference =
-                XlsbStructuredReference.renderNames(table, rows, columns).fold(bad, identity)
-              push(Expr(if context.deletedXtis(ixti) then "#REF!" else s"[$book]!$reference"))
+              if invalid then push(Expr("#REF!"))
+              else
+                val book = context.bookXtis.getOrElse(
+                  ixti,
+                  opaque(s"unresolved external table workbook in XTI $ixti")
+                )
+                val reference =
+                  XlsbStructuredReference.renderNames(table, rows, columns).fold(bad, identity)
+                push(Expr(s"[$book]!$reference"))
+            else if invalid then push(Expr("#REF!"))
             else
               val table = context.tables.getOrElse(
                 id,

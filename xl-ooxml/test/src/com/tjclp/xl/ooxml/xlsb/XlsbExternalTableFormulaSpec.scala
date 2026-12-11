@@ -27,6 +27,9 @@ class XlsbExternalTableFormulaSpec extends FunSuite:
       ok(XlsbFormula.encode("SUM([1]!OrderData[Y])", at, context)).toVector,
       source.toVector
     )
+    val invalid = source.clone()
+    invalid(9) = (invalid(9) | 0x10).toByte
+    assertEquals(text(invalid), "SUM(#REF!)")
     val qualified = "SUM('[1]Data'!OrderData[Y])"
     assertEquals(text(ok(XlsbFormula.encode(qualified, at, context))), "SUM([1]!OrderData[Y])")
     val shifted = ok(

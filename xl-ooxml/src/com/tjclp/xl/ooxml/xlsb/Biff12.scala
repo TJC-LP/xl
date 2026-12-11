@@ -1,7 +1,6 @@
 package com.tjclp.xl.ooxml.xlsb
 
 import java.nio.{ByteBuffer, ByteOrder}
-import java.nio.charset.StandardCharsets
 
 import scala.annotation.tailrec
 
@@ -9,6 +8,11 @@ import com.tjclp.xl.error.{XLError, XLResult}
 
 /** Length-delimited records in an MS-XLSB binary part (§2.1.4). Offsets are part-relative. */
 private[xl] object Biff12:
+  /** Read a bounds-checked run of UTF-16 code units without replacing unpaired surrogates. */
+  private[xlsb] def codeUnits(data: ByteBuffer, offset: Int, length: Int): String =
+    data.slice(offset, length * 2).order(ByteOrder.LITTLE_ENDIAN).asCharBuffer().toString
+
+  def cellMetadata(kind: Int): Boolean = kind == 49 || kind == 50
   def shortCell(kind: Int): Boolean = kind >= 12 && kind <= 18
   def cell(kind: Int): Boolean = (kind >= 1 && kind <= 18) || kind == 62
 
@@ -61,14 +65,9 @@ private[xl] object Biff12:
         else if limit > 0 && length > limit then
           Left(XLError.SecurityError(s"$location string length $length exceeds $limit"))
         else
-          Right(
-            new String(
-              data.array(),
-              payloadOffset + offset + 4,
-              length * 2,
-              StandardCharsets.UTF_16LE
-            )
-          )
+          // A charset decoder replaces malformed sequences and can consume two code units
+          // for one replacement. Later fields start after the declared number of code units.
+          Right(codeUnits(data, payloadOffset + offset + 4, length))
       }
 
   private final class Frames(path: String, bytes: Array[Byte]):

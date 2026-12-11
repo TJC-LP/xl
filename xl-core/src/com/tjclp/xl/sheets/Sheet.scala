@@ -103,7 +103,7 @@ final case class Sheet(
   rangeHyperlinks: RangeHyperlinks = RangeHyperlinks.empty,
   @experimental @unroll protection: Option[com.tjclp.xl.protection.SheetProtection] = None,
   @experimental @unroll sparklineGroups: Vector[com.tjclp.xl.charts.SparklineGroup] = Vector.empty,
-  baseColumnWidth: Option[Int] = None
+  @experimental @unroll baseColumnWidth: Option[Int] = None
 ):
 
   def withSparklineGroups(groups: Vector[com.tjclp.xl.charts.SparklineGroup]): XLResult[Sheet] =

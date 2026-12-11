@@ -21,7 +21,8 @@ class XlsbSheetLayoutSpec extends FunSuite:
         _.readAllBytes()
       )
       val s = expect(XlsbSheetLayout.read("sheet1.bin", bytes, blank))
-      assertEquals(s.defaultColumnWidth, Some(8.0))
+      assertEquals(s.defaultColumnWidth, None)
+      assertEquals(s.baseColumnWidth, Some(8))
       assertEquals(s.defaultRowHeight, None)
       assert(s.rowProperties.isEmpty)
       assertEquals(s.viewSettings.flatMap(_.zoomScale), Some(100))
@@ -98,6 +99,16 @@ class XlsbSheetLayoutSpec extends FunSuite:
     val result = expect(XlsbSheetLayout.read("layout.bin", bytes, blank))
     assertEquals(result.defaultColumnWidth, s.defaultColumnWidth)
     assertEquals(result.defaultRowHeight, s.defaultRowHeight)
+    val paneFlags = expect(Biff12.foldFrames("layout", prefix, Option.empty[Int]) { (flags, r) =>
+      if r.kind == 151 then r.byte(28).map(Some(_)) else Right(flags)
+    })
+    assertEquals(paneFlags, Some(3))
+    val oldEncoding = bytes.clone()
+    expect(Biff12.foldFrames("layout", bytes, ()) { (_, r) =>
+      if r.kind == 151 then oldEncoding(r.payloadOffset + 28) = 2
+      Right(())
+    })
+    assertEquals(expect(XlsbSheetLayout.read("layout", oldEncoding, blank)).freezePane, None)
     assertEquals(result.freezePane, s.freezePane)
     assertEquals(result.pageSetup, s.pageSetup)
     assertEquals(result.viewSettings, s.viewSettings)
@@ -161,4 +172,21 @@ class XlsbSheetLayoutSpec extends FunSuite:
         .toOption
         .exists(_.message.contains("invalid view zoom"))
     )
+  }
+
+  test("an inherited column width and its explicit width flag survive independently") {
+    val sheet = blank.copy(
+      baseColumnWidth = Some(10),
+      columnProperties = Map(
+        Column.from0(2) -> ColumnProperties(width = Some(15.5), customWidth = false)
+      )
+    )
+    val bytes = Biff12Out.encode { o =>
+      o.record(129); o.bytes(expect(XlsbSheetLayout.prefix(sheet, Map.empty))); o.record(145);
+      o.record(146); o.record(130)
+    }
+    val reopened = expect(XlsbSheetLayout.read("sheet", bytes, blank))
+    assertEquals(reopened.baseColumnWidth, Some(10))
+    assertEquals(reopened.defaultColumnWidth, None)
+    assertEquals(reopened.columnProperties, sheet.columnProperties)
   }

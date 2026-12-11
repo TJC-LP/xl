@@ -85,3 +85,33 @@ class XlsbSheetSettingsSpec extends FunSuite:
       Vector("sheets", "calcPr", "oleSize", "customWorkbookViews")
     )
   }
+
+  test("read Excel's worksheet limit and emit the BIFF12 page-break header limits") {
+    def breaks(count: Int) = Biff12Out.encode { out =>
+      out.record(129); out.record(145); out.record(146)
+      out.record(392, Biff12Out.encode(p => { p.int(count); p.int(count) }))
+      (0 until count).foreach(i =>
+        out.record(396, Biff12Out.encode(p => Vector(i, 0, 20, 1, 0).foreach(p.int)))
+      )
+      out.record(393); out.record(130)
+    }
+    val values = ok(XlsbSheetSettings.fromBinary("sheet", breaks(1026)))
+    assertEquals(values.breaks.map(_.entries.size), Vector(1026))
+    assert(XlsbSheetSettings.toBinary("sheet", blank, values).isLeft)
+    assert(XlsbSheetSettings.fromBinary("sheet", breaks(1027)).isLeft)
+    val group = XlsbPageBreaks.Group(
+      false,
+      Vector(
+        XlsbPageBreaks.Entry(1, 0, 20, true, false),
+        XlsbPageBreaks.Entry(2, 0, 20, false, true)
+      )
+    )
+    val counts =
+      ok(Biff12.foldFrames("breaks", group.binary, Vector.empty[(Int, Int)]) { (found, r) =>
+        if r.kind == 394 then
+          for total <- r.int(0); manual <- r.int(4) yield found :+ (total -> manual)
+        else Right(found)
+      })
+    assertEquals(counts, Vector(2 -> 2))
+    assertEquals(group.xml \@ "manualBreakCount", "1")
+  }

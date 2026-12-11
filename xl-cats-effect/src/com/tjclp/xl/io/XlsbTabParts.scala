@@ -1,6 +1,7 @@
 package com.tjclp.xl.io
 
 import java.nio.charset.StandardCharsets
+import com.tjclp.xl.ooxml.OpcPartName
 import scala.collection.mutable
 import scala.xml.{Elem, Node}
 import scala.util.boundary, boundary.break
@@ -88,11 +89,17 @@ private[io] object XlsbTabParts:
       Right(Change(Map.empty, Set.empty))
     else
       val sheetRels =
-        added.map(s => Relationship(s.ref.relationshipId, XmlUtil.relTypeWorksheet, "/" + s.path))
+        added.map(s =>
+          Relationship(
+            s.ref.relationshipId,
+            XmlUtil.relTypeWorksheet,
+            OpcPartName.relative(c.main, s.path)
+          )
+        )
       val newRelations = sheetRels ++ newStylePath.toList.map { path =>
         val ids = (c.rels.relationships ++ sheetRels).map(_.id).toSet
         val id = Iterator.from(1).map(n => s"xlStyle$n").find(n => !ids(n)).getOrElse("xlStyles")
-        Relationship(id, XmlUtil.relTypeStyles, "/" + path)
+        Relationship(id, XmlUtil.relTypeStyles, OpcPartName.relative(c.main, path))
       }
       val original = c.rels.relationships
       val dropped = original.filter(r => removeIds(r.id))

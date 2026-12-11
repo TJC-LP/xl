@@ -1,5 +1,6 @@
 package com.tjclp.xl.sheets
 
+import scala.annotation.{experimental, unroll}
 import com.tjclp.xl.styles.units.StyleId
 
 /**
@@ -28,7 +29,7 @@ final case class ColumnProperties(
   styleId: Option[StyleId] = None,
   outlineLevel: Option[Int] = None,
   collapsed: Boolean = false,
-  customWidth: Boolean = true
+  @experimental @unroll customWidth: Boolean = true
 ):
   require(
     outlineLevel.forall(l => l >= 0 && l <= 7),

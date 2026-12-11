@@ -61,7 +61,10 @@ private[io] object XlsbStreamIndex:
       }
       offsets.clear()
     val std = ByteOrder.LITTLE_ENDIAN
+    var metadataStart = Option.empty[Long]
     frames.foreach { f =>
+      val cellStart = metadataStart.getOrElse(f.start)
+      if f.semantic then metadataStart = Option.when(grid && Biff12.cellMetadata(f.kind))(cellStart)
       f.kind match
         case 148 if f.semantic =>
           val at = f.position
@@ -83,7 +86,7 @@ private[io] object XlsbStreamIndex:
             if block >= 0 then flush(block)
             block = row / 32
           val r = offsets.getOrElseUpdate(row, mutable.LinkedHashMap.empty)
-          r.getOrElseUpdate(col / 1024, f.start)
+          r.getOrElseUpdate(col / 1024, cellStart)
           minRow = minRow.min(row); maxRow = row; minCol = minCol.min(col); maxCol = maxCol.max(col)
           f.skip()
         case _ => f.skip()
