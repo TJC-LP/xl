@@ -682,6 +682,27 @@ object ArrayArithmetic:
     }
 
   /**
+   * #1161: one SWITCH pair over arrays — the target, the pair's case, its value and what the
+   * remaining pairs (or the default, or #N/A) give. Each position compares its target and case
+   * elements and takes the value on a match, else the rest. An error target or case element is that
+   * error at its position, as the scalar SWITCH returns it.
+   */
+  def broadcastSwitch(
+    target: ArrayResult,
+    caseValue: ArrayResult,
+    value: ArrayResult,
+    rest: ArrayResult
+  )(using xlDateSystem: DateSystem = DateSystem.Excel1900): Either[EvalError, ArrayResult] =
+    broadcastN(Vector(target, caseValue, value, rest)) { elements =>
+      val t = elements.headOption.getOrElse(CellValue.Empty)
+      val c = elements.lift(1).getOrElse(CellValue.Empty)
+      carriedError(t).orElse(carriedError(c)) match
+        case Some(err) => Right(CellValue.Error(err))
+        case None =>
+          Right(elements.lift(if operandsEqual(t, c) then 2 else 3).getOrElse(CellValue.Empty))
+    }
+
+  /**
    * GH-333/GH-338: Excel truthiness for a condition element, shared by broadcastIf (IF over an
    * array condition) and the logical functions' array paths (AND/OR aggregation, NOT broadcast):
    * booleans as-is, numbers zero/non-zero, empty is FALSE (the ScalarCoercion Bool conventions);
