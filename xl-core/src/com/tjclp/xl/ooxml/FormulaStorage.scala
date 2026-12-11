@@ -926,6 +926,34 @@ object FormulaStorage:
     var names: Set[String] = Set.empty
 
   /**
+   * Rebind references to tables on a copied sheet, preserving strings, selectors and LET bindings.
+   */
+  private[xl] def rebindTables(
+    text: String,
+    sheet: String,
+    replacements: Map[String, String]
+  ): String =
+    if replacements.isEmpty then text
+    else
+      val quotedSheet = "'" + sheet.replace("'", "''") + "'"
+      def qualifiedHere(bang: Int): Boolean = Vector(quotedSheet, sheet).exists { spelling =>
+        val start = bang - spelling.length
+        start >= 0 && text.regionMatches(true, start, spelling, 0, spelling.length) &&
+        (start == 0 || (!isIdentChar(text(start - 1)) && text(start - 1) != ']' && text(
+          start - 1
+        ) != ':'))
+      }
+      rewriteCalls(text)(
+        identity,
+        (t, _) => t,
+        Some { (start, end) =>
+          val name = text.substring(start, end)
+          if start > 0 && text(start - 1) == '!' && !qualifiedHere(start - 1) then name
+          else replacements.getOrElse(name.toLowerCase(Locale.ROOT), name)
+        }
+      )
+
+  /**
    * Copy `text`, applying `onCall` to every identifier token that is directly followed (modulo
    * whitespace) by `(` — i.e. every function call — and `onParam` to every LET/LAMBDA parameter (a
    * declaration at a parameter position, or a later reference to a declared name; the second
@@ -939,7 +967,8 @@ object FormulaStorage:
   @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
   private def rewriteCalls(text: String)(
     onCall: String => String,
-    onParam: (String, Boolean) => String
+    onParam: (String, Boolean) => String,
+    onName: Option[(Int, Int) => String] = None
   ): String =
     val n = text.length
     val sb = new java.lang.StringBuilder(n + 16)
@@ -1029,6 +1058,11 @@ object FormulaStorage:
         var probe = end
         while probe < n && text.charAt(probe).isWhitespace do probe += 1
         val next = if probe < n then text.charAt(probe) else ' '
+        def reference(): Unit =
+          onName match
+            case Some(replace) if isIdentStart(c) && next != '!' && next != '(' =>
+              sb.append(replace(i, end)); ()
+            case _ => sb.append(text, i, end); ()
         if isIdentStart(c) && next == '(' && (i == 0 || text.charAt(i - 1) != '!') then
           val token = text.substring(i, end)
           if isIn(ParameterScoped, bareFunctionName(token)) then
@@ -1052,8 +1086,8 @@ object FormulaStorage:
               // A reference resolves to the innermost scope declaring the name
               scopes.find(_.names.contains(key)) match
                 case Some(scope) if !partOfRange => sb.append(onParam(token, scope.isLet))
-                case _ => sb.append(token)
-        else sb.append(text, i, end)
+                case _ => reference()
+        else reference()
         i = end
       else
         sb.append(c)

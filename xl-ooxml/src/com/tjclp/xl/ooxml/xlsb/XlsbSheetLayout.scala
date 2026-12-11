@@ -42,6 +42,10 @@ private[xl] object XlsbSheetLayout:
       setup.exists(p => p.fitToPage.getOrElse(p.fitToWidth.isDefined || p.fitToHeight.isDefined))
     for
       _ <- XlsbStyleWriter.validColor(sheet.tabColor)
+      _ <- check(
+        sheet.baseColumnWidth.forall(n => n >= 0 && n <= 255),
+        "base column width outside XLSB range"
+      )
       width <- sheet.defaultColumnWidth.traverse(scaled(_, 256, 65535, "default column width"))
       height <- sheet.defaultRowHeight.traverse(scaled(_, 20, 8192, "default row height"))
       cols <- columnRecords(sheet, styleIds)
@@ -78,12 +82,13 @@ private[xl] object XlsbSheetLayout:
         sheet.rowProperties.valuesIterator.flatMap(_.outlineLevel).maxOption.getOrElse(0)
       val colLevel =
         sheet.columnProperties.valuesIterator.flatMap(_.outlineLevel).maxOption.getOrElse(0)
-      if width.nonEmpty || height.nonEmpty || rowLevel != 0 || colLevel != 0 then
+      if width.nonEmpty || sheet.baseColumnWidth.nonEmpty || height.nonEmpty || rowLevel != 0 || colLevel != 0
+      then
         out.record(
           485,
           Biff12Out.encode { p =>
             p.int(width.getOrElse(-1))
-            p.short(8)
+            p.short(sheet.baseColumnWidth.getOrElse(8))
             p.short(height.getOrElse(300))
             p.short(if height.isDefined then 1 else 0)
             p.byte(rowLevel)
@@ -119,7 +124,7 @@ private[xl] object XlsbSheetLayout:
       for
         _ <- check(start >= 0 && end <= Column.MaxIndex0, "column outside XLSB grid")
         width <- scaled(
-          col.width.orElse(sheet.defaultColumnWidth).getOrElse(8.43),
+          col.width.getOrElse(SheetEdits.unsizedColumnFileWidth(sheet)),
           256,
           65535,
           "column width"
@@ -131,7 +136,7 @@ private[xl] object XlsbSheetLayout:
         p.int(width)
         p.int(xf)
         p.short(
-          (if col.hidden then 1 else 0) | (if col.width.nonEmpty then 2 else 0) |
+          (if col.hidden then 1 else 0) | (if col.customWidth && col.width.nonEmpty then 2 else 0) |
             (col.outlineLevel.getOrElse(0) << 8) | (if col.collapsed then 0x1000 else 0)
         )
       }
@@ -170,7 +175,9 @@ private[xl] object XlsbSheetLayout:
               p.int(at.row.index0)
               p.int(at.col.index0)
               p.int(if anchor.col.index0 == 0 then 2 else if anchor.row.index0 == 0 then 1 else 0)
-              p.byte(2)
+              // Desktop Excel recognizes frozen panes with both bits set. A lone
+              // fFrozenNoSplit bit reopens as an unfrozen window (GH-1132).
+              p.byte(3)
             }
           )
       }

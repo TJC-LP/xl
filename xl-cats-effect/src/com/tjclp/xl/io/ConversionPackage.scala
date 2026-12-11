@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
 import java.time.LocalDateTime
 import java.util.zip.{CRC32, ZipEntry, ZipInputStream, ZipOutputStream}
+import com.tjclp.xl.ooxml.OpcPartName
 import scala.collection.mutable
 import scala.util.Using
 import scala.util.boundary, boundary.break
@@ -516,7 +517,7 @@ private[io] object ConversionPackage:
   def relsPath(owner: String): String =
     parent(owner) + "_rels/" + owner.drop(parent(owner).length) + ".rels"
   def relative(owner: String, target: String): String =
-    Path.of(parent(owner)).relativize(Path.of(target)).toString.replace('\\', '/')
+    OpcPartName.relative(owner, target)
   def xmlBytes(elem: Elem): Array[Byte] = XmlUtil.compact(elem).getBytes(UTF_8)
   def mime(ct: ContentTypes, path: String): Option[String] = ct.contentType(path)
   def relatedElem(tag: String, id: String, root: Elem): Elem =

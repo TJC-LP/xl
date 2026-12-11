@@ -7,7 +7,7 @@ import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
 import com.tjclp.xl.sheets.{CellStore, Sheet}
 import com.tjclp.xl.styles.StyleRegistry
 import com.tjclp.xl.styles.units.StyleId
-import com.tjclp.xl.workbooks.{CalcMode, CalcPr, DefinedName}
+import com.tjclp.xl.workbooks.{CalcMode, CalcPr}
 
 /** The workbook, SST and worksheet records needed for an XLSB values import. */
 private[xl] object XlsbParts:
@@ -34,7 +34,6 @@ private[xl] object XlsbParts:
     tabs: Vector[Tab] = Vector.empty,
     date1904: Boolean = false,
     tables: XlsbFormulaTables = XlsbFormulaTables(),
-    definedNames: Vector[DefinedName] = Vector.empty,
     legacyBeta2: Boolean = false,
     activeTab: Int = 0,
     calcPr: Option[CalcPr] = None,
@@ -130,11 +129,10 @@ private[xl] object XlsbParts:
             .distinctBy(_.name.value.toLowerCase(java.util.Locale.ROOT))
             .size != book.tabs.size
         then Left(XLError.InvalidWorkbook("duplicate XLSB sheet name"))
-        else if model then
-          book.tables
-            .definitions(book.tabs, Map.empty)
-            .map(names => book.copy(definedNames = names))
-        else Right(book)
+        else
+          book.tables.names.find(n => n.scope < -1 || n.scope >= book.tabs.size) match
+            case Some(n) => Left(XLError.InvalidWorkbook(s"invalid local sheet for name ${n.name}"))
+            case None => Right(book)
       }
 
   def strings(path: String, bytes: Array[Byte], limit: Int): XLResult[Vector[String]] =

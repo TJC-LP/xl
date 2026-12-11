@@ -66,7 +66,8 @@ private[xlsb] object XlsbLayoutReader:
               )
             yield state.copy(sheet =
               s.copy(
-                defaultColumnWidth = Some(if width == -1 then base.toDouble else width / 256.0),
+                defaultColumnWidth = Option.when(width != -1)(width / 256.0),
+                baseColumnWidth = Some(base),
                 defaultRowHeight = Option.when((flags & 1) != 0)(height / 20.0)
               )
             )
@@ -216,11 +217,12 @@ private[xlsb] object XlsbLayoutReader:
     first,
     last,
     ColumnProperties(
-      Option.when((flags & 2) != 0)(width / 256.0),
+      Some(width / 256.0),
       (flags & 1) != 0,
       Option.when(xf != 0)(StyleId(xf)),
       Option.when(level > 0)(level),
-      (flags & 0x1000) != 0
+      (flags & 0x1000) != 0,
+      customWidth = (flags & 2) != 0
     )
   )
 
@@ -259,7 +261,7 @@ private[xlsb] object XlsbLayoutReader:
     flags <- r.byte(28)
     top <- ref(r, row, col)
     pane <-
-      if (flags & 3) == 0 then Right(None)
+      if (flags & 1) == 0 then Right(None)
       else
         for
           _ <- Either.cond(

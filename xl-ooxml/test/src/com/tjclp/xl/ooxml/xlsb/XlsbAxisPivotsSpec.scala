@@ -113,3 +113,16 @@ class XlsbAxisPivotsSpec extends FunSuite:
     assert(XlsbAxisPivots.cache("cache", prefix(88) ++ source, edit, noName).isLeft)
     assert(XlsbAxisPivots.cache("cache", uid ++ uid ++ source, edit, noName).isLeft)
   }
+
+  test("a two-column PivotTable page layout covers both label/value pairs") {
+    val report = Biff12Out.encode { p =>
+      p.record(280, new Array[Byte](16))
+      p.record(314, Biff12Out.encode(q => Vector(4, 7, 0, 1, 5, 5, 1, 1, 2).foreach(q.int)))
+      p.record(315)
+    }
+    assert(XlsbAxisPivots.report("pivot", report, Vector(move(false, 3, 1))).isLeft)
+    assertEquals(
+      ok(XlsbAxisPivots.report("pivot", report, Vector(move(false, 5, 1)))).toVector,
+      report.toVector
+    )
+  }

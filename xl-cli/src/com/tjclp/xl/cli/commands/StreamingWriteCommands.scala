@@ -1106,9 +1106,9 @@ object StreamingWriteCommands:
 
         /**
          * An unformatted write: the cell keeps the xf it has at this point of the batch. When an
-         * earlier op of this batch styled it, that xf rides along, as `Sheet.put` keeps an
-         * existing cell's style in memory; otherwise the file's xf (or, for a new cell, its row's
-         * or column's, GH-1002) applies when the patch is written.
+         * earlier op of this batch styled it, that xf rides along, as `Sheet.put` keeps an existing
+         * cell's style in memory; otherwise the file's xf (or, for a new cell, its row's or
+         * column's, GH-1002) applies when the patch is written.
          */
         def plainValuePatch(ref: ARef, value: CellValue): StreamingTransform.CellPatch =
           cellPatches.get(ref) match
@@ -1131,8 +1131,7 @@ object StreamingWriteCommands:
                   cellPatches(ref) =
                     StreamingTransform.CellPatch.SetStyleAndValue(styleId, cellValue)
                 case None =>
-                  cellPatches(ref) =
-                    plainValuePatch(ref, cellValue)
+                  cellPatches(ref) = plainValuePatch(ref, cellValue)
               summaryLines += s"  PUT $refStr = $cellValue"
 
             case BatchParser.BatchOp.PutFormula(refStr, formula, formatOpt, _) =>
@@ -1148,8 +1147,7 @@ object StreamingWriteCommands:
                   cellPatches(ref) =
                     StreamingTransform.CellPatch.SetStyleAndValue(styleId, formulaValue)
                 case None =>
-                  cellPatches(ref) =
-                    plainValuePatch(ref, formulaValue)
+                  cellPatches(ref) = plainValuePatch(ref, formulaValue)
               summaryLines += s"  PUTF $refStr = $formula"
 
             case BatchParser.BatchOp.PutFormulaDragging(rangeStr, formula, fromRef, formatOpt) =>
@@ -1225,8 +1223,7 @@ object StreamingWriteCommands:
                     cellPatches(ref) =
                       StreamingTransform.CellPatch.SetStyleAndValue(styleId, pv.cellValue)
                   case None =>
-                    cellPatches(ref) =
-                      plainValuePatch(ref, pv.cellValue)
+                    cellPatches(ref) = plainValuePatch(ref, pv.cellValue)
               }
               summaryLines += s"  PUT $rangeStr = [${values.length} values]"
 
@@ -1459,8 +1456,8 @@ object StreamingWriteCommands:
 
   /**
    * GH-948: whether a worksheet's XML holds a shared formula (`t="shared"`), so a streamed `#REF!`
-   * text may be the placeholder for an unresolved shared child rather than a stored `#REF!`.
-   * Scans the part's bytes in constant memory; a part it cannot find or read answers true.
+   * text may be the placeholder for an unresolved shared child rather than a stored `#REF!`. Scans
+   * the part's bytes in constant memory; a part it cannot find or read answers true.
    */
   private def sharesFormulas(path: Path, sheet: SheetName, config: ReaderConfig): IO[Boolean] =
     worksheetPath(path, sheet.value, config)
@@ -1517,11 +1514,11 @@ object StreamingWriteCommands:
    * refreshing its cache. An opaque reference can reach any cleared cell.
    *
    * Formulas the batch writes carry no cache, so only the file's own cached formulas are scanned,
-   * and none under `--no-recalc`, where memory keeps every cache as well. Defined
-   * names resolve from the workbook's metadata: a name reads what its definition reads, and only a
-   * name that is missing, does not parse, or computes its reference is opaque. A formula whose cache
-   * the in-memory recalculation pins (a data table, a cached add-in call, a closed external
-   * workbook) keeps the same cache either way, so it is skipped.
+   * and none under `--no-recalc`, where memory keeps every cache as well. Defined names resolve
+   * from the workbook's metadata: a name reads what its definition reads, and only a name that is
+   * missing, does not parse, or computes its reference is opaque. A formula whose cache the
+   * in-memory recalculation pins (a data table, a cached add-in call, a closed external workbook)
+   * keeps the same cache either way, so it is skipped.
    *
    * An XLSB source takes the same check over its binary row stream. Its table parts and shared
    * formulas are not inspected here, so a structured reference into a table and a `#REF!` text both
@@ -1540,167 +1537,173 @@ object StreamingWriteCommands:
         case None => IO.unit
         case Some(firstClear) =>
           sheetTables(path, meta, config).flatMap { tables =>
-          def hits(range: CellRange): Option[(ARef, ScopedOp)] =
-            if range.cellCount <= mergeClears.size then
-              range.cells.flatMap(ref => mergeClears.get(ref).map(ref -> _)).nextOption()
-            else mergeClears.iterator.find((ref, _) => range.contains(ref))
+            def hits(range: CellRange): Option[(ARef, ScopedOp)] =
+              if range.cellCount <= mergeClears.size then
+                range.cells.flatMap(ref => mergeClears.get(ref).map(ref -> _)).nextOption()
+              else mergeClears.iterator.find((ref, _) => range.contains(ref))
 
-          // A skeleton workbook carries the sheet order, names and tables that resolution needs
-          val nameBook = Workbook(
-            meta.sheets.map(info =>
-              Sheet(info.name).copy(tables = tables.getOrElse(info.name, Map.empty))
-            ),
-            WorkbookMetadata(definedNames = meta.definedNames)
-          )
-          val names = ValueDependencies.Names(nameBook)
-          val opaqueNames = mutable.HashMap.empty[String, Boolean]
-
-          // Conservative across scopes: opaque when any definition of the name is
-          def nameOpaqueFrom(name: String, open: Set[String]): Boolean =
-            val key = name.toLowerCase(java.util.Locale.ROOT)
-            if open.contains(key) || open.sizeIs >= MaxNameChain then true
-            else
-              opaqueNames.get(key) match
-                case Some(known) => known
-                case None =>
-                  val definitions = meta.definedNames.filter(_.name.equalsIgnoreCase(name))
-                  val opaque = definitions.isEmpty || definitions.exists { definition =>
-                    FormulaParser.parseDefinition(definition.formula).toOption.forall { body =>
-                      DependencyGraph.containsOpaqueReference(
-                        body,
-                        (inner, _) => nameOpaqueFrom(inner, open + key)
-                      )
-                    }
-                  }
-                  opaqueNames.update(key, opaque)
-                  opaque
-
-          val nameOpaque: (String, Option[SheetName]) => Boolean =
-            (name, _) => nameOpaqueFrom(name, Set.empty)
-
-          // A dynamic call is opaque only when it can reach the edited sheet. OFFSET's window
-          // stays on its base's sheet, so a written base elsewhere cannot; a spill read (`x#`)
-          // reaches only a spill, and a merge over a spill is refused before this scan. INDIRECT
-          // and any other dynamic call can read anywhere.
-          def dynamicCallOpaque(home: SheetName)(call: TExpr.Call[?]): Boolean =
-            call.spec.name match
-              case "ANCHORARRAY" => false
-              case "OFFSET" =>
-                val base = call.spec.argSpec.toValues(call.args).headOption.flatMap {
-                  case ArgValue.Expr(TExpr.Ref(_, _, _) | TExpr.PolyRef(_, _) | TExpr.RangeRef(_, _)) =>
-                    Some(home)
-                  case ArgValue.Expr(TExpr.SheetRef(sheet, _, _, _)) => Some(sheet)
-                  case ArgValue.Expr(TExpr.SheetPolyRef(sheet, _, _)) => Some(sheet)
-                  case ArgValue.Expr(TExpr.SheetRange(sheet, _, _)) => Some(sheet)
-                  case ArgValue.Range(TExpr.RangeLocation.Local(_, _)) => Some(home)
-                  case ArgValue.Range(TExpr.RangeLocation.CrossSheet(sheet, _, _)) => Some(sheet)
-                  case _ => None
-                }
-                base.forall(_.value.equalsIgnoreCase(editedSheet.value))
-              case _ => true
-
-          // `sharedRef`: the text is the #REF! a one-pass read emits for a shared-formula child
-          // whose master it has not seen; the original XML survives the transform, so what that
-          // cell reads is unknown here. A stored `#REF!` formula parses as an error that reads
-          // nothing.
-          def refusal(
-            reader: ValueDependencies.Reader,
-            sheet: SheetName,
-            ref: ARef,
-            formula: String,
-            sharedRef: Boolean = false
-          ): Option[CliException] =
-            val parsed =
-              if sharedRef then None
-              else FormulaParser.parse(formula).toOption
-            val opaque = parsed.forall(
-              DependencyGraph.containsOpaqueReference(
-                _,
-                nameOpaque,
-                dynamicCallOpaque(sheet),
-                // a table that resolves reads its own range, which the reader then checks
-                column => names.tableRange(column, sheet).isEmpty
-              )
+            // A skeleton workbook carries the sheet order, names and tables that resolution needs
+            val nameBook = Workbook(
+              meta.sheets.map(info =>
+                Sheet(info.name).copy(tables = tables.getOrElse(info.name, Map.empty))
+              ),
+              WorkbookMetadata(definedNames = meta.definedNames)
             )
-            val hit =
-              if opaque then Some(firstClear)
+            val names = ValueDependencies.Names(nameBook)
+            val opaqueNames = mutable.HashMap.empty[String, Boolean]
+
+            // Conservative across scopes: opaque when any definition of the name is
+            def nameOpaqueFrom(name: String, open: Set[String]): Boolean =
+              val key = name.toLowerCase(java.util.Locale.ROOT)
+              if open.contains(key) || open.sizeIs >= MaxNameChain then true
               else
-                parsed.iterator.flatMap(reader.readRanges(_, Some(ref))).flatMap(hits).nextOption()
-            hit.map { (cleared, op) =>
-              val why =
-                if opaque then s"cannot rule out a read of ${cleared.toA1}"
-                else s"reads ${cleared.toA1}"
-              BatchParser.opFailed(
-                op,
-                CliException(
-                  CliError(
-                    ErrorCode.UNSUPPORTED_IN_STREAM,
-                    s"${sheet.value}!${ref.toA1} ${why}, which the merge clears; " +
-                      "drop --stream to refresh its cache",
-                    hint = Some("drop --stream to apply it in memory")
-                  )
+                opaqueNames.get(key) match
+                  case Some(known) => known
+                  case None =>
+                    val definitions = meta.definedNames.filter(_.name.equalsIgnoreCase(name))
+                    val isOpaque = definitions.isEmpty || definitions.exists { definition =>
+                      FormulaParser.parseDefinition(definition.formula).toOption.forall { body =>
+                        DependencyGraph.containsOpaqueReference(
+                          body,
+                          (inner, _) => nameOpaqueFrom(inner, open + key)
+                        )
+                      }
+                    }
+                    opaqueNames.update(key, isOpaque)
+                    isOpaque
+
+            val nameOpaque: (String, Option[SheetName]) => Boolean =
+              (name, _) => nameOpaqueFrom(name, Set.empty)
+
+            // A dynamic call is opaque only when it can reach the edited sheet. OFFSET's window
+            // stays on its base's sheet, so a written base elsewhere cannot; a spill read (`x#`)
+            // reaches only a spill, and a merge over a spill is refused before this scan. INDIRECT
+            // and any other dynamic call can read anywhere.
+            def dynamicCallOpaque(home: SheetName)(call: TExpr.Call[?]): Boolean =
+              call.spec.name match
+                case "ANCHORARRAY" => false
+                case "OFFSET" =>
+                  val base = call.spec.argSpec.toValues(call.args).headOption.flatMap {
+                    case ArgValue.Expr(
+                          TExpr.Ref(_, _, _) | TExpr.PolyRef(_, _) | TExpr.RangeRef(_, _)
+                        ) =>
+                      Some(home)
+                    case ArgValue.Expr(TExpr.SheetRef(sheet, _, _, _)) => Some(sheet)
+                    case ArgValue.Expr(TExpr.SheetPolyRef(sheet, _, _)) => Some(sheet)
+                    case ArgValue.Expr(TExpr.SheetRange(sheet, _, _)) => Some(sheet)
+                    case ArgValue.Range(TExpr.RangeLocation.Local(_, _)) => Some(home)
+                    case ArgValue.Range(TExpr.RangeLocation.CrossSheet(sheet, _, _)) => Some(sheet)
+                    case _ => None
+                  }
+                  base.forall(_.value.equalsIgnoreCase(editedSheet.value))
+                case _ => true
+
+            // `sharedRef`: the text is the #REF! a one-pass read emits for a shared-formula child
+            // whose master it has not seen; the original XML survives the transform, so what that
+            // cell reads is unknown here. A stored `#REF!` formula parses as an error that reads
+            // nothing.
+            def refusal(
+              reader: ValueDependencies.Reader,
+              sheet: SheetName,
+              ref: ARef,
+              formula: String,
+              sharedRef: Boolean = false
+            ): Option[CliException] =
+              val parsed =
+                if sharedRef then None
+                else FormulaParser.parse(formula).toOption
+              val opaque = parsed.forall(
+                DependencyGraph.containsOpaqueReference(
+                  _,
+                  nameOpaque,
+                  dynamicCallOpaque(sheet),
+                  // a table that resolves reads its own range, which the reader then checks
+                  column => names.tableRange(column, sheet).isEmpty
                 )
               )
-            }
-
-          val excel = ExcelIO.instance[IO].withStreamLimits(config)
-          val editedReader =
-            ValueDependencies.Reader(None, Some(editedSheet), names = Some(names))
-          fs2.Stream
-            .emits(meta.sheets)
-            .covary[IO]
-            .flatMap { info =>
-              val isEdited = info.name == editedSheet
-              val reader =
-                if isEdited then editedReader
+              val hit =
+                if opaque then Some(firstClear)
                 else
-                  ValueDependencies.Reader(
-                    None,
-                    Some(editedSheet),
-                    localReads = false,
-                    names = Some(names),
-                    current = Some(info.name)
-                  )
-              // A #REF! text is the shared-formula placeholder only on a sheet with shared
-              // formulas; that sheet's XML is scanned once, and only if such a text turns up.
-              fs2.Stream.eval(sharesFormulas(path, info.name, config).memoize).flatMap { shared =>
-                // Formula text does not depend on shared strings, even with a text-valued cache.
-                excel
-                  .readSheetStream(path, info.name.value, None)
-                  .flatMap { row =>
-                    fs2.Stream.fromIterator[IO](
-                      row.cells.iterator.flatMap {
-                        // A formula without a cache has none to leave stale
-                        case (col, formula @ CellValue.Formula(text, Some(_), _)) =>
-                          val ref = ARef.from1(col + 1, row.rowIndex)
-                          if isEdited && patches.get(ref).flatMap(writtenValue).isDefined then None
-                          // #1125: an add-in or external pin survives an edit; a function xl lacks does not
-                          else if SheetEvaluator.pinnedCache(formula).isDefined &&
-                            !SheetEvaluator.pinnedUntilEdited(formula)
-                          then None
-                          else if text == "#REF!" then Some(Left(ref))
-                          else refusal(reader, info.name, ref, text).map(Right(_))
-                        case _ => None
-                      },
-                      1
+                  parsed.iterator
+                    .flatMap(reader.readRanges(_, Some(ref)))
+                    .flatMap(hits)
+                    .nextOption()
+              hit.map { (cleared, op) =>
+                val why =
+                  if opaque then s"cannot rule out a read of ${cleared.toA1}"
+                  else s"reads ${cleared.toA1}"
+                BatchParser.opFailed(
+                  op,
+                  CliException(
+                    CliError(
+                      ErrorCode.UNSUPPORTED_IN_STREAM,
+                      s"${sheet.value}!${ref.toA1} ${why}, which the merge clears; " +
+                        "drop --stream to refresh its cache",
+                      hint = Some("drop --stream to apply it in memory")
                     )
-                  }
-                  .evalMapFilter {
-                    case Right(error) => IO.pure(Some(error))
-                    case Left(ref) =>
-                      shared.map { placeholder =>
-                        refusal(reader, info.name, ref, "#REF!", sharedRef = placeholder)
-                      }
-                  }
+                  )
+                )
               }
-            }
-            .take(1)
-            .compile
-            .last
-            .flatMap {
-              case Some(error) => IO.raiseError(error)
-              case None => IO.unit
-            }
+
+            val excel = ExcelIO.instance[IO].withStreamLimits(config)
+            val editedReader =
+              ValueDependencies.Reader(None, Some(editedSheet), names = Some(names))
+            fs2.Stream
+              .emits(meta.sheets)
+              .covary[IO]
+              .flatMap { info =>
+                val isEdited = info.name == editedSheet
+                val reader =
+                  if isEdited then editedReader
+                  else
+                    ValueDependencies.Reader(
+                      None,
+                      Some(editedSheet),
+                      localReads = false,
+                      names = Some(names),
+                      current = Some(info.name)
+                    )
+                // A #REF! text is the shared-formula placeholder only on a sheet with shared
+                // formulas; that sheet's XML is scanned once, and only if such a text turns up.
+                fs2.Stream.eval(sharesFormulas(path, info.name, config).memoize).flatMap { shared =>
+                  // Formula text does not depend on shared strings, even with a text-valued cache.
+                  excel
+                    .readSheetStream(path, info.name.value, None)
+                    .flatMap { row =>
+                      fs2.Stream.fromIterator[IO](
+                        row.cells.iterator.flatMap {
+                          // A formula without a cache has none to leave stale
+                          case (col, formula @ CellValue.Formula(text, Some(_), _)) =>
+                            val ref = ARef.from1(col + 1, row.rowIndex)
+                            if isEdited && patches.get(ref).flatMap(writtenValue).isDefined then
+                              None
+                            // #1125: an add-in or external pin survives an edit; a function xl lacks does not
+                            else if SheetEvaluator.pinnedCache(formula).isDefined &&
+                              !SheetEvaluator.pinnedUntilEdited(formula)
+                            then None
+                            else if text == "#REF!" then Some(Left(ref))
+                            else refusal(reader, info.name, ref, text).map(Right(_))
+                          case _ => None
+                        },
+                        1
+                      )
+                    }
+                    .evalMapFilter {
+                      case Right(error) => IO.pure(Some(error))
+                      case Left(ref) =>
+                        shared.map { placeholder =>
+                          refusal(reader, info.name, ref, "#REF!", sharedRef = placeholder)
+                        }
+                    }
+                }
+              }
+              .take(1)
+              .compile
+              .last
+              .flatMap {
+                case Some(error) => IO.raiseError(error)
+                case None => IO.unit
+              }
           }
     }
 
@@ -1826,7 +1829,13 @@ object StreamingWriteCommands:
       val meta =
         if binary then
           val layout = readResult(
-            XlsbStreamEdits.scanLayout(sourcePath, worksheetPath, true, refs.map(_.row), config = config)
+            XlsbStreamEdits.scanLayout(
+              sourcePath,
+              worksheetPath,
+              true,
+              refs.map(_.row),
+              config = config
+            )
           )
           ExistingWorksheetMetadata(layout.columns, layout.rows)
         else
@@ -1869,7 +1878,9 @@ object StreamingWriteCommands:
     else
       val present =
         if binary then
-          readResult(XlsbStreamEdits.scanStyles(sourcePath, worksheetPath, candidates, config)).keySet
+          readResult(
+            XlsbStreamEdits.scanStyles(sourcePath, worksheetPath, candidates, config)
+          ).keySet
         else scanExistingStyles(sourcePath, worksheetPath, candidates).keySet
       val inherited =
         inheritedAxisStyles(sourcePath, worksheetPath, candidates -- present, binary, config)

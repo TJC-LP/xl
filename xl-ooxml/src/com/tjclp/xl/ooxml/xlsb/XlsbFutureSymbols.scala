@@ -28,7 +28,7 @@ private[xl] object XlsbFutureSymbols:
       val addinIndex = book.tables.suppliers.indexOf(XlsbFormulaTables.Supplier.Addin)
       val declaredAddins = book.tables.placeholders
         .getOrElse(addinIndex, Vector.empty)
-        .map(_.toUpperCase(Locale.ROOT))
+        .map(s => XlsbCalculation.addinName(s).toUpperCase(Locale.ROOT))
         .toSet
       val externalScopes = scala.collection.mutable.Set.empty[(Int, String)]
       val symbols = expressions.iterator

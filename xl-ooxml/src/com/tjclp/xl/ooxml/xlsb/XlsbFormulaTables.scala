@@ -117,7 +117,10 @@ private[xl] final case class XlsbFormulaTables(
             .map(s => (j + 1) -> (SheetName.quoteForFormula(s) + "!" + n.name))
         }
     val externalNames = xtis.zipWithIndex.flatMap { (x, i) =>
-      placeholders.getOrElse(x.supplier, Vector.empty).zipWithIndex.map((s, j) => (i, j + 1) -> s)
+      val addin = suppliers.lift(x.supplier).contains(Supplier.Addin)
+      placeholders.getOrElse(x.supplier, Vector.empty).zipWithIndex.map { (s, j) =>
+        (i, j + 1) -> (if addin then XlsbCalculation.addinName(s) else s)
+      }
     }.toMap
     val externalBooks = xtis.zipWithIndex.flatMap { (x, i) =>
       suppliers.lift(x.supplier).flatMap {

@@ -12,9 +12,15 @@ trap 'rm -rf -- "$scratch"' EXIT
 actual="$("$bin" -f "$scratch/edited.xlsb" -s Sheet1 --stream view B10 --format csv | tr -d '\r')"
 test "$actual" = 5784
 
+# Compare the entire edited ZIP, including timestamps synthesized by ZipFS.
+"$bin" new "$scratch/base.xlsb"
+TZ=UTC "$bin" -f "$scratch/base.xlsb" -o "$scratch/utc.xlsb" add-sheet Added
+TZ=America/New_York "$bin" -f "$scratch/base.xlsb" -o "$scratch/eastern.xlsb" add-sheet Added
+cmp "$scratch/utc.xlsb" "$scratch/eastern.xlsb"
+
 # These fixed strings are disposable test credentials for synthetic files.
 XL_OUTPUT_PASSWORD=xl-fixture-key "$bin" -f "$source_book" -s Sheet1 -o "$scratch/protected.xlsb" put B1 900
-python - "$scratch/protected.xlsb" <<'PY'
+python3 - "$scratch/protected.xlsb" <<'PY'
 from pathlib import Path
 import sys
 with Path(sys.argv[1]).open("rb") as src:
@@ -33,7 +39,7 @@ for book in shared_formula tdf94627; do
   "$bin" -f "$scratch/$book.xlsx" -o "$scratch/$book.xlsb" --json convert >"$scratch/$book.reverse.json"
 done
 
-python - "$scratch" <<'PYVERIFY'
+python3 - "$scratch" <<'PYVERIFY'
 from pathlib import Path
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile

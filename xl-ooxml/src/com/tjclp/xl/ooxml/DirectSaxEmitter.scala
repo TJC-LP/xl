@@ -449,11 +449,13 @@ object DirectSaxEmitter:
       case CellValue.Formula(expr, cachedValue, kind) =>
         // GH-430: record attrs via the shared codec; dataTable records carry no formula text.
         kind match
+          case _: FormulaKind.OpaqueBinary =>
+            () // Only the stored result has an XML representation.
           case _: FormulaKind.DataTable =>
-            writer.emptyElement("f", com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind))
+            writer.emptyElement("f", com.tjclp.xl.ooxml.FormulaKindCodec.toAttrs(kind))
           case _ =>
             writer.startElement("f")
-            com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind).foreach { case (name, v) =>
+            com.tjclp.xl.ooxml.FormulaKindCodec.toAttrs(kind).foreach { case (name, v) =>
               writer.writeAttribute(name, v)
             }
             // GH-456: <f> carries the expression, never the display form's leading '=';

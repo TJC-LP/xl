@@ -1514,3 +1514,183 @@ class WorkbookConversionSpec extends CatsEffectSuite:
       }
     }
   }
+
+  test(
+    "strict conversion preserves root task panes, their dependency relationships, and classification labels"
+  ) {
+    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx")).tupled.use { (src, bin, dest) =>
+      IO.blocking {
+        val base = zipParts(TestFixtures.copyToTemp("small-values.xlsx"))
+        val rel = "http://schemas.microsoft.com/office/"
+        val extra = Map(
+          "xl/webextensions/taskpanes.xml" -> "<taskpanes/>",
+          "xl/webextensions/webextension1.xml" -> "<webextension/>",
+          "xl/webextensions/_rels/taskpanes.xml.rels" ->
+            s"""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="extension1" Type="${rel}2011/relationships/webextension" Target="webextension1.xml"/></Relationships>""",
+          "docMetadata/LabelInfo.xml" -> "<labelList/>"
+        )
+        val root = new String(base("_rels/.rels"), UTF_8).replace(
+          "</Relationships>",
+          s"""<Relationship Id="panes" Type="${rel}2011/relationships/webextensiontaskpanes" Target="xl/webextensions/taskpanes.xml"/><Relationship Id="labels" Type="${rel}2020/02/relationships/classificationlabels" Target="docMetadata/LabelInfo.xml"/></Relationships>"""
+        )
+        write(
+          src,
+          base ++ extra.map((k, v) => k -> v.getBytes(UTF_8)) + ("_rels/.rels" -> root.getBytes(
+            UTF_8
+          ))
+        )
+        check(WorkbookFile.write(read(src), bin, WriterConfig.default))
+        check(WorkbookFile.write(read(bin), dest, WriterConfig.default))
+        for output <- Vector(bin, dest) do
+          val parts = zipParts(output)
+          extra.foreach((k, v) => assertEquals(new String(parts(k), UTF_8), v))
+          val root = scala.xml.XML.loadString(new String(parts("_rels/.rels"), UTF_8))
+          val targets = (root \ "Relationship").map(_ \@ "Target")
+          assert(
+            targets.contains("xl/webextensions/taskpanes.xml") && targets.contains(
+              "docMetadata/LabelInfo.xml"
+            )
+          )
+      }
+    }
+  }
+
+  test("strict conversion carries row and column page breaks across both workbook formats") {
+    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx")).tupled.use { (src, bin, out) =>
+      IO.blocking {
+        val base = zipParts(TestFixtures.copyToTemp("small-values.xlsx"))
+        val part = "xl/worksheets/sheet1.xml"
+        val original = new String(base(part), UTF_8)
+        val breaks =
+          """<rowBreaks count="1" manualBreakCount="1"><brk id="16" min="2" max="16383" man="1"/></rowBreaks><colBreaks count="1" manualBreakCount="1"><brk id="3" max="1048575" man="1" pt="1"/></colBreaks>"""
+        write(
+          src,
+          base.updated(
+            part,
+            original.replace("</worksheet>", breaks + "</worksheet>").getBytes(UTF_8)
+          )
+        )
+        check(WorkbookFile.write(read(src), bin, WriterConfig.default))
+        check(WorkbookFile.write(read(bin), out, WriterConfig.default))
+        val result = scala.xml.XML.loadString(new String(zipParts(out)(part), UTF_8))
+        val row = (result \ "rowBreaks" \ "brk").head
+        val col = (result \ "colBreaks" \ "brk").head
+        assertEquals((row \@ "id", row \@ "min", row \@ "max"), ("16", "2", "16383"))
+        assertEquals((col \@ "id", col \@ "max", col \@ "pt"), ("3", "1048575", "true"))
+      }
+    }
+  }
+
+  test("binary worksheet custom properties keep the named binding and exact opaque payload") {
+    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx")).tupled.use { (src, bin, out) =>
+      IO.blocking {
+        val base = zipParts(TestFixtures.copyToTemp("small-values.xlsx"))
+        val sheet = "xl/worksheets/sheet1.xml"
+        val part = "xl/customProperty1.bin"
+        val bytes = Array[Byte](12, 0, -89, 74)
+        val typ =
+          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customProperty"
+        val rels =
+          s"""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="p1" Type="$typ" Target="../customProperty1.bin"/></Relationships>"""
+        val props =
+          """<customProperties><customPr xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="p1" name="Region"/></customProperties>"""
+        val sh = new String(base(sheet), UTF_8).replace("</worksheet>", props + "</worksheet>")
+        val ct = new String(base("[Content_Types].xml"), UTF_8).replace(
+          "</Types>",
+          s"""<Override PartName="/$part" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.customProperty"/></Types>"""
+        )
+        write(
+          src,
+          base ++ Map(
+            sheet -> sh.getBytes(UTF_8),
+            "xl/worksheets/_rels/sheet1.xml.rels" -> rels.getBytes(UTF_8),
+            part -> bytes,
+            "[Content_Types].xml" -> ct.getBytes(UTF_8)
+          )
+        )
+        check(WorkbookFile.write(read(src), bin, WriterConfig.default))
+        check(WorkbookFile.write(read(bin), out, WriterConfig.default))
+        val parts = zipParts(out)
+        assertEquals(parts(part).toVector, bytes.toVector)
+        val prop = (scala.xml.XML.loadString(new String(parts(sheet), UTF_8)) \\ "customPr").head
+        assertEquals(prop \@ "name", "Region")
+        assertEquals(
+          prop.attribute(com.tjclp.xl.ooxml.XmlUtil.nsRelationships, "id").map(_.text),
+          Some("p1")
+        )
+      }
+    }
+  }
+
+  test("strict conversion keeps sort order, direction and custom lists") {
+    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx")).tupled.use { (src, bin, out) =>
+      IO.blocking {
+        val base = zipParts(TestFixtures.copyToTemp("small-values.xlsx"))
+        val part = "xl/worksheets/sheet1.xml"
+        val state =
+          """<sortState ref="A1:B6" caseSensitive="1"><sortCondition ref="B2:B6" descending="1" customList="High,Low"/><sortCondition ref="A2:A6"/></sortState>"""
+        val xml = new String(base(part), UTF_8).replace("</sheetData>", "</sheetData>" + state)
+        write(src, base.updated(part, xml.getBytes(UTF_8)))
+        check(WorkbookFile.write(read(src), bin, WriterConfig.default))
+        check(WorkbookFile.write(read(bin), out, WriterConfig.default))
+        val sort =
+          (scala.xml.XML.loadString(new String(zipParts(out)(part), UTF_8)) \ "sortState").head
+        val keys = sort \ "sortCondition"
+        assertEquals(sort \@ "caseSensitive", "true")
+        assertEquals(keys.map(_ \@ "ref").toVector, Vector("B2:B6", "A2:A6"))
+        assertEquals(keys.head \@ "descending", "true")
+        assertEquals(keys.head \@ "customList", "High,Low")
+      }
+    }
+  }
+
+  test("Office 2010 cross-sheet list validation keeps its formula, range and revision UID") {
+    (tmp(".xlsx"), tmp(".xlsb"), tmp(".xlsx")).tupled.use { (src, bin, out) =>
+      IO.blocking {
+        val base = zipParts(TestFixtures.copyToTemp("small-values.xlsx"))
+        val p = "xl/worksheets/sheet1.xml"
+        val sheetName = (scala.xml.XML.loadString(
+          new String(base("xl/workbook.xml"), UTF_8)
+        ) \\ "sheet").head \@ "name"
+        val formula =
+          s"${com.tjclp.xl.addressing.SheetName.quoteForFormula(sheetName)}!$$A$$1:$$A$$5"
+        val uid = "{12345678-1234-4321-9345-123456789ABC}"
+        val ext =
+          <extLst><ext uri="{CCE6A557-97BC-4B89-ADB6-D9C93CAAB3DF}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main" xmlns:xr="http://schemas.microsoft.com/office/spreadsheetml/2014/revision">
+            <x14:dataValidations count="1" disablePrompts="1" xWindow="14" yWindow="22">
+              <x14:dataValidation type="list" xr:uid={
+            uid
+          } allowBlank="1" imeMode="fullAlpha" showInputMessage="1" promptTitle="Select">
+                <x14:formula1><xm:f>{formula}</xm:f></x14:formula1><xm:sqref>C2:C8 E3</xm:sqref>
+              </x14:dataValidation>
+            </x14:dataValidations></ext></extLst>
+        val xml = new String(base(p), UTF_8).replace("</worksheet>", ext.toString + "</worksheet>")
+        write(src, base.updated(p, xml.getBytes(UTF_8)))
+        check(WorkbookFile.write(read(src), bin, WriterConfig.default))
+        check(WorkbookFile.write(read(bin), out, WriterConfig.default))
+        val root = scala.xml.XML.loadString(new String(zipParts(out)(p), UTF_8))
+        val group = (root \\ "dataValidations").head
+        val rule = (group \ "dataValidation").head
+        assertEquals(group \@ "xWindow", "14")
+        assertEquals(rule \@ "imeMode", "fullAlpha")
+        assertEquals(
+          rule
+            .attribute("http://schemas.microsoft.com/office/spreadsheetml/2014/revision", "uid")
+            .map(_.text.toUpperCase(java.util.Locale.ROOT)),
+          Some(uid)
+        )
+        assertEquals((rule \\ "f").text, formula)
+        assertEquals((rule \ "sqref").text, "C2:C8 E3")
+      }
+    }
+  }
+
+  test("identity conversion publishes the exact XLSB bytes after validating its ZIP entries") {
+    val src = TestFixtures.copyToTemp("poi-sample.xlsb")
+    tmp(".xlsb").use { dest =>
+      WorkbookConversion.convert[IO](src, dest).map { result =>
+        assertEquals(check(result).losses, Vector.empty)
+        assertEquals(Files.mismatch(src, dest), -1L)
+      }
+    }
+  }

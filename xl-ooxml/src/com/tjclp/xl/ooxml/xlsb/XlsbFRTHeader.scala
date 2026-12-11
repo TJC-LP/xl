@@ -1,7 +1,6 @@
 package com.tjclp.xl.ooxml.xlsb
 
 import java.nio.{ByteBuffer, ByteOrder}
-import java.nio.charset.StandardCharsets
 import scala.util.boundary
 import scala.util.boundary.break
 import cats.syntax.all.*
@@ -75,7 +74,7 @@ private[xl] object XlsbFRTHeader:
     val rel = Option.when((flags & 8) != 0) {
       val at = take(2); val length = ok(r.byte(at)) | (ok(r.byte(at + 1)) << 8)
       if length < 1 || length > 255 then bad("invalid future relationship identifier length")
-      val s = new String(raw, take(length * 2), length * 2, StandardCharsets.UTF_16LE)
+      val s = Biff12.codeUnits(ByteBuffer.wrap(raw), take(length * 2), length)
       if s.indexOf(0) >= 0 then bad("invalid future relationship identifier")
       s
     }

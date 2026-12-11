@@ -95,11 +95,15 @@ private[xl] object XlsbSheetAudit:
     def report(k: LintCategory, at: Long, msg: String): Unit =
       findings += Finding(path, k, s"byte $at", msg)
     var row = -1; var column = -1; var segment = -1; var cellCount = 0L
+    var prefixOffset = Option.empty[Long]
     var inData = false; var finished = false; var end = false
     while !end do
       get(stream.next()) match
         case None => break(Left(XLError.ParseError(path, "worksheet is missing BrtEndSheet")))
         case Some(h) =>
+          val metadata = inData && Biff12.cellMetadata(h.kind)
+          val cellStart = prefixOffset.getOrElse(h.offset)
+          prefixOffset = Option.when(metadata)(cellStart)
           h.kind match
             case 145 =>
               if inData || finished then
@@ -147,7 +151,7 @@ private[xl] object XlsbSheetAudit:
                 segment = col / 1024
                 idx.foreach { index =>
                   val expected = get(index.next())
-                  val actual = Entry(row, segment, h.offset)
+                  val actual = Entry(row, segment, cellStart)
                   if !expected.contains(actual) then
                     report(
                       LintCategory.WorksheetIndex,

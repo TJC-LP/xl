@@ -44,6 +44,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- XLSB saves accept calculated numeric caches such as `=1/3`. Added worksheets, styles and drawings use relative package relationships. Binary lint follows cell metadata prefixes and honors `--max-size`.
+- XLSB conversion preserves PivotTable value-sort scopes, Office task panes, classification labels and named styles containing XML-forbidden characters. Named styles retain independent editable formats, including when two styles look identical.
+- Source-backed XLSB edits add, update and remove defined names. Sheet copies rebind their local names and table formulas. Conversion carries Office 2010 validations, page breaks, worksheet custom properties and supported sort conditions. Same-format file conversion verifies archive checksums and copies the original bytes.
+- Fresh SpreadsheetML sheet-format records emit `baseColWidth` in attribute-name order. The worksheet XML bytes change when a base column width is present.
+
+
 - In a plain cell, INDEX, VLOOKUP, HLOOKUP and XLOOKUP keep the first element of an array constant, as Excel's legacy evaluation does (#1154). **Behaviour change:** `=SUM(INDEX(B1:B3,{1,3}))` is 10 (was 40) and `=SUM(VLOOKUP({1,2},A1:B3,2,0))` is 10 (was 30); array formulas are unchanged.
 - Parallel exact lookups of one column build its equality index once instead of once per racing worker (#1155). Results are unchanged; CPU and peak memory during the first parallel wave drop.
 - Renaming a sheet now rewrites a formula that calls a function xl does not know and repeats the sheet on a range end (`=MYADDIN(Data!A1:Data!B2)`); before, it refused (#1159).

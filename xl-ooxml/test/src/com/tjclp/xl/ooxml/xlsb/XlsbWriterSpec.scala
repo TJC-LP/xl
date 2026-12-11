@@ -458,3 +458,41 @@ class XlsbWriterSpec extends FunSuite:
     assert(XlsbFormula.encode("1e-400", com.tjclp.xl.addressing.ARef.from0(0, 0)).isLeft)
     assert(XlsbFormula.encode("1e-310", com.tjclp.xl.addressing.ARef.from0(0, 0)).isLeft)
   }
+
+  test("native formula caches use the nearest binary64 value") {
+    val examples = Vector(
+      "1/3" -> (BigDecimal(1) / BigDecimal(3)),
+      "2/3*3" -> (BigDecimal(2) / BigDecimal(3) * 3),
+      "0.1+0.2" -> BigDecimal("0.3")
+    )
+    val cells = examples.zipWithIndex.map { case ((expr, value), i) =>
+      Cell(ARef.from0(i, 0), CellValue.Formula(expr, Some(CellValue.Number(value))))
+    }
+    val parts = checked(XlsbWriter.parts(workbook(cells))).toMap
+    val saved =
+      checked(Biff12.foldFrames("sheet", parts("xl/worksheets/sheet1.bin"), Vector.empty[Double]) {
+        (v, r) =>
+          if r.kind == 9 then r.double(8).map(v :+ _) else Right(v)
+      })
+    assertEquals(saved, examples.map(_._2.toDouble))
+  }
+
+  test("wide strings preserve unpaired code units and the following field boundary") {
+    val unpaired = "A" + 0xdb75.toChar + 0xdb62.toChar + "B"
+    val links = Biff12Out.encode { o =>
+      o.record(360)
+      o.record(
+        359,
+        Biff12Out.encode { p => p.int(2); p.wideString(unpaired); p.wideString("Next") }
+      )
+      o.record(588)
+    }
+    assertEquals(
+      checked(XlsbFormulaTables.externalTabNames("link", links)),
+      Vector(unpaired, "Next")
+    )
+    val bytes =
+      checked(XlsbWriter.literalRecord(CellValue.Text(unpaired), Array.fill[Byte](8)(0), false))
+    val value = checked(Biff12.foldFrames("sheet", bytes, "")((_, r) => r.string(8, 32767)))
+    assertEquals(value, unpaired)
+  }

@@ -24,15 +24,7 @@ private[xl] object AutoFilterCodec:
     attr(e, key).fold(default)(s => s == "1" || s == "true")
   private def number(s: String) = Try(BigDecimal(s)).toOption
   private def token(s: String) = s.headOption.fold("")(c => c.toLower.toString + s.drop(1))
-  private def filterText(value: String): String =
-    val escaped = XmlUtil.escapeXstringAttr(value)
-    val out = new StringBuilder
-    escaped.codePoints().forEachOrdered { cp =>
-      if cp < 32 && cp != 9 && cp != 10 && cp != 13 || cp >= 0xd800 && cp <= 0xdfff || cp == 0xfffe || cp == 0xffff
-      then out.append(f"_x${cp}%04X_")
-      else out.appendAll(Character.toChars(cp))
-    }
-    out.result()
+  private def filterText(value: String): String = XmlUtil.escapeXstringAttr(value)
   private def decimal(n: BigDecimal) = n.bigDecimal.stripTrailingZeros.toPlainString
 
   def read(e: Elem, dxfs: Vector[Option[Dxf]] = Vector.empty): Option[AutoFilterState] =

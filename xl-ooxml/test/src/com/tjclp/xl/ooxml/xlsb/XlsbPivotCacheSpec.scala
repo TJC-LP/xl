@@ -327,3 +327,26 @@ class XlsbPivotCacheSpec extends FunSuite:
       assert(XlsbPivotCacheRecords.binary("rows", e, fields.take(1)).isLeft, bad)
     }
   }
+
+  test("value-sort scope and repeated labels survive conversion on their owning pivot field") {
+    val xml =
+      <pivotTableDefinition name="Report" cacheId="0" dataCaption="Values">
+        <location ref="A1:B5" firstHeaderRow="0" firstDataRow="1" firstDataCol="1"/>
+        <pivotFields count="1"><pivotField axis="axisRow" sortType="descending">
+          <autoSortScope><pivotArea dataOnly="0" outline="0"><references count="1">
+            <reference field="4294967294" selected="0"><x v="0"/></reference>
+          </references></pivotArea></autoSortScope>
+          <extLst><ext uri="{2946ED86-A175-432a-8AC1-64E0C546D7DE}">
+            <x14:pivotField xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" fillDownLabels="1"/>
+          </ext></extLst>
+        </pivotField></pivotFields>
+      </pivotTableDefinition>
+    val (bytes, losses) = ok(XlsbPivotTable.binary("view", xml))
+    assertEquals(losses, Vector.empty)
+    val (round, notes) = ok(XlsbPivotTable.fromBinary("view", bytes))
+    assertEquals(notes, Vector.empty)
+    val field = (round \ "pivotFields" \ "pivotField").head
+    assertEquals(field \@ "sortType", "descending")
+    assertEquals((field \\ "reference").head \@ "field", "4294967294")
+    assertEquals((field \ "extLst" \ "ext" \ "pivotField").head \@ "fillDownLabels", "1")
+  }

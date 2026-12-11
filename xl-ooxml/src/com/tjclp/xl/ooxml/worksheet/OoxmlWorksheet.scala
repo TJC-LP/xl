@@ -335,7 +335,18 @@ object OoxmlWorksheet extends com.tjclp.xl.ooxml.XmlReadable[OoxmlWorksheet]:
   ): Either[String, OoxmlWorksheet] =
     WorksheetReader.fromXmlWithSST(elem, sst)
 
-  /** Create worksheet from domain Sheet (inline strings only) */
+  /** Check that all formula expressions can be represented before creating a worksheet XML view. */
+  def fromDomainChecked(
+    sheet: Sheet,
+    styleRemapping: Map[Int, Int] = Map.empty
+  ): com.tjclp.xl.error.XLResult[OoxmlWorksheet] =
+    Either.cond(
+      !sheet.cells.hasOpaqueBinaryFormulas,
+      fromDomain(sheet, styleRemapping),
+      com.tjclp.xl.ooxml.XmlFormulaOutput.unsupported
+    )
+
+  /** Create an inline-string XML view. An opaque binary formula contributes its stored result. */
   def fromDomain(sheet: Sheet, styleRemapping: Map[Int, Int] = Map.empty): OoxmlWorksheet =
     fromDomainWithSST(sheet, None, styleRemapping, None)
 

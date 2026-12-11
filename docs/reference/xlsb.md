@@ -13,13 +13,17 @@ val updated = source.put(inputs.put(ref"B2", CellValue.Number(BigDecimal("0.22")
 Excel.write(updated, "forecast-edited.xlsb")
 ```
 
-An ordinary binary read retains formula expressions, their stored results and the original package. A no-op save reproduces the unencrypted source archive byte-for-byte. Edited saves verify the source fingerprint before publishing to the destination. Unknown formula tokens and workbook objects can have a source-backed representation. Operations that need to reinterpret unsupported content can return a typed error.
+An ordinary binary read retains formula expressions, their stored results and the original package. A no-op save reproduces the unencrypted source archive byte-for-byte. Edited saves verify the source fingerprint before publishing to the destination. Unknown formula tokens and workbook objects can have a source-backed representation. Operations that need to reinterpret unsupported content can return a typed error. For a low-level XML preview, `OoxmlWorksheet.fromDomain` emits the stored result of an opaque formula. `fromDomainChecked` returns an error when the expression cannot be represented.
 
 For a values snapshot, `Excel.readXlsbValues(path)` returns an `XLResult[Workbook]`. Formulas become their stored results, formatted dates remain serial numbers, and the result can be exported as a fresh XLSX. Use this API when those are the desired conversion semantics.
 
+Source-backed saves can add and rebind workbook and sheet-scoped defined names. Removing a name or its owning sheet updates the BIFF12 name ordinals in surviving formulas. Copying a worksheet creates names scoped to the copy and allocates unique names for its tables.
+
+For frozen panes, XL writes both native freeze flags. Desktop Excel opened a B2 freeze with one frozen row and one frozen column when the BrtPane flag byte was `0x03`. With `0x02`, Excel reported an unfrozen window. This differs from the flag combination described in MS-XLSB §2.4.723. [BrtPane specification](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xlsb/78b6ad6c-9099-4d60-ae79-9c4350284ec6)
+
 ## Formula caches and recalculation
 
-Every native XLSB formula record carries a stored result. When a model formula has `cachedValue = None`, XL writes a provisional empty string and sets `GrbitFmla.fAlwaysCalc` to request recalculation. A reader opened before Excel recalculates therefore sees `Some(CellValue.Text(""))` and the formula’s recalculation flag. A values-only read returns the stored empty string.
+Every native XLSB formula record carries a stored result. XL rounds computed numeric results to the nearest Excel binary64 number when saving, including results such as `1/3`. A numeric literal that cannot round-trip through binary64 produces a write error. When a model formula has `cachedValue = None`, XL writes a provisional empty string and sets `GrbitFmla.fAlwaysCalc` to request recalculation. A reader opened before Excel recalculates therefore sees `Some(CellValue.Text(""))` and the formula’s recalculation flag. A values-only read returns the stored empty string.
 
 A formula such as `IF(FALSE,1,"")` can also have a genuine empty-string result, including when the source workbook requests recalculation. XL preserves that stored value. The flag tells a consumer to recalculate. A genuine empty result and a provisional result can have identical native bytes.
 

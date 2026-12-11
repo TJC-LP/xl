@@ -258,9 +258,8 @@ Subcommands:
           2 = usage (no file, or a file given both ways)
           3 = error (unreadable file, missing/malformed core part, ...)
 
-        Docs: xl lint is read-only; it never repairs or rewrites the file. It
-        applies no uncompressed-size limit, so --max-size is accepted and changes
-        nothing (`xl --max-size 0 -f F lint` runs the lint).
+        Docs: xl lint is read-only. For XLSB, --max-size sets the BIFF12 reader limit
+        in MB. Use --max-size 0 to lint a large trusted workbook.
 
         EXAMPLES:
           xl lint deliverable.xlsx && echo "safe to send"        # repair-clean

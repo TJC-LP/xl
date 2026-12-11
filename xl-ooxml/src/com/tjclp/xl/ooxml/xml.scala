@@ -424,60 +424,33 @@ object XmlUtil:
    * round-trip; Excel stores it as the `_x000D_` escape. Text that LITERALLY contains an `_xHHHH_`
    * pattern must protect its leading underscore as `_x005F_` so decoding is unambiguous.
    *
-   * Only CR needs escaping for fidelity: TAB and LF survive element content unchanged, and
-   * XML-illegal control characters are deliberately STRIPPED by [[sanitizeXmlText]] (GH-237), not
-   * escaped. Fast path returns the input unchanged.
+   * Invalid XML code units have an ST_Xstring representation, including lone surrogates.
    */
-  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-  def escapeXstring(s: String): String =
-    var needs = false
-    var i = 0
-    while !needs && i < s.length do
-      val c = s.charAt(i)
-      if c == '\r' || (c == '_' && isXstringEscapeAt(s, i)) then needs = true
-      i += 1
-    if !needs then s
-    else
-      val sb = new java.lang.StringBuilder(s.length + 16)
-      var j = 0
-      while j < s.length do
-        val c = s.charAt(j)
-        if c == '\r' then sb.append("_x000D_")
-        else if c == '_' && isXstringEscapeAt(s, j) then sb.append("_x005F_")
-        else sb.append(c)
-        j += 1
-      sb.toString
+  def escapeXstring(s: String): String = encodeXstring(s, attribute = false)
 
-  /**
-   * ST_Xstring escape for ATTRIBUTE values (GH-429): prompt/error message attributes on
-   * `<dataValidation>`.
-   *
-   * Only literal `_xHHHH_` patterns need protecting here, their leading underscore as `_x005F_`, so
-   * that [[decodeXstring]] on read is unambiguous. TAB, LF and CR stay raw in the value: attribute
-   * values cross the writers as `&#9;`/`&#10;`/`&#13;` character references ([[escapeAttr]],
-   * GH-649) — the spelling Excel itself writes — where before GH-649 this escape spelled them
-   * `_x0009_`/`_x000A_`/`_x000D_` because the writers emitted them raw and attribute-value
-   * normalization turned them into spaces. Both spellings still decode on read.
-   *
-   * Law: `decodeXstring(escapeXstringAttr(s)) == s`.
-   */
-  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-  def escapeXstringAttr(s: String): String =
-    var needs = false
+  /** Attribute whitespace is emitted as XML character references by the serializer. */
+  def escapeXstringAttr(s: String): String = encodeXstring(s, attribute = true)
+
+  private def encodeXstring(s: String, attribute: Boolean): String =
+    def needsEscape(i: Int): Boolean =
+      val c = s.charAt(i)
+      !isLegalXmlChar(c) || c >= '\ufffe' ||
+      Character
+        .isHighSurrogate(c) && !(i + 1 < s.length && Character.isLowSurrogate(s.charAt(i + 1))) ||
+      Character.isLowSurrogate(c) && !(i > 0 && Character.isHighSurrogate(s.charAt(i - 1))) ||
+      !attribute && c == '\r' || c == '_' && isXstringEscapeAt(s, i)
+
     var i = 0
-    while !needs && i < s.length do
-      if s.charAt(i) == '_' && isXstringEscapeAt(s, i) then needs = true
-      i += 1
-    if !needs then s
+    while i < s.length && !needsEscape(i) do i += 1
+    if i == s.length then s
     else
-      val sb = new java.lang.StringBuilder(s.length + 16)
-      var j = 0
-      while j < s.length do
-        val c = s.charAt(j)
-        if c == '_' && isXstringEscapeAt(s, j) then sb.append("_x005F_")
-        else sb.append(c)
-        j += 1
-      sb.toString
+      val out = new java.lang.StringBuilder(s.length + 8)
+      out.append(s, 0, i)
+      while i < s.length do
+        val c = s.charAt(i)
+        if needsEscape(i) then out.append(f"_x${c.toInt}%04X_") else out.append(c)
+        i += 1
+      out.toString
 
   /**
    * Decode ECMA-376 `_xHHHH_` escapes (Part 1, §22.9.2.19) in `<t>`/`<v>` text content (GH-288).

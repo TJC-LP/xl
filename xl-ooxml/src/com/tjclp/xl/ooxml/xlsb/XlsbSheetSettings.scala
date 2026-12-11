@@ -8,8 +8,16 @@ import com.tjclp.xl.ooxml.XmlUtil
 
 /** Base worksheet calculation settings and the classic IGNOREECS production. */
 private[xl] object XlsbSheetSettings:
+  val customPropertyRel =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customProperty"
+  final case class Property(name: String, rid: String)
   final case class Rule(ranges: Vector[CellRange], flags: Int)
-  final case class Values(recalculate: Option[Boolean] = None, ignored: Vector[Rule] = Vector.empty)
+  final case class Values(
+    recalculate: Option[Boolean] = None,
+    ignored: Vector[Rule] = Vector.empty,
+    breaks: Vector[XlsbPageBreaks.Group] = Vector.empty,
+    properties: Vector[Property] = Vector.empty
+  )
   private val flags = Vector(
     "evalError",
     "emptyCellReference",
@@ -44,7 +52,21 @@ private[xl] object XlsbSheetSettings:
     )
   yield Rule(areas, bits)
 
+  private def property(e: Elem): Option[Property] = for
+    _ <- Option.when(
+      main(e) && e.label == "customPr" && children(e).isEmpty && e.attributes.length == 2
+    )(())
+    name <- e
+      .attribute("name")
+      .map(a => XmlUtil.decodeXstring(a.text))
+      .filter(s => s.nonEmpty && s.length <= 65535)
+    id <- XlsbPageSetup.rid(e).filter(_.length <= 255)
+  yield Property(name, id)
+
   def recognized(e: Elem): Boolean = main(e) && (e.label match
+    case "customProperties" =>
+      e.attributes.isEmpty && children(e).nonEmpty && children(e).forall(property(_).nonEmpty)
+    case "rowBreaks" | "colBreaks" => XlsbPageBreaks.fromXml(e).isDefined
     case "sheetCalcPr" =>
       children(e).isEmpty && e.attributes.asAttrMap.keySet.subsetOf(Set("fullCalcOnLoad")) &&
       flag(e, "fullCalcOnLoad").nonEmpty
@@ -64,7 +86,12 @@ private[xl] object XlsbSheetSettings:
       Right(
         Values(
           calc.headOption.flatMap(flag(_, "fullCalcOnLoad")),
-          lists.flatMap(children).flatMap(rule)
+          lists.flatMap(children).flatMap(rule),
+          children(root).flatMap(XlsbPageBreaks.fromXml),
+          children(root)
+            .filter(e => main(e) && e.label == "customProperties")
+            .flatMap(children)
+            .flatMap(property)
         )
       )
 
@@ -80,21 +107,73 @@ private[xl] object XlsbSheetSettings:
   yield Rule(ranges, bits & 0x1ff)
 
   def fromBinary(path: String, bytes: Array[Byte]): XLResult[Values] =
+    final case class Pending(group: XlsbPageBreaks.Group, count: Int)
+    final case class State(
+      values: Values = Values(),
+      inIgnored: Boolean = false,
+      page: Option[Pending] = None
+    )
     Biff12
-      .fold(path, bytes, 129, 130, (Values(), false)) { case ((v, open), r) =>
+      .fold(path, bytes, 129, 130, State()) { (s, r) =>
+        val v = s.values
         r.kind match
+          case 625 =>
+            for
+              name <- r.string(0, 65535)
+              offset = 4 + 2 * name.length
+              id <- r.string(offset, 255)
+              _ <- Either.cond(
+                name.nonEmpty && id.nonEmpty && offset + 4 + 2 * id.length == r.payloadSize,
+                (),
+                r.invalid("invalid sheet custom property")
+              )
+            yield s.copy(values = v.copy(properties = v.properties :+ Property(name, id)))
+          case 392 | 394 if s.page.isEmpty && !v.breaks.exists(_.begin == r.kind) =>
+            for
+              count <- r.int(0); manual <- r.int(4)
+              _ <- Either.cond(
+                r.payloadSize == 8 && count >= 0 && count <= 1023 && manual >= 0 && manual <= count,
+                (),
+                r.invalid("invalid page break count")
+              )
+            yield s
+              .copy(page = Some(Pending(XlsbPageBreaks.Group(r.kind == 392, Vector.empty), count)))
+          case 396 =>
+            for
+              active <- s.page
+                .filter(p => p.group.entries.size < p.count)
+                .toRight(r.invalid("unexpected page break"))
+              br <- XlsbPageBreaks.entry(r)
+            yield s.copy(page =
+              Some(active.copy(group = active.group.copy(entries = active.group.entries :+ br)))
+            )
+          case 393 | 395 =>
+            s.page
+              .filter(p =>
+                r.kind == p.group.begin + 1 && p.group.entries.size == p.count && r.payloadSize == 0
+              )
+              .toRight(r.invalid("invalid page break collection end"))
+              .map(p => s.copy(values = v.copy(breaks = v.breaks :+ p.group), page = None))
+          case 392 | 394 => Left(r.invalid("duplicate page break collection"))
           case 663 if v.recalculate.isEmpty && r.payloadSize == 1 =>
-            r.byte(0).map(n => v.copy(recalculate = Some((n & 1) != 0)) -> open)
-          case 648 if !open && v.ignored.isEmpty && r.payloadSize == 0 => Right(v -> true)
-          case 649 if open => readRule(r).map(rule => v.copy(ignored = v.ignored :+ rule) -> true)
-          case 650 if open && v.ignored.nonEmpty && r.payloadSize == 0 => Right(v -> false)
+            r.byte(0).map(n => s.copy(values = v.copy(recalculate = Some((n & 1) != 0))))
+          case 648 if !s.inIgnored && v.ignored.isEmpty && r.payloadSize == 0 =>
+            Right(s.copy(inIgnored = true))
+          case 649 if s.inIgnored =>
+            readRule(r).map(rule => s.copy(values = v.copy(ignored = v.ignored :+ rule)))
+          case 650 if s.inIgnored && v.ignored.nonEmpty && r.payloadSize == 0 =>
+            Right(s.copy(inIgnored = false))
           case 663 | 648 | 649 | 650 =>
             Left(r.invalid("invalid worksheet settings record sequence"))
-          case _ => Right(v -> open)
+          case _ => Right(s)
       }
-      .flatMap { (v, open) =>
-        Either.cond(!open, v, XLError.ParseError(path, "unterminated ignored errors"))
-      }
+      .flatMap(s =>
+        Either.cond(
+          !s.inIgnored && s.page.isEmpty,
+          s.values,
+          XLError.ParseError(path, "unterminated worksheet settings collection")
+        )
+      )
 
   private[xlsb] def ruleBytes(rule: Rule): Array[Byte] = Biff12Out.encode { out =>
     out.int(rule.flags); out.int(rule.ranges.size);
@@ -172,16 +251,69 @@ private[xl] object XlsbSheetSettings:
           }
           recs.insertion(648, data)
         }
-        XlsbWorksheetSpans.render(path, bytes, (calc.toList ++ ignored.toList).toVector)
+        val props = Option.when(v.properties.nonEmpty) {
+          recs.insertion(
+            625,
+            Biff12Out.encode(out =>
+              v.properties.foreach { prop =>
+                out.record(
+                  625,
+                  Biff12Out.encode(p => { p.wideString(prop.name); p.wideString(prop.rid) })
+                )
+              }
+            )
+          )
+        }
+        XlsbWorksheetSpans.render(
+          path,
+          bytes,
+          (calc.toList ++ ignored.toList ++ props.toList).toVector ++ v.breaks
+            .map(g => recs.insertion(g.begin, g.binary))
+        )
       }
 
   def toXml(root: Elem, v: Values): Elem =
-    val after = v.recalculate.fold(root) { on =>
-      val pos = root.child.lastIndexWhere(_.label == "sheetData") + 1
+    val withBreaks =
+      if v.breaks.isEmpty && v.properties.isEmpty then root
+      else
+        val later = Set(
+          "customProperties",
+          "cellWatches",
+          "ignoredErrors",
+          "smartTags",
+          "drawing",
+          "legacyDrawing",
+          "legacyDrawingHF",
+          "picture",
+          "oleObjects",
+          "controls",
+          "webPublishItems",
+          "tableParts",
+          "extLst"
+        )
+        val (before, tail) = root.child.span(n => !later(n.label))
+        val props = Option.when(v.properties.nonEmpty) {
+          val items = v.properties.map(p =>
+            XlsbPageSetup.related(
+              XmlUtil
+                .elem("customPr", "name" -> XmlUtil.escapeXstringAttr(p.name))()
+                .copy(scope = root.scope),
+              p.rid
+            )
+          )
+          XmlUtil.elem("customProperties")(items*).copy(scope = root.scope)
+        }
+        root.copy(child =
+          before ++ v.breaks
+            .sortBy(_.begin)
+            .map(_.xml.copy(scope = root.scope)) ++ props.toList ++ tail
+        )
+    val after = v.recalculate.fold(withBreaks) { on =>
+      val pos = withBreaks.child.lastIndexWhere(_.label == "sheetData") + 1
       val elem = XmlUtil
         .elem("sheetCalcPr", "fullCalcOnLoad" -> (if on then "1" else "0"))()
         .copy(scope = root.scope)
-      root.copy(child = root.child.patch(pos, Seq(elem), 0))
+      withBreaks.copy(child = withBreaks.child.patch(pos, Seq(elem), 0))
     }
     if v.ignored.isEmpty then after
     else

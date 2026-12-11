@@ -104,7 +104,14 @@ private[xl] object XlsbAxisPivots:
             val lo =
               if rows && (pageRows > 0 || !newZones) then (first - pageRows.max(1) - 1).max(0)
               else first
-            val hi = if !rows then last.max(first + pageCols - 1) else last
+            // A page field occupies a caption/value pair; adjacent pairs have one
+            // spacer column. colPageCount=2 at A5 therefore reaches E on the page row.
+            val pageEnd = first.toLong + 3L * pageCols - 2
+            val hi = if !rows && pageRows > 0 && pageCols > 0 then
+              if pageEnd > Column.MaxIndex0 then
+                break(Left(r.invalid("pivot page fields extend beyond the worksheet")))
+              last.max(pageEnd.toInt)
+            else last
             val max = if rows then Row.MaxIndex0 else Column.MaxIndex0
             val extent = GridAxisShift.interval(lo, hi, e.first, e.delta, max)
             if !extent.exists((start, end) => end - start == hi - lo) then

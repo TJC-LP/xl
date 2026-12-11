@@ -215,8 +215,11 @@ private[xl] object XlsbCellTable:
     var inside = false
     var base = 0
     var lastCol = -1
+    var metadataStart = Option.empty[Int]
     Biff12
       .fold(path, bytes, 129, 130, ()) { (_, r) =>
+        val cellStart = metadataStart.getOrElse(r.frameOffset)
+        metadataStart = Option.when(inside && Biff12.cellMetadata(r.kind))(cellStart)
         r.kind match
           case 145 => inside = true; base = r.frameOffset; Right(())
           case 146 => inside = false; Right(())
@@ -228,7 +231,7 @@ private[xl] object XlsbCellTable:
               })
           case k if inside && Biff12.cell(k) =>
             (if Biff12.shortCell(k) then Right(lastCol + 1) else r.int(0)).map { col =>
-              lastCol = col; row.foreach(_.first.getOrElseUpdate(col / 1024, r.frameOffset))
+              lastCol = col; row.foreach(_.first.getOrElseUpdate(col / 1024, cellStart))
             }
           case _ => Right(())
       }

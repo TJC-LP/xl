@@ -157,8 +157,13 @@ object SheetRenamer:
     from: SheetName,
     to: SheetName
   ): Refused[Option[Sheet]] =
+    rewriteSheetText(sheet, labelName)(text => FormulaOps.renameSheet(text, from, to))
+
+  private[eval] def rewriteSheetText(sheet: Sheet, labelName: SheetName)(
+    rewrite: String => XLResult[String]
+  ): Refused[Option[Sheet]] =
     def rewriteText(site: Site)(text: String): Refused[String] =
-      FormulaOps.renameSheet(text, from, to).left.map(located(site, _))
+      rewrite(text).left.map(located(site, _))
     for
       changedCells <- sheet.cells.iterator.toVector // row-major already
         .traverse(cell => rewriteCell(cell.ref, cell, rewriteText(Site.Cell(labelName, cell.ref))))

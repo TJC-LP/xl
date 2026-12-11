@@ -179,12 +179,7 @@ private[xlsb] object XlsbQueryTableAxis:
       val previous = preceding.getOrElse(r.frameOffset, r.frameOffset)
       val known = previous == r.frameOffset || {
         val gap = java.util.Arrays.copyOfRange(original, previous, r.frameOffset)
-        value(
-          Biff12.foldFrames(path, gap, Vector.empty[Biff12.Record])((a, v) => Right(a :+ v))
-        ) match
-          case Vector(a, uid, end) =>
-            a.kind == 37 && uid.kind == 3072 && uid.payloadSize == 16 && end.kind == 38
-          case _ => false
+        value(XlsbWorksheetSpans.onlyUid(path, gap))
       }
       Field(id, col, flags, name, r, close, if known then previous else r.frameOffset, known)
     }
@@ -230,7 +225,7 @@ private[xlsb] object XlsbQueryTableAxis:
         unsupported(path, "unmodeled query field prefix depends on its column")
       deleted.foreach(f =>
         replacement += XlsbRecordEdits.Replacement(
-          f.begin.frameOffset,
+          f.prefix,
           f.end.endOffset,
           Array.emptyByteArray
         )
