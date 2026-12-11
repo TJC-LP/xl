@@ -332,6 +332,21 @@ class RecalcPerfSpec extends FunSuite:
     }
   }
 
+  // The bound on a lazy fill caps the walk, not memory: whole-axis shapes main evaluated (a whole
+  // column against 17 columns is 18 million positions) must still evaluate.
+  test("#735: a whole column crossed with 17 columns still evaluates lazily") {
+    val wide = "{" + (1 to 17).mkString(",") + "}"
+    List(
+      s"=ROW(A:A)*$wide" -> num(BigDecimal(1048576) * 17),
+      "=(ROW(A:A)>0)*COLUMN(A:Q)" -> num(17),
+      "=IF(ROW(A:A)>0,COLUMN(A:Q),0)" -> num(17)
+    ).foreach { (text, last) =>
+      val array = templateArray(template, text)
+      assertEquals(array.retainedBoxCells, 0L, text)
+      assertEquals(array(1048575, 16), last, text)
+    }
+  }
+
   test("GH-736: finite reference arithmetic observes blank padding and full constant alignment") {
     val sheet = Sheet(SheetName.unsafe("Small")).put(ref"A2", num(BigDecimal(2)))
     val array = templateArray(sheet, "=INDEX(A2:A5,0)+{10;20;30;40}")
