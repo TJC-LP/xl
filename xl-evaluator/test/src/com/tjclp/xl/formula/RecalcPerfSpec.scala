@@ -375,6 +375,36 @@ class RecalcPerfSpec extends FunSuite:
     )
   }
 
+  // Two gates on storing an operand to get under the read budget (#735). Arithmetic nobody capped
+  // keeps main's eager plan (which fails fast on a 17-billion-position shape; a retry into a lazy
+  // fill would walk them). And operands are stored only while that holds fewer cells than the
+  // output: an IF over three deep operands stores its one output box, as main did, not three
+  // operand arrays.
+  test("#735: storing a lazy operand is gated on a cap and on the output's size") {
+    import com.tjclp.xl.formula.eval.ArrayArithmetic
+    def deep(rows: Int, cols: Int) =
+      (1 to 5).foldLeft(ArrayResult.lazyDense(rows, cols)((_, _) => num(BigDecimal(1)))) {
+        (layer, _) => layer.mapPureLazy(identity)
+      }
+    val element =
+      (elements: Vector[CellValue]) => Right(elements.headOption.getOrElse(CellValue.Empty))
+    // a deep lazy operand, no cap: eager, so nothing is replayed (main's plan)
+    val eager = ArrayArithmetic
+      .broadcastN(Vector(deep(1000, 1), deep(1, 3)), pureFill = true)(element)
+      .fold(e => fail(e.toString), identity)
+    assert(!eager.hasLazyDenseBox, "an uncapped deep fill must not retry into a lazy walk")
+    assertEquals(eager.retainedBoxCells, 3000L)
+    // the same under a cap: one operand is stored and the fill stays lazy
+    val capped = ArrayArithmetic
+      .broadcastN(Vector(deep(1000, 1), deep(1, 3)), pureFill = true, walkCap = 1L << 20)(element)
+      .fold(e => fail(e.toString), identity)
+    assert(capped.hasLazyDenseBox, "a capped deep fill stores an operand and stays lazy")
+    // IF over three costly operands: the output box is stored once
+    val ifThree = templateArray(template, "=IF(ROW(A:A)>5,ROW(A:A)*2+1,ROW(A:A)*3+1)")
+    assertEquals(ifThree.retainedBoxCells, ArrayResult.MaxCells)
+    assertEquals(ifThree(1048575, 0), num(BigDecimal(1048576) * 2 + 1))
+  }
+
   // Plain arithmetic is not capped (main walks a whole column against 1,024 columns in 100 s): the
   // bound belongs to the paths #735 made lazy. Stand-in for a 46 s evaluation: the same lazy fill
   // is refused past a cap only when the caller passes one (IF and CHOOSE do; arithmetic does not).

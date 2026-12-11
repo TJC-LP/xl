@@ -959,27 +959,45 @@ object ArrayArithmetic:
     val bounded =
       tainted || (walkCap != Long.MaxValue && lazyFill && readCost <= ArrayResult.MaxLazyReadCost)
     val cap = math.min(walkCap, ArrayResult.MaxLazyWalkCells)
-    // deferred work past the read budget: store the costliest lazy operand (main held it stored,
-    // an IF result is as long as its condition) and retry, instead of storing every output cell
-    lazy val costliest: Option[Int] =
-      if !lazyFill || readCost <= ArrayResult.MaxLazyReadCost then None
+    // Deferred work past the read budget, in a fill that is capped (an opted-in caller, or a bounded
+    // operand: an uncapped one is main's eager plan, which fails fast where a walk would not):
+    // store the costliest lazy operands, as main held an IF's result, and retry the lazy fill
+    // instead of storing every output cell. Only while the operands stored stay fewer cells than
+    // the output, or main's single output box is the cheaper store.
+    lazy val toStore: Option[Vector[Int]] =
+      if !lazyFill || readCost <= ArrayResult.MaxLazyReadCost ||
+        !(walkCap != Long.MaxValue || tainted)
+      then None
       else
-        operands.indices
+        def costOf(stored: Set[Int]): Int =
+          operands.indices.foldLeft(1) { (cost, i) =>
+            math.min(
+              ArrayResult.MaxLazyReadCost + 1,
+              cost + (if stored(i) then 1 else operands(i).lazyReadCost)
+            )
+          }
+        val candidates = operands.indices
           .filter(i => operands(i).hasLazyDenseBox && operands(i).cellCount <= ArrayResult.MaxCells)
-          .maxByOption(i => operands(i).lazyReadCost)
+          .sortBy(i => -operands(i).lazyReadCost)
+        val chosen = candidates.foldLeft(Vector.empty[Int]) { (acc, i) =>
+          if costOf(acc.toSet) <= ArrayResult.MaxLazyReadCost then acc else acc :+ i
+        }
+        Option.when(
+          chosen.nonEmpty && costOf(chosen.toSet) <= ArrayResult.MaxLazyReadCost &&
+            chosen.map(operands(_).cellCount).sum < outCells
+        )(chosen)
     if outRows <= 0 || outCols <= 0 then Right(ArrayResult.empty)
     else if bounded && outCells > cap then
       Left(ArrayResult.tooManyPositions(outRows.toLong, outCols.toLong))
-    else if costliest.isDefined then
-      val i = costliest.getOrElse(0)
-      operands(i).toDense("array operation").flatMap { stored =>
-        broadcastN(
-          operands.updated(i, ArrayResult(stored)),
-          perCell,
-          pureFill,
-          if tainted then cap else walkCap
-        )(elem)
-      }
+    else if toStore.isDefined then
+      val chosen = toStore.getOrElse(Vector.empty)
+      chosen
+        .foldLeft[Either[EvalError, Vector[ArrayResult]]](Right(operands)) { (acc, i) =>
+          acc.flatMap(ops =>
+            ops(i).toDense("array operation").map(stored => ops.updated(i, ArrayResult(stored)))
+          )
+        }
+        .flatMap(stored => broadcastN(stored, perCell, pureFill, cap)(elem))
     else if lazyFill && readCost <= ArrayResult.MaxLazyReadCost
     then
       // Validate in row-major order, just like computeBox. Known-pure operators may then
