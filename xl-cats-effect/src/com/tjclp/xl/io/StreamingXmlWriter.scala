@@ -1,11 +1,11 @@
 package com.tjclp.xl.io
 
-import com.tjclp.xl.styles.font.FontScript
+import java.io.Writer
 
 import fs2.Stream
 import fs2.data.xml.*
 import fs2.data.xml.XmlEvent.*
-import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
+import com.tjclp.xl.addressing.{ARef, CellRange, Column}
 import com.tjclp.xl.cells.{ArrayMode, CellValue, FormulaKind}
 import com.tjclp.xl.ooxml.{
   FormulaInjectionPolicy,
@@ -18,10 +18,7 @@ import com.tjclp.xl.ooxml.{
 }
 import com.tjclp.xl.ooxml.style.{OoxmlStyles, StyleIndex}
 import com.tjclp.xl.styles.CellStyle
-import com.tjclp.xl.styles.border.Border
-import com.tjclp.xl.styles.fill.Fill
-import com.tjclp.xl.styles.font.{Font, Underline}
-import com.tjclp.xl.styles.numfmt.NumFmt
+import com.tjclp.xl.styles.font.{Font, FontScript, Underline}
 import com.tjclp.xl.styles.units.StyleId
 
 /**
@@ -53,16 +50,18 @@ final class BoundsAccumulator:
    * @param row
    *   Row data with 1-based rowIndex and 0-based column keys in cells map
    */
-  // IterableOps: .min/.max safe because row.cells.nonEmpty checked first
   @SuppressWarnings(Array("org.wartremover.warts.IterableOps"))
   def update(row: RowData): Unit =
     if row.cells.nonEmpty then
-      hasData = true
-      minRow = minRow min row.rowIndex
-      maxRow = maxRow max row.rowIndex
       val cols = row.cells.keys
-      minCol = minCol min cols.min
-      maxCol = maxCol max cols.max
+      include(row.rowIndex, cols.min, cols.max)
+
+  private[io] def include(row: Int, first: Int, last: Int): Unit =
+    hasData = true
+    minRow = minRow min row
+    maxRow = maxRow max row
+    minCol = minCol min first
+    maxCol = maxCol max last
 
   /**
    * Get tracked dimension as CellRange.
@@ -86,8 +85,7 @@ final class BoundsAccumulator:
  *
  * Pass 1 (while rows stream): every plain-text cell calls [[indexFor]], which assigns SST indices
  * in FIRST-OCCURRENCE order — so the index a cell emits is final the moment it is assigned, and the
- * worksheet body never needs a second pass. Pass 2 (after the body): [[toSharedStrings]] yields the
- * table for xl/sharedStrings.xml.
+ * worksheet body never needs a second pass. Pass 2 emits xl/sharedStrings.xml in the same order.
  *
  * Memory: O(distinct strings) — the accepted envelope per docs/design/smart-streaming.md. The
  * reference count feeds the SST `count` attribute (counts references, not unique entries).
@@ -108,9 +106,11 @@ final class SstAccumulator:
 
   def referenceCount: Int = references
 
+  private[io] def strings: Iterator[String] = indexByString.keysIterator
+
   /** Build the table for xl/sharedStrings.xml: entries in first-occurrence order. */
   def toSharedStrings: SharedStrings =
-    val entries = indexByString.keysIterator.map(s => Left(s): SSTEntry).toVector
+    val entries = strings.map(s => Left(s): SSTEntry).toVector
     SharedStrings(entries, indexByString.toMap, references)
 
 /**
@@ -137,10 +137,9 @@ private[io] final class StreamingCellMetadata:
     case SheetMetadataPart.MetadataOutput.Untouched => None
 
 /**
- * True streaming XML writer using fs2-data-xml for constant-memory writes.
+ * Streaming worksheet XML for the fs2-data-xml event API and ExcelIO's direct writer.
  *
- * Emits XML events incrementally as rows arrive, never materializing the full document tree in
- * memory.
+ * Both paths share the cell encoding rules and emit one row at a time.
  *
  * The two-phase write approach enables dimension element support:
  *   - Phase 1: Stream rows to temp file, track bounds with BoundsAccumulator
@@ -233,266 +232,305 @@ object StreamingXmlWriter:
     sst: Option[SstAccumulator],
     cellMetadata: ArrayMode.Dynamic => Option[Int]
   ): List[XmlEvent] =
-    val ref = s"${columnToLetter(colIndex)}$rowIndex"
+    val sink = new EventCells
+    emitCell(
+      sink,
+      colIndex,
+      rowIndex,
+      value,
+      injectionPolicy,
+      styleId.getOrElse(0),
+      sst,
+      cellMetadata
+    )
+    sink.result()
 
-    val (cellType, valueEvents) = value match
-      case CellValue.Empty =>
-        ("", Nil)
+  // The two sinks differ only in the representation of XML. Keep cell typing, formula and
+  // metadata handling, SST assignment, whitespace preservation and rich-text rules in one place.
+  private trait CellSink:
+    def startCell(col: Int, row: Int, t: String, style: Int, cm: Option[Int]): Unit
+    def start(name: String, attrs: List[(String, String)] = Nil, empty: Boolean = false): Unit
+    def end(name: String): Unit
+    def text(s: String): Unit
 
+    def scalar(s: String): Unit =
+      start("v")
+      text(s)
+      end("v")
+
+    def shared(index: Int): Unit = scalar(index.toString)
+
+    final def inlineText(s: String): Unit =
+      val escaped = XmlUtil.escapeXstring(s)
+      start("t", if XmlUtil.needsXmlSpacePreserve(escaped) then preserveSpace else Nil)
+      text(escaped)
+      end("t")
+
+  private val preserveSpace = List("xml:space" -> "preserve")
+
+  private final class EventCells extends CellSink:
+    private val events = List.newBuilder[XmlEvent]
+
+    def result(): List[XmlEvent] = events.result()
+
+    def startCell(col: Int, row: Int, t: String, style: Int, cm: Option[Int]): Unit =
+      val attrs = List.newBuilder[Attr]
+      attrs += attr("r", columnToLetter(col) + row)
+      if t.nonEmpty then attrs += attr("t", t)
+      if style > 0 then attrs += attr("s", style.toString)
+      cm.foreach(id => attrs += attr("cm", id.toString))
+      events += StartTag(QName("c"), attrs.result(), false)
+
+    def start(name: String, attrs: List[(String, String)], empty: Boolean): Unit =
+      val attributes = attrs.map {
+        case ("xml:space", v) => Attr(QName(Some("xml"), "space"), List(XmlString(v, false)))
+        case (k, v) => attr(k, v)
+      }
+      events += StartTag(QName(name), attributes, empty)
+      // fs2 pairs a self-closing StartTag with its matching EndTag.
+      if empty then end(name)
+
+    def end(name: String): Unit = events += EndTag(QName(name))
+
+    def text(s: String): Unit = events += XmlString(s, false)
+
+  private def emitCell(
+    sink: CellSink,
+    col: Int,
+    row: Int,
+    value: CellValue,
+    injectionPolicy: FormulaInjectionPolicy,
+    style: Int,
+    sst: Option[SstAccumulator],
+    cellMetadata: ArrayMode.Dynamic => Option[Int]
+  ): Unit =
+    import com.tjclp.xl.cells.CellError.toExcel
+
+    value match
+      case CellValue.Empty => ()
       case CellValue.Text(s) =>
-        // Apply formula injection escaping if policy requires it (BEFORE SST accumulation, so the
-        // table stores the escaped text), then _xHHHH_ escapes for the inline dialect (GH-288)
-        val injectionEscaped = injectionPolicy match
+        // Escape before interning. SharedStrings handles _xHHHH_ and whitespace at emission.
+        val safe = injectionPolicy match
           case FormulaInjectionPolicy.Escape => CellValue.escape(s)
           case FormulaInjectionPolicy.None => s
         sst match
           case Some(acc) =>
-            // <c r="A1" t="s"><v>idx</v></c> — SST reference (GH-223). The accumulator stores the
-            // raw string; SharedStrings serialization applies _xHHHH_/xml:space at emission.
-            val idx = acc.indexFor(injectionEscaped)
-            (
-              "s",
-              List(
-                XmlEvent.StartTag(QName("v"), Nil, false),
-                XmlEvent.XmlString(idx.toString, false),
-                XmlEvent.EndTag(QName("v"))
-              )
-            )
+            sink.startCell(col, row, "s", style, None)
+            sink.shared(acc.indexFor(safe))
           case None =>
-            // <c r="A1" t="inlineStr"><is><t>text</t></is></c>
-            val escaped = XmlUtil.escapeXstring(injectionEscaped)
-            // Add xml:space="preserve" for text with leading/trailing/multiple spaces
-            // Note: we check the escaped text because whitespace in the original (e.g., "  =formula")
-            // must still be preserved after escaping adds a leading quote (e.g., "'  =formula")
-            val needsPreserve = XmlUtil.needsXmlSpacePreserve(escaped)
-            val tAttrs =
-              if needsPreserve then
-                List(Attr(QName(Some("xml"), "space"), List(XmlString("preserve", false))))
-              else Nil
-
-            (
-              "inlineStr",
-              List(
-                XmlEvent.StartTag(QName("is"), Nil, false),
-                XmlEvent.StartTag(QName("t"), tAttrs, false),
-                XmlEvent.XmlString(escaped, false),
-                XmlEvent.EndTag(QName("t")),
-                XmlEvent.EndTag(QName("is"))
-              )
-            )
-
+            sink.startCell(col, row, "inlineStr", style, None)
+            sink.start("is")
+            sink.inlineText(safe)
+            sink.end("is")
       case CellValue.Number(n) =>
-        // <c r="A1" t="n"><v>42</v></c>
-        (
-          "n",
-          List(
-            XmlEvent.StartTag(QName("v"), Nil, false),
-            XmlEvent.XmlString(n.toString, false),
-            XmlEvent.EndTag(QName("v"))
-          )
-        )
-
+        sink.startCell(col, row, "n", style, None)
+        sink.scalar(n.toString)
       case CellValue.Bool(b) =>
-        // <c r="A1" t="b"><v>1</v></c>
-        (
-          "b",
-          List(
-            XmlEvent.StartTag(QName("v"), Nil, false),
-            XmlEvent.XmlString(if b then "1" else "0", false),
-            XmlEvent.EndTag(QName("v"))
-          )
-        )
-
+        sink.startCell(col, row, "b", style, None)
+        sink.scalar(if b then "1" else "0")
+      case CellValue.Error(err) =>
+        sink.startCell(col, row, "e", style, None)
+        sink.scalar(err.toExcel)
+      case CellValue.DateTime(dt) =>
+        sink.startCell(col, row, "n", style, None)
+        sink.scalar(CellValue.dateTimeToExcelSerial(dt).toString)
       case CellValue.Formula(expr, cachedValue, kind) =>
-        // <c r="A1"><f>SUM(A1:A10)</f><v>100</v></c>
-        // GH-430: record attrs via the shared codec; dataTable records carry no formula text.
-        val recordAttrs =
-          com.tjclp.xl.ooxml.XmlFormulaOutput
-            .checkedAttributes(kind)
-            .fold(e => throw com.tjclp.xl.error.XLException(e), identity)
-            .map { case (name, value) =>
-              Attr(QName(name), List(XmlString(value, false)))
-            }
-        val formulaEvents = kind match
-          case _: FormulaKind.DataTable =>
-            List(
-              XmlEvent.StartTag(QName("f"), recordAttrs, true),
-              XmlEvent.EndTag(QName("f"))
-            )
-          case _ =>
-            // GH-456: <f> carries the expression, never the display form's leading '=';
-            // GH-556: post-2007 functions carry Excel's _xlfn. storage prefix
-            List(
-              XmlEvent.StartTag(QName("f"), recordAttrs, false),
-              XmlEvent.XmlString(FormulaStorage.toStored(expr), false),
-              XmlEvent.EndTag(QName("f"))
-            )
-        val cachedEvents = cachedValue.toList.flatMap {
-          case CellValue.Number(num) =>
-            List(
-              XmlEvent.StartTag(QName("v"), Nil, false),
-              XmlEvent.XmlString(num.toString, false),
-              XmlEvent.EndTag(QName("v"))
-            )
-          case CellValue.Text(s) =>
-            List(
-              XmlEvent.StartTag(QName("v"), Nil, false),
-              XmlEvent.XmlString(XmlUtil.escapeXstring(s), false),
-              XmlEvent.EndTag(QName("v"))
-            )
-          case CellValue.Bool(b) =>
-            List(
-              XmlEvent.StartTag(QName("v"), Nil, false),
-              XmlEvent.XmlString(if b then "1" else "0", false),
-              XmlEvent.EndTag(QName("v"))
-            )
-          case CellValue.Error(err) =>
-            import com.tjclp.xl.cells.CellError.toExcel
-            List(
-              XmlEvent.StartTag(QName("v"), Nil, false),
-              XmlEvent.XmlString(err.toExcel, false),
-              XmlEvent.EndTag(QName("v"))
-            )
-          case CellValue.DateTime(dt) =>
-            // GH-378: cached DateTime serializes as the Excel serial (t="n"), like Excel itself
-            List(
-              XmlEvent.StartTag(QName("v"), Nil, false),
-              XmlEvent.XmlString(XmlUtil.plainNumber(CellValue.dateTimeToExcelSerial(dt)), false),
-              XmlEvent.EndTag(QName("v"))
-            )
-          case _ => Nil // Empty, RichText, Formula - don't write
-        }
-        // Cell type based on cached value (mirrors OoxmlWorksheet.fromDomainWithMetadata)
-        val cellType = cachedValue match
-          case Some(CellValue.Number(_)) => "n"
+        val attrs = com.tjclp.xl.ooxml.XmlFormulaOutput
+          .checkedAttributes(kind)
+          .fold(e => throw com.tjclp.xl.error.XLException(e), identity)
+        val t = cachedValue match
+          case Some(CellValue.Number(_) | CellValue.DateTime(_)) => "n"
           case Some(CellValue.Bool(_)) => "b"
           case Some(CellValue.Error(_)) => "e"
           case Some(CellValue.Text(_)) => "str"
-          case Some(CellValue.DateTime(_)) => "n"
           case _ => ""
-        (cellType, formulaEvents ++ cachedEvents)
-
-      case CellValue.Error(err) =>
-        import com.tjclp.xl.cells.CellError.toExcel
-        // <c r="A1" t="e"><v>#DIV/0!</v></c>
-        (
-          "e",
-          List(
-            XmlEvent.StartTag(QName("v"), Nil, false),
-            XmlEvent.XmlString(err.toExcel, false),
-            XmlEvent.EndTag(QName("v"))
-          )
-        )
-
-      case CellValue.DateTime(dt) =>
-        // Convert to Excel serial number
-        val serial = CellValue.dateTimeToExcelSerial(dt)
-        (
-          "n",
-          List(
-            XmlEvent.StartTag(QName("v"), Nil, false),
-            XmlEvent.XmlString(serial.toString, false),
-            XmlEvent.EndTag(QName("v"))
-          )
-        )
-
+        sink.startCell(col, row, t, style, FormulaKindCodec.cellMetadataOf(kind, cellMetadata))
+        kind match
+          case _: FormulaKind.DataTable => sink.start("f", attrs, empty = true)
+          case _ =>
+            sink.start("f", attrs)
+            sink.text(FormulaStorage.toStored(expr))
+            sink.end("f")
+        cachedValue.foreach {
+          case CellValue.Number(num) => sink.scalar(num.toString)
+          case CellValue.Text(s) =>
+            sink.start("v")
+            sink.text(XmlUtil.escapeXstring(s))
+            sink.end("v")
+          case CellValue.Bool(b) => sink.scalar(if b then "1" else "0")
+          case CellValue.Error(err) => sink.scalar(err.toExcel)
+          case CellValue.DateTime(dt) =>
+            sink.scalar(XmlUtil.plainNumber(CellValue.dateTimeToExcelSerial(dt)))
+          case _ => ()
+        }
       case CellValue.RichText(richText) =>
-        // <c r="A1" t="inlineStr"><is><r><rPr>...</rPr><t>text</t></r>...</is></c>
-        val isEvents = richText.runs.flatMap { run =>
-          val rStart = XmlEvent.StartTag(QName("r"), Nil, false)
-
-          // Optional <rPr> with font properties.
-          // NOTE: fs2-data-xml renders StartTag(isEmpty = true) as a self-closing element by
-          // pairing it with its MATCHING EndTag event — an isEmpty StartTag without an EndTag
-          // desynchronizes the renderer and swallows the next close tag (</rPr> went missing,
-          // producing malformed worksheets for any styled rich-text run).
-          val rPrEvents = run.font.toList.flatMap { f =>
-            val propsBuilder = List.newBuilder[XmlEvent]
-
-            def selfClosing(label: String, attrs: List[Attr] = Nil): Unit =
-              propsBuilder += XmlEvent.StartTag(QName(label), attrs, true)
-              propsBuilder += XmlEvent.EndTag(QName(label))
-
-            // Font style properties
-            if f.bold then selfClosing("b")
-            if f.italic then selfClosing("i")
-            if f.strike then selfClosing("strike")
+        sink.startCell(col, row, "inlineStr", style, None)
+        sink.start("is")
+        richText.runs.foreach { run =>
+          sink.start("r")
+          run.font.foreach { f =>
+            sink.start("rPr")
+            if f.bold then sink.start("b", empty = true)
+            if f.italic then sink.start("i", empty = true)
+            if f.strike then sink.start("strike", empty = true)
             if f.script != FontScript.Baseline then
-              selfClosing(
-                "vertAlign",
-                List(Attr(QName("val"), List(XmlString(f.script.token, false))))
-              )
+              sink.start("vertAlign", List("val" -> f.script.token), empty = true)
             f.underline match
               case Underline.None => ()
-              case Underline.Single => selfClosing("u")
-              case other =>
-                selfClosing(
-                  "u",
-                  List(Attr(QName("val"), List(XmlString(Underline.token(other), false))))
-                )
-
-            // Color
+              case Underline.Single => sink.start("u", empty = true)
+              case other => sink.start("u", List("val" -> Underline.token(other)), empty = true)
             f.color.foreach { c =>
-              selfClosing(
-                "color",
-                List(Attr(QName("rgb"), List(XmlString(c.toHex.drop(1), false))))
-              )
+              sink.start("color", List("rgb" -> c.toHex.drop(1)), empty = true)
             }
-
-            // Size and name
-            selfClosing("sz", List(Attr(QName("val"), List(XmlString(f.sizePt.toString, false)))))
-            selfClosing("name", List(Attr(QName("val"), List(XmlString(f.name, false)))))
-
-            XmlEvent.StartTag(QName("rPr"), Nil, false) :: propsBuilder.result() ::: List(
-              XmlEvent.EndTag(QName("rPr"))
-            )
+            sink.start("sz", List("val" -> f.sizePt.toString), empty = true)
+            sink.start("name", List("val" -> f.name), empty = true)
+            sink.end("rPr")
           }
+          sink.inlineText(run.text)
+          sink.end("r")
+        }
+        sink.end("is")
+    if value != CellValue.Empty then sink.end("c")
 
-          // Text element with optional xml:space="preserve" (_xHHHH_-escaped per GH-288)
-          val runText = XmlUtil.escapeXstring(run.text)
-          val tAttrs =
-            if XmlUtil.needsXmlSpacePreserve(runText) then
-              List(Attr(QName(Some("xml"), "space"), List(XmlString("preserve", false))))
-            else Nil
+  private final class DirectCells extends CellSink:
+    val xml = new StringBuilder(1024)
 
-          val textEvents = List(
-            XmlEvent.StartTag(QName("t"), tAttrs, false),
-            XmlEvent.XmlString(runText, false),
-            XmlEvent.EndTag(QName("t"))
-          )
+    // Append A1 components in place, without allocating a column label or reference string.
+    private def column(n: Int): Unit =
+      if n >= 26 then column(n / 26 - 1)
+      if n >= 0 then xml.append(('A' + (n % 26)).toChar)
 
-          rStart :: (rPrEvents ::: textEvents ::: List(XmlEvent.EndTag(QName("r"))))
-        }.toList
+    // fs2-data-xml raw() aligns subsequent attributes under the first. Both multi-attribute
+    // elements here (c and f) have a one-letter name, so continuation lines use three spaces.
+    def startCell(col: Int, row: Int, t: String, style: Int, cm: Option[Int]): Unit =
+      xml.append("<c r=\"")
+      column(col)
+      xml.append(row).append('"')
+      if t.nonEmpty then xml.append("\n   t=\"").append(t).append('"')
+      if style > 0 then xml.append("\n   s=\"").append(style).append('"')
+      cm.foreach(id => xml.append("\n   cm=\"").append(id).append('"'))
+      xml.append('>')
 
-        (
-          "inlineStr",
-          XmlEvent.StartTag(QName("is"), Nil, false) :: isEvents ::: List(
-            XmlEvent.EndTag(QName("is"))
-          )
-        )
+    private def attribute(separator: String, key: String, value: String): Unit =
+      xml.append(separator).append(key).append("=\"")
+      XmlUtil.escapeAttr(value, xml).append('"')
 
-    // Build cell element with optional style attribute
-    val baseAttrs =
-      if cellType.nonEmpty then List(attr("r", ref), attr("t", cellType))
-      else List(attr("r", ref))
-    // Add s="N" attribute if styleId provided (must be > 0 to override default)
-    val attrs = styleId.filter(_ > 0) match
-      case Some(sid) => baseAttrs :+ attr("s", sid.toString)
-      case None => baseAttrs
+    def start(name: String, attrs: List[(String, String)], empty: Boolean): Unit =
+      xml.append('<').append(name)
+      attrs match
+        case (key, value) :: rest =>
+          attribute(" ", key, value)
+          rest.foreach((k, v) => attribute("\n   ", k, v))
+        case Nil => ()
+      if empty then xml.append("/>") else xml.append('>')
 
-    val metadataAttrs = value match
-      case CellValue.Formula(_, _, kind) =>
-        FormulaKindCodec
-          .cellMetadataOf(kind, cellMetadata)
-          .toList
-          .map(cm => attr("cm", cm.toString))
-      case _ => Nil
+    def end(name: String): Unit = xml.append("</").append(name).append('>')
 
-    if valueEvents.isEmpty && value == CellValue.Empty then Nil // Don't emit empty cells
-    else
-      XmlEvent.StartTag(QName("c"), attrs ++ metadataAttrs, valueEvents.isEmpty) ::
-        valueEvents :::
-        (if valueEvents.nonEmpty then List(XmlEvent.EndTag(QName("c"))) else Nil)
+    // Raw fs2 XmlString events are unescaped. Preserve their spelling where valid, but never
+    // allow inline text, cached strings or expressions to inject markup into the worksheet.
+    def text(s: String): Unit =
+      if s.indexOf('&') >= 0 || s.indexOf('<') >= 0 || s.contains("]]>") then
+        XmlUtil.escapeText(s, xml)
+      else xml.append(s)
+
+    // Only numeric, boolean and error literals reach these methods.
+    override def scalar(s: String): Unit = xml.append("<v>").append(s).append("</v>")
+    override def shared(index: Int): Unit = xml.append("<v>").append(index).append("</v>")
+
+  /**
+   * One per worksheet, confined to a single writer. Reuse the same sort and output buffers for
+   * every row. Dense rows need no sort and sparse rows visit only populated columns.
+   */
+  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
+  private[io] final class RowEncoder(
+    injectionPolicy: FormulaInjectionPolicy,
+    sst: Option[SstAccumulator],
+    metadata: StreamingCellMetadata,
+    bounds: Option[BoundsAccumulator] = None
+  ):
+    private val sink = new DirectCells
+    private val xml = sink.xml
+    private val cellMetadata: ArrayMode.Dynamic => Option[Int] = metadata.indexFor
+    private val columns = new Array[Int](Column.MaxIndex0 + 1)
+    private val values = Array.fill[CellValue](Column.MaxIndex0 + 1)(CellValue.Empty)
+    private val buffer = new Array[Char](8192)
+
+    def write(row: RowData, out: Writer): Unit =
+      writeRow(row.rowIndex, row.cells, Map.empty, Map.empty, out)
+
+    def writeStyled(row: StyledRowData, remap: Map[Int, Int], out: Writer): Unit =
+      writeRow(row.rowIndex, row.cells, row.cellStyles, remap, out)
+
+    private def flush(out: Writer): Unit =
+      val length = xml.length
+      var offset = 0
+      while offset < length do
+        val n = buffer.length min (length - offset)
+        xml.underlying.getChars(offset, offset + n, buffer, 0)
+        out.write(buffer, 0, n)
+        offset += n
+      xml.clear()
+
+    // Reuse the callback and its counters. Capturing local variables in foreachEntry would
+    // allocate a closure and boxed counters for each row, even for one-cell rows.
+    private var count = 0
+    private var first = Int.MaxValue
+    private var last = Int.MinValue
+    private var outsideGrid = false
+    private val collectCell: (Int, CellValue) => Unit = { (col, value) =>
+      // Dimensions include explicitly empty cells even though the XML omits them.
+      first = first min col
+      last = last max col
+      if value != CellValue.Empty then
+        if col < 0 || col > Column.MaxIndex0 then outsideGrid = true
+        else
+          columns(count) = col
+          values(col) = value
+          count += 1
+    }
+
+    private def writeRow(
+      row: Int,
+      cells: Map[Int, CellValue],
+      styles: Map[Int, Int],
+      remap: Map[Int, Int],
+      out: Writer
+    ): Unit =
+      count = 0
+      first = Int.MaxValue
+      last = Int.MinValue
+      outsideGrid = false
+      cells.foreachEntry(collectCell)
+      bounds match
+        case Some(acc) if first <= last => acc.include(row, first, last)
+        case _ => ()
+
+      def emit(col: Int, value: CellValue): Unit =
+        val style =
+          if styles.isEmpty then 0
+          else styles.get(col).flatMap(remap.get).getOrElse(0)
+        emitCell(sink, col, row, value, injectionPolicy, style, sst, cellMetadata)
+        if xml.length >= buffer.length then flush(out)
+
+      if count > 0 || outsideGrid then
+        xml.append("<row r=\"").append(row).append("\">")
+        if outsideGrid then
+          // Preserve the event API's behavior for caller-supplied indices outside Excel's grid.
+          cells.toList.sortBy(_._1).foreach { (col, value) =>
+            emit(col, value)
+            if col >= 0 && col <= Column.MaxIndex0 then values(col) = CellValue.Empty
+          }
+        else
+          val dense = first >= 0 && last <= Column.MaxIndex0 && last - first + 1 == count
+          if !dense then java.util.Arrays.sort(columns, 0, count)
+          var i = 0
+          while i < count do
+            val col = if dense then first + i else columns(i)
+            emit(col, values(col))
+            values(col) = CellValue.Empty
+            i += 1
+        xml.append("</row>")
+        flush(out)
 
   /** Generate XML events for a row */
   def rowToEvents(

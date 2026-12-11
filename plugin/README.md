@@ -20,7 +20,7 @@ result — no session state. The skill states the minimum `xl` version it docume
 Writes scala-cli scripts against the `com.tjclp::xl` library (one-import prelude,
 compile-time-validated cell references, total APIs, whole-workbook recalculation with per-cell
 error reporting). Suited to bulk or conditional transformations, multi-file pipelines, typed data
-extraction, formula-heavy model building, and streaming 100k+ row files in constant memory. Pins
+extraction, formula-heavy model building, and processing large files in batches of rows. Pins
 the library version; every documented snippet is compile-verified in CI. See
 [`skills/xl-scripting/SKILL.md`](skills/xl-scripting/SKILL.md).
 

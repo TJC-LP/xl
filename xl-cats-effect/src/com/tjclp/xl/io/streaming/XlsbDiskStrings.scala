@@ -1,22 +1,29 @@
 package com.tjclp.xl.io.streaming
 
-import java.io.{OutputStream, RandomAccessFile}
+import java.io.{BufferedInputStream, DataInputStream, OutputStream, RandomAccessFile}
+import java.nio.ByteBuffer
+import java.nio.channels.Channels
 import java.util.Arrays
 
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.ooxml.xlsb.Biff12Out
 
 /**
- * An on-disk hash table for the BIFF12 SST. One fixed bucket-head array plus one string in memory.
- * Entries are appended in first-occurrence order, which also defines the XF-independent string IDs.
- * Hash collisions compare the complete RichStr payload, including all font runs.
+ * Single-writer, append-only BIFF12 SST. Entries are appended in first-occurrence order, which also
+ * defines the XF-independent string IDs. All caches have fixed bounds. Neither a hash nor a bucket
+ * fingerprint is sufficient for equality: always compare the entire RichStr including runs.
  */
 private[streaming] final class XlsbDiskStrings(file: RandomAccessFile):
   private val buckets = Array.fill[Long](65536)(-1L)
-  private var end = 0L
+  private val fingerprints = new Array[Int](buckets.length)
+  private val smallSlots = 1024
+  // Keep a single extra slot for long runs of the same large string.
+  private val recent = Array.fill[Option[(Array[Byte], Int)]](smallSlots + 1)(None)
+  private val header = ByteBuffer.allocate(20) // previous offset, hash, id, length
+  private val pending = ByteBuffer.allocate(64 * 1024)
+  private var flushed = 0L
   private var count = 0
   private var unique = 0
-  private var recent: Option[(Array[Byte], Int)] = None
 
   def nonEmpty: Boolean = unique > 0
 
@@ -25,52 +32,97 @@ private[streaming] final class XlsbDiskStrings(file: RandomAccessFile):
       Left(XLError.InvalidWorkbook("too many XLSB shared-string references"))
     else
       count += 1
-      recent match
+      val hash = Arrays.hashCode(payload)
+      val mixed = hash * 0x9e3779b9
+      val bucket = mixed >>> 16
+      val slot = if payload.length <= 256 then bucket & (smallSlots - 1) else smallSlots
+      recent(slot) match
         case Some((previous, id)) if Arrays.equals(payload, previous) => Right(id)
         case _ =>
-          val id = lookup(payload)
-          recent = Some(payload -> id)
+          // One bit per hash prefix within this bucket. A clear bit avoids a random disk read
+          // for most unique strings, even when the bucket already has a chain.
+          val bit = 1 << ((mixed >>> 11) & 31)
+          val found =
+            if (fingerprints(bucket) & bit) == 0 then -1
+            else lookup(payload, hash, buckets(bucket))
+          val id =
+            if found >= 0 then found
+            else
+              fingerprints(bucket) |= bit
+              append(payload, hash, bucket)
+          if payload.length <= 128 * 1024 then recent(slot) = Some(payload -> id)
           Right(id)
 
-  private def lookup(payload: Array[Byte]): Int =
-    val hash = Arrays.hashCode(payload)
-    val bucket = (hash ^ (hash >>> 16)) & (buckets.length - 1)
-    var at = buckets(bucket)
+  private def lookup(payload: Array[Byte], hash: Int, first: Long): Int =
+    var at = first
     var found = -1
     while at >= 0 && found < 0 do
-      file.seek(at)
-      at = file.readLong()
-      val otherHash = file.readInt()
-      val id = file.readInt()
-      val length = file.readInt()
-      if otherHash == hash && length == payload.length then
-        val other = new Array[Byte](length)
-        file.readFully(other)
-        if Arrays.equals(payload, other) then found = id
-    if found >= 0 then found
+      // An entry never straddles the file and the pending buffer.
+      val buffered = at >= flushed
+      val offset = if buffered then (at - flushed).toInt else 0
+      val data =
+        if buffered then pending
+        else
+          file.seek(at)
+          file.readFully(header.array())
+          header
+      if data.getInt(offset + 8) == hash && data.getInt(offset + 16) == payload.length then
+        val matches =
+          if buffered then
+            val start = offset + header.capacity()
+            Arrays.equals(
+              pending.array(),
+              start,
+              start + payload.length,
+              payload,
+              0,
+              payload.length
+            )
+          else
+            val other = new Array[Byte](payload.length)
+            file.readFully(other)
+            Arrays.equals(payload, other)
+        if matches then found = data.getInt(offset + 12)
+      at = data.getLong(offset)
+    found
+
+  private def flush(): Unit =
+    val n = pending.position()
+    if n > 0 then
+      file.seek(flushed)
+      file.write(pending.array(), 0, n)
+      flushed += n
+      pending.clear()
+      ()
+
+  private def append(payload: Array[Byte], hash: Int, bucket: Int): Int =
+    val id = unique
+    val size = header.capacity() + payload.length
+    if size > pending.remaining() then flush()
+    val start = flushed + pending.position()
+    pending.putLong(buckets(bucket)).putInt(hash).putInt(id).putInt(payload.length)
+    if size <= pending.capacity() then pending.put(payload)
     else
-      val id = unique
-      file.seek(end)
-      file.writeLong(buckets(bucket))
-      file.writeInt(hash)
-      file.writeInt(id)
-      file.writeInt(payload.length)
+      flush()
       file.write(payload)
-      buckets(bucket) = end
-      end = file.getFilePointer
-      unique += 1
-      id
+      flushed += payload.length
+    buckets(bucket) = start
+    unique += 1
+    id
 
   def emit(out: OutputStream): Unit =
+    flush()
     file.seek(0L)
+    // The caller owns the file and its channel. Replay sequentially without per-entry seeks.
+    val in = new DataInputStream(new BufferedInputStream(Channels.newInputStream(file.getChannel)))
     out.write(
       Biff12Out.encode(_.record(159, Biff12Out.encode(p => { p.int(count); p.int(unique) })))
     )
     var i = 0
     while i < unique do
-      file.seek(file.getFilePointer + 16)
-      val bytes = new Array[Byte](file.readInt())
-      file.readFully(bytes)
+      in.readFully(header.array())
+      val bytes = new Array[Byte](header.getInt(16))
+      in.readFully(bytes)
       out.write(Biff12Out.encode(_.record(19, bytes)))
       i += 1
     out.write(Biff12Out.encode(_.record(160)))

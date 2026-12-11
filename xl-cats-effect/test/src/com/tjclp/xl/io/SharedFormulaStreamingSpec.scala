@@ -101,6 +101,27 @@ class SharedFormulaStreamingSpec extends CatsEffectSuite:
     }
   }
 
+  test("shared indices can be reused as soon as their own range expires") {
+    val xml =
+      """<worksheet><sheetData>
+        |  <row r="1">
+        |    <c r="A1"><f t="shared" si="8" ref="A1:A4">B1</f></c>
+        |    <c r="B1"><f t="shared" si="9" ref="B1:B2">C1</f></c>
+        |  </row>
+        |  <row r="2">
+        |    <c r="B2"><f t="shared" si="9"/><v>2</v></c>
+        |    <c r="C2"><f t="shared" si="9" ref="C2:D2">D2</f></c>
+        |    <c r="D2"><f t="shared" si="9"/><v>4</v></c>
+        |  </row>
+        |  <row r="4"><c r="A4"><f t="shared" si="8"/><v>7</v></c></row>
+        |</sheetData></worksheet>""".stripMargin
+    rows(xml, Some((2, 4))).map { parsed =>
+      assertEquals(valueAt(parsed, 2, 1), formula("C2", 2))
+      assertEquals(valueAt(parsed, 2, 3), formula("E2", 4))
+      assertEquals(valueAt(parsed, 4, 0), formula("B4", 7))
+    }
+  }
+
   test("single-cell reader expands a master that precedes the target") {
     val result = extract(masterFirstXml, "B3").getOrElse(fail("missing B3"))
     assertEquals(result.value, formula("A3+$A$1", 4))

@@ -22,6 +22,23 @@ object SaxSharedStringsReader:
       extends RuntimeException(message, null, false, false)
 
   def parse(stream: InputStream): Either[String, SharedStrings] =
+    parseEntries(stream).map(_.indexed)
+
+  // Row scans only follow numeric references. Build the reverse index solely for callers
+  // of the full table API, which also supports looking up a string by its text.
+  private[io] final case class Entries(strings: Vector[SSTEntry], totalCount: Int):
+    def indexed: SharedStrings =
+      // EXACT keys, matching SharedStrings.fromXml (GH-289): no Unicode normalization
+      val indexMap = strings.iterator.zipWithIndex.map { case (entry, idx) =>
+        val key = entry match
+          case Left(text) => text
+          case Right(richText) => richText.toPlainText
+        key -> idx
+      }.toMap
+
+      SharedStrings(strings, indexMap, totalCount)
+
+  private[io] def parseEntries(stream: InputStream): Either[String, Entries] =
     try
       // GH-350: shared hardening + benign-doctype strip, matching the in-memory parseSafe path
       val parser = XmlSecurity.secureSaxParserFactory().newSAXParser()
@@ -38,7 +55,7 @@ object SaxSharedStringsReader:
 
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private class SharedStringsHandler extends DefaultHandler:
-    private val entries = mutable.ArrayBuffer.empty[SSTEntry]
+    private val entries = Vector.newBuilder[SSTEntry]
     private var totalCount: Option[Int] = None
 
     private var inSi = false
@@ -58,19 +75,11 @@ object SaxSharedStringsReader:
     private val currentRunRPrXml = new StringBuilder
     private var currentRunRawRPr: Option[String] = None
 
-    def result(): SharedStrings =
+    def result(): Entries =
       if inSi then fail("Unexpected end of xl/sharedStrings.xml while parsing <si>")
 
-      val entryVec = entries.toVector
-      // EXACT keys, matching SharedStrings.fromXml (GH-289): no Unicode normalization
-      val indexMap = entryVec.iterator.zipWithIndex.map { case (entry, idx) =>
-        val key = entry match
-          case Left(text) => text
-          case Right(richText) => richText.toPlainText
-        key -> idx
-      }.toMap
-
-      SharedStrings(entryVec, indexMap, totalCount.getOrElse(entryVec.size))
+      val entryVec = entries.result()
+      Entries(entryVec, totalCount.getOrElse(entryVec.size))
 
     override def startElement(
       uri: String,
