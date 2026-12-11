@@ -38,6 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Criteria functions (COUNTIF, SUMIF(S), AVERAGEIF(S), MINIFS, MAXIFS) and exact lookups (MATCH, XMATCH, XLOOKUP, VLOOKUP) over a range that a defined name, OFFSET or LET computes now use the recalculation's column index, as written ranges already did: 2,000 `SUM(COUNTIF(dyn,{1,2,3,4,5}))` over a 20,000-row `OFFSET(…,COUNTA(…))` name took 11.7 s and now take 1.7 s (#744). No results change. **Behaviour change:** none.
+- A structural edit on a book with many `INDEX`/`XLOOKUP` formulas parses each of them once instead of twice (#864). **Behaviour change:** none.
 - INDEX over a whole axis of a large declared range (`INDEX($A$2:$A$100000,0)`, `INDEX(B1:M50000,0,k)`) no longer costs time in proportion to the declared size: 2,000 such formulas over 200 rows of data took 3.2–4.6 s with ranges declared to row 100,000 against 1.3–2.3 s declared to row 300, and now take the same time at both sizes (#736). No results change. **Behaviour change:** none.
 - Exact MATCH, XMATCH, XLOOKUP (match_mode 0 or 2) and VLOOKUP over a single column are answered from the pass's per-column equality index instead of a linear scan, so a book with one lookup per row recalculates in linear instead of quadratic time (#1148). Results are unchanged. New counter `RecalcCounters.Counter.LookupIndexed`. **Behaviour change:** none.
 - `docs/LIMITATIONS.md`: `CELL(info)` without a reference reports the formula's own cell; Excel reports the active sheet's stored active cell (A1 by default) (#1143).
