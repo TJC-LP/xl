@@ -431,7 +431,7 @@ class SparseArrayLawsSpec extends ScalaCheckSuite:
       .put(ARef.from0(0, 0), num(1L))
       .put(ARef.from0(16, 1048575), num(1L))
     evalAuto(sheet, "=SUM(A:Q*1)") match
-      case Left(EvalError.EvalFailed(msg, _)) =>
+      case Left(EvalError.EvalFailed(msg, _, _)) =>
         assert(msg.contains("16,777,216-cell bound on a range's populated box"), msg)
       case other => fail(s"expected the box bound, got $other")
   }

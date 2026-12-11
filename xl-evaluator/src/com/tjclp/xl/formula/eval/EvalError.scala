@@ -96,11 +96,20 @@ enum EvalError derives CanEqual:
    * @param context
    *   Optional context (expression that failed, cell reference, etc.)
    *
+   * @param cycle
+   *   #751: set when this failure is how a circular reference surfaced ([[EvalError.CycleKind]]),
+   *   so callers classify it structurally; the reason text is a diagnostic only and is never
+   *   consulted to tell a cycle from another failure
+   *
    * Used for errors that don't fit other categories.
    *
    * Example: Unsupported operation, internal error, etc.
    */
-  case EvalFailed(reason: String, context: Option[String] = None)
+  case EvalFailed(
+    reason: String,
+    context: Option[String] = None,
+    cycle: Option[EvalError.CycleKind] = None
+  )
 
   /**
    * GH-344: an Excel error VALUE in flight (#DIV/0!, #N/A, #NUM!, ...).
@@ -120,6 +129,23 @@ enum EvalError derives CanEqual:
   case ErrorValue(err: CellError, context: Option[String] = None)
 
 object EvalError:
+  /**
+   * #751: how a circular reference surfaced as an [[EvalError.EvalFailed]] outside a positioned
+   * evaluation. Each kind is set at its one raise site in the evaluator.
+   */
+  enum CycleKind derives CanEqual:
+    /** A cell, or a spill anchor, read again while its own evaluation is in progress (#829). */
+    case Reentry
+
+    /** The cross-sheet recursion depth guard: cells reading each other past its limit. */
+    case CellDepth
+
+    /** The spill-reference recursion depth guard: spills reading each other past its limit. */
+    case SpillDepth
+
+    /** A defined name met again while it is being resolved. */
+    case DefinedName
+
   /**
    * Convert EvalError to XLError for integration with existing error handling.
    *
@@ -153,7 +179,7 @@ object EvalError:
       case TypeMismatch(op, expected, actual) =>
         s"Type mismatch in $op: expected $expected, got $actual"
 
-      case EvalFailed(reason, contextOpt) =>
+      case EvalFailed(reason, contextOpt, _) =>
         contextOpt.fold(s"Evaluation failed: $reason")(ctx =>
           s"Evaluation failed: $reason (context: $ctx)"
         )
@@ -184,7 +210,7 @@ object EvalError:
     case RefError(_, _) => Some(CellError.Ref)
     case TypeMismatch(_, _, _) => Some(CellError.Value)
     case CodecFailed(_, _) => Some(CellError.Value)
-    case EvalFailed(_, _) => Some(CellError.Value)
+    case EvalFailed(_, _, _) => Some(CellError.Value)
     case CircularRef(_) => None
 
   /**
