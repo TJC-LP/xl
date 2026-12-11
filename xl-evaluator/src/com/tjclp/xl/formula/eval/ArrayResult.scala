@@ -475,10 +475,10 @@ object ArrayResult:
   /**
    * The most positions a lazy fill may span (2^27^, 128 full columns). Nothing is stored for a lazy
    * fill, so this is not a memory bound: it caps the validation walk (and a consumer's pass), which
-   * visits every position at roughly 8 million a second (measured:
-   * `IF(ROW(A:A)>0,COLUMN(A:BXX),0)`, two thousand columns, was still walking after 280 s). A whole
-   * column against 17 columns is 18 million positions and finishes in seconds; a whole column
-   * against a whole row is 17 billion.
+   * visits every position at roughly 5 million a second (measured: `IF(ROW(A:A)>0,COLUMN(A:IV),0)`,
+   * 256 columns, took 50 s; 2,000 columns was still walking after 280 s). A whole column against 17
+   * columns is 18 million positions and finishes in seconds; a whole column against a whole row is
+   * 17 billion.
    */
   val MaxLazyWalkCells: Long = 1L << 27
 
