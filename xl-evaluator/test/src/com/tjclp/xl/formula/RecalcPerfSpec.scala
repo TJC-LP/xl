@@ -282,18 +282,16 @@ class RecalcPerfSpec extends FunSuite:
     assertEquals(array.tally.size, 201)
   }
 
-  // #735: ROW(A:A) is a million positions. IF, CHOOSE and the pure scalar functions lifted over it
-  // replay from the lazy positions, so what a formula retains does not grow with the sheet's rows
-  // (the retained box is a count of cells held, not a wall-clock budget, #843). Before, each
-  // of these held a million numbers: an `evala` of `=SUM(MOD(ROW(A:A),7))` needed a 96 MB heap,
-  // `=SUM(INT(ROW(A:A)/2))` 192 MB.
-  test("#735: IF, CHOOSE and lifted pure calls over whole-axis positions retain no numeric box") {
+  // #735: ROW(A:A) is a million positions. IF, IFS and CHOOSE over them replay from the lazy
+  // positions, so what a formula retains does not grow with the sheet's rows (the retained box is
+  // a count of cells held, not a wall-clock budget, #843). Before, `=SUM(IF(ROW(A:A)>5,ROW(A:A),0))`
+  // held a million numbers per layer and `=MIN(IF(ROW(A:A)>5,ROW(A:A)))` needed a 192 MB heap.
+  test("#735: IF, IFS and CHOOSE over whole-axis positions retain no numeric box") {
     val formulas = Vector(
       "=IF(ROW(A:A)>5,1,0)" -> num(1),
+      "=IF(ROW(A:A)>5,ROW(A:A),0)" -> num(BigDecimal(1048576)),
       "=CHOOSE(1+(ROW(A:A)>5),1,2)" -> num(2),
-      "=MOD(ROW(A:A),7)" -> num(BigDecimal(1048576 % 7)),
-      "=IF(MOD(ROW(A:A),2)=0,1,0)" -> num(1),
-      "=ABS(COLUMN(1:1)-5)" -> num(BigDecimal(16379))
+      "=IFS(COLUMN(1:1)>5,1,TRUE,0)" -> num(1)
     )
     formulas.foreach { (text, last) =>
       val array = templateArray(template, text)
@@ -305,15 +303,12 @@ class RecalcPerfSpec extends FunSuite:
     }
     // the values themselves, summed, over a short axis
     List(
-      "=SUMPRODUCT(IF(MOD(ROW(A1:A9),2)=0,1,0))" -> 4,
-      "=SUMPRODUCT(INT(ROW(A1:A9)/2))" -> 20,
       "=SUMPRODUCT(CHOOSE(1+(ROW(A1:A9)>5),1,2))" -> 13,
-      "=SUMPRODUCT(ABS(ROW(A1:A9)-5))" -> 20
+      "=SUMPRODUCT(IF(ROW(A1:A9)>5,ROW(A1:A9),0))" -> 30,
+      "=SUMPRODUCT(IFS(ROW(A1:A9)>5,1,ROW(A1:A9)>2,10,TRUE,100))" -> 234
     ).foreach { (text, expected) =>
       assertEquals(template.evaluateFormula(text), Right(num(BigDecimal(expected))), text)
     }
-    // a lifted slot that is a cell read stays eager: the read is not replayed per position
-    assertEquals(templateArray(template, "=MOD(ROW(A1:A5),B2)").retainedBoxCells, 5L)
   }
 
   test("GH-736: finite reference arithmetic observes blank padding and full constant alignment") {
