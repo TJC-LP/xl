@@ -334,6 +334,16 @@ class RecalcPerfSpec extends FunSuite:
     ).foreach { (text, expected) =>
       assertEquals(template.evaluateFormula(text), Right(num(BigDecimal(expected))), text)
     }
+    // a digit count past an Int or a Long's powers of ten is a value, never a thrown defect
+    List(
+      "=ROUND(ROW(A:A),2147483648)" -> BigDecimal(1048576),
+      "=ROUND(ROW(A:A),1E+10)" -> BigDecimal(1048576),
+      "=ROUNDDOWN(ROW(A:A),-1E+10)" -> BigDecimal(0),
+      "=TRUNC(ROW(A:A),-19)" -> BigDecimal(0)
+    ).foreach { (text, last) =>
+      val array = templateArray(template, text)
+      assertEquals(array(1048575, 0), num(last), text)
+    }
     // a cell read in a lifted slot is not replayed per position
     assertEquals(templateArray(template, "=MOD(ROW(A1:A5),B2)").retainedBoxCells, 5L)
   }
@@ -387,6 +397,21 @@ class RecalcPerfSpec extends FunSuite:
         case Left(err) => assert(err.toString.contains("exceeds"), s"$text: $err")
         case Right(_) => fail(s"$text: expected the box to be refused")
       assert(millis < 5000, s"$text took $millis ms to refuse")
+    }
+  }
+
+  // The bound on a lazy fill caps the walk, not memory: whole-axis shapes main evaluated (a whole
+  // column against 17 columns is 18 million positions) must still evaluate.
+  test("#735: a whole column crossed with 17 columns still evaluates lazily") {
+    val wide = "{" + (1 to 17).mkString(",") + "}"
+    List(
+      s"=ROW(A:A)*$wide" -> num(BigDecimal(1048576) * 17),
+      "=(ROW(A:A)>0)*COLUMN(A:Q)" -> num(17),
+      "=IF(ROW(A:A)>0,COLUMN(A:Q),0)" -> num(17)
+    ).foreach { (text, last) =>
+      val array = templateArray(template, text)
+      assertEquals(array.retainedBoxCells, 0L, text)
+      assertEquals(array(1048575, 16), last, text)
     }
   }
 

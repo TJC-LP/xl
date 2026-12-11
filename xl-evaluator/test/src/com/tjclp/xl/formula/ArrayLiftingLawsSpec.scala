@@ -221,6 +221,12 @@ class ArrayLiftingLawsSpec extends ScalaCheckSuite:
       "-7.25",
       "1E+300",
       "-1E+300",
+      // digit counts past an Int (2^31, 1E+10) and past a Long's powers of ten (-19)
+      "2147483648",
+      "-2147483649",
+      "1E+10",
+      "-1E+10",
+      "-19",
       "\"abc\"",
       "\"\"",
       "\"12\"",

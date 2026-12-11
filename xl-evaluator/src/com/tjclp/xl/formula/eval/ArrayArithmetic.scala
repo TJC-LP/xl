@@ -954,10 +954,11 @@ object ArrayArithmetic:
       // Validate in row-major order, just like computeBox. Known-pure operators may then
       // recompute a cell without storing the full result; public callbacks never enter here.
       def value(r: Int, c: Int) = elem(operands.map(op => getWithBroadcastCV(op, r, c)))
-      // a whole column against a whole row is 17 billion positions: refuse before any walk,
-      // whether or not the call can fail (an infallible fill is still read cell by cell later)
+      // the walk visits every position, and a consumer's pass does too (nothing is stored): a
+      // whole column against a whole row is 17 billion, a whole column against 17 columns 18
+      // million. Refuse before any walk, whether or not the call can fail.
       val failure =
-        if outCells > ArrayResult.MaxBoxCells then
+        if outCells > ArrayResult.MaxLazyWalkCells then
           Some(ArrayResult.tooLarge("array operation", outRows.toLong, outCols.toLong))
         else if infallible then None
         else
@@ -971,7 +972,9 @@ object ArrayArithmetic:
         case None =>
           Right(
             ArrayResult.lazyDense(outRows, outCols, readCost)((r, c) =>
-              value(r, c).fold(_ => CellValue.Empty, identity)
+              // a replayed read runs outside the evaluator's guard: a defect is #VALUE!, not a throw
+              try value(r, c).fold(_ => CellValue.Empty, identity)
+              catch case scala.util.control.NonFatal(_) => CellValue.Error(CellError.Value)
             )
           )
     else

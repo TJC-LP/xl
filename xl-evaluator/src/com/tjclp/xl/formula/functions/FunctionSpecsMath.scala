@@ -8,17 +8,23 @@ import com.tjclp.xl.formula.{Clock, Arity}
 import com.tjclp.xl.cells.CellError
 
 trait FunctionSpecsMath extends FunctionSpecsBase:
+  /**
+   * Round to `numDigits` places (negative: to tens, hundreds, ...), total for every digit count. A
+   * double holds at most ~308 integer digits and ~17 significant ones, so a count past 400 either
+   * way is clamped: far past the value's own digits it changes nothing (positive) or leaves zero
+   * (negative, except ROUNDUP, which Excel answers 10^n for). Before the clamp, `.toInt` wrapped
+   * 2147483648 to a negative count and a count like 1E+10 allocated a billion-digit scale.
+   */
   private def roundToDigits(
     value: BigDecimal,
-    numDigits: Int,
+    numDigits: BigDecimal,
     mode: BigDecimal.RoundingMode.Value
   ): BigDecimal =
-    if numDigits >= 0 then value.setScale(numDigits, mode)
+    val digits = numDigits.max(BigDecimal(-400)).min(BigDecimal(400)).toInt
+    if digits >= 0 then value.setScale(digits, mode)
     else
-      val scale = math.pow(10, -numDigits).toLong
-      val divided = value / scale
-      val rounded = divided.setScale(0, mode)
-      rounded * scale
+      val scale = BigDecimal(BigInt(10).pow(-digits))
+      (value / scale).setScale(0, mode) * scale
 
   val abs: FunctionSpec[BigDecimal] { type Args = UnaryNumeric } =
     FunctionSpec.simple[BigDecimal, UnaryNumeric](
@@ -58,7 +64,7 @@ trait FunctionSpecsMath extends FunctionSpecsBase:
       for
         value <- ctx.evalExpr(valueExpr)
         numDigits <- ctx.evalExpr(numDigitsExpr)
-      yield roundToDigits(value, numDigits.toInt, BigDecimal.RoundingMode.HALF_UP)
+      yield roundToDigits(value, numDigits, BigDecimal.RoundingMode.HALF_UP)
     }
 
   val roundUp: FunctionSpec[BigDecimal] { type Args = BinaryNumeric } =
@@ -75,7 +81,7 @@ trait FunctionSpecsMath extends FunctionSpecsBase:
         val mode =
           if value >= 0 then BigDecimal.RoundingMode.CEILING
           else BigDecimal.RoundingMode.FLOOR
-        roundToDigits(value, numDigits.toInt, mode)
+        roundToDigits(value, numDigits, mode)
     }
 
   val roundDown: FunctionSpec[BigDecimal] { type Args = BinaryNumeric } =
@@ -92,7 +98,7 @@ trait FunctionSpecsMath extends FunctionSpecsBase:
         val mode =
           if value >= 0 then BigDecimal.RoundingMode.FLOOR
           else BigDecimal.RoundingMode.CEILING
-        roundToDigits(value, numDigits.toInt, mode)
+        roundToDigits(value, numDigits, mode)
     }
 
   val mod: FunctionSpec[BigDecimal] { type Args = BinaryNumeric } =
@@ -269,7 +275,7 @@ trait FunctionSpecsMath extends FunctionSpecsBase:
       for
         number <- ctx.evalExpr(numberExpr)
         numDigits <- ctx.evalExpr(numDigitsExpr)
-      yield roundToDigits(number, numDigits.toInt, BigDecimal.RoundingMode.DOWN)
+      yield roundToDigits(number, numDigits, BigDecimal.RoundingMode.DOWN)
     }
 
   val sign: FunctionSpec[BigDecimal] { type Args = UnaryNumeric } =
