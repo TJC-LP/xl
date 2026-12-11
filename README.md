@@ -146,8 +146,8 @@ For example, if each of `n` rows adds a unique, fixed-length customer ID to the 
 table, that table alone takes O(n) memory. Repeating the same few IDs keeps the table small.
 
 - **XLSX reads** load the workbook's shared strings into memory, even for a range read.
-- **XLSX writes** keep a dictionary of distinct plain strings by default. Use `SstPolicy.Never`
-  to write text inline and skip that dictionary.
+- **XLSX writes** deduplicate plain strings by default. Large dictionaries spill to disk.
+  Use `SstPolicy.Never` to write plain text inline and skip the dictionary.
 - **XLSB row streams** use temporary files for shared strings by default.
 
 Both formats need memory for the current row, workbook metadata, and active formula groups.

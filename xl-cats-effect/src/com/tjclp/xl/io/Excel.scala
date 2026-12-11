@@ -159,17 +159,13 @@ trait Excel[F[_]]:
   def readStreamByIndex(path: Path, sheetIndex: Int): Stream[F, RowData]
 
   /**
-   * Streaming write with constant O(1) memory using fs2-data-xml.
+   * Write rows with bounded buffers. Each sheet streams once into a temporary body before ZIP
+   * assembly. Large dictionaries of distinct text values spill to disk while preserving
+   * first-occurrence order. Configure the temporary directory with `ExcelIO.withSpillDir`.
    *
-   * Uses XML event streaming - never materializes full dataset. Can write unlimited rows with ~50MB
-   * memory overhead.
-   *
-   * Dynamic-array anchors retain their kind through generated XLDAPR metadata. Input is consumed
-   * once into temporary worksheet XML before ZIP assembly; temporary disk use grows with worksheet
-   * size (configurable via `ExcelIO.withSpillDir`). No source-package metadata travels in RowData.
-   *
-   * Good for: Very large files (100k+ rows), memory-constrained environments Memory: O(1) constant
-   * (~50MB regardless of file size)
+   * Dynamic-array anchors retain their kind through generated XLDAPR metadata. RowData carries no
+   * source-package metadata. The writer needs space for each input chunk, styles and workbook
+   * metadata. Disk space grows with the worksheet bodies and spilled strings.
    *
    * @param path
    *   Output file path
@@ -180,7 +176,7 @@ trait Excel[F[_]]:
    *
    * Example:
    * {{{
-   * Stream.range(0, 1000000)
+   * Stream.range(1, 1000001)
    *   .map(i => RowData(i, Map(0 -> CellValue.Number(i))))
    *   .through(excel.writeStream(path, "BigData", sheetIndex = 1))
    *   .compile
@@ -196,10 +192,8 @@ trait Excel[F[_]]:
   ): fs2.Pipe[F, RowData, Unit]
 
   /**
-   * Write multiple sheets sequentially with constant memory.
-   *
-   * Streams each sheet in order - never materializes full datasets. Memory usage is constant
-   * regardless of total row count across all sheets.
+   * Write multiple sheets sequentially. Sheets share a single spillable string dictionary.
+   * Temporary worksheet bodies remain on disk until the archive is assembled.
    *
    * @param path
    *   Output file path
@@ -218,7 +212,6 @@ trait Excel[F[_]]:
    *     "Summary" -> summaryRows   // 1k rows
    *   )
    * ).void
-   * // Memory: O(1) constant (~50MB for 201k total rows)
    * }}}
    */
   def writeStreamsSeq(
