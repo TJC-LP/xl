@@ -3152,3 +3152,66 @@ class WorkbookLintSpec extends FunSuite:
   test("GH-663: the slug is formula-unparseable") {
     assertEquals(LintCategory.FormulaUnparseable.slug, "formula-unparseable")
   }
+
+  // ===== GH-1175: data-validation formulas Excel refuses (dv-formula-rejected) =====
+
+  /**
+   * A stand-in for the evaluator's `ValidationFormula.check` (xl-ooxml cannot see the parser): it
+   * refuses any text containing `INDEX(`, so the tests pin which sites reach the oracle.
+   */
+  private val stubValidationCheck: WorkbookLint.ValidationFormulaCheck =
+    text => Option.when(text.contains("INDEX("))("the range operator")
+
+  /**
+   * `INDEX(` appears in a cell `<f>`, a CF `<formula>`, a DV `<formula1>` (D4), a DV `<formula2>`
+   * (E4) and an x14 DV `<xm:f>` (F4); only the three DV slots are validation formulas.
+   */
+  private val dvRejectedSheetXml =
+    s"""<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="$nsMain" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1"><f>SUM($$T$$34:INDEX($$T$$34:$$T$$45,3))</f><v>0</v></c></row>
+  </sheetData>
+  <conditionalFormatting sqref="A1:A3"><cfRule type="expression" priority="1"><formula>A1&gt;SUM($$T$$34:INDEX($$T$$34:$$T$$45,3))</formula></cfRule></conditionalFormatting>
+  <dataValidations count="3"><dataValidation type="list" allowBlank="1" sqref="D4"><formula1>$$T$$34:INDEX($$T$$34:$$T$$45,COUNT($$T$$34:$$T$$45))</formula1></dataValidation><dataValidation type="whole" operator="between" sqref="E4"><formula1>0</formula1><formula2>MAX($$T$$34:INDEX($$T$$34:$$T$$45,3))</formula2></dataValidation><dataValidation type="list" sqref="G4"><formula1>$$T$$34:$$T$$45</formula1></dataValidation></dataValidations>
+  <extLst><ext uri="{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}"><x14:dataValidations count="1"><x14:dataValidation type="list" allowBlank="1"><x14:formula1><xm:f>Lists!$$A$$1:INDEX(Lists!$$A:$$A,5)</xm:f></x14:formula1><xm:sqref>F4</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst>
+</worksheet>"""
+
+  private def dvLintOf(parts: Map[String, String]): Vector[Finding] =
+    WorkbookLint
+      .lintBytes(zipBytes(parts), WorkbookLint.noFormulaCheck, stubValidationCheck)
+      .fold(err => fail(s"lint must not error on a parseable package: $err"), identity)
+
+  test("GH-1175: only DV formula1/formula2 and x14 xm:f reach the oracle; ONE finding per part") {
+    val findings = dvLintOf(baseParts + ("xl/worksheets/sheet1.xml" -> dvRejectedSheetXml))
+    assertEquals(findings.map(_.category), Vector(LintCategory.DataValidationFormulaRejected))
+    val f = findings.head
+    assertEquals(f.severity, LintSeverity.Repair)
+    assertEquals(f.part, "xl/worksheets/sheet1.xml")
+    assertEquals(f.locator, "<dataValidation><formula1>")
+    assert(f.message.contains("3 data-validation formula(s)"), f.toString)
+    assert(
+      f.message.contains("<dataValidation><formula1>, <dataValidation><formula2>, <formula1><f>"),
+      f.toString
+    )
+    assert(f.message.contains("the range operator"), f.toString)
+    assert(f.message.contains("defined name"), f.toString)
+  }
+
+  test("GH-1175: streaming mode reports the same finding (SAX/DOM parity)") {
+    val bytes = zipBytes(baseParts + ("xl/worksheets/sheet1.xml" -> dvRejectedSheetXml))
+    assertEquals(
+      WorkbookLint.lintStreamBytes(bytes, WorkbookLint.noFormulaCheck, stubValidationCheck),
+      WorkbookLint.lintBytes(bytes, WorkbookLint.noFormulaCheck, stubValidationCheck)
+    )
+  }
+
+  test("GH-1175: the rule is off without an oracle (the one- and two-argument forms)") {
+    val parts = baseParts + ("xl/worksheets/sheet1.xml" -> dvRejectedSheetXml)
+    assertEquals(lintOf(parts), Vector.empty[Finding])
+    assertEquals(lintStreamOf(parts), Vector.empty[Finding])
+  }
+
+  test("GH-1175: the slug is dv-formula-rejected") {
+    assertEquals(LintCategory.DataValidationFormulaRejected.slug, "dv-formula-rejected")
+  }

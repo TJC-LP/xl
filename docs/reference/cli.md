@@ -2445,6 +2445,17 @@ associated open-time names; it is also listed without failing unless `--strict` 
   are not findings. xl's structural edits (`insert-rows`, `delete-cols`, …) move the name with the
   filter, and `autofilter <range>` (verb or batch op) rewrites an existing name to the new range as
   Excel does; `autofilter --clear` leaves the name, which is Excel's own behaviour and not a finding
+- **`dv-formula-rejected`** — a data-validation `<formula1>`/`<formula2>` (or x14's `<xm:f>`
+  inside one) that uses a reference operator or an array constant: a union
+  (`($A$1:$A$3,$B$1:$B$3)`), an intersection (`$A$1:$A$9 $A$3:$B$5`), a `:` with an operand that is
+  not a cell reference (`$A$1:INDEX($A$1:$A$9,COUNT($A$1:$A$9))`, `INDEX(…):INDEX(…)`,
+  `$A$1:$A$5:$A$9`), or `{…}`, anywhere in the formula, function arguments included (#1175).
+  Excel refuses these in validation criteria and removes the validation on open with the repair
+  prompt; severity `repair` (verified in Excel for Mac for the `ref:INDEX(…)` and union forms on
+  open). A plain area, a defined name, OFFSET, INDIRECT and an inline list (`"a:b,c d"`) pass. The
+  fix is a defined name: put the dynamic range in the name and point the validation at it. ONE
+  finding per part (constructs, first-5 site sample, total count). A formula the parser refuses is
+  not a finding here
 - **`anchorarray-qualifier-corrupt`** — `_xlfn.ANCHORARRAY(<qualifier>!)` (a spill of a bare
   sheet qualifier: `_xlfn.ANCHORARRAY(Support!)REF!`, `_xlfn.SINGLE(_xlfn.ANCHORARRAY(Sheet1!))REF!`)
   in a cell `<f>`, a CF `<formula>`, a DV `<formula1>`/`<formula2>` or a `<definedName>`: xl
