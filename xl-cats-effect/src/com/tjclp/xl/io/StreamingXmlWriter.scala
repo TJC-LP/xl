@@ -80,20 +80,24 @@ final class BoundsAccumulator:
       )
     else None
 
+/** The shared operation of the in-memory event API and the spillable ExcelIO row writers. */
+private[io] trait StringInterner:
+  def indexFor(s: String): Int
+
 /**
- * Two-pass shared-strings accumulator for streaming writes (GH-223).
+ * Two-pass, in-memory shared-strings accumulator for direct users of the XML event API (GH-223).
  *
  * Pass 1 (while rows stream): every plain-text cell calls [[indexFor]], which assigns SST indices
  * in FIRST-OCCURRENCE order — so the index a cell emits is final the moment it is assigned, and the
  * worksheet body never needs a second pass. Pass 2 emits xl/sharedStrings.xml in the same order.
  *
- * Memory: O(distinct strings) — the accepted envelope per docs/design/smart-streaming.md. The
- * reference count feeds the SST `count` attribute (counts references, not unique entries).
+ * Retains distinct strings for [[toSharedStrings]]. The ExcelIO writers use a bounded dictionary
+ * instead. The reference count feeds the SST `count` attribute.
  *
  * Thread-safety: NOT thread-safe; single-fiber use only (same contract as [[BoundsAccumulator]]).
  */
 @SuppressWarnings(Array("org.wartremover.warts.Var"))
-final class SstAccumulator:
+final class SstAccumulator extends StringInterner:
   private val indexByString = scala.collection.mutable.LinkedHashMap.empty[String, Int]
   private var references: Int = 0
 
@@ -145,7 +149,7 @@ private[io] final class StreamingCellMetadata:
  *   - Phase 1: Stream rows to temp file, track bounds with BoundsAccumulator
  *   - Phase 2: Assemble final ZIP with dimension element (from tracked bounds)
  *
- * This maintains O(1) memory while producing files with instant metadata queries.
+ * ExcelIO bounds the dictionary in memory and spills large tables to disk.
  *
  * Shared strings (GH-223): pass an [[SstAccumulator]] to the body/row/cell helpers to emit plain
  * text as `t="s"` SST references (first-occurrence indices); without one, text stays
@@ -301,7 +305,7 @@ object StreamingXmlWriter:
     value: CellValue,
     injectionPolicy: FormulaInjectionPolicy,
     style: Int,
-    sst: Option[SstAccumulator],
+    sst: Option[StringInterner],
     cellMetadata: ArrayMode.Dynamic => Option[Int]
   ): Unit =
     import com.tjclp.xl.cells.CellError.toExcel
@@ -444,7 +448,7 @@ object StreamingXmlWriter:
   @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
   private[io] final class RowEncoder(
     injectionPolicy: FormulaInjectionPolicy,
-    sst: Option[SstAccumulator],
+    sst: Option[StringInterner],
     metadata: StreamingCellMetadata,
     bounds: Option[BoundsAccumulator] = None
   ):
