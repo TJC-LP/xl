@@ -2964,7 +2964,8 @@ private class EvaluatorImpl(
             arrays,
             perCell,
             pureFill = replayable,
-            infallible = replayable
+            infallible = replayable,
+            walkCap = ArrayResult.MaxLazyWalkCells
           ) { elements =>
             val args = argsFor(elements)
             ArrayLifting.elementResult(perElement.fold(call.spec.eval(args, ctx))(_(args)))

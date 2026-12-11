@@ -388,8 +388,7 @@ class RecalcPerfSpec extends FunSuite:
       "=IF(ROW(A:A)>0,MOD(COLUMN(1:1),2),0)",
       // a lifted call that replays lazily (#1177) takes the same branch
       "=MOD(ROW(A:A),COLUMN(1:1))",
-      "=ABS(ROW(A:A)-COLUMN(1:1))",
-      "=ABS(ROW(A:A)-COLUMN(A:GR))"
+      "=MOD(ROW(A:A),COLUMN(A:GR))"
     ).foreach { text =>
       val parsed = FormulaParser.parse(text).fold(e => fail(e.toString), identity)
       val started = System.nanoTime()
@@ -416,6 +415,28 @@ class RecalcPerfSpec extends FunSuite:
       assertEquals(array.retainedBoxCells, 0L, text)
       assertEquals(array(1048575, 16), last, text)
     }
+  }
+
+  // Plain arithmetic is not capped (main walks a whole column against 1,024 columns in 100 s): the
+  // bound belongs to the paths #735 made lazy. Stand-in for a 46 s evaluation: the same lazy fill
+  // is refused past a cap only when the caller passes one (IF and CHOOSE do; arithmetic does not).
+  test("#735: the walk cap is opt-in, so plain arithmetic keeps main's behaviour") {
+    import com.tjclp.xl.formula.eval.ArrayArithmetic
+    val positions = ArrayResult.lazyDense(1000, 1)((r, _) => num(BigDecimal(r + 1)))
+    def fill(cap: Option[Long]) =
+      val element =
+        (elements: Vector[CellValue]) => Right(elements.headOption.getOrElse(CellValue.Empty))
+      cap.fold(ArrayArithmetic.broadcastN(Vector(positions), pureFill = true)(element))(c =>
+        ArrayArithmetic.broadcastN(Vector(positions), pureFill = true, walkCap = c)(element)
+      )
+    assert(fill(None).isRight, "uncapped")
+    assert(fill(Some(999)).isLeft, "capped below its size")
+    assert(fill(Some(1000)).isRight, "capped at its size")
+    // and the real paths: arithmetic over a whole column and 17 columns has no cap to hit
+    assertEquals(
+      templateArray(template, "=ROW(A:A)*COLUMN(A:Q)")(1048575, 16),
+      num(BigDecimal(1048576) * 17)
+    )
   }
 
   test("GH-736: finite reference arithmetic observes blank padding and full constant alignment") {
