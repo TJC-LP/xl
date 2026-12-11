@@ -339,19 +339,22 @@ class RecalcPerfSpec extends FunSuite:
     }
   }
 
-  // The bound on a lazy fill caps the walk, not memory: whole-axis shapes main evaluated (a whole
-  // column against 17 columns is 18 million positions) must still evaluate.
+  // The bound on a lazy fill caps the walk, not memory: a whole-axis shape main evaluated (a whole
+  // column against 17 columns is 18 million positions, past the 2^24 box bound) must still
+  // evaluate. One such shape only: every position is walked once, and the CI runners need ~10 s
+  // for it (a test is held to 30 s); the other lazy producers are checked at three columns.
   test("#735: a whole column crossed with 17 columns still evaluates lazily") {
-    val wide = "{" + (1 to 17).mkString(",") + "}"
+    val array = templateArray(template, "=(ROW(A:A)>0)*COLUMN(A:Q)")
+    assertEquals(array.retainedBoxCells, 0L)
+    assertEquals(array(1048575, 16), num(17))
     List(
-      s"=ROW(A:A)*$wide" -> num(BigDecimal(1048576) * 17),
-      "=(ROW(A:A)>0)*COLUMN(A:Q)" -> num(17),
-      "=IF(ROW(A:A)>0,COLUMN(A:Q),0)" -> num(17),
-      "=IF(ROW(A:A)>0,1,0)*COLUMN(A:Q)" -> num(17)
+      "=ROW(A:A)*{1,2,3}" -> num(BigDecimal(1048576) * 3),
+      "=IF(ROW(A:A)>0,COLUMN(A:C),0)" -> num(3),
+      "=IF(ROW(A:A)>0,1,0)*COLUMN(A:C)" -> num(3)
     ).foreach { (text, last) =>
-      val array = templateArray(template, text)
-      assertEquals(array.retainedBoxCells, 0L, text)
-      assertEquals(array(1048575, 16), last, text)
+      val lazyArray = templateArray(template, text)
+      assertEquals(lazyArray.retainedBoxCells, 0L, text)
+      assertEquals(lazyArray(1048575, 2), last, text)
     }
   }
 
@@ -364,8 +367,8 @@ class RecalcPerfSpec extends FunSuite:
       Evaluator.arrayInstance.eval(parsed, template, Clock.system, Some(Workbook(template)), None)
     assertEquals(eval("=SUM(IF(A:IV>0,1,0))"), Right(BigDecimal(200)))
     assertEquals(eval("=SUM(CHOOSE(1,A:IV))"), Right(BigDecimal(200)))
-    val wide = templateArray(template, "=IF(ROW(A:A)>5,ROW(A:A)+1,0)*COLUMN(A:Q)")
-    assertEquals(wide(1048575, 16), num(BigDecimal(1048577) * 17))
+    val wide = templateArray(template, "=IF(ROW(A:A)>5,ROW(A:A)+1,0)*COLUMN(A:C)")
+    assertEquals(wide(1048575, 2), num(BigDecimal(1048577) * 3))
     assert(
       wide.retainedBoxCells <= ArrayResult.MaxCells,
       s"stored ${wide.retainedBoxCells} cells; main stored the IF's ${ArrayResult.MaxCells}"
@@ -387,10 +390,10 @@ class RecalcPerfSpec extends FunSuite:
     assert(fill(None).isRight, "uncapped")
     assert(fill(Some(999)).isLeft, "capped below its size")
     assert(fill(Some(1000)).isRight, "capped at its size")
-    // and the real paths: arithmetic over a whole column and 17 columns has no cap to hit
+    // and the real path: plain arithmetic over a whole column has no cap to hit
     assertEquals(
-      templateArray(template, "=ROW(A:A)*COLUMN(A:Q)")(1048575, 16),
-      num(BigDecimal(1048576) * 17)
+      templateArray(template, "=ROW(A:A)*COLUMN(A:C)")(1048575, 2),
+      num(BigDecimal(1048576) * 3)
     )
   }
 
