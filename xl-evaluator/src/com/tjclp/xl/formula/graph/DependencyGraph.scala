@@ -875,6 +875,25 @@ object DependencyGraph:
   private[xl] def fromWorkbookDependencyIndex(
     workbook: com.tjclp.xl.workbooks.Workbook
   ): QualifiedDependencyIndex =
+    fromWorkbookDependencyIndexWithParses(workbook)._1
+
+  /**
+   * #864: [[fromWorkbookDependencyIndex]] and the parses of the formulas that [[dynamicCells]] will
+   * ask about, so the caller that needs both (a structural edit) parses each of them once.
+   *
+   * The parses kept are those whose text could name a dynamic function or one that computes a
+   * reference ([[FunctionRegistry.dynamicFunctionNames]], `INDEX`, `XLOOKUP`): the formulas the
+   * text gate of [[dynamicCells]] always sends to the parser. The rest are dropped as the build
+   * goes, so a book of plain formulas keeps no syntax trees alive. A formula the gate would accept
+   * for another reason (a defined name, a `:` between calls) is parsed again by `dynamicCells`, as
+   * before.
+   */
+  private[xl] def fromWorkbookDependencyIndexWithParses(
+    workbook: com.tjclp.xl.workbooks.Workbook
+  ): (QualifiedDependencyIndex, FormulaParses) =
+    val kept = scala.collection.mutable.HashMap.empty[QualifiedRef, (String, TExpr[?])]
+    val keepTokens = FunctionRegistry.dynamicFunctionNames ++
+      com.tjclp.xl.formula.functions.ReferenceFunctionNames.computing
     val pointBuilders = scala.collection.mutable.HashMap.empty[
       QualifiedRef,
       scala.collection.mutable.HashSet[QualifiedRef]
@@ -895,6 +914,8 @@ object DependencyGraph:
               case scala.util.Left(_) => ()
               case scala.util.Right(expr) =>
                 val dependent = QualifiedRef(sheet.name, cellRef)
+                val upperText = expression.toUpperCase(java.util.Locale.ROOT)
+                if keepTokens.exists(upperText.contains) then kept(dependent) = (expression, expr)
                 val ranges = scala.collection.mutable.HashSet.empty[(SheetName, ARef, ARef)]
                 val recordRange: (SheetName, CellRange) => Set[QualifiedRef] =
                   (targetSheet, range) =>
@@ -932,7 +953,9 @@ object DependencyGraph:
       }
       .toVector
       .groupMap(_._1)(_._2)
-    QualifiedDependencyIndex(points, ranges)
+    val parses: FormulaParses = (sheet, ref, text) =>
+      kept.get(QualifiedRef(sheet, ref)).collect { case (kText, expr) if kText == text => expr }
+    (QualifiedDependencyIndex(points, ranges), parses)
 
   /**
    * GH-492: one node of the SCC condensation of the workbook-level graph.
