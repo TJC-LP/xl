@@ -105,10 +105,8 @@ read-only, or slower than the output volume:
 val excel = ExcelIO.instance[IO].withSpillDir(fastVolume)  // must already exist
 ```
 
-The `xl` CLI reads the same setting from the `XL_SPILL_DIR` environment variable — once, at its
-one write interpreter — for its two-pass CSV import and for the resvg rasterizer's scratch SVG
-(`docs/reference/cli.md`, "Where a streamed write spills"); the library itself never reads the
-environment.
+The CLI reads `XL_SPILL_DIR` for its streaming CSV import and the resvg rasterizer.
+The library never reads the environment.
 
 A memory-backed temporary volume counts toward a container’s memory limit. For a large
 write, allow space on a disk-backed volume for both the scratch data and the output file. The destination ZIP is written after the input has been consumed.
@@ -124,10 +122,27 @@ persistent scratch volumes.
 
 **Use For**: Sequential processing of large worksheets (filtering, aggregation, ETL) where you don’t need full styling information.
 
-**Characteristics**:
-- O(1) memory for worksheet data by streaming XML via `fs2.io.readInputStream` + fs2‑data‑xml.
-- `SharedStrings` (if present) are parsed once up front, so memory use scales with the number of unique strings, not total rows.
-- Emits `Stream[F, RowData]` with 1‑based row indices and 0‑based column indices.
+For fixed row and record sizes and a fixed workbook schema, the row reader uses O(1) heap
+in the number of rows. The working set includes a bounded queue of complete rows, parser
+buffers and lookup caches. A single wide row or large record must fit in memory.
+
+| Data | Storage during a row scan |
+| --- | --- |
+| XLSX shared strings | Small tables stay in RAM. The index spills when it exceeds 4,096 entries or its text and formatting budget. Offset and payload files preserve duplicate positions, rich runs and phonetic text. |
+| XLSB shared strings | A disk-backed positional index with a bounded cache. |
+| Active shared formulas | A limited number of masters and a payload budget in memory. Additional groups use a temporary file with an on-disk lookup chain. |
+| Dynamic-array metadata | The input records and resolved positions spill independently. |
+| Workbook structure | Sheet, relationship, style and formula symbol catalogs can grow with the workbook schema. |
+
+A bounded range can still require indexing every shared string and scanning preceding rows.
+For XLSX, an explicit `loadSharedStrings` call trades memory for reuse by returning a full
+table. Ordinary `readStream`, `readSheetStream` and range reads manage their indexes automatically.
+The indexes are scoped to the read and released on success, failure, cancellation and early stop.
+Temporary files are plaintext. See the scratch directory guidance above.
+
+The result is a `Stream[F, RowData]` with 1-based row numbers and 0-based column indices.
+Use a fold, `.compile.count` or `.compile.drain` when the consumer also needs a bounded
+working set. A collection such as `.compile.toVector` retains every emitted row.
 
 **API**:
 ```scala
@@ -583,7 +598,7 @@ excel.read(largeFile)
 
 ## Performance Roadmap
 
-### Current (as of 0.12.2)
+### Historical results (0.12.2)
 
 > ⚠️ Throughput figures here are indicative, captured on an earlier release; see [STATUS.md](../STATUS.md) for the benchmark tables and caveats.
 - ✅ Streaming writes with bounded row buffers
@@ -654,9 +669,9 @@ Stream.range(1, 1_000_001)
   .unsafeRunSync()
 ```
 
-### Reading Any Size (Streaming)
+### Reading incrementally
 ```scala
-// Use streaming read for constant memory (O(1))
+// Process each row and discard it
 Excel.forIO.readStream(path)
   .evalMap(row => IO.println(row))
   .compile.drain

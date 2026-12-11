@@ -85,3 +85,35 @@ class SaxStreamingReaderSpec extends CatsEffectSuite:
       assert(sizes.forall(_ <= 9))
     }
   }
+
+  test("stopping after the first row closes an input whose next read ignores interruption") {
+    import java.util.concurrent.{CountDownLatch, TimeUnit}
+    // Cover the prolog probe and at least one SAX input buffer before blocking.
+    val prefix = ("""<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row>""" + " " * 65536)
+      .getBytes(UTF_8)
+    val blocked = new CountDownLatch(1)
+    val closed = new CountDownLatch(1)
+    val input = new ByteArrayInputStream(prefix):
+      @scala.annotation.tailrec
+      private def waitForClose(): Int =
+        val ready =
+          try Some(closed.await(5, TimeUnit.SECONDS))
+          catch case _: InterruptedException => None
+        ready match
+          case None => waitForClose()
+          case _ => -1
+      override def read(bytes: Array[Byte], offset: Int, len: Int): Int =
+        val n = super.read(bytes, offset, len)
+        if n >= 0 then n
+        else
+          blocked.countDown()
+          waitForClose()
+      override def close(): Unit = closed.countDown()
+    SaxStreamingReader
+      .parseWorksheetStream[IO](input, None)
+      .evalTap(_ => IO.blocking(assert(blocked.await(5, TimeUnit.SECONDS))))
+      .take(1)
+      .compile
+      .drain
+      .flatMap(_ => IO(assertEquals(closed.getCount, 0L)))
+  }

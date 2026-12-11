@@ -58,72 +58,127 @@ private[xl] object XlsbDynamicMetadata:
   def read(path: String, bytes: Array[Byte]): XLResult[Map[Int, ArrayMode.Dynamic]] =
     // Validate envelope nesting before inspecting the defined extension for XLDAPR.
     Biff12.fold(path, bytes, 332, 333, ())((_, _) => Right(())).flatMap { _ =>
-      val reader = new Reader
-      Biff12.foldFrames(path, bytes, ())((_, r) => reader.consume(r)).map(_ => reader.result)
+      val decoder = new Decoder
+      val types = mutable.Set.empty[Int]
+      val variants = mutable.Set.empty[Int]
+      val cells = mutable.ArrayBuffer.empty[(Int, Int, Int)]
+      Biff12
+        .foldWithContext(path, bytes, ()) { (_, r, blocks) =>
+          decoder.consume(r, blocks, r.payloadSize).flatMap {
+            case Event.DynamicType(t) => types += t; Right(())
+            case Event.DynamicVariant(v) => variants += v; Right(())
+            case Event.Cell(cm, n) =>
+              (0 until n).foldLeft[XLResult[Unit]](Right(())) { (acc, i) =>
+                for
+                  _ <- acc
+                  t <- r.int(4 + i * 8)
+                  v <- r.int(8 + i * 8)
+                yield
+                  cells += ((cm, t, v))
+                  ()
+              }
+            case Event.Ignore => Right(())
+          }
+        }
+        .map { _ =>
+          cells.iterator
+            .collect[(Int, ArrayMode.Dynamic)] {
+              case (cm, t, v) if types.contains(t) && variants.contains(v) =>
+                cm -> ArrayMode.Dynamic()
+            }
+            .toMap
+        }
     }
 
-  private final class Reader:
-    private val types = mutable.ArrayBuffer.empty[String]
-    private val variants = mutable.Map.empty[Int, ArrayMode.Dynamic]
-    private val cells = mutable.ArrayBuffer.empty[Vector[(Int, Int)]]
+  /** Cell payloads are directories of (type, value) pairs read by the caller after validation. */
+  enum Event derives CanEqual:
+    case Ignore
+    case DynamicType(index1: Int)
+    case DynamicVariant(index0: Int)
+    case Cell(cm: Int, records: Int)
+
+  /**
+   * Shared frame interpreter. For streaming reads only the fixed prefix is needed here, even if an
+   * extension is enormous or a cell metadata block has many directory records. Positions are
+   * assigned in encounter order, regardless of whether an entry ultimately describes an array.
+   */
+  @SuppressWarnings(Array("org.wartremover.warts.Var"))
+  final class Decoder:
     private var typesActive = false
     private var dynamicStore = false
     private var cellStore = false
+    private var typeCount = 0
     private var futureIndex = -1
+    private var cellCount = 0
     private var activeFuture = false
-    private var extensions = List.empty[Biff12.Extension]
     private var dynamicBegin = false
 
-    def result: Map[Int, ArrayMode.Dynamic] =
-      cells.iterator.zipWithIndex.flatMap { (entries, index) =>
-        entries.iterator.collectFirst {
-          case (t, v) if types.lift(t - 1).contains("XLDAPR") && variants.contains(v) =>
-            index + 1 -> variants(v)
-        }
-      }.toMap
+    def prefixLength(kind: Int): Int = kind match
+      case 335 => 8 + 4 + 2 * 255
+      case 339 => 4 + 4 + 2 * 255
+      case 337 => 8
+      case 51 => 4
+      case 4097 => 2
+      case _ => 0
 
-    def consume(r: Biff12.Record): XLResult[Unit] =
+    def consume(
+      r: Biff12.Record,
+      blocks: List[Biff12.Extension],
+      fullSize: Int
+    ): XLResult[Event] =
+      // Preserve the complete-record decoder's distinction between oversized and truncated.
+      def name(offset: Int): XLResult[String] =
+        r.int(offset).flatMap { n =>
+          if n > 255 && n <= (fullSize - offset - 4) / 2 then
+            Left(XLError.SecurityError(s"${r.location} string length $n exceeds 255"))
+          else r.string(offset, 255)
+        }
       r.kind match
-        case 35 | 37 => Biff12.readExtension(r).map(b => extensions = b :: extensions)
-        case 36 | 38 =>
-          extensions match
-            case first :: rest if first.kind + 1 == r.kind => extensions = rest; Right(())
-            case _ => Left(r.invalid("mismatched dynamic metadata envelope"))
-        case 4096 if dynamicBlock(extensions) && activeFuture =>
+        case 4096 if dynamicBlock(blocks) && activeFuture =>
           // Excel also emits the implicit FRTBlank (no payload) on this start marker.
-          if r.payloadSize == 0 || r.payloadSize >= 4 then { dynamicBegin = true; Right(()) }
+          if fullSize == 0 || fullSize >= 4 then { dynamicBegin = true; Right(Event.Ignore) }
           else Left(r.invalid("invalid dynamic-array property start record"))
-        case 4097 if dynamicBlock(extensions) && activeFuture && dynamicBegin =>
+        case 4097 if dynamicBlock(blocks) && activeFuture && dynamicBegin =>
           for
             flag <- r.byte(0)
             _ <- r.byte(1) // reserved fCollapsed is ignored on read
             _ <- Either.cond(flag == 0 || flag == 1, (), r.invalid("invalid fDynamic"))
           yield
-            if flag == 1 then variants.update(futureIndex, ArrayMode.Dynamic())
             dynamicBegin = false
-        case _ if extensions.nonEmpty => Right(())
-        case 334 => typesActive = true; Right(())
-        case 335 if typesActive => r.string(8, 255).map(s => { types += s; () })
-        case 336 => typesActive = false; Right(())
-        case 339 => r.string(4, 255).map { s => dynamicStore = s == "XLDAPR"; futureIndex = -1 }
-        case 52 if dynamicStore => activeFuture = true; futureIndex += 1; Right(())
-        case 53 => activeFuture = false; dynamicBegin = false; Right(())
-        case 340 => dynamicStore = false; Right(())
-        case 337 => r.int(4).map(flag => cellStore = flag == 1)
+            if flag == 1 then Event.DynamicVariant(futureIndex) else Event.Ignore
+        case _ if blocks.nonEmpty => Right(Event.Ignore)
+        case 334 => typesActive = true; Right(Event.Ignore)
+        case 335 if typesActive =>
+          if typeCount == Int.MaxValue then Left(r.invalid("too many metadata types"))
+          else
+            name(8).map { s =>
+              typeCount += 1
+              if s == "XLDAPR" then Event.DynamicType(typeCount) else Event.Ignore
+            }
+        case 336 => typesActive = false; Right(Event.Ignore)
+        case 339 =>
+          name(4).map { s =>
+            dynamicStore = s == "XLDAPR"
+            futureIndex = -1
+            Event.Ignore
+          }
+        case 52 if dynamicStore =>
+          if futureIndex == Int.MaxValue then Left(r.invalid("too many future metadata blocks"))
+          else
+            activeFuture = true
+            futureIndex += 1
+            Right(Event.Ignore)
+        case 53 => activeFuture = false; dynamicBegin = false; Right(Event.Ignore)
+        case 340 => dynamicStore = false; Right(Event.Ignore)
+        case 337 => r.int(4).map(flag => { cellStore = flag == 1; Event.Ignore })
         case 51 if cellStore =>
           r.int(0).flatMap { n =>
-            if n <= 0 || 4L + n.toLong * 8 != r.payloadSize then
+            if n <= 0 || 4L + n.toLong * 8 != fullSize then
               Left(r.invalid("invalid metadata directory size"))
+            else if cellCount == Int.MaxValue then Left(r.invalid("too many cell metadata blocks"))
             else
-              (0 until n)
-                .foldLeft[XLResult[Vector[(Int, Int)]]](Right(Vector.empty)) { (acc, i) =>
-                  for
-                    before <- acc
-                    t <- r.int(4 + i * 8)
-                    v <- r.int(8 + i * 8)
-                  yield before :+ (t -> v)
-                }
-                .map(v => { cells += v; () })
+              cellCount += 1
+              Right(Event.Cell(cellCount, n))
           }
-        case 338 => cellStore = false; Right(())
-        case _ => Right(())
+        case 338 => cellStore = false; Right(Event.Ignore)
+        case _ => Right(Event.Ignore)
