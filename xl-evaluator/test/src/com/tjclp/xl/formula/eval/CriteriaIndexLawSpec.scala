@@ -183,7 +183,14 @@ class CriteriaIndexLawSpec extends ScalaCheckSuite:
         // a whole-column defined name, and a dynamic criteria range beside a sliced one (the call
         // scans: an unsliced range may read an uncached formula on any row)
         s"COUNTIFS(acol,$c1,Data!B:B,$c2)",
-        s"SUMIFS($v,OFFSET(Data!A$fa,0,0,$rows,1),$c1,$b,$c2)"
+        s"SUMIFS($v,OFFSET(Data!A$fa,0,0,$rows,1),$c1,$b,$c2)",
+        // #744: computed ranges take the slice too: an OFFSET over the helper formulas (wrong
+        // caches, read before or after their slot), a dynamic name, a LET reference, a lifted call
+        s"COUNTIF(OFFSET(Data!D$fa,0,0,$rows,1),$c1)",
+        s"SUMIF(dynd,$c1,dync)",
+        s"LET(r,OFFSET(Data!A$fa,0,0,$rows,1),COUNTIF(r,$c1)+SUMIF(r,$c2,$v))",
+        s"SUM(COUNTIF(dyna,{\"a\",1,TRUE,\"<>a\"}))",
+        s"COUNTIFS(dyna,$c1,dynd,$c2)"
       )
     yield f
 
@@ -231,7 +238,13 @@ class CriteriaIndexLawSpec extends ScalaCheckSuite:
         case (s, (Some(v), i)) => s.put(ARef.from0(25, i), v)
         case (s, (None, _)) => s
       }
-      Workbook(Vector(dataSheet, otherSheet, outSheet)).withDefinedName("acol", "Data!$A:$A")
+      Workbook(Vector(dataSheet, otherSheet, outSheet))
+        .withDefinedName("acol", "Data!$A:$A")
+        // #744: names that compute their range; COUNTA counts the keyed rows, so the height moves
+        // with the book (at least one row)
+        .withDefinedName("dyna", "OFFSET(Data!$A$2,0,0,MAX(1,COUNTA(Data!$A$2:$A$41)),1)")
+        .withDefinedName("dync", "OFFSET(Data!$C$2,0,0,MAX(1,COUNTA(Data!$A$2:$A$41)),1)")
+        .withDefinedName("dynd", "OFFSET(Data!$D$2,0,0,MAX(1,COUNTA(Data!$A$2:$A$41)),1)")
 
   private val sequential =
     () => RecalcOptions(clock = clock, rng = Rng.seeded(5L), iterative = IterativeMode.Off)
@@ -289,6 +302,17 @@ class CriteriaIndexLawSpec extends ScalaCheckSuite:
           DependentRecalculation.recalculateAfterEdit(edited, data, Set(ref), clock, indexOn()),
           DependentRecalculation.recalculateAfterEdit(edited, data, Set(ref), clock, indexOff()),
           "after-edit"
+        ),
+        // #744: computed ranges take slices on these paths too; check them against no caches
+        exactlySame(
+          recalculateUncachedWithMemo(book, sequential(), indexOn()),
+          recalculateUncachedWithMemo(book, sequential(), cachesOff()),
+          "uncached on/no caches"
+        ),
+        exactlySame(
+          DependentRecalculation.recalculateAfterEdit(edited, data, Set(ref), clock, indexOn()),
+          DependentRecalculation.recalculateAfterEdit(edited, data, Set(ref), clock, cachesOff()),
+          "after-edit on/no caches"
         )
       )
     }

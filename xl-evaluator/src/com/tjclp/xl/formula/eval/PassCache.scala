@@ -18,8 +18,9 @@ import com.tjclp.xl.workbooks.{DefinedName, Workbook}
 /**
  * The slot a formula's top-level evaluation occupies in its recalculation pass (#767): its index in
  * the sequential order, or its wave under parallel waves. Only an evaluation at its own slot may
- * build or read a [[ColumnSlice]]; a precedent evaluated on demand, a dynamic-bucket member and
- * every evaluation outside a recalculation pass carry [[EvalPosition.None]].
+ * build or read a [[ColumnSlice]]; a precedent evaluated on demand, a member of the dynamic bucket
+ * an iterative pass defers, and every evaluation outside a recalculation pass carry
+ * [[EvalPosition.None]]. A non-iterative pass's dynamic-bucket members have their slots (#744).
  */
 private[formula] opaque type EvalPosition = Int
 
