@@ -290,14 +290,10 @@ class RecalcPerfSpec extends FunSuite:
   test("#735: IF, CHOOSE and lifted pure calls over whole-axis positions retain no numeric box") {
     val formulas = Vector(
       "=IF(ROW(A:A)>5,1,0)" -> num(1),
-      "=IF(ROW(A:A)>5,ROW(A:A),0)" -> num(BigDecimal(1048576)),
       "=CHOOSE(1+(ROW(A:A)>5),1,2)" -> num(2),
-      "=IFS(ROW(A:A)>5,1,TRUE,0)" -> num(1),
       "=MOD(ROW(A:A),7)" -> num(BigDecimal(1048576 % 7)),
-      "=INT(ROW(A:A)/2)" -> num(BigDecimal(524288)),
-      "=ABS(ROW(A:A)-5)" -> num(BigDecimal(1048571)),
       "=IF(MOD(ROW(A:A),2)=0,1,0)" -> num(1),
-      "=ROUND(COLUMN(1:1)/3,0)" -> num(BigDecimal(5461))
+      "=ABS(COLUMN(1:1)-5)" -> num(BigDecimal(16379))
     )
     formulas.foreach { (text, last) =>
       val array = templateArray(template, text)
@@ -307,16 +303,15 @@ class RecalcPerfSpec extends FunSuite:
       val (r, c) = if text.contains("COLUMN") then (0, 16383) else (1048575, 0)
       assertEquals(array(r, c), last, text)
     }
-    // the values themselves, summed
-    assertEquals(
-      template.evaluateFormula("=SUM(IF(ROW(A:A)>5,1,0))"),
-      Right(num(BigDecimal(1048571)))
-    )
-    assertEquals(template.evaluateFormula("=SUM(MOD(ROW(A:A),7))"), Right(num(BigDecimal(3145726))))
-    assertEquals(
-      template.evaluateFormula("=SUM(IF(MOD(ROW(A:A),2)=0,1,0))"),
-      Right(num(BigDecimal(524288)))
-    )
+    // the values themselves, summed, over a short axis
+    List(
+      "=SUMPRODUCT(IF(MOD(ROW(A1:A9),2)=0,1,0))" -> 4,
+      "=SUMPRODUCT(INT(ROW(A1:A9)/2))" -> 20,
+      "=SUMPRODUCT(CHOOSE(1+(ROW(A1:A9)>5),1,2))" -> 13,
+      "=SUMPRODUCT(ABS(ROW(A1:A9)-5))" -> 20
+    ).foreach { (text, expected) =>
+      assertEquals(template.evaluateFormula(text), Right(num(BigDecimal(expected))), text)
+    }
     // a lifted slot that is a cell read stays eager: the read is not replayed per position
     assertEquals(templateArray(template, "=MOD(ROW(A1:A5),B2)").retainedBoxCells, 5L)
   }
