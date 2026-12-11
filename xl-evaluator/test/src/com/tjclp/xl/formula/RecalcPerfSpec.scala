@@ -388,7 +388,13 @@ class RecalcPerfSpec extends FunSuite:
       "=IF(ROW(A:A)>0,MOD(COLUMN(1:1),2),0)",
       // a lifted call that replays lazily (#1177) takes the same branch
       "=MOD(ROW(A:A),COLUMN(1:1))",
-      "=MOD(ROW(A:A),COLUMN(A:GR))"
+      "=MOD(ROW(A:A),COLUMN(A:GR))",
+      // a bounded lazy operand taints every broadcast above it: arithmetic, comparison, nesting
+      "=MOD(ROW(A:A),2)*MOD(COLUMN(1:1),2)",
+      "=MOD(ROW(A:A),2)=MOD(COLUMN(1:1),2)",
+      "=(MOD(ROW(A:A),2)*MOD(COLUMN(1:1),2))+1",
+      "=IF(ROW(A:A)>0,1,0)*COLUMN(1:1)",
+      "=-MOD(ROW(A:A),2)*COLUMN(1:1)"
     ).foreach { text =>
       val parsed = FormulaParser.parse(text).fold(e => fail(e.toString), identity)
       val started = System.nanoTime()
@@ -396,7 +402,7 @@ class RecalcPerfSpec extends FunSuite:
         Evaluator.arrayInstance.eval(parsed, template, Clock.system, Some(Workbook(template)), None)
       val millis = (System.nanoTime() - started) / 1000000
       result match
-        case Left(err) => assert(err.toString.contains("exceeds"), s"$text: $err")
+        case Left(err) => assert(err.toString.contains("134,217,728"), s"$text: $err")
         case Right(_) => fail(s"$text: expected the box to be refused")
       assert(millis < 5000, s"$text took $millis ms to refuse")
     }
@@ -414,6 +420,13 @@ class RecalcPerfSpec extends FunSuite:
       val array = templateArray(template, text)
       assertEquals(array.retainedBoxCells, 0L, text)
       assertEquals(array(1048575, 16), last, text)
+    }
+    // under the bound, a bounded lazy operand still feeds a broadcast
+    List(
+      "=MOD(ROW(A:A),2)*MOD(COLUMN(A:C),2)" -> num(0),
+      "=IF(ROW(A:A)>0,1,0)*COLUMN(A:C)" -> num(3)
+    ).foreach { (text, last) =>
+      assertEquals(templateArray(template, text)(1048575, 2), last, text)
     }
   }
 

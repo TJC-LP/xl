@@ -64,6 +64,13 @@ final class ArrayResult private (
   /** A logically dense array whose numbers are computed instead of retained. */
   private[formula] def hasLazyDenseBox: Boolean = lazyBox.nonEmpty && isDense
 
+  /**
+   * A lazy array whose positions a consumer must keep under [[ArrayResult.MaxLazyWalkCells]]: its
+   * producer (IF, IFS, CHOOSE, a replayed lifted call) was eager on main, so a broadcast above it
+   * that main refused or failed fast must not turn into a walk of billions of positions.
+   */
+  private[formula] def isWalkBounded: Boolean = lazyBox.exists(_.bounded)
+
   /** Bounded estimate of work to read a cell, including any deferred operand reads. */
   private[formula] def lazyReadCost: Int = lazyBox.fold(1)(_.readCost)
 
@@ -237,7 +244,7 @@ final class ArrayResult private (
   /** Only audited deterministic evaluator transforms may recompute their values on access. */
   private[formula] def mapPureLazy(f: CellValue => CellValue): ArrayResult =
     if hasLazyDenseBox && lazyReadCost < ArrayResult.MaxLazyReadCost then
-      ArrayResult.lazyDense(rows, cols, viewReadCost)((r, c) => f(apply(r, c)))
+      ArrayResult.lazyDense(rows, cols, viewReadCost, isWalkBounded)((r, c) => f(apply(r, c)))
     else mapPure(f)
 
   /**
@@ -287,7 +294,13 @@ final class ArrayResult private (
               Vector.empty,
               ArrayResult.canonical(g, windowFill),
               Some(
-                ArrayResult.LazyBox(r1 - r0, c1 - c0, (r, c) => apply(r0 + r, c0 + c), viewReadCost)
+                ArrayResult.LazyBox(
+                  r1 - r0,
+                  c1 - c0,
+                  (r, c) => apply(r0 + r, c0 + c),
+                  viewReadCost,
+                  isWalkBounded
+                )
               )
             )
           )
@@ -334,7 +347,13 @@ final class ArrayResult private (
             Vector.empty,
             swapped,
             Some(
-              ArrayResult.LazyBox(boxWidth, boxHeight, (r, c) => reader.read(c, r), viewReadCost)
+              ArrayResult.LazyBox(
+                boxWidth,
+                boxHeight,
+                (r, c) => reader.read(c, r),
+                viewReadCost,
+                reader.bounded
+              )
             )
           )
         case None => new ArrayResult(cols, rows, left, top, box.transpose, swapped)
@@ -500,6 +519,14 @@ object ArrayResult:
   private[formula] def count(n: Long): String = String.format(java.util.Locale.ROOT, "%,d", n)
 
   /** The refusal of an array too large to build cell by cell. */
+  /** The refusal for a lazy fill (or a broadcast over one) of more positions than may be walked. */
+  private[formula] def tooManyPositions(rows: Long, cols: Long): EvalError =
+    EvalError.EvalFailed(
+      s"array operation: a lazy array of ${rows}×$cols (${count(rows * cols)} positions) exceeds " +
+        s"the ${count(MaxLazyWalkCells)}-position limit on a computed position array",
+      None
+    )
+
   private[formula] def tooLarge(label: String, rows: Long, cols: Long): EvalError =
     EvalError.EvalFailed(
       s"$label: array of ${rows}×$cols (${count(rows * cols)} cells) exceeds the " +
@@ -695,14 +722,20 @@ object ArrayResult:
     rows: Int,
     cols: Int,
     read: (Int, Int) => CellValue,
-    readCost: Int
+    readCost: Int,
+    bounded: Boolean = false
   )
 
   /** Keep deferred expression trees small; larger derived results use the existing stored box. */
   private[formula] val MaxLazyReadCost: Int = 8
 
   /** Known-pure dense cells without changing the geometry read by existing consumers. */
-  private[formula] def lazyDense(rows: Int, cols: Int, readCost: Int = 1)(
+  private[formula] def lazyDense(
+    rows: Int,
+    cols: Int,
+    readCost: Int = 1,
+    bounded: Boolean = false
+  )(
     read: (Int, Int) => CellValue
   ): ArrayResult =
     if rows <= 0 || cols <= 0 then empty
@@ -714,7 +747,7 @@ object ArrayResult:
         0,
         Vector.empty,
         Fill.Const(CellValue.Empty),
-        Some(LazyBox(rows, cols, read, readCost))
+        Some(LazyBox(rows, cols, read, readCost, bounded))
       )
 
   /** #735: position numbers retain the former dense geometry, without allocating each cell. */
