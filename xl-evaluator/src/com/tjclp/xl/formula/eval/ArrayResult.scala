@@ -473,12 +473,14 @@ object ArrayResult:
   val MaxCells: Long = 1048576L
 
   /**
-   * The most positions a lazy fill may span (2^31^, two thousand full columns). Nothing is stored
-   * for a lazy fill, so this is not a memory bound: it caps the validation walk (and a consumer's
-   * pass), which visits every position. A whole column against 17 columns is 18 million positions
-   * and finishes in seconds; a whole column against a whole row is 17 billion and would not.
+   * The most positions a lazy fill may span (2^28^, 256 full columns). Nothing is stored for a lazy
+   * fill, so this is not a memory bound: it caps the validation walk (and a consumer's pass), which
+   * visits every position at roughly 8 million a second (measured:
+   * `IF(ROW(A:A)>0,COLUMN(A:BXX),0)`, two thousand columns, was still walking after 280 s). A whole
+   * column against 17 columns is 18 million positions and finishes in seconds; a whole column
+   * against a whole row is 17 billion.
    */
-  val MaxLazyWalkCells: Long = 1L << 31
+  val MaxLazyWalkCells: Long = 1L << 28
 
   /**
    * The most cells a sparse array's populated box may hold (2^24^ = 16,777,216, sixteen full
