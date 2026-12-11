@@ -570,3 +570,60 @@ class RowColumnArraySpec extends FunSuite:
     assertEquals(evala("=SUM(VLOOKUP({1,2},A1:B3,2,0))"), Right(BigDecimal(30)))
     assertEquals(evala("=SUM(INDEX(A1:B3,{1,2},{1,2}))"), Right(BigDecimal(21)))
   }
+
+  test("#1161: SWITCH over an array constant lifts in a plain cell under an aggregate") {
+    // Excel for Mac 16.115.3, plain cells
+    val lifted = List(
+      "=SUM(SWITCH({1,2},1,5,2,6))" -> number(11),
+      "=SUM(SWITCH({1,2},1,\"x\",2,\"y\"))" -> number(0),
+      "=SUM(SWITCH(2,{1,2},5,2,6))" -> number(11),
+      "=SUM(SWITCH({1;2;3},1,10,2,20,3,30))" -> number(60),
+      "=SUM(SWITCH({1,2,9},1,5,2,6,0))" -> number(11)
+    )
+    lifted.foreach { (formula, expected) =>
+      assertEquals(plain(formula), Right(expected), formula)
+    }
+    // as an array formula it spills the elements, in Excel and in xl
+    val na = CellValue.Error(CellError.NA)
+    assertEquals(spill("=SWITCH({1,2},1,5,2,6)"), Right(Vector(number(5), number(6))))
+    assertEquals(
+      spill("=SWITCH({1,2,9},1,5,2,6,0)"),
+      Right(Vector(number(5), number(6), number(0)))
+    )
+    assertEquals(spill("=SWITCH({1,2,9},1,5,2,6)"), Right(Vector(number(5), number(6), na)))
+    assertEquals(spill("=SWITCH(2,{1,2},5,2,6)"), Right(Vector(number(6), number(5))))
+    assertEquals(spill("=SWITCH(A1:A3,1,5,2,6,0)"), Right(Vector(number(5), number(6), number(0))))
+    // an error element is that error at its position; a scalar target keeps the lazy walk
+    assertEquals(
+      plain("=SUM(SWITCH({1,#N/A},1,5,0))"),
+      Right(CellValue.Error(CellError.NA))
+    )
+    assertEquals(plain("=SWITCH(2,1,5,2,6)"), Right(number(6)))
+    assertEquals(plain("=SWITCH(3,1,5,2,6,0)"), Right(number(0)))
+  }
+
+  test("#1166: a defined name holding an array constant keeps its first element, as inline") {
+    def named(formula: String) =
+      val placed = sheet.put(ref"H9", CellValue.Formula(formula, None))
+      val wb = Workbook(placed)
+        .withDefinedName("Ks", "{1,3}")
+        .withDefinedName("Kt", "Ks")
+        .withDefinedName("Kc", "{1;3}")
+        .withDefinedName("Kr", "Data!$A$1:$A$3")
+      placed.evaluateCell(ref"H9", Clock.system, Some(wb))
+    // Excel for Mac 16.115.3, plain cells, A1:A3 = 1,2,3 and B1:B3 = 10,20,30
+    val first = List(
+      "=SUM(INDEX(B1:B3,Ks))" -> number(10),
+      "=SUM(INDEX(B1:B3,Kt))" -> number(10),
+      "=SUM(INDEX(B1:B3,Kc))" -> number(10),
+      "=SUM(XLOOKUP(Ks,A1:A3,B1:B3))" -> number(10),
+      "=SUM(VLOOKUP(Ks,A1:B3,2,0))" -> number(10),
+      "=SUM(HLOOKUP(Ks,A1:B3,2,0))" -> number(2),
+      "=SUM(INDEX(A1:B3,Ks,Ks))" -> number(1)
+    )
+    first.foreach { (formula, expected) =>
+      assertEquals(named(formula), Right(expected), formula)
+    }
+    // a name holding a range is no array constant: it intersects, as before
+    assertEquals(named("=INDEX(B1:B3,Kr)"), Right(CellValue.Error(CellError.Value)))
+  }
