@@ -2,7 +2,8 @@ package com.tjclp.xl.cli.read
 
 import java.nio.file.Path
 
-import cats.effect.IO
+import cats.effect.{IO, Resource}
+import cats.effect.std.NonEmptyHotswap
 import cats.syntax.all.*
 import fs2.{Chunk, Pull, Stream}
 import org.xml.sax.SAXParseException
@@ -12,7 +13,7 @@ import com.tjclp.xl.cells.{CellValue, DateSystem}
 import com.tjclp.xl.cli.contract.{CliError, CliException, ErrorCode, Location, Warning}
 import com.tjclp.xl.error.{XLError, XLException}
 import com.tjclp.xl.io.{ExcelIO, RowData, WorkbookFile}
-import com.tjclp.xl.ooxml.SharedStrings
+import com.tjclp.xl.io.streaming.StringLookup
 import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
 import com.tjclp.xl.ooxml.metadata.LightMetadata
 import com.tjclp.xl.ooxml.style.WorkbookStyles
@@ -20,13 +21,13 @@ import com.tjclp.xl.ooxml.style.WorkbookStyles
 /**
  * The `--stream` strategy: the SAX row reader over one worksheet at a time, `styles.xml` loaded
  * once for number formats, `workbook.xml` for the sheet list and dimensions, and the shared-string
- * table parsed ONCE for every read of the run (GH-640: the table is the one part a streaming read
- * holds in memory; `cell` used to parse it again through a DOM, three times the size). The three
- * are memoised effects: the first read that needs one pays for it, the next reads — a table's
- * second pass, the header row of `--header-row`, `cell` after `view` — share it. O(1) memory in the
- * worksheet; [[Capability.streaming]] only — the reader never parses row/column properties, merges,
- * hyperlinks or other sheets' formulas, so `eval` and `render` are refused in band and the fields
- * of `hidden`, `merges`, `hyperlinks` and `graph` are reported unknown (`null`), never guessed.
+ * table parsed ONCE for every read of the run (GH-640: the table spills to disk when it exceeds
+ * either the entry or text budget). The three are memoised effects: the first read that needs one
+ * pays for it, the next reads — a table's second pass, the header row of `--header-row`, `cell`
+ * after `view` — share it. O(1) memory in the worksheet; [[Capability.streaming]] only — the reader
+ * never parses row/column properties, merges, hyperlinks or other sheets' formulas, so `eval` and
+ * `render` are refused in band and the fields of `hidden`, `merges`, `hyperlinks` and `graph` are
+ * reported unknown (`null`), never guessed.
  *
  * The table is held to the reader's ZIP-bomb limits (`--max-size`, the same `ReaderConfig` the
  * in-memory load honours): a table past them is `SECURITY_ERROR` (exit 3) with the flag to raise as
@@ -36,7 +37,7 @@ final class StreamingSource private (
   path: Path,
   excel: ExcelIO[IO],
   metadata: IO[LightMetadata],
-  sharedStrings: IO[Option[SharedStrings]],
+  sharedStrings: Resource[IO, StringLookup],
   styles: IO[WorkbookStyles],
   binary: IO[Boolean]
 ) extends SheetSource:
@@ -70,12 +71,8 @@ final class StreamingSource private (
         )
       case false =>
         Stream
-          .eval(sharedStrings)
-          .flatMap(table =>
-            window.fold(excel.readSheetStream(path, sheet.value, table))(r =>
-              excel.readSheetStreamRange(path, sheet.value, r, table)
-            )
-          )
+          .resource(sharedStrings)
+          .flatMap(table => excel.readXmlRows(path, sheet.value, window, table))
     }
 
   def rows(sheet: SheetName, window: CellRange): Stream[IO, Vector[CellRecord]] =
@@ -124,8 +121,8 @@ final class StreamingSource private (
       .flatMap {
         case true => excel.streamCellDetails(path, sheet.value, ref)
         case false =>
-          (sharedStrings, styles).tupled.flatMap((table, st) =>
-            excel.streamCellDetails(path, sheet.value, ref, table, st)
+          sharedStrings.use(table =>
+            styles.flatMap(st => excel.xmlCellDetails(path, sheet.value, ref, table, st))
           )
       }
       .adaptError(located(sheet))
@@ -195,18 +192,32 @@ final class StreamingSource private (
 
 object StreamingSource:
 
-  /**
-   * The source over `path`, its three shared parts memoised: `workbook.xml` (the input read of
-   * every streaming verb, so a missing or unreadable file is `IO_READ` here as on every other
-   * verb), the shared-string table under `config`'s limits, and `styles.xml`. Each is read on first
-   * use, at most once per source. The row and cell streams read the workbook relationships and the
-   * cell-metadata part under `excel`'s own `streamLimits` (GH-714; the CLI's interpreter carries
-   * the run's `--max-size` limits, see `MemoryGuard.excel`).
-   */
-  def apply(path: Path, excel: ExcelIO[IO], config: ReaderConfig): IO[StreamingSource] =
+  // A table may outlive Reads.run: streamed output pulls rows during Main.emit. The
+  // outer command owns that lifetime, including failures before the first pull.
+  private[cli] type TableScope = NonEmptyHotswap[IO, StringLookup]
+
+  private[cli] def withScope[A](stream: Boolean)(run: Option[TableScope] => IO[A]): IO[A] =
+    if stream then
+      NonEmptyHotswap[IO, StringLookup](Resource.pure(StringLookup.loaded(None))).use(scope =>
+        run(Some(scope))
+      )
+    else run(None)
+
+  def apply(
+    path: Path,
+    excel: ExcelIO[IO],
+    config: ReaderConfig,
+    scope: Option[TableScope] = None
+  ): IO[StreamingSource] =
+    val acquire = sharedStrings(path, excel, config)
+    // A source used outside a CLI command instead scopes each table to its consuming stream.
+    val strings = scope match
+      case Some(owner) =>
+        memoizedRead(owner.swap(acquire).void).map(ready => Resource.eval(ready) *> owner.get)
+      case None => IO.pure(acquire)
     (
       memoizedRead(metadata(path, excel)),
-      memoizedRead(sharedStrings(path, excel, config)),
+      strings,
       memoizedRead(excel.loadStyles(path)),
       memoizedRead(IO.blocking(WorkbookFile.binary(path, config)))
     ).mapN(new StreamingSource(path, excel, _, _, _, _))
@@ -230,12 +241,11 @@ object StreamingSource:
 
   /** The hint of a shared-string table past `--max-size` under `--stream`. */
   val tableLimitHint: String =
-    "raise --max-size <MB> (0 = unlimited): under --stream it bounds the shared-string table, " +
-      "the one part a streaming read holds in memory"
+    "raise --max-size <MB> (0 = unlimited) to allow a larger shared-string table under --stream"
 
   /** `workbook.xml` under the `IO_READ` classification (the metadata reader raises plain text). */
   private def metadata(path: Path, excel: ExcelIO[IO]): IO[LightMetadata] =
-    excel.readMetadata(path).adaptError {
+    excel.readSheetMetadata(path).adaptError {
       case cli: CliException => cli
       case other =>
         CliException(
@@ -256,8 +266,8 @@ object StreamingSource:
     path: Path,
     excel: ExcelIO[IO],
     config: ReaderConfig
-  ): IO[Option[SharedStrings]] =
-    excel.loadSharedStrings(path, config).adaptError { case x: XLException =>
+  ): Resource[IO, StringLookup] =
+    excel.xmlStrings(path, config).adaptError { case x: XLException =>
       x.error match
         case security: XLError.SecurityError =>
           CliException(

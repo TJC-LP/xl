@@ -34,10 +34,10 @@ final case class RenderSpec(
 
 /**
  * Where a read verb's cells come from (W2.4): a loaded workbook ([[SheetSource.inMemory]]) or the
- * O(1)-memory streaming reader over a file ([[SheetSource.streaming]]). Every read verb is a
- * function of a [[ReadQuery]] and a source ([[Reads.run]]); the two strategies differ only in
- * [[capabilities]], and a query that needs more than the source has is refused in band as
- * `UNSUPPORTED_IN_STREAM` before anything is read.
+ * streaming reader over a file ([[SheetSource.streaming]]). Every read verb is a function of a
+ * [[ReadQuery]] and a source ([[Reads.run]]); the two strategies differ only in [[capabilities]],
+ * and a query that needs more than the source has is refused in band as `UNSUPPORTED_IN_STREAM`
+ * before anything is read.
  *
  * Positions are dense: [[rows]] yields one record per column of the window for every row of the
  * window, an empty record where the sheet has no cell, so the renderers never look at a `Sheet`.
@@ -112,16 +112,16 @@ object SheetSource:
   def inMemory(wb: Workbook): SheetSource = InMemorySource(wb)
 
   /**
-   * The streaming reader over `path`: [[Capability.streaming]], O(1) memory in the worksheet. Its
-   * shared parts — `workbook.xml`, the shared-string table under `config`'s limits, `styles.xml` —
-   * are read at most once per source (GH-640), which is why the source is built in `IO`.
+   * The streaming reader over `path`. A command scope keeps the spillable XML string index alive
+   * across render passes. With no scope, each consuming stream owns its index.
    */
   def streaming(
     path: Path,
     excel: ExcelIO[IO],
-    config: ReaderConfig = ReaderConfig.default
+    config: ReaderConfig = ReaderConfig.default,
+    scope: Option[StreamingSource.TableScope] = None
   ): IO[SheetSource] =
-    StreamingSource(path, excel, config).widen
+    StreamingSource(path, excel, config, scope).widen
 
   /** A `--stream` refusal (exit 2), naming the in-memory alternative as the hint. */
   def unsupported(message: String, alternative: String): CliException =

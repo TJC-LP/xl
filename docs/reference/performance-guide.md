@@ -105,8 +105,8 @@ read-only, or slower than the output volume:
 val excel = ExcelIO.instance[IO].withSpillDir(fastVolume)  // must already exist
 ```
 
-The CLI reads `XL_SPILL_DIR` for its streaming CSV import and the resvg rasterizer.
-The library never reads the environment.
+The CLI reads `XL_SPILL_DIR` once per process for streaming reads, writes and the resvg
+rasterizer. The library itself never reads the environment.
 
 A memory-backed temporary volume counts toward a container’s memory limit. For a large
 write, allow space on a disk-backed volume for both the scratch data and the output file. The destination ZIP is written after the input has been consumed.

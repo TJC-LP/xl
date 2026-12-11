@@ -56,7 +56,7 @@ object WorkbookCommands:
    * (from worksheet metadata or streaming scan if missing), visibility state.
    */
   def sheetsQuick(filePath: Path): IO[String] =
-    excel.readMetadata(filePath).flatMap { meta =>
+    excel.readSheetMetadata(filePath).flatMap { meta =>
       sheetInfos(filePath, meta)
         .map(infos => Markdown.renderSheetListQuick(infos) + preservedText(meta))
     }
@@ -67,7 +67,7 @@ object WorkbookCommands:
    * so it equals `describe --json`'s `data.sheets` for the same file (GH-618).
    */
   def sheetsQuickData(filePath: Path): IO[ujson.Value] =
-    excel.readMetadata(filePath).flatMap { meta =>
+    excel.readSheetMetadata(filePath).flatMap { meta =>
       sheetInfos(filePath, meta).map { infos =>
         val data = ujson.Obj("sheets" -> ujson.Arr.from(infos.zipWithIndex.map { (info, idx) =>
           InspectCommands.sheetHeader(info.name.value, idx + 1, info.state, info.dimension)
