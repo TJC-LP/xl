@@ -62,7 +62,9 @@ class ValidationFormulaSpec extends FunSuite:
       "INDEX($T$34:$T$45,1)",
       "COUNTIF(Data!$T$34:$T$45,D7)>=0",
       "0",
-      "DATE(2026,1,1)"
+      "DATE(2026,1,1)",
+      "_xlfn.ANCHORARRAY($E$2)",
+      "Data!$A$1:Data!$A$5"
     ).foreach(assertAccepted)
   }
 
