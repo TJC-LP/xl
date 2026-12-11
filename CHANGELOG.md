@@ -38,12 +38,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- INDEX over a whole axis of a large declared range (`INDEX($A$2:$A$100000,0)`, `INDEX(B1:M50000,0,k)`) no longer costs time in proportion to the declared size: 2,000 such formulas over 200 rows of data took 3.2–4.6 s with ranges declared to row 100,000 against 1.3–2.3 s declared to row 300, and now take the same time at both sizes (#736). No results change. **Behaviour change:** none.
 - Exact MATCH, XMATCH, XLOOKUP (match_mode 0 or 2) and VLOOKUP over a single column are answered from the pass's per-column equality index instead of a linear scan, so a book with one lookup per row recalculates in linear instead of quadratic time (#1148). Results are unchanged. New counter `RecalcCounters.Counter.LookupIndexed`. **Behaviour change:** none.
 - `docs/LIMITATIONS.md`: `CELL(info)` without a reference reports the formula's own cell; Excel reports the active sheet's stored active cell (A1 by default) (#1143).
 - Applying a `Patch.Batch` that holds runs of `Put`s is 2 to 3 times faster on 1,000 to 100,000 puts (#907). **Behaviour change:** none.
 
 ### Fixed
 
+- SWITCH over an array constant (or, in an array formula, any array) picks element by element, as in Excel: `=SUM(SWITCH({1,2},1,5,2,6))` is 11 and `=SWITCH({1,2},1,5,2,6)` spills `{5,6}` (#1161). **Behaviour change:** these were 5 (the first element) before.
+- INDEX, VLOOKUP, HLOOKUP and XLOOKUP in a plain cell keep the first element of an array constant held in a defined name, as for an inline constant; `=SUM(INDEX(B1:B3,Ks))` with `Ks` = `{1,3}` is 10 instead of an error (#1166). **Behaviour change:** the error result is gone.
 - In a plain cell, INDEX, VLOOKUP, HLOOKUP and XLOOKUP keep the first element of an array constant, as Excel's legacy evaluation does (#1154). **Behaviour change:** `=SUM(INDEX(B1:B3,{1,3}))` is 10 (was 40) and `=SUM(VLOOKUP({1,2},A1:B3,2,0))` is 10 (was 30); array formulas are unchanged.
 - Parallel exact lookups of one column build its equality index once instead of once per racing worker (#1155). Results are unchanged; CPU and peak memory during the first parallel wave drop.
 - Renaming a sheet now rewrites a formula that calls a function xl does not know and repeats the sheet on a range end (`=MYADDIN(Data!A1:Data!B2)`); before, it refused (#1159).
