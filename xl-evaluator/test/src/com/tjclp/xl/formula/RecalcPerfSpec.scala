@@ -327,6 +327,43 @@ class RecalcPerfSpec extends FunSuite:
     )
   }
 
+  /** The bytes this thread allocates while `f` runs: the JVM's own count, exact per thread. */
+  private def allocated[A](f: => A): (A, Long) =
+    java.lang.management.ManagementFactory.getThreadMXBean match
+      case bean: com.sun.management.ThreadMXBean if bean.isThreadAllocatedMemorySupported =>
+        val id = Thread.currentThread.threadId
+        val before = bean.getThreadAllocatedBytes(id)
+        val a = f
+        (a, bean.getThreadAllocatedBytes(id) - before)
+      case _ => assume(false, "this JVM does not count a thread's allocated bytes"); (f, 0L)
+
+  // GH-736: INDEX's whole-axis selection was a Vector of every declared position (100,000 boxed
+  // Ints for `INDEX($A$2:$A$100001,0)`), built on every call although only its ends were read. A
+  // count of bytes, not a wall-clock budget (#843): the declared size must not show in it.
+  test("GH-736: INDEX over a whole axis allocates the same at any declared size") {
+    // each formula with its value at the small and the large declared size
+    val formulas = Vector(
+      ((n: Int) => s"=ROWS(INDEX($$A$$2:$$A$$$n,0))", (BigDecimal(1000), BigDecimal(1048574))),
+      ((n: Int) => s"=SUM(INDEX($$A$$2:$$A$$$n,0))", (BigDecimal(200), BigDecimal(200))),
+      ((n: Int) => s"=SUM(INDEX($$A$$2:$$B$$$n,0,1))", (BigDecimal(200), BigDecimal(200)))
+    )
+    val small = 1001
+    val large = 1048575
+    formulas.foreach { (text, expected) =>
+      // warm the path first, so class loading and JIT stubs fall in neither measurement
+      (1 to 3).foreach(_ => template.evaluateFormula(text(large)))
+      val (smallValue, smallBytes) = allocated(template.evaluateFormula(text(small)))
+      val (largeValue, largeBytes) = allocated(template.evaluateFormula(text(large)))
+      assertEquals(smallValue, Right(num(expected._1)), text(small))
+      assertEquals(largeValue, Right(num(expected._2)), text(large))
+      // the old Vector held more than a million boxed Ints: well over 16 MB at this size
+      assert(
+        largeBytes - smallBytes < (1L << 20),
+        s"${text(large)} allocated $largeBytes bytes, ${text(small)} $smallBytes"
+      )
+    }
+  }
+
   test("GH-736: recalculation includes late formula precedents inside finite computed ranges") {
     val data = template.put(ref"A50000", formula("=B1*2")).put(ref"B1", num(BigDecimal(3)))
     val out = Sheet(SheetName.unsafe("Out"))
