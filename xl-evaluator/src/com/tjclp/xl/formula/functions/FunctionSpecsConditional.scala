@@ -137,31 +137,45 @@ trait FunctionSpecsConditional extends FunctionSpecsBase:
       // so without the pre-check the walk would fall through to the wrong #N/A.
       def carried(value: Any): Option[CellError] =
         ArrayArithmetic.carriedError(ArrayArithmetic.anyToCellValue(value))
+      // #1161: a target or case that is an array (an array constant under an aggregate in a plain
+      // cell, any array in an array formula) picks element by element, as IFS does over an array
+      // condition: each array step evaluates the pair's value and the rest, then broadcasts
+      def one(value: Any): Option[CellValue] = value match
+        case arr: ArrayResult if arr.rows != 1 || arr.cols != 1 => None
+        case arr: ArrayResult => Some(arr(0, 0))
+        case scalar => Some(ArrayArithmetic.anyToCellValue(scalar))
+      def loop(target: Any, pairs: List[TExpr[Any]]): Either[EvalError, Any] =
+        import ctx.given
+        pairs match
+          case caseExpr :: value :: rest2 =>
+            evalCondition(ctx, caseExpr).flatMap { caseVal =>
+              (one(target), one(caseVal)) match
+                case (Some(tcv), Some(cv)) =>
+                  carried(cv) match
+                    case Some(err) => Left(EvalError.ErrorValue(err, Some("SWITCH")))
+                    case None =>
+                      if ArrayArithmetic.operandsEqual(tcv, cv) then evalSelected(ctx, value)
+                      else loop(target, rest2)
+                case _ =>
+                  for
+                    valueVal <- evalBranchCarrying(ctx, value)
+                    restVal <- carryLeft(loop(target, rest2).flatMap(materializeOperand(ctx, _)))
+                    result <- ArrayArithmetic.broadcastSwitch(
+                      toCellArray(target),
+                      toCellArray(caseVal),
+                      toCellArray(valueVal),
+                      toCellArray(restVal)
+                    )
+                  yield result
+            }
+          case default :: Nil => evalSelected(ctx, default) // trailing default
+          case _ => Right(CellValue.Error(CellError.NA))
       args match
         case target :: rest =>
-          evalAny(ctx, target).flatMap { targetVal =>
-            import ctx.given
-            carried(targetVal) match
+          evalCondition(ctx, target).flatMap { targetVal =>
+            one(targetVal).flatMap(carried) match
               case Some(err) => Left(EvalError.ErrorValue(err, Some("SWITCH")))
-              case None =>
-                val tcv = ArrayArithmetic.anyToCellValue(targetVal)
-                @annotation.tailrec
-                def loop(pairs: List[TExpr[Any]]): Either[EvalError, Any] =
-                  pairs match
-                    case caseExpr :: value :: rest2 =>
-                      evalAny(ctx, caseExpr) match
-                        case Left(err) => Left(err)
-                        case Right(cv) =>
-                          carried(cv) match
-                            case Some(err) => Left(EvalError.ErrorValue(err, Some("SWITCH")))
-                            case None =>
-                              if ArrayArithmetic
-                                  .operandsEqual(tcv, ArrayArithmetic.anyToCellValue(cv))
-                              then evalSelected(ctx, value)
-                              else loop(rest2)
-                    case default :: Nil => evalSelected(ctx, default) // trailing default
-                    case _ => Right(CellValue.Error(CellError.NA))
-                loop(rest)
+              case None => loop(targetVal, rest)
           }
         case _ => Right(CellValue.Error(CellError.NA))
     }

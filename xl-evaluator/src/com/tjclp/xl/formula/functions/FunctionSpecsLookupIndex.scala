@@ -53,8 +53,8 @@ trait FunctionSpecsLookupIndex extends FunctionSpecsBase:
    */
   private def sliceOf(
     values: ArrayResult,
-    rows: Vector[Int],
-    cols: Vector[Int]
+    rows: Range,
+    cols: Range
   ): Either[EvalError, ArrayResult] =
     values.slice(rows.headOption.getOrElse(0), rows.size, cols.headOption.getOrElse(0), cols.size)
 
@@ -184,7 +184,7 @@ trait FunctionSpecsLookupIndex extends FunctionSpecsBase:
     numRows: Int,
     numCols: Int,
     call: () => String
-  ): Either[EvalError, (Vector[Int], Vector[Int])] =
+  ): Either[EvalError, (Range, Range)] =
     val (rowPos, colPos) = colNum match
       case Some(c) => (rowNum.toInt, c.toInt)
       case None if numRows == 1 => (1, rowNum.toInt)
@@ -193,8 +193,10 @@ trait FunctionSpecsLookupIndex extends FunctionSpecsBase:
       rowSel <- indexAxis(rowPos, numRows, "row_num", "rows", call)
       colSel <- indexAxis(colPos, numCols, "col_num", "columns", call)
     yield
-      def line(sel: Option[Int], size: Int): Vector[Int] =
-        sel.fold(Vector.range(0, size))(Vector(_))
+      // #736: a Range, not a built Vector: callers read its first, last and size, so a whole axis
+      // costs O(1), not one boxed Int per declared row (`INDEX($A$2:$A$100000,0)`)
+      def line(sel: Option[Int], size: Int): Range =
+        sel.fold(0 until size)(i => i to i)
       (line(rowSel, numRows), line(colSel, numCols))
 
   /** None = the whole axis (Excel's 0), Some(i) = one 0-based line of it. */

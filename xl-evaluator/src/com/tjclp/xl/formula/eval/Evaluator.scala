@@ -1017,6 +1017,12 @@ object Evaluator:
     (call.spec.name, call.args: Any) match
       case ("IF", (condition: TExpr[?], _, _)) => constant(condition)
       case ("CHOOSE", (index: TExpr[?]) :: _) => constant(index)
+      // #1161: SWITCH's target or any case (the value slots and the default select, they don't)
+      case ("SWITCH", (target: TExpr[?]) :: rest) =>
+        constant(target) || rest.zipWithIndex.exists {
+          case (caseExpr: TExpr[?], at) => at % 2 == 0 && at + 1 < rest.size && constant(caseExpr)
+          case _ => false
+        }
       case ("IFS", (pairs: List[?])) =>
         pairs.zipWithIndex.exists {
           case (condition: TExpr[?], at) => at % 2 == 0 && constant(condition)
@@ -2514,13 +2520,29 @@ private class EvaluatorImpl(
       if referenceScalar then shapePreservingInputs
       else if preserveInputArrays && call.spec.flags.selector then ordinaryScalarInputs
       else this
+    // #1166: a defined name whose definition is an array constant (or another such name, up to
+    // eight hops) reads as that constant. Looked up only here, once an argument has already
+    // evaluated to a multi-cell array, so the common path pays nothing.
+    def namesArrayConstant(name: String, from: SheetName, hops: Int): Boolean =
+      hops < 8 && workbook.exists { wb =>
+        Evaluator.lookupDefinedName(wb, from, name).exists { dn =>
+          val definedFrom = Evaluator.definedNameScope(wb, dn).fold(from)(_.name)
+          Evaluator.parseNameBody(dn.formula, aggregateMemoOpt).toOption.exists {
+            case TExpr.NameRef(next) => namesArrayConstant(next, definedFrom, hops + 1)
+            case TExpr.SheetNameRef(qualifier, next) =>
+              namesArrayConstant(next, qualifier, hops + 1)
+            case body => Evaluator.isArrayConstant(body)
+          }
+        }
+      }
+    def keepsFirstOfConstant(expr: TExpr[?]): Boolean =
+      !allowArrayResults && !call.spec.flags.lift.constantsLift && constantExpr(expr)
     @scala.annotation.tailrec
-    def keepsFirstOfConstant(expr: TExpr[?]): Boolean = expr match
-      case TExpr.Coerced(inner, _) => keepsFirstOfConstant(inner)
-      case other =>
-        !allowArrayResults && !call.spec.flags.lift.constantsLift && Evaluator.isArrayConstant(
-          other
-        )
+    def constantExpr(expr: TExpr[?]): Boolean = expr match
+      case TExpr.Coerced(inner, _) => constantExpr(inner)
+      case TExpr.NameRef(name) => namesArrayConstant(name, sheet.name, 0)
+      case TExpr.SheetNameRef(qualifier, name) => namesArrayConstant(name, qualifier, 0)
+      case other => Evaluator.isArrayConstant(other)
     def evalArg[A](expr: TExpr[A])(using DateSystem): Either[EvalError, A] =
       val result: Either[EvalError, Any] =
         if referenceScalar then
