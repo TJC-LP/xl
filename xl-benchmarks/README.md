@@ -5,7 +5,7 @@ JMH-based performance benchmarking suite for the XL Excel library.
 ## Overview
 
 This module provides comprehensive benchmarks to:
-- Validate performance claims (36-39% faster writes than POI, O(1) streaming memory)
+- Measure read and write performance across workbook sizes and string distributions
 - Enable performance regression detection in CI
 - Establish baseline metrics for optimization work
 - Compare XL vs Apache POI on equivalent operations
@@ -218,10 +218,10 @@ SaxStax is the default backend since v0.5.0. ScalaXml results shown for comparis
 - ✨ **XL is fastest for reads** (< 5k rows): 35% faster streaming, 26% faster in-memory
 - ✨ **XL is fastest for writes** (all sizes): 36-39% faster than POI with SaxStax backend
 - ✅ **XL competitive on large files**: Within 8% of POI on 10k row streaming reads
-- 💾 **Constant memory**: Streaming uses O(1) memory regardless of file size
+- 💾 **Row buffering** stays bounded. [Total memory](../README.md#streaming-large-files) also depends on shared strings, row width, metadata, and active formula groups.
 - ⚡ **SAX parser**: 3.8x speedup vs previous fs2-data-xml implementation
 
-**Recommendation**: Use `ExcelIO.readStream()` for production workloads (fastest for <5k rows, constant memory). Reserve `ExcelIO.read()` for random access + modification scenarios. SaxStax backend (default) provides best write performance.
+Use `ExcelIO.readStream()` to process rows incrementally and `ExcelIO.read()` for random access and modification.
 
 ## CI Integration
 

@@ -48,7 +48,7 @@ On the development branch, XL also reads, edits, streams and writes Excel binary
 
 - **Type-safe**: Compile-time validated cell references (`ref"A1"`) catch errors before runtime
 - **Pure functional**: Immutable data structures, no side effects, deterministic output
-- **Streaming**: O(1) memory for reads and writes — handle 1M+ rows without OOM
+- **[Streaming](#streaming-large-files)** reads and writes large worksheets in bounded batches of rows.
 - **Diffable output**: Canonical XML ordering produces byte-identical files for version control
 - **Modern Scala 3**: Opaque types, inline macros, Cats Effect integration
 
@@ -141,22 +141,39 @@ result.errors                // Vector[CellEvalError] — cycle members read "Ci
 
 ### Streaming (Large Files)
 
+XL bounds how many rows it buffers at once. **Total memory can still grow with the workbook.**
+For example, if each of `n` rows adds a unique, fixed-length customer ID to the XLSX shared-string
+table, that table alone takes O(n) memory. Repeating the same few IDs keeps the table small.
+
+- **XLSX reads** load the workbook's shared strings into memory, even for a range read.
+- **XLSX writes** keep a dictionary of distinct plain strings by default. Use `SstPolicy.Never`
+  to write text inline and skip that dictionary.
+- **XLSB row streams** use temporary files for shared strings by default.
+
+Both formats need memory for the current row, workbook metadata, and active formula groups.
+Writers also need temporary disk space proportional to the worksheet data. Use
+`excel.withSpillDir(dir)` to choose an existing directory for temporary files.
+
+This example writes a million distinct IDs and counts the rows on readback. The count keeps
+one running total. Calling `.compile.toList` would retain every row.
+
 ```scala 3 ignore
-import com.tjclp.xl.io.{ExcelIO, RowData}
+import java.nio.file.Path
 import cats.effect.IO
 import fs2.Stream
+import com.tjclp.xl.cells.CellValue
+import com.tjclp.xl.io.{ExcelIO, RowData}
+import com.tjclp.xl.ooxml.{SstPolicy, WriterConfig}
 
 val excel = ExcelIO.instance[IO]
+val inlineText = WriterConfig(sstPolicy = SstPolicy.Never)
 
-// Read 1M+ rows with O(1) memory
-excel.readStream(path)
-  .filter(_.rowIndex > 1)  // Skip header
-  .evalMap(row => process(row))
-
-// Write 1M+ rows with O(1) memory
-Stream.range(1, 1_000_001)
-  .map(i => RowData(i, Map(0 -> CellValue.Number(i))))
-  .through(excel.writeStream(path, "Data"))
+def writeAndCount(path: Path): IO[Long] =
+  Stream.range(1, 1_000_001)
+    .map(i => RowData(i, Map(0 -> CellValue.Text(s"customer-$i"))))
+    .through(excel.writeStream(path, "Data", config = inlineText))
+    .compile.drain
+    .flatMap(_ => excel.readStream(path).compile.count)
 ```
 
 ## CLI
