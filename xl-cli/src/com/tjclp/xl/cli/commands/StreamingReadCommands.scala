@@ -7,7 +7,7 @@ import cats.implicits.*
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, SheetName}
 import com.tjclp.xl.cli.contract.CliException
 import com.tjclp.xl.cli.helpers.Resolve
-import com.tjclp.xl.io.{ExcelIO, RowData}
+import com.tjclp.xl.io.RowData
 import com.tjclp.xl.ooxml.metadata.LightMetadata
 
 /**
@@ -18,7 +18,7 @@ import com.tjclp.xl.ooxml.metadata.LightMetadata
  */
 object StreamingReadCommands:
 
-  private val excel = ExcelIO.instance[IO]
+  private val excel = com.tjclp.xl.cli.MemoryGuard.writer
 
   /**
    * Compute used range bounds using dimension element (instant for any file size).
@@ -41,7 +41,9 @@ object StreamingReadCommands:
     filePath: Path,
     sheetNameOpt: Option[String]
   ): IO[String] =
-    excel.readMetadata(filePath).flatMap(meta => boundsFromMetadata(meta, filePath, sheetNameOpt))
+    excel
+      .readSheetMetadata(filePath)
+      .flatMap(meta => boundsFromMetadata(meta, filePath, sheetNameOpt))
 
   /**
    * [[boundsDimension]] over metadata the caller has already read — the runner reads it under its
@@ -205,7 +207,7 @@ object StreamingReadCommands:
     qualified: Option[SheetName],
     context: String
   ): IO[String] =
-    excel.readMetadata(filePath).flatMap { meta =>
+    excel.readSheetMetadata(filePath).flatMap { meta =>
       IO.fromEither(
         Resolve
           .sheetName(meta, sheetNameOpt, qualified, context)

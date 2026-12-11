@@ -42,7 +42,7 @@ import com.tjclp.xl.cli.commands.{
   WorkbookCommands,
   WriteCommands
 }
-import com.tjclp.xl.cli.read.{ReadQuery, Reads, SheetSource}
+import com.tjclp.xl.cli.read.{ReadQuery, Reads, SheetSource, StreamingSource}
 import com.tjclp.xl.ooxml.lint.{LintSeverity, WorkbookLint}
 import com.tjclp.xl.cli.raster.{
   BatikRasterizer,
@@ -2070,18 +2070,21 @@ EXAMPLES:
   ): IO[ExitCode] =
     WorkbookPasswords
       .input(filePath, io, buildReaderConfig(maxSizeOpt)) { (actual, _) =>
-        runResult(
-          actual,
-          sheetNameOpt,
-          outputOpt,
-          displayOpt,
-          backendOpt,
-          maxSizeOpt,
-          stream,
-          cmd,
-          io = io,
-          mode = mode
-        ).flatMap(emit(_, mode, io))
+        StreamingSource.withScope(stream) { scope =>
+          runResult(
+            actual,
+            sheetNameOpt,
+            outputOpt,
+            displayOpt,
+            backendOpt,
+            maxSizeOpt,
+            stream,
+            cmd,
+            io = io,
+            mode = mode,
+            scope = scope
+          ).flatMap(emit(_, mode, io))
+        }
       }
       .handleErrorWith(e => emit(Outcome.failed(cmd.verb, CliError.fromThrowable(e)), mode, io))
 
@@ -2112,7 +2115,8 @@ EXAMPLES:
     cmd: CliCommand,
     policy: WritePolicy = WritePolicy.default,
     io: CliIO,
-    mode: OutputMode = OutputMode.Text
+    mode: OutputMode = OutputMode.Text,
+    scope: Option[StreamingSource.TableScope] = None
   ): IO[Outcome] =
     Ref.of[IO, Vector[Warning]](Vector.empty).flatMap { warnings =>
       // GH-768: refused before any read; a streaming write never rewrites the shared-string table
@@ -2130,7 +2134,8 @@ EXAMPLES:
             policy,
             io,
             warnings,
-            mode
+            mode,
+            scope
           )
       run.attempt.flatMap { attempt =>
         warnings.get.map { collected =>
@@ -2346,6 +2351,7 @@ EXAMPLES:
         warning => warnings.update(_ :+ Warning(WarningCode.READER_WARNING, warning.toString)),
       warn = warning => warnings.update(_ :+ warning),
       heap = heap,
+      spill = MemoryGuard.spill,
       streamLimits = streamLimits
     )
 
@@ -2407,7 +2413,7 @@ EXAMPLES:
   ): IO[Unit] =
     val announce = applies.getOrElse(cmd.usesDefaultSheet)
     if mode == OutputMode.Json && sheetNameOpt.isEmpty && announce then
-      excel.readMetadata(filePath).attempt.flatMap {
+      excel.readSheetMetadata(filePath).attempt.flatMap {
         case Right(meta) => announceIf(announce)(Resolve.only(meta), sheetNameOpt, mode, warn)
         case Left(_) => IO.unit
       }
@@ -3051,7 +3057,8 @@ EXAMPLES:
     policy: WritePolicy,
     io: CliIO,
     warnings: Ref[IO, Vector[Warning]],
-    mode: OutputMode
+    mode: OutputMode,
+    scope: Option[StreamingSource.TableScope]
   ): IO[Payload] =
     val readerConfig = buildReaderConfig(maxSizeOpt)
     val excel = readerCollecting(warnings, MemoryGuard.heapFor(filePath), readerConfig)
@@ -3111,7 +3118,7 @@ EXAMPLES:
       // Bounds: dimension-first by default (--scan for full scan). The metadata read is the input
       // read, so a missing or unreadable file is IO_READ here as on every other verb.
       case CliCommand.Bounds(scan) =>
-        classifyRead(filePath)(excel.readMetadata(filePath)).flatMap { meta =>
+        classifyRead(filePath)(excel.readSheetMetadata(filePath)).flatMap { meta =>
           announceAutoSelect(Resolve.only(meta), sheetNameOpt, cmd, mode, warn) *> {
             mode match
               case OutputMode.Text =>
@@ -3198,7 +3205,7 @@ EXAMPLES:
             streamAutoSelect(excel, filePath, sheetNameOpt, cmd, mode, warn) *>
               missingInputGuard(filePath)(
                 SheetSource
-                  .streaming(filePath, excel, readerConfig)
+                  .streaming(filePath, excel, readerConfig, scope)
                   .flatMap(Reads.run(query, _, sheetNameOpt, mode, warn))
               )
           case _ if stream && isStreamingWriteCmd =>
@@ -4137,12 +4144,28 @@ EXAMPLES:
     mode: OutputMode
   ): IO[ExitCode] =
     def staged(actual: Path, password: Option[Array[Char]]): IO[ExitCode] =
-      runWithOutput(outOpt, inPlace, file, io, mode, cmd.verb) { (out, display) =>
-        runResult(actual, sheet, out, display, backend, maxSize, stream, cmd, policy, io, mode)
-          .flatTap { result =>
-            if result.publishesOutput then out.traverse_(WorkbookPasswords.protect(_, password, io))
-            else IO.unit
-          }
+      StreamingSource.withScope(stream) { scope =>
+        runWithOutput(outOpt, inPlace, file, io, mode, cmd.verb) { (out, display) =>
+          runResult(
+            actual,
+            sheet,
+            out,
+            display,
+            backend,
+            maxSize,
+            stream,
+            cmd,
+            policy,
+            io,
+            mode,
+            scope
+          )
+            .flatTap { result =>
+              if result.publishesOutput then
+                out.traverse_(WorkbookPasswords.protect(_, password, io))
+              else IO.unit
+            }
+        }
       }
     // These modes validate their command line without opening the input workbook.
     val noInput = (outOpt.nonEmpty && inPlace) || (cmd match

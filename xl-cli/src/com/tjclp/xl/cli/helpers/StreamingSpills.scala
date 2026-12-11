@@ -3,14 +3,11 @@ package com.tjclp.xl.cli.helpers
 import java.nio.file.Path
 import java.util.zip.ZipFile
 
-import cats.effect.IO
-
 import org.xml.sax.Attributes
 import org.xml.sax.helpers.DefaultHandler
 
 import com.tjclp.xl.addressing.{ARef, CellRange}
 import com.tjclp.xl.formula.eval.DynamicArrayAuthoring.{Spill, SpillBlocked, SpillBlocker}
-import com.tjclp.xl.io.ExcelIO
 import com.tjclp.xl.ooxml.{XmlSecurity, FormulaStorage}
 
 /** GH-738: retain only dynamic anchors meeting content targets, never unrelated worksheet cells. */
@@ -45,11 +42,14 @@ private[cli] object StreamingSpills:
 
   @SuppressWarnings(Array("org.wartremover.warts.Var")) // SAX cursor state
   def read(source: Path, worksheetPath: String, targets: Vector[CellRange]): Vector[Spill] =
-    val zip = new ZipFile(source.toFile)
-    try
+    val excel = com.tjclp.xl.cli.MemoryGuard.writer
+    scala.util.Using.resources(
+      new ZipFile(source.toFile),
+      new com.tjclp.xl.io.streaming.DynamicCellIndex(excel.spillDir)
+    ) { (zip, index) =>
       // Share the streaming reader's relationship resolution, optional-part fallback and ZIP guards.
-      val index = ExcelIO.instance[IO].loadCellMetadataIndexSync(zip).fold(throw _, identity)
-      if index.byCm.isEmpty then Vector.empty
+      excel.buildMetadataIndex(zip, excel.streamLimits, index).fold(throw _, identity)
+      if index.isEmpty then Vector.empty
       else
         val spills = Vector.newBuilder[Spill]
         val handler = new DefaultHandler:
@@ -69,8 +69,9 @@ private[cli] object StreamingSpills:
               if local.nonEmpty then local else qName.split(':').lastOption.getOrElse(qName)
             if name == "c" then
               cell = Option(a.getValue("r")).flatMap(ARef.parse(_).toOption)
-              dynamic =
-                Option(a.getValue("cm")).flatMap(_.trim.toIntOption).exists(index.byCm.contains)
+              dynamic = Option(a.getValue("cm"))
+                .flatMap(_.trim.toIntOption)
+                .exists(i => index.get(i).isDefined)
             else if name == "f" then
               formula.clear()
               extent = Option
@@ -100,4 +101,4 @@ private[cli] object StreamingSpills:
         try XmlSecurity.secureSaxParserFactory().newSAXParser().parse(in, handler)
         finally in.close()
         spills.result().sortBy(s => (s.anchor.row.index0, s.anchor.col.index0))
-    finally zip.close()
+    }

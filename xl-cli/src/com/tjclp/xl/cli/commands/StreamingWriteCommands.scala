@@ -120,9 +120,9 @@ object StreamingWriteCommands:
     config: ReaderConfig
   ): Vector[Spill] =
     if binary then
-      readResult(XlsbStreamEdits.dynamicSpills(source, sheet, targets, config)).map(
-        (anchor, extent, text) => Spill(anchor, text, extent)
-      )
+      readResult(
+        XlsbStreamEdits.dynamicSpills(source, sheet, targets, config, MemoryGuard.writer.spillDir)
+      ).map((anchor, extent, text) => Spill(anchor, text, extent))
     else StreamingSpills.read(source, sheet, targets)
 
   /**

@@ -7,7 +7,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.ExecutionContext
 import scala.jdk.CollectionConverters.*
 
-import cats.effect.IO
+import cats.effect.{IO, Resource}
 import cats.effect.unsafe.IORuntime
 import fs2.Stream
 import munit.CatsEffectSuite
@@ -15,6 +15,7 @@ import munit.CatsEffectSuite
 import com.tjclp.xl.addressing.{CellRange, SheetName}
 import com.tjclp.xl.cells.CellValue
 import com.tjclp.xl.io.{ExcelIO, RowData}
+import com.tjclp.xl.io.streaming.StringLookup
 import com.tjclp.xl.macros.ref
 import com.tjclp.xl.ooxml.SharedStrings
 import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
@@ -51,27 +52,30 @@ class StreamingSourceSpec extends CatsEffectSuite:
         val error = new IllegalStateException(s"$part read failed")
         def failed[A]: IO[A] = IO(loads.incrementAndGet()) *> IO.raiseError[A](error)
         val excel = new ExcelIO[IO](_ => IO.unit):
-          override def readMetadata(path: Path): IO[LightMetadata] = failed
-          override def loadSharedStrings(
+          override private[xl] def readSheetMetadata(path: Path): IO[LightMetadata] = failed
+          override private[xl] def xmlStrings(
             path: Path,
             config: ReaderConfig
-          ): IO[Option[SharedStrings]] =
-            if part == "shared strings" then failed else IO.pure(None)
+          ): Resource[IO, StringLookup] =
+            if part == "shared strings" then Resource.eval(failed)
+            else Resource.pure(StringLookup.loaded(None))
           override def loadStyles(path: Path): IO[WorkbookStyles] = failed
         def read(source: StreamingSource): IO[Unit] =
           if part == "metadata" then source.sheets.void
           else source.occupied(sheet).compile.drain
-        val check = for
-          source <- StreamingSource(Paths.get("unused.xlsx"), excel, ReaderConfig())
-          initially <- IO(loads.get())
-          first <- read(source).attempt
-          second <- read(source).attempt
-        yield
-          assertEquals(initially, 0, "the parts remain lazy")
-          assert(first.isLeft)
-          assertEquals(first, second, "subsequent reads receive the cached failure")
-          assertEquals(loads.get(), 1, "a failed part is not reloaded")
-          assertEquals(reported.iterator().asScala.toVector, Vector.empty[Throwable])
+        val check = StreamingSource.withScope(stream = true) { scope =>
+          for
+            source <- StreamingSource(Paths.get("unused.xlsx"), excel, ReaderConfig(), scope)
+            initially <- IO(loads.get())
+            first <- read(source).attempt
+            second <- read(source).attempt
+          yield
+            assertEquals(initially, 0, "the parts remain lazy")
+            assert(first.isLeft)
+            assertEquals(first, second, "subsequent reads receive the cached failure")
+            assertEquals(loads.get(), 1, "a failed part is not reloaded")
+            assertEquals(reported.iterator().asScala.toVector, Vector.empty[Throwable])
+        }
         try check.unsafeRunSync()(using runtime)
         finally runtime.shutdown()
       }
@@ -195,6 +199,11 @@ class StreamingSourceSpec extends CatsEffectSuite:
     val excel = new ExcelIO[IO](_ => IO.unit):
       override def loadSharedStrings(path: Path, config: ReaderConfig): IO[Option[SharedStrings]] =
         IO.raiseError(new AssertionError("binary CLI scan loaded the entire SST"))
+      override private[xl] def xmlStrings(
+        path: Path,
+        config: ReaderConfig
+      ): Resource[IO, StringLookup] =
+        Resource.eval(IO.raiseError(new AssertionError("binary CLI scan used XML strings")))
     val sheet = SheetName.unsafe("Sheet1")
     for
       source <- StreamingSource(path, excel, ReaderConfig.default)
@@ -205,4 +214,52 @@ class StreamingSourceSpec extends CatsEffectSuite:
       assertEquals(rows.map(_.size), Vector(2))
       assertEquals(cells.size, 2)
       assertEquals(detail.record.value, CellValue.Text("Lorem"))
+  }
+
+  test("a command shares one positional string table until its last pull, including early stop") {
+    import java.nio.file.Files
+    import scala.util.Using
+
+    val acquired = new AtomicInteger()
+    val files = for
+      scratch <- Resource.make(IO.blocking(Files.createTempDirectory("xl-table-scope-")))(dir =>
+        IO.blocking(Files.delete(dir))
+      )
+      path <- Resource.make(IO.blocking(Files.createTempFile("xl-scope-", ".xlsx")))(p =>
+        IO.blocking(Files.delete(p))
+      )
+    yield (scratch, path)
+
+    files.use { (scratch, path) =>
+      val excel = new ExcelIO[IO](_ => IO.unit):
+        override def spillDir: Option[Path] = Some(scratch)
+        override private[xl] def xmlStrings(
+          p: Path,
+          config: ReaderConfig
+        ): Resource[IO, StringLookup] =
+          super.xmlStrings(p, config).evalTap(_ => IO { acquired.incrementAndGet(); () })
+      def open = IO.blocking(Using.resource(Files.list(scratch))(_.count()))
+      val rows = Stream
+        .fromIterator[IO]((1 to 5000).iterator, 128)
+        .map(i => RowData(i, Map(0 -> CellValue.Text(s"label-$i"))))
+      for
+        _ <- rows.through(excel.writeStream(path, "S")).compile.drain
+        _ <- StreamingSource.withScope(stream = true) { scope =>
+          for
+            source <- StreamingSource(path, excel, ReaderConfig.default, scope)
+            before <- open
+            _ <- source.occupied(sheet).take(1).compile.drain
+            pending <- open
+            result <- source.rows(sheet, ref"A5000:A5000").compile.lastOrError
+            detail <- source.detail(sheet, ref"A1", withStyle = false)
+          yield
+            assertEquals(before, 0L)
+            assertEquals(pending, 2L)
+            assertEquals(acquired.get(), 1)
+            assertEquals(result.map(_.value), Vector(CellValue.Text("label-5000")))
+            assertEquals(detail.record.value, CellValue.Text("label-1"))
+        }
+        closed <- open
+      yield assertEquals(closed, 0L)
+    }
   }
