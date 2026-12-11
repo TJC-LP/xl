@@ -355,6 +355,23 @@ class RecalcPerfSpec extends FunSuite:
     }
   }
 
+  // The walk cap belongs to the lazy fill: an IF or CHOOSE over a sparse range takes the plan main
+  // gave it, and a wide broadcast over an IF whose deferred work is over budget stores that IF
+  // (as main did), not every output cell.
+  test("#735: the cap is not applied to sparse plans, and a costly lazy operand is stored") {
+    def eval(text: String) =
+      val parsed = FormulaParser.parse(text).fold(e => fail(e.toString), identity)
+      Evaluator.arrayInstance.eval(parsed, template, Clock.system, Some(Workbook(template)), None)
+    assertEquals(eval("=SUM(IF(A:IV>0,1,0))"), Right(BigDecimal(200)))
+    assertEquals(eval("=SUM(CHOOSE(1,A:IV))"), Right(BigDecimal(200)))
+    val wide = templateArray(template, "=IF(ROW(A:A)>5,ROW(A:A)+1,0)*COLUMN(A:Q)")
+    assertEquals(wide(1048575, 16), num(BigDecimal(1048577) * 17))
+    assert(
+      wide.retainedBoxCells <= ArrayResult.MaxCells,
+      s"stored ${wide.retainedBoxCells} cells; main stored the IF's ${ArrayResult.MaxCells}"
+    )
+  }
+
   // Plain arithmetic is not capped (main walks a whole column against 1,024 columns in 100 s): the
   // bound belongs to the paths #735 made lazy. Stand-in for a 46 s evaluation: the same lazy fill
   // is refused past a cap only when the caller passes one (IF and CHOOSE do; arithmetic does not).

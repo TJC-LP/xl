@@ -951,15 +951,36 @@ object ArrayArithmetic:
     val readCost = operands.foldLeft(1) { (cost, operand) =>
       math.min(ArrayResult.MaxLazyReadCost + 1, cost + operand.lazyReadCost)
     }
-    // a broadcast over a bounded lazy operand (or one that opts in) may not span more positions
-    // than a walk can finish, whichever branch below evaluates it
-    val bounded = walkCap != Long.MaxValue || operands.exists(_.isWalkBounded)
+    val lazyFill = pureFill && !perCell && operands.forall(_.isDense) &&
+      operands.exists(_.hasLazyDenseBox)
+    // a broadcast over a bounded lazy operand, or a lazy fill by a caller that opts in, may not
+    // span more positions than a walk can finish. A sparse or eager plan keeps its own bounds.
+    val tainted = operands.exists(_.isWalkBounded)
+    val bounded =
+      tainted || (walkCap != Long.MaxValue && lazyFill && readCost <= ArrayResult.MaxLazyReadCost)
     val cap = math.min(walkCap, ArrayResult.MaxLazyWalkCells)
+    // deferred work past the read budget: store the costliest lazy operand (main held it stored,
+    // an IF result is as long as its condition) and retry, instead of storing every output cell
+    lazy val costliest: Option[Int] =
+      if !lazyFill || readCost <= ArrayResult.MaxLazyReadCost then None
+      else
+        operands.indices
+          .filter(i => operands(i).hasLazyDenseBox && operands(i).cellCount <= ArrayResult.MaxCells)
+          .maxByOption(i => operands(i).lazyReadCost)
     if outRows <= 0 || outCols <= 0 then Right(ArrayResult.empty)
     else if bounded && outCells > cap then
       Left(ArrayResult.tooManyPositions(outRows.toLong, outCols.toLong))
-    else if pureFill && !perCell && readCost <= ArrayResult.MaxLazyReadCost &&
-      operands.forall(_.isDense) && operands.exists(_.hasLazyDenseBox)
+    else if costliest.isDefined then
+      val i = costliest.getOrElse(0)
+      operands(i).toDense("array operation").flatMap { stored =>
+        broadcastN(
+          operands.updated(i, ArrayResult(stored)),
+          perCell,
+          pureFill,
+          if tainted then cap else walkCap
+        )(elem)
+      }
+    else if lazyFill && readCost <= ArrayResult.MaxLazyReadCost
     then
       // Validate in row-major order, just like computeBox. Known-pure operators may then
       // recompute a cell without storing the full result; public callbacks never enter here.
