@@ -649,7 +649,11 @@ object ArrayArithmetic:
     ifTrue: ArrayResult,
     ifFalse: ArrayResult
   ): Either[EvalError, ArrayResult] =
-    broadcastN(Vector(cond, ifTrue, ifFalse), pureFill = true) { elements =>
+    broadcastN(
+      Vector(cond, ifTrue, ifFalse),
+      pureFill = true,
+      walkCap = ArrayResult.MaxLazyWalkCells
+    ) { elements =>
       val condCV = elements.headOption.getOrElse(CellValue.Empty)
       carriedError(condCV) match
         case Some(err) => Right(CellValue.Error(err))
@@ -669,7 +673,7 @@ object ArrayArithmetic:
   def broadcastChoose(operands: Vector[ArrayResult])(using
     xlDateSystem: DateSystem = DateSystem.Excel1900
   ): Either[EvalError, ArrayResult] =
-    broadcastN(operands, pureFill = true) { elements =>
+    broadcastN(operands, pureFill = true, walkCap = ArrayResult.MaxLazyWalkCells) { elements =>
       val index = elements.headOption.getOrElse(CellValue.Empty)
       carriedError(index) match
         case Some(err) => Right(CellValue.Error(err))
@@ -928,11 +932,14 @@ object ArrayArithmetic:
    * one axis outside it, refused when that rectangle is past [[ArrayResult.MaxBoxCells]] (and past
    * the operands' boxes together). `pureFill` permits non-memoizing axis storage only for
    * deterministic arithmetic/comparison operators; generic lifted calls retain eager execution.
+   * `walkCap` refuses a lazy fill of more positions than it (default: none, as arithmetic always
+   * was); IF, IFS and CHOOSE, which main evaluated eagerly, pass [[ArrayResult.MaxLazyWalkCells]].
    */
   private[formula] def broadcastN(
     operands: Vector[ArrayResult],
     perCell: Boolean = false,
-    pureFill: Boolean = false
+    pureFill: Boolean = false,
+    walkCap: Long = Long.MaxValue
   )(
     elem: Vector[CellValue] => Either[EvalError, CellValue]
   ): Either[EvalError, ArrayResult] =
@@ -954,7 +961,7 @@ object ArrayArithmetic:
       // the walk below visits every position (nothing is stored): a whole column against a whole row
       // is 17 billion, a whole column against 17 columns 18 million
       val failure =
-        if outCells > ArrayResult.MaxLazyWalkCells then
+        if outCells > walkCap then
           Some(ArrayResult.tooLarge("array operation", outRows.toLong, outCols.toLong))
         else
           (0 until outRows).iterator
