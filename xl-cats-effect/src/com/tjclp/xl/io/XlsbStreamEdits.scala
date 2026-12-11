@@ -15,11 +15,13 @@ import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
 import com.tjclp.xl.cells.CellValue
 import com.tjclp.xl.error.{XLError, XLException, XLResult}
 import com.tjclp.xl.io.streaming.{
+  DynamicCellIndex,
   StreamingTransform,
   XlsbRawRecords,
   XlsbStreamDescent,
   XlsbStreamIndex,
   XlsbStreamLayouts,
+  XlsbStreamMetadata,
   XlsbStreamSheet,
   XlsbStreamSst,
   ZipEntryGuard
@@ -120,19 +122,22 @@ private[xl] object XlsbStreamEdits:
     source: Path,
     sheet: String,
     windows: Vector[CellRange],
-    config: ReaderConfig = ReaderConfig.default
+    config: ReaderConfig = ReaderConfig.default,
+    spillDir: Option[Path] = None
   ): XLResult[Vector[(ARef, CellRange, String)]] = guard {
     val groups = Vector.newBuilder[(ARef, CellRange, String)]
     if windows.nonEmpty then
-      Using.resource(new ZipFile(source.toFile)) { zip =>
-        val pkg = ok(XlsbImport.forStream(zip, config)); val c = ok(pkg.catalog(model = true));
+      Using.resources(new ZipFile(source.toFile), new DynamicCellIndex(spillDir)) { (zip, meta) =>
+        val pkg = ok(XlsbImport.forStream(zip, config))
+        val c = ok(pkg.catalog(model = true))
         val (t, path) = tab(c, sheet)
-        val meta = ok(
-          pkg.optionalPart(c.main, c.rels, XmlUtil.relTypeSheetMetadata)(p =>
-            pkg.part(p).flatMap(com.tjclp.xl.ooxml.xlsb.XlsbDynamicMetadata.read(p, _))
-          )
-        ).getOrElse(Map.empty)
-        if meta.nonEmpty then
+        c.rels.findByType(XmlUtil.relTypeSheetMetadata).foreach { rel =>
+          val p = ok(pkg.target(c.main, rel))
+          Using.resource(ok(pkg.openPart(p))) { in =>
+            XlsbStreamMetadata.build(p, in, config, meta, pkg.entry(p).map(_.getSize))
+          }
+        }
+        if !meta.isEmpty then
           val context = c.book.context(t, ok(pkg.externalTabs(c)))
           Using.resource(ok(pkg.openPart(path))) { in =>
             var dynamic = false; var master = false; var grid = false
@@ -142,9 +147,8 @@ private[xl] object XlsbStreamEdits:
                   case 145 => grid = true
                   case 146 => grid = false
                   case 49 if grid =>
-                    dynamic = meta.contains(
-                      ByteBuffer.wrap(f.prefix(4)).order(ByteOrder.LITTLE_ENDIAN).getInt()
-                    )
+                    val cm = ByteBuffer.wrap(f.prefix(4)).order(ByteOrder.LITTLE_ENDIAN).getInt()
+                    dynamic = meta.get(cm).nonEmpty
                   case k if grid && Biff12.cell(k) =>
                     master = dynamic && k >= 8 && k <= 11; dynamic = false
                   case 426 if grid && master =>

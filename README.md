@@ -141,18 +141,21 @@ result.errors                // Vector[CellEvalError] — cycle members read "Ci
 
 ### Streaming (Large Files)
 
-XL bounds how many rows it buffers at once. **Total memory can still grow with the workbook.**
-For example, if each of `n` rows adds a unique, fixed-length customer ID to the XLSX shared-string
-table, that table alone takes O(n) memory. Repeating the same few IDs keeps the table small.
+On the development branch, **row streaming uses bounded heap as the row count grows** for
+a fixed workbook structure, row size and input chunk size. Large shared-string tables,
+formula groups and dynamic-array indexes spill to temporary files. A million distinct
+customer IDs can still take much more disk space than a few repeating names.
 
-- **XLSX reads** load the workbook's shared strings into memory, even for a range read.
-- **XLSX writes** deduplicate plain strings by default. Large dictionaries spill to disk.
-  Use `SstPolicy.Never` to write plain text inline and skip the dictionary.
-- **XLSB row streams** use temporary files for shared strings by default.
+- XLSX and XLSB readers resolve shared strings by their original positions. Calling
+  `loadSharedStrings` explicitly loads the entire table into memory.
+- Writers deduplicate plain strings by default. `SstPolicy.Never` writes them inline.
+  Writers also stage the uncompressed worksheet bodies on disk before assembling the ZIP.
+- Leave room in memory for each row, styles, sheet and name catalogs, and any results your
+  code retains. Row streams represent cell data. Use the workbook APIs for features such as
+  drawings and conditional formatting.
 
-Both formats need memory for the current row, workbook metadata, and active formula groups.
-Writers also need temporary disk space proportional to the worksheet data. Use
-`excel.withSpillDir(dir)` to choose an existing directory for temporary files.
+Choose an existing private directory with `excel.withSpillDir(dir)` if the default temporary
+volume is small or backed by RAM. [Streaming memory and disk usage](docs/reference/performance-guide.md#streaming-read-mode)
 
 This example writes a million distinct IDs and counts the rows on readback. The count keeps
 one running total. Calling `.compile.toList` would retain every row.

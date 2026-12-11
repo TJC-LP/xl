@@ -113,6 +113,10 @@ class WorkbookMetadataReaderSpec extends FunSuite:
       val rels = zipEntryText(absolute, "xl/_rels/workbook.xml.rels")
       assert(rels.contains("Target=\"/xl/worksheets/sheet1.xml\""), rels)
       val meta = WorkbookMetadataReader.read(absolute).toOption.get
+      assertEquals(
+        WorkbookMetadataReader.readSheetMetadata(absolute, XlsxReader.ReaderConfig.default),
+        Right(meta.copy(definedNames = Vector.empty))
+      )
       assert(meta.sheets.head.dimension.isDefined, "absolute Target lost the <dimension>")
       assertEquals(meta.sheets.head.dimension, written)
     finally
@@ -193,6 +197,10 @@ class WorkbookMetadataReaderSpec extends FunSuite:
     rewriteZip(source, bomb) { (name, bytes) =>
       if name == "xl/workbook.xml" then bytes ++ Array.fill[Byte](2_000_000)(' '.toByte) else bytes
     }
+    assert(WorkbookMetadataReader.readSheetList(bomb).left.exists {
+      case _: XLError.SecurityError => true
+      case _ => false
+    })
     WorkbookMetadataReader.read(bomb) match
       case Left(XLError.SecurityError(reason)) =>
         assert(reason.contains("ZIP bomb"), reason)
@@ -208,6 +216,10 @@ class WorkbookMetadataReaderSpec extends FunSuite:
   test("read: the uncompressed-size cap refuses an over-limit part; the default reads it") {
     val path = createTempWorkbook(Vector(Sheet("Data"), Sheet("Summary")))
     val tight = XlsxReader.ReaderConfig(maxUncompressedSize = 64L, maxCompressionRatio = 0)
+    assertEquals(
+      WorkbookMetadataReader.readSheetMetadata(path, tight),
+      WorkbookMetadataReader.read(path, tight)
+    )
     WorkbookMetadataReader.read(path, tight) match
       case Left(XLError.SecurityError(reason)) =>
         assert(reason.contains("exceeds limit (64 bytes)"), reason)
@@ -223,6 +235,10 @@ class WorkbookMetadataReaderSpec extends FunSuite:
     try
       val meta = WorkbookMetadataReader.read(path).toOption.get
       assert(meta.date1904, "expected date1904 = true from written workbookPr")
+      assertEquals(
+        WorkbookMetadataReader.readSheetMetadata(path, XlsxReader.ReaderConfig.default),
+        Right(meta.copy(definedNames = Vector.empty))
+      )
     finally Files.deleteIfExists(path)
   }
 
@@ -243,6 +259,10 @@ class WorkbookMetadataReaderSpec extends FunSuite:
     val path = TestFixtures.copyToTemp("malformed-workbook.xlsx")
     val result = WorkbookMetadataReader.read(path)
     assert(result.isLeft, s"Expected Left for malformed workbook, got $result")
+    assertEquals(
+      WorkbookMetadataReader.readSheetMetadata(path, XlsxReader.ReaderConfig.default),
+      result
+    )
     val msg = result.left.toOption.get.message
     // Full Xerces text (XMLMessages ETagUnterminated):
     //   The end-tag for element type "workbook" must end with a '>' delimiter.
@@ -254,4 +274,41 @@ class WorkbookMetadataReaderSpec extends FunSuite:
       !msg.contains("Could not load any resource bundle"),
       s"resource-bundle lookup failure leaked into the parse error: $msg"
     )
+  }
+
+  test(
+    "sheet directory skips defined names, preserves prefixed sheet IDs, and validates the tail"
+  ) {
+    val source = createTempWorkbook(Vector(Sheet("Input").put("A1" -> 1), Sheet("Summary")))
+    val target = Files.createTempFile("metadata-wide-header-", ".xlsx")
+    try
+      val names = (1 to 5000).iterator
+        .map(i => s"""<definedName name="account_$i">Input!A1</definedName>""")
+        .mkString
+      val xml =
+        s"""<w:workbook xmlns:w="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+           | xmlns:link="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+           | <w:workbookPr date1904="true"/>
+           | <w:sheets>
+           |   <w:sheet name="Input" sheetId="51" link:id="rId1" state="veryHidden"/>
+           |   <w:sheet name="Summary" sheetId="52" link:id="rId2"/>
+           | </w:sheets>
+           | <definedNames>$names</definedNames>
+           | <extLst><sheets><sheet name="not a tab"/></sheets></extLst>
+           |</w:workbook>""".stripMargin
+      rewriteZip(source, target) { (name, original) =>
+        if name == "xl/workbook.xml" then xml.getBytes(UTF_8) else original
+      }
+      val full = WorkbookMetadataReader.read(target).fold(e => fail(e.message), identity)
+      val compact = WorkbookMetadataReader
+        .readSheetMetadata(target, XlsxReader.ReaderConfig.default)
+        .fold(e => fail(e.message), identity)
+      assertEquals(full.definedNames.size, 5000)
+      assertEquals(compact, full.copy(definedNames = Vector.empty))
+      assertEquals(compact.sheets(0).state, Some("veryHidden"))
+      assertEquals(compact.sheets(0).dimension.map(_.toA1), Some("A1:A1"))
+      assert(compact.date1904)
+    finally
+      Files.deleteIfExists(source)
+      Files.deleteIfExists(target)
   }

@@ -4,16 +4,19 @@ import cats.effect.Sync
 import cats.syntax.all.*
 import fs2.Stream
 import java.io.InputStream
+import java.nio.file.Path
+import scala.util.Using
+import com.tjclp.xl.io.streaming.{SharedFormulaIndex, StringLookup}
 import org.xml.sax.{InputSource, Attributes}
 import org.xml.sax.helpers.DefaultHandler
 import scala.collection.mutable
 import com.tjclp.xl.cells.{CellValue, CellError, FormulaKind}
 import com.tjclp.xl.ooxml.{
   CellMetadataIndex,
+  CellMetadataLookup,
   FormulaKindCodec,
   SharedStringIndex,
   SharedStrings,
-  SSTEntry,
   XmlSecurity,
   XmlUtil
 }
@@ -49,8 +52,8 @@ object SaxStreamingReader:
   /**
    * Stream worksheet rows using SAX parser (3-4x faster than fs2-data-xml).
    *
-   * Uses chunked batching to minimize queue synchronization overhead. Memory usage is O(chunkSize +
-   * active shared-formula groups), rather than O(total rows or total formula groups).
+   * Batches the SAX handoff and spills excess live shared-formula groups to temporary disk. Memory
+   * also depends on the largest row and the supplied shared-string table.
    *
    * @param stream
    *   Worksheet XML input stream
@@ -74,20 +77,24 @@ object SaxStreamingReader:
   ): Stream[F, RowData] =
     parseWorksheetWithRuby(
       stream,
-      sst.fold(Vector.empty[SSTEntry])(_.strings),
+      StringLookup.loaded(sst),
       rowBounds,
       colBounds,
       cellMetadata,
-      identity
+      identity,
+      None,
+      callerStream = true
     )
 
   private[xl] def parseWorksheetWithRuby[F[_]: Sync](
     stream: InputStream,
-    sst: Vector[SSTEntry],
+    sst: StringLookup,
     rowBounds: Option[(Int, Int)],
     colBounds: Option[(Int, Int)],
-    cellMetadata: CellMetadataIndex,
-    resolveRuby: com.tjclp.xl.richtext.RichText => com.tjclp.xl.richtext.RichText
+    cellMetadata: CellMetadataLookup,
+    resolveRuby: com.tjclp.xl.richtext.RichText => com.tjclp.xl.richtext.RichText,
+    spillDir: Option[Path],
+    callerStream: Boolean = false
   ): Stream[F, RowData] =
     Stream
       .bracket {
@@ -104,7 +111,8 @@ object SaxStreamingReader:
                 cellMetadata,
                 queue,
                 cancelled,
-                resolveRuby
+                resolveRuby,
+                spillDir
               ),
             "xl-sax-stream"
           )
@@ -113,9 +121,19 @@ object SaxStreamingReader:
           (queue, cancelled, parserThread)
         }
       } { case (_, cancelled, parserThread) =>
-        Sync[F].delay {
+        // Wait for the producer to release its private spills before the outer scope
+        // closes the shared-string table. A full queue must not block a cancelled read.
+        Sync[F].blocking {
           cancelled.set(true)
-          parserThread.interrupt()
+          if parserThread.isAlive then
+            parserThread.interrupt()
+            // A socket read may ignore interruption. SAX closes its input at EOF,
+            // so unblock a partial read by closing it here too. The public overload
+            // accepts arbitrary streams, some of which can ignore even close().
+            try stream.close()
+            finally
+              if callerStream then parserThread.join(1000L)
+              else parserThread.join()
         }
       }
       .flatMap { case (queue, _, _) =>
@@ -136,13 +154,14 @@ object SaxStreamingReader:
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private def runParser(
     stream: InputStream,
-    sst: Vector[SSTEntry],
+    sst: StringLookup,
     rowBounds: Option[(Int, Int)],
     colBounds: Option[(Int, Int)],
-    cellMetadata: CellMetadataIndex,
+    cellMetadata: CellMetadataLookup,
     queue: BlockingQueue[ChunkEvent],
     cancelled: AtomicBoolean,
-    resolveRuby: com.tjclp.xl.richtext.RichText => com.tjclp.xl.richtext.RichText
+    resolveRuby: com.tjclp.xl.richtext.RichText => com.tjclp.xl.richtext.RichText,
+    spillDir: Option[Path]
   ): Unit =
     val rowBuffer = mutable.ArrayBuffer.empty[RowData]
     var bufferedCells = 0
@@ -174,20 +193,23 @@ object SaxStreamingReader:
     try
       // GH-350: shared XXE hardening + benign-doctype strip, matching the in-memory parseSafe path
       val parser = XmlSecurity.secureSaxParserFactory().newSAXParser()
-      val handler =
-        new WorksheetHandler(
-          sst,
-          rowBounds,
-          colBounds,
-          cellMetadata,
-          emitRow,
-          cancelled,
-          resolveRuby
-        )
-      // Reaching the range end is normal completion. Keep the final flush inside
-      // the outer cancellation handler, since the consumer may stop while it blocks.
-      try parser.parse(InputSource(XmlSecurity.stripLeadingDoctypeStream(stream)), handler)
-      catch case _: AbortParsing if !cancelled.get => ()
+      Using.resource(new SharedFormulaIndex(spillDir)) { masters =>
+        val handler =
+          new WorksheetHandler(
+            sst,
+            rowBounds,
+            colBounds,
+            cellMetadata,
+            emitRow,
+            cancelled,
+            resolveRuby,
+            masters
+          )
+        // Reaching the range end is normal completion. Keep the final flush inside
+        // the outer cancellation handler, since the consumer may stop while it blocks.
+        try parser.parse(InputSource(XmlSecurity.stripLeadingDoctypeStream(stream)), handler)
+        catch case _: AbortParsing if !cancelled.get => ()
+      }
       flushBuffer()
       queue.put(ChunkEvent.End)
     catch
@@ -195,6 +217,7 @@ object SaxStreamingReader:
       case _: InterruptedException =>
         Thread.currentThread().interrupt()
         ()
+      case _: Throwable if cancelled.get => ()
       case t: Throwable =>
         try queue.put(ChunkEvent.Error(t))
         catch case _: InterruptedException => Thread.currentThread().interrupt()
@@ -207,13 +230,14 @@ object SaxStreamingReader:
    */
   @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
   private class WorksheetHandler(
-    sst: Vector[SSTEntry],
+    sst: StringLookup,
     rowBounds: Option[(Int, Int)],
     colBounds: Option[(Int, Int)],
-    cellMetadata: CellMetadataIndex,
+    cellMetadata: CellMetadataLookup,
     emitRow: (RowData, Long) => Unit,
     cancelled: AtomicBoolean,
-    resolveRuby: com.tjclp.xl.richtext.RichText => com.tjclp.xl.richtext.RichText
+    resolveRuby: com.tjclp.xl.richtext.RichText => com.tjclp.xl.richtext.RichText,
+    masters: SharedFormulaIndex
   ) extends DefaultHandler:
     // Mutable state for current parsing context
     var currentRowIndex: Int = 0
@@ -255,17 +279,6 @@ object SaxStreamingReader:
     // Bare <t> text directly under <is> (CT_Rst is (t?, r*, rPh*, phoneticPr?)); the DOM
     // reader ignores it whenever <r> runs exist, so it is accumulated separately.
     val bareInlineText = new StringBuilder
-    // GH-370: shared formula masters are tiny compared with row data and let a one-pass stream
-    // expand every spec-normal (master-first) dependent. Masters are captured even when their
-    // cells fall outside requested row/column bounds.
-    val sharedFormulaMasters: mutable.Map[SharedFormula.Index, SharedFormula.Master] =
-      mutable.Map.empty
-
-    // Evict only groups whose row-major end has passed. Scanning all live masters for
-    // every cell makes a sheet full of shared formula columns quadratic in its width.
-    private val expirations = mutable.PriorityQueue.empty[(Long, SharedFormula.Index)](using
-      Ordering.by[(Long, SharedFormula.Index), Long](_._1).reverse
-    )
 
     // Check cancelled periodically, including while scanning skipped rows.
     private var elementCount = 0
@@ -311,9 +324,9 @@ object SaxStreamingReader:
 
           // Most cells only need the column. Parse a full address for shared formulas
           // and while a master is live (even a skipped cell can cause expiry).
-          if sharedFormulaMasters.nonEmpty then
+          if masters.nonEmpty then
             currentCellARef = ARef.parse(currentCellRef).toOption
-            currentCellARef.foreach(evictExpiredSharedMasters)
+            currentCellARef.foreach(masters.advance)
           skipCell = skipRow || currentCellRef.isEmpty || !currentCellRef.charAt(0).isLetter
           if !skipCell then
             currentCellColIdx = parseCellColumn(currentCellRef)
@@ -382,10 +395,7 @@ object SaxStreamingReader:
               index <- sharedFormulaIndex
               ref <- currentCellARef
               range <- sharedFormulaRange.filter(_.contains(ref))
-              if !sharedFormulaMasters.contains(index) // malformed active duplicate: first wins
-            do
-              sharedFormulaMasters(index) = SharedFormula.Master(ref, trimmed, Some(range))
-              expirations.enqueue((position(range.end), index))
+            do masters.remember(index, ref, trimmed, range)
           inFormula = false
           valueText.clear()
 
@@ -427,17 +437,17 @@ object SaxStreamingReader:
               then formulaOrValue()
               else plainValue()
             if cellValue != CellValue.Empty then
-              // The shared table is already resident. Budget strings newly retained by
-              // the queue, including expansions of a large shared formula.
+              // Batches can outlive the string cache. Charge resolved strings and
+              // expanded formulas to the queue even when stored as tiny references.
               cellValue match
-                case CellValue.Text(s) if currentCellType != "s" => rowCharacters += s.length
+                case CellValue.Text(s) => rowCharacters += s.length
                 case CellValue.Formula(expr, cache, _) =>
                   rowCharacters += expr.length
                   cache.foreach {
                     case CellValue.Text(s) => rowCharacters += s.length
                     case _ => ()
                   }
-                case CellValue.RichText(_) if currentCellType != "s" =>
+                case CellValue.RichText(_) =>
                   rowCharacters += charactersPerChunk
                 case _ => ()
               currentRowCells += ((currentCellColIdx, cellValue))
@@ -499,7 +509,7 @@ object SaxStreamingReader:
             // expression when present, otherwise keep the cell visibly formula-shaped.
             case None => Some(formulaText.getOrElse("#REF!"))
             case Some(index) =>
-              sharedFormulaMasters.get(index) match
+              masters.get(index) match
                 case Some(master) =>
                   Some(
                     currentCellARef
@@ -535,14 +545,6 @@ object SaxStreamingReader:
               CellValue.Formula(FormulaStorage.fromStored(formula), cache, textKind)
             case None => plainValue()
 
-    private def position(ref: ARef): Long =
-      (ref.row.index0.toLong << 32) | ref.col.index0.toLong
-
-    private def evictExpiredSharedMasters(current: ARef): Unit =
-      val here = position(current)
-      while expirations.headOption.exists(_._1 < here) do
-        sharedFormulaMasters.remove(expirations.dequeue()._2)
-
     /** Cell types whose value may come from an <is> inline string (DOM reader contract). */
     private def isInlineStringType: Boolean =
       currentCellType == "inlineStr" || currentCellType == "str"
@@ -564,8 +566,7 @@ object SaxStreamingReader:
       cellType match
         case "s" =>
           SharedStringIndex.parse(value) match
-            case Some(idx) if idx < sst.size =>
-              sst(idx).fold(CellValue.Text.apply, CellValue.RichText.apply)
+            case Some(idx) => sst(idx)
             case _ => CellValue.Empty
         case "inlineStr" | "str" => CellValue.Text(XmlUtil.decodeXstring(value.toString))
         case "b" =>

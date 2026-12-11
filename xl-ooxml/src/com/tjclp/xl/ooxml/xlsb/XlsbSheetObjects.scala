@@ -119,6 +119,28 @@ private[xl] object XlsbSheetObjects:
       XlsxReader.convertToDomainComments(notes.copy(authors = authors), path)
     }
 
+  /** BrtBeginComment and BrtCommentText are decoded identically by full and targeted reads. */
+  def commentHeader(r: Biff12.Record, authorCount: Int): XLResult[(ARef, Int)] =
+    for
+      id <- r.int(0)
+      _ <- Either.cond(id >= 0 && id < authorCount, (), r.invalid(s"missing comment author $id"))
+      ref <- range(r, 4)
+      _ <- Either.cond(ref.start == ref.end, (), r.invalid("invalid or duplicate comment cell"))
+    yield ref.start -> id
+
+  def commentText(
+    r: Biff12.Record,
+    fonts: Vector[Font],
+    limit: Int,
+    runProperties: Vector[Option[String]]
+  ): XLResult[RichText] =
+    XlsbRichString.read(r, 0, fonts, limit, runProperties).flatMap { decoded =>
+      decoded.value match
+        case CellValue.Text(t) => Right(RichText.plain(t))
+        case CellValue.RichText(t) => Right(t)
+        case _ => Left(r.invalid("invalid comment text"))
+    }
+
   /** Stored authors, note bodies, formatting and revision identifiers for package conversion. */
   def rawComments(
     path: String,
@@ -141,32 +163,16 @@ private[xl] object XlsbSheetObjects:
           case 632 => r.string(0, 54).map(author => s.copy(authors = s.authors :+ author))
           case 635 if s.pending.isEmpty =>
             for
-              id <- r.int(0)
-              _ <- Either.cond(
-                s.authors.isDefinedAt(id),
-                (),
-                r.invalid(s"missing comment author $id")
-              )
-              ref <- range(r, 4)
-              _ <- Either.cond(
-                ref.start == ref.end && !s.seen(ref.start),
-                (),
-                r.invalid("invalid or duplicate comment cell")
-              )
+              (ref, id) <- commentHeader(r, s.authors.size)
+              _ <- Either.cond(!s.seen(ref), (), r.invalid("invalid or duplicate comment cell"))
               _ <- r.byte(
                 35
               ) // validate the fixed-length payload, including its legacy sharing GUID
-            yield s.copy(pending =
-              Some(Item(ref.start, id, None, ids.get(r.frameOffset).map(_.text)))
-            )
+            yield s.copy(pending = Some(Item(ref, id, None, ids.get(r.frameOffset).map(_.text))))
           case 637 =>
             for
               item <- s.pending.filter(_.text.isEmpty).toRight(r.invalid("unexpected comment text"))
-              decoded <- XlsbRichString.read(r, 0, fonts, limit, runProperties)
-              rt <- decoded.value match
-                case CellValue.Text(t) => Right(RichText.plain(t))
-                case CellValue.RichText(t) => Right(t)
-                case _ => Left(r.invalid("invalid comment text"))
+              rt <- commentText(r, fonts, limit, runProperties)
             yield s.copy(pending = Some(item.copy(text = Some(rt))))
           case 636 =>
             s.pending.toRight(r.invalid("missing comment start")).map { item =>

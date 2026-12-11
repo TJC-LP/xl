@@ -10,6 +10,12 @@ import com.tjclp.xl.cells.{ArrayMode, FormulaKind}
  * DOM and streaming readers; an index absent from the map is not a dynamic-array marker.
  */
 private[xl] final case class CellMetadataIndex(byCm: Map[Int, ArrayMode.Dynamic])
+    extends CellMetadataLookup:
+  def get(cm: Int): Option[ArrayMode.Dynamic] = byCm.get(cm)
+
+/** The streaming reader can resolve a position without materializing every metadata block. */
+private[xl] trait CellMetadataLookup:
+  def get(cm: Int): Option[ArrayMode.Dynamic]
 
 private[xl] object CellMetadataIndex:
   val empty: CellMetadataIndex = CellMetadataIndex(Map.empty)
@@ -123,11 +129,11 @@ private[xl] object FormulaKindCodec:
   def withCellMetadata(
     kind: Option[FormulaKind],
     cm: Option[String],
-    idx: CellMetadataIndex
+    idx: CellMetadataLookup
   ): Option[FormulaKind] =
     kind match
       case Some(arr: FormulaKind.ArrayFormula) =>
-        cm.flatMap(_.trim.toIntOption).flatMap(idx.byCm.get) match
+        cm.flatMap(_.trim.toIntOption).flatMap(idx.get) match
           case Some(dynamic) => Some(arr.copy(mode = dynamic))
           case None => kind
       case _ => kind
