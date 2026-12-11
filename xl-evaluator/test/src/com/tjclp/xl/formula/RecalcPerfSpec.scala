@@ -456,3 +456,50 @@ class RecalcPerfSpec extends FunSuite:
       )
     }
   }
+
+  // GH-744: a criteria call or exact lookup over a range a defined name computes
+  // (`OFFSET(…,COUNTA(…))`) was refused the pass's column slice and its index, which only a
+  // written range got, so it scanned every row on every call (once per element when lifted).
+  // Counted work, not a wall clock (#843).
+  test("GH-744: a computed name's criteria and lookup calls use the pass's index") {
+    import com.tjclp.xl.formula.eval.{
+      IterativeMode,
+      RecalcCounters,
+      RecalcOptions,
+      WorkbookEvaluator
+    }
+    import com.tjclp.xl.formula.eval.RecalcCounters.Counter
+    val rows = 2000
+    val readers = 100
+    val data = (1 to rows).foldLeft(Sheet(SheetName.unsafe("Data"))) { (s, r) =>
+      s.put(ARef.from1(1, r), num(BigDecimal(r % 50)))
+    }
+    val out = (1 to readers).foldLeft(Sheet(SheetName.unsafe("Out"))) { (s, i) =>
+      s.put(ARef.from1(1, i), formula(s"=SUM(COUNTIF(dyn,{1,2,3}))"))
+        .put(ARef.from1(2, i), formula(s"=MATCH(${i % 50},dyn,0)"))
+    }
+    val book = Workbook(Vector(data, out))
+      .withDefinedName("dyn", "OFFSET(Data!$A$1,0,0,COUNTA(Data!$A:$A),1)")
+    val options = RecalcOptions(clock = Clock.system, iterative = IterativeMode.Off)
+    val counters = RecalcCounters.create()
+    val on = WorkbookEvaluator.recalculateWithMemo(
+      book,
+      options,
+      new Evaluator.AggregateMemo(counters = counters)
+    )
+    val off = WorkbookEvaluator.recalculateWithMemo(
+      book,
+      options,
+      new Evaluator.AggregateMemo(columnCache = false)
+    )
+    assertEquals(on.workbook, off.workbook)
+    val outValues = on.evaluated.getOrElse(SheetName.unsafe("Out"), Map.empty)
+    assertEquals(outValues.get(ref"A1"), Some(num(BigDecimal(120))))
+    assertEquals(outValues.get(ref"B1"), Some(num(BigDecimal(1))))
+    val snap = counters.snapshot
+    // every COUNTIF and MATCH is answered from the slice's index: each COUNTIF tests the 40 rows
+    // of its key (120 per call), never the 2,000 a scan tests (600,000 in all)
+    assertEquals(snap(Counter.CriteriaScan), 0L, snap.render)
+    assertEquals(snap(Counter.LookupIndexed), readers.toLong, snap.render)
+    assert(snap(Counter.MatcherCalls) <= readers.toLong * 3 * 40, snap.render)
+  }

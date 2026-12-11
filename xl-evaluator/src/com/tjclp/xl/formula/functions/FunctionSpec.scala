@@ -315,7 +315,8 @@ final case class EvalContext(
 
   /**
    * #767: [[resolveRange]], also saying whether the slot resolved statically (a written range or
-   * cell, or a name bound to one), the only kind a pass serves from a column slice.
+   * cell, or a name bound to one). Since #744 a pass serves computed ranges from column slices too,
+   * so no slice decision reads the flag.
    */
   @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
   private[formula] def resolveRangeTraced(

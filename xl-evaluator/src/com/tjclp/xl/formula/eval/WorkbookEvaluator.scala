@@ -925,8 +925,14 @@ object WorkbookEvaluator:
               case None => (orderedMain.iterator.zipWithIndex.toMap, orderedMain.length)
             mainSlots ++ orderedBucket.iterator.zipWithIndex.map((q, i) => q -> (mainCount + i))
         generationMemo.passCache.foreach(_.begin(Readiness.build(slots, blockedCaches)))
-        // the dynamic bucket's members, whose reads only evaluation resolves, never use a slice
-        val deferred = if iterationPlan.isDefined then bucketIter else bucket
+        // #744: a dynamic-bucket member reads slices at its own slot. Its reads only evaluation
+        // resolves, but Readiness answers for any box it reads, whatever found it: every main-
+        // region formula precedes the bucket, an earlier member has stored its value, and a later
+        // one is stripped (uncached, so the copy refuses) and has a later slot (so Readiness
+        // does). A box it cannot trust is scanned, as before. Refusing every member a slice
+        // scanned whole columns once per call in books whose names compute their ranges
+        // (`OFFSET($A$1,0,0,COUNTA($A:$A),1)`). The condensation walk keeps its members deferred.
+        val deferred = if iterationPlan.isDefined then bucketIter else Set.empty[QualifiedRef]
         def evaluatorFor(q: QualifiedRef): Evaluator =
           Evaluator.recalculationInstance(
             generationRng,
@@ -1275,7 +1281,8 @@ object WorkbookEvaluator:
 
   /**
    * #767: the slot a cell's top-level evaluation reads column slices at — its own slot in `slots`
-   * unless it is `deferred` (a dynamic-bucket member, whose reads only evaluation resolves).
+   * unless it is `deferred` (a dynamic-bucket member its pass defers, whose reads only evaluation
+   * resolves; since #744 the full non-iterative pass defers none).
    */
   private[eval] def callerPosition(
     slots: Map[QualifiedRef, Int],

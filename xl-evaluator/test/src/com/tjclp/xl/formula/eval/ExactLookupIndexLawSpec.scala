@@ -153,11 +153,16 @@ class ExactLookupIndexLawSpec extends ScalaCheckSuite:
         s"VLOOKUP($n1,Data!A:B,2,FALSE)",
         s"VLOOKUP($n1,Data!A:B,2,0)",
         s"INDEX(Data!B:B,MATCH($n1,Data!A:A,0))",
-        // not served by the index: a row range, an approximate search and a computed range
+        // #744: computed ranges are served as written ones: an OFFSET, one over the formulas of
+        // column E (uncached keys), a dynamic name, a LET reference
+        s"MATCH($n1,OFFSET(Data!A$first,0,0,$rows,1),0)",
+        s"XMATCH($n1,OFFSET(Data!E$first,0,0,$rows,1),0,-1)",
+        s"XLOOKUP($n1,dyna,dynb,\"none\")",
+        s"LET(k,OFFSET(Data!A$first,0,0,$rows,1),MATCH($n1,k,0))",
+        // not served by the index: a row range and an approximate search
         s"MATCH($n1,Data!A2:E2,0)",
         s"MATCH($n1,$keys,1)",
-        s"HLOOKUP($n1,Data!A2:E3,2,FALSE)",
-        s"MATCH($n1,OFFSET(Data!A$first,0,0,$rows,1),0)"
+        s"HLOOKUP($n1,Data!A2:E3,2,FALSE)"
       )
     yield f
 
@@ -209,6 +214,9 @@ class ExactLookupIndexLawSpec extends ScalaCheckSuite:
         case (s, (None, _)) => s
       }
       Workbook(Vector(dataSheet, outSheet))
+        // #744: names that compute their range (at least one row)
+        .withDefinedName("dyna", s"OFFSET(Data!$$A$$2,0,0,MAX(1,COUNTA(Data!$$B$$2:$$B$$$Last)),1)")
+        .withDefinedName("dynb", s"OFFSET(Data!$$B$$2,0,0,MAX(1,COUNTA(Data!$$B$$2:$$B$$$Last)),1)")
 
   private val sequential =
     () => RecalcOptions(clock = clock, rng = Rng.seeded(5L), iterative = IterativeMode.Off)
@@ -253,6 +261,17 @@ class ExactLookupIndexLawSpec extends ScalaCheckSuite:
           DependentRecalculation.recalculateAfterEdit(edited, data, Set(ref), clock, indexOn()),
           DependentRecalculation.recalculateAfterEdit(edited, data, Set(ref), clock, indexOff()),
           "after-edit"
+        ),
+        // #744: computed ranges take slices on these paths too; check them against no caches
+        exactlySame(
+          recalculateUncachedWithMemo(book, sequential(), indexOn()),
+          recalculateUncachedWithMemo(book, sequential(), cachesOff()),
+          "uncached on/no caches"
+        ),
+        exactlySame(
+          DependentRecalculation.recalculateAfterEdit(edited, data, Set(ref), clock, indexOn()),
+          DependentRecalculation.recalculateAfterEdit(edited, data, Set(ref), clock, cachesOff()),
+          "after-edit on/no caches"
         )
       )
     }
