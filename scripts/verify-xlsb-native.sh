@@ -2,6 +2,7 @@
 # Exercise the shipped binary, including ZIP FS edits and Standard/Agile Office Crypto providers.
 set -euo pipefail
 bin=${1:?pass the path to the native xl executable}
+python_bin="$(command -v python3 || command -v python)"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 source_book="$root/xl-ooxml/test/resources/fixtures/poi-sample.xlsb"
 scratch="$(mktemp -d)"
@@ -20,7 +21,7 @@ cmp "$scratch/utc.xlsb" "$scratch/eastern.xlsb"
 
 # These fixed strings are disposable test credentials for synthetic files.
 XL_OUTPUT_PASSWORD=xl-fixture-key "$bin" -f "$source_book" -s Sheet1 -o "$scratch/protected.xlsb" put B1 900
-python3 - "$scratch/protected.xlsb" <<'PY'
+"$python_bin" - "$scratch/protected.xlsb" <<'PY'
 from pathlib import Path
 import sys
 with Path(sys.argv[1]).open("rb") as src:
@@ -39,7 +40,7 @@ for book in shared_formula tdf94627; do
   "$bin" -f "$scratch/$book.xlsx" -o "$scratch/$book.xlsb" --json convert >"$scratch/$book.reverse.json"
 done
 
-python3 - "$scratch" <<'PYVERIFY'
+"$python_bin" - "$scratch" <<'PYVERIFY'
 from pathlib import Path
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
