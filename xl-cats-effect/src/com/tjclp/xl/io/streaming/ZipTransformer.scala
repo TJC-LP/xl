@@ -4,16 +4,13 @@ import java.io.{
   BufferedInputStream,
   BufferedOutputStream,
   ByteArrayInputStream,
-  ByteArrayOutputStream,
-  FileInputStream,
-  FileOutputStream,
-  FilterInputStream
+  FilterInputStream,
+  SequenceInputStream
 }
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files as JFiles, Path}
 import java.util.zip.{ZipEntry, ZipFile, ZipInputStream, ZipOutputStream}
 
-import scala.collection.mutable
 import scala.util.Using
 
 import cats.effect.Sync
@@ -36,7 +33,8 @@ import com.tjclp.xl.styles.CellStyle
  *   - Value changes (transformValues)
  *   - Combined style + value changes (transform)
  *
- * Memory: O(styles.xml size + patches size) - typically <2MB
+ * Heap use includes styles, package registrations, supplied patches and worksheet metadata.
+ * Worksheet reads use bounded buffers even for edits that splice the unmodified tail.
  */
 object ZipTransformer:
 
@@ -54,7 +52,7 @@ object ZipTransformer:
   )
 
   /**
-   * Transform XLSX file, applying style to cells in range with O(1) memory.
+   * Transform XLSX file, applying style to cells in range in a streaming pass.
    *
    * This is the main entry point for streaming style operations.
    *
@@ -81,12 +79,14 @@ object ZipTransformer:
     style: CellStyle,
     replace: Boolean
   ): F[TransformResult] =
-    Sync[F].delay {
-      transformStyleSync(source, output, worksheetPath, range, style, replace)
+    Sync[F].blocking {
+      val (xml, plan) = buildStylePlan(source, worksheetPath, range, style, replace)
+      transformZip(source, output, worksheetPath, Map.empty, None, Some(xml), Some(plan))
+      TransformResult(range.cellCount, plan.remap.size + plan.replacement.fold(0)(_ => 1))
     }
 
   /**
-   * Transform XLSX file, applying value changes to cells with O(1) memory.
+   * Transform XLSX file, applying value changes to cells in a streaming pass.
    *
    * This is the main entry point for streaming put operations.
    *
@@ -107,12 +107,16 @@ object ZipTransformer:
     worksheetPath: String,
     values: Map[ARef, CellValue]
   ): F[TransformResult] =
-    Sync[F].delay {
-      transformValuesSync(source, output, worksheetPath, values)
+    Sync[F].blocking {
+      val patches = values.map { (ref, value) =>
+        ref -> StreamingTransform.CellPatch.SetValue(value, preserveStyle = true)
+      }
+      transformZip(source, output, worksheetPath, patches, None, None)
+      TransformResult(patches.size.toLong, 0)
     }
 
   /**
-   * Transform XLSX file, applying arbitrary cell patches with O(1) memory.
+   * Transform XLSX file, applying arbitrary cell patches in a streaming pass.
    *
    * This is the most flexible entry point - supports any combination of style and value changes.
    *
@@ -136,12 +140,13 @@ object ZipTransformer:
     patches: Map[ARef, StreamingTransform.CellPatch],
     updatedStylesXml: Option[String] = None
   ): F[TransformResult] =
-    Sync[F].delay {
-      transformSync(source, output, worksheetPath, patches, updatedStylesXml)
+    Sync[F].blocking {
+      transformZip(source, output, worksheetPath, patches, None, updatedStylesXml)
+      TransformResult(patches.size.toLong, 0)
     }
 
   /**
-   * Transform XLSX file, applying cell patches and worksheet metadata with O(1) memory.
+   * Transform XLSX file, applying cell patches and worksheet metadata in a streaming pass.
    *
    * This is the most comprehensive entry point - supports cell patches plus worksheet-level changes
    * like column widths, merged cells, and row properties.
@@ -170,66 +175,29 @@ object ZipTransformer:
     updatedStylesXml: Option[String] = None
   ): F[TransformResult] =
     Sync[F].blocking {
-      transformWithMetadataSync(
+      transformZip(
         source,
         output,
         worksheetPath,
         patches,
-        worksheetMetadata,
+        Some(worksheetMetadata),
         updatedStylesXml
       )
+      TransformResult(patches.size.toLong, 0)
     }
 
-  /**
-   * Synchronous implementation of streaming value transform.
-   */
-  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-  private def transformValuesSync(
-    source: Path,
-    output: Path,
-    worksheetPath: String,
-    values: Map[ARef, CellValue]
-  ): TransformResult =
-    // Convert values to patches
-    val patches = values.map { case (ref, value) =>
-      ref -> StreamingTransform.CellPatch.SetValue(value, preserveStyle = true)
-    }
+  private val bufferSize = 64 * 1024
 
-    // No style changes needed - pass through original styles.xml
-    transformZipNoStyleChanges(source, output, worksheetPath, patches)
-
-    TransformResult(patches.size.toLong, 0)
-
-  /**
-   * Synchronous implementation of generic transform.
-   */
-  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-  private def transformSync(
+  /** The same atomic ZIP rewrite for plain patches, metadata and contiguous style edits. */
+  private def transformZip(
     source: Path,
     output: Path,
     worksheetPath: String,
     patches: Map[ARef, StreamingTransform.CellPatch],
-    updatedStylesXml: Option[String]
-  ): TransformResult =
-    updatedStylesXml match
-      case Some(stylesXml) =>
-        transformZip(source, output, worksheetPath, stylesXml, patches)
-      case None =>
-        transformZipNoStyleChanges(source, output, worksheetPath, patches)
-
-    TransformResult(patches.size.toLong, 0)
-
-  /**
-   * Synchronous implementation of transform with worksheet metadata.
-   */
-  private def transformWithMetadataSync(
-    source: Path,
-    output: Path,
-    worksheetPath: String,
-    patches: Map[ARef, StreamingTransform.CellPatch],
-    worksheetMetadata: StreamingTransform.WorksheetMetadata,
-    updatedStylesXml: Option[String]
-  ): TransformResult =
+    metadata: Option[StreamingTransform.WorksheetMetadata],
+    updatedStylesXml: Option[String],
+    styles: Option[StreamingTransform.RangeStyles] = None
+  ): Unit =
     val target = normalizeWorksheetPath(worksheetPath)
     val parent = Option(output.getParent).getOrElse(Path.of("."))
     val tempPath = JFiles.createTempFile(parent, ".xl-stream-", ".tmp")
@@ -243,11 +211,11 @@ object ZipTransformer:
         val entries = Iterator.continually(Option(zipIn.getNextEntry)).takeWhile(_.nonEmpty).flatten
         entries.foreach { entry =>
           (entry.getName, updatedStylesXml) match
-            case ("xl/styles.xml", Some(styles)) =>
-              writeEntry(zipOut, entry.getName, styles.getBytes(StandardCharsets.UTF_8))
+            case ("xl/styles.xml", Some(xml)) =>
+              writeEntry(zipOut, entry.getName, xml.getBytes(StandardCharsets.UTF_8))
               zipIn.closeEntry()
             case (`target`, _) =>
-              transformWorksheetEntryWithMetadata(zipIn, zipOut, target, patches, worksheetMetadata)
+              transformWorksheetEntry(zipIn, zipOut, entry, patches, metadata, styles)
             case _ => copyEntryDroppingCalcChain(zipIn, zipOut, entry)
         }
       }
@@ -263,401 +231,101 @@ object ZipTransformer:
       catch
         case _: java.nio.file.AtomicMoveNotSupportedException =>
           JFiles.move(tempPath, output, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-      TransformResult(patches.size.toLong, 0)
-    catch
-      case e: Exception =>
-        JFiles.deleteIfExists(tempPath)
-        throw e
+      ()
+    finally JFiles.deleteIfExists(tempPath)
 
   /**
-   * Synchronous implementation of streaming style transform.
+   * Build just the style remap. Each source cell carries its old style in the worksheet, so there
+   * is no need to retain it by address or expand a range into a map of individual patches.
    */
-  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-  private def transformStyleSync(
-    source: Path,
-    output: Path,
-    worksheetPath: String,
-    range: CellRange,
-    style: CellStyle,
-    replace: Boolean
-  ): TransformResult =
-    // Phase 1: Read styles.xml and build patches
-    val (stylesXml, patches, stylesAdded) =
-      buildStylePatches(source, worksheetPath, range, style, replace)
-
-    // Phase 2: Transform ZIP with patched styles and worksheet
-    transformZip(source, output, worksheetPath, stylesXml, patches)
-
-    TransformResult(patches.size.toLong, stylesAdded)
-
-  /**
-   * Build style patches for the target range.
-   *
-   * For replace mode: All cells get the same new style ID. For merge mode: Each cell's existing
-   * style is merged with the new style.
-   *
-   * @return
-   *   (updated styles.xml, Map[ARef -> CellPatch], number of styles added)
-   */
-  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-  private def buildStylePatches(
+  private def buildStylePlan(
     source: Path,
     worksheetPath: String,
     range: CellRange,
     style: CellStyle,
     replace: Boolean
-  ): (String, Map[ARef, StreamingTransform.CellPatch], Int) =
-    val zipFile = new ZipFile(source.toFile)
-    try
-      // Read styles.xml
-      val stylesEntry = zipFile.getEntry("xl/styles.xml")
-      val stylesXml =
-        if stylesEntry != null then
-          new String(zipFile.getInputStream(stylesEntry).readAllBytes(), StandardCharsets.UTF_8)
-        else
-          // Minimal styles.xml if none exists
-          minimalStylesXml
-
-      val targetCells = range.cells.toSet
+  ): (String, StreamingTransform.RangeStyles) =
+    Using.resource(new ZipFile(source.toFile)) { archive =>
+      val stylesXml = Option(archive.getEntry("xl/styles.xml")).fold(minimalStylesXml) { entry =>
+        Using.resource(archive.getInputStream(entry)) { in =>
+          new String(in.readAllBytes(), StandardCharsets.UTF_8)
+        }
+      }
 
       if replace then
-        // Replace mode: All cells get same new style
-        val (updatedStyles, newStyleId) = StylePatcher.addStyle(stylesXml, style) match
-          case Right(result) => result
-          case Left(e) => throw new Exception(s"Failed to add style: ${e.message}")
-        val patches = targetCells.map { ref =>
-          ref -> StreamingTransform.CellPatch.SetStyle(newStyleId)
-        }.toMap
-        (updatedStyles, patches, 1)
+        val (updated, id) = StylePatcher
+          .addStyle(stylesXml, style)
+          .fold(e => throw new Exception(s"Failed to add style: ${e.message}"), identity)
+        (updated, StreamingTransform.RangeStyles(range, Map.empty, Some(id)))
       else
-        // Merge mode: Two-pass approach
-        // Pass 1: Scan existing style IDs for cells in range
-        val normalizedWorksheetPath = normalizeWorksheetPath(worksheetPath)
-        val worksheetEntry = zipFile.getEntry(normalizedWorksheetPath)
-        if worksheetEntry == null then
-          throw new Exception(s"Worksheet not found: $normalizedWorksheetPath")
-
-        val existingStyles = StreamingTransform.scanExistingStyles(
-          zipFile.getInputStream(worksheetEntry),
-          targetCells
-        )
-
-        // Group cells by existing style ID for efficient style creation
-        val cellsByStyleId = existingStyles.groupBy(_._2)
-
-        // For each unique existing style, merge and add to styles.xml
-        var currentStylesXml = stylesXml
-        val styleIdMapping = mutable.Map[Int, Int]() // oldStyleId -> newStyleId
-        var stylesAdded = 0
-
-        cellsByStyleId.keys.foreach { oldStyleId =>
-          val existingStyle = StylePatcher.getStyle(currentStylesXml, oldStyleId) match
-            case Right(opt) => opt.getOrElse(CellStyle.default)
-            case Left(e) => throw new Exception(s"Failed to get style: ${e.message}")
-          val mergedStyle = StylePatcher.mergeStyles(existingStyle, style)
-
-          val (updated, newId) = StylePatcher.addStyle(currentStylesXml, mergedStyle) match
-            case Right(result) => result
-            case Left(e) => throw new Exception(s"Failed to add merged style: ${e.message}")
-          currentStylesXml = updated
-          styleIdMapping(oldStyleId) = newId
-          stylesAdded += 1
+        val name = normalizeWorksheetPath(worksheetPath)
+        val entry = Option(archive.getEntry(name))
+          .getOrElse(throw new Exception(s"Worksheet not found: $name"))
+        val ids = StreamingTransform.scanStyleIds(archive.getInputStream(entry), range)
+        val (updated, remap) = ids.foldLeft((stylesXml, Map.empty[Int, Int])) {
+          case ((xml, mapping), oldId) =>
+            val existing = StylePatcher
+              .getStyle(xml, oldId)
+              .fold(e => throw new Exception(s"Failed to get style: ${e.message}"), identity)
+            val merged = StylePatcher.mergeStyles(existing.getOrElse(CellStyle.default), style)
+            val (next, id) = StylePatcher
+              .addStyle(xml, merged)
+              .fold(e => throw new Exception(s"Failed to add merged style: ${e.message}"), identity)
+            (next, mapping.updated(oldId, id))
         }
-
-        // Build patches using the mapping
-        val patches = targetCells.map { ref =>
-          val oldStyleId = existingStyles.getOrElse(ref, 0)
-          val newStyleId = styleIdMapping.getOrElse(
-            oldStyleId, {
-              // Cell not in scan results - use style for default (0)
-              if !styleIdMapping.contains(0) then
-                val mergedStyle = StylePatcher.mergeStyles(CellStyle.default, style)
-                val (updated, newId) = StylePatcher.addStyle(currentStylesXml, mergedStyle) match
-                  case Right(result) => result
-                  case Left(e) =>
-                    throw new Exception(s"Failed to add default merged style: ${e.message}")
-                currentStylesXml = updated
-                styleIdMapping(0) = newId
-                stylesAdded += 1
-              styleIdMapping(0)
-            }
-          )
-          ref -> StreamingTransform.CellPatch.SetStyle(newStyleId)
-        }.toMap
-
-        (currentStylesXml, patches, stylesAdded)
-    finally zipFile.close()
+        (updated, StreamingTransform.RangeStyles(range, remap, None))
+    }
 
   /**
-   * Transform ZIP file, copying unchanged entries and transforming styles + worksheet.
+   * SAX closes its input, so shield the archive and flush the worksheet buffer before closing the
+   * ZIP entry. Only non-metadata edits in the first 10k rows of a >1 MB worksheet may splice. A ZIP
+   * data descriptor can leave the size unknown until EOF. Probe a fixed prefix once in that case,
+   * then feed the same bytes to the parser before continuing straight from the entry.
    */
-  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-  private def transformZip(
-    source: Path,
-    output: Path,
-    worksheetPath: String,
-    stylesXml: String,
-    patches: Map[ARef, StreamingTransform.CellPatch]
-  ): Unit =
-    val normalizedWorksheetPath = normalizeWorksheetPath(worksheetPath)
-
-    // Use temp file for atomic write (prevents corruption if source == output)
-    val parent = Option(output.getParent).getOrElse(Path.of("."))
-    val tempPath = JFiles.createTempFile(parent, ".xl-stream-", ".tmp")
-
-    try
-      val zipIn = new ZipInputStream(new FileInputStream(source.toFile))
-      val zipOut = new ZipOutputStream(new FileOutputStream(tempPath.toFile))
-      zipOut.setLevel(1) // Match Excel's compression level
-
-      try
-        var entry = zipIn.getNextEntry
-        while entry != null do
-          val entryName = entry.getName
-
-          if entryName == "xl/styles.xml" then
-            // Write patched styles.xml
-            writeEntry(zipOut, entryName, stylesXml.getBytes(StandardCharsets.UTF_8))
-            zipIn.closeEntry()
-          else if entryName == normalizedWorksheetPath then
-            // Transform worksheet with streaming
-            val transformed = transformWorksheetEntry(zipIn, patches)
-            writeEntry(zipOut, entryName, transformed)
-            zipIn.closeEntry()
-          else
-            // Copy unchanged entry
-            copyEntryDroppingCalcChain(zipIn, zipOut, entry)
-
-          entry = zipIn.getNextEntry
-      finally
-        zipIn.close()
-        zipOut.close()
-
-      // Atomic rename
-      OutputFileMode.prepare(tempPath, output) // GH-868: umask mode, or the replaced file's
-      try
-        JFiles.move(
-          tempPath,
-          output,
-          java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-          java.nio.file.StandardCopyOption.ATOMIC_MOVE
-        )
-      catch
-        case _: java.nio.file.AtomicMoveNotSupportedException =>
-          JFiles.move(tempPath, output, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-    catch
-      case e: Exception =>
-        JFiles.deleteIfExists(tempPath)
-        throw e
-
-  /**
-   * Transform ZIP file without modifying styles.xml.
-   *
-   * Used for value-only transforms where no style changes are needed.
-   */
-  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-  private def transformZipNoStyleChanges(
-    source: Path,
-    output: Path,
-    worksheetPath: String,
-    patches: Map[ARef, StreamingTransform.CellPatch]
-  ): Unit =
-    val normalizedWorksheetPath = normalizeWorksheetPath(worksheetPath)
-
-    // Use temp file for atomic write (prevents corruption if source == output)
-    val parent = Option(output.getParent).getOrElse(Path.of("."))
-    val tempPath = JFiles.createTempFile(parent, ".xl-stream-", ".tmp")
-
-    try
-      val zipIn = new ZipInputStream(new FileInputStream(source.toFile))
-      val zipOut = new ZipOutputStream(new FileOutputStream(tempPath.toFile))
-      zipOut.setLevel(1) // Match Excel's compression level
-
-      try
-        var entry = zipIn.getNextEntry
-        while entry != null do
-          val entryName = entry.getName
-
-          if entryName == normalizedWorksheetPath then
-            // Transform worksheet with streaming
-            val transformed = transformWorksheetEntry(zipIn, patches)
-            writeEntry(zipOut, entryName, transformed)
-            zipIn.closeEntry()
-          else
-            // Copy unchanged entry (including styles.xml)
-            copyEntryDroppingCalcChain(zipIn, zipOut, entry)
-
-          entry = zipIn.getNextEntry
-      finally
-        zipIn.close()
-        zipOut.close()
-
-      // Atomic rename
-      OutputFileMode.prepare(tempPath, output) // GH-868: umask mode, or the replaced file's
-      try
-        JFiles.move(
-          tempPath,
-          output,
-          java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-          java.nio.file.StandardCopyOption.ATOMIC_MOVE
-        )
-      catch
-        case _: java.nio.file.AtomicMoveNotSupportedException =>
-          JFiles.move(tempPath, output, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-    catch
-      case e: Exception =>
-        JFiles.deleteIfExists(tempPath)
-        throw e
-
-  private val bufferSize = 64 * 1024
-
-  /**
-   * A metadata rewrite must reach the worksheet tail (e.g. existing merges). Let SAX pull directly
-   * from the current ZIP entry, whose EOF is a hard boundary. The parser closes its input even at
-   * normal EOF, so shield the archive from close. Batch the XML writer's many tiny writes before
-   * compression and drain that buffer before moving to the next entry.
-   */
-  private def transformWorksheetEntryWithMetadata(
+  private def transformWorksheetEntry(
     zipIn: ZipInputStream,
     zipOut: ZipOutputStream,
-    name: String,
+    source: ZipEntry,
     patches: Map[ARef, StreamingTransform.CellPatch],
-    worksheetMetadata: StreamingTransform.WorksheetMetadata
+    metadata: Option[StreamingTransform.WorksheetMetadata],
+    styles: Option[StreamingTransform.RangeStyles]
   ): Unit =
     val input = new FilterInputStream(zipIn):
       override def close(): Unit = ()
     val output = new BufferedOutputStream(zipOut, bufferSize)
-    val entry = new ZipEntry(name)
+    val entry = new ZipEntry(source.getName)
     entry.setTime(0L)
     entry.setMethod(ZipEntry.DEFLATED)
     zipOut.putNextEntry(entry)
-    StreamingTransform.transformWorksheetWithMetadata(input, output, patches, worksheetMetadata)
+
+    val threshold = 1000000
+    val early =
+      if metadata.isDefined then None
+      else
+        styles
+          .map(_.range.rowEnd.index1)
+          .orElse(StreamingTransform.analyzePatches(patches).map(_.maxRow))
+          .filter(_ < 10000)
+    val (body, abortAfter) =
+      if early.isEmpty || source.getSize > threshold then (input, early)
+      else if source.getSize >= 0 then (input, None)
+      else
+        val head = input.readNBytes(threshold + 1)
+        val replay = new SequenceInputStream(new ByteArrayInputStream(head), input)
+        (replay, early.filter(_ => head.length > threshold))
+
+    StreamingTransform.transformRows(
+      body,
+      output,
+      patches,
+      metadata.getOrElse(StreamingTransform.WorksheetMetadata()),
+      styles,
+      abortAfter,
+      splice = true
+    )
     output.flush()
     zipOut.closeEntry()
     zipIn.closeEntry()
-
-  /**
-   * Transform worksheet entry using streaming transform with early-abort optimization.
-   *
-   * For patches targeting only early rows, this aborts SAX parsing after processing target rows and
-   * splices the remaining bytes directly (mergeCells, pageMargins, etc.).
-   *
-   * This path retains the original bytes so the early-abort transform can splice its suffix.
-   */
-  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-  private def transformWorksheetEntry(
-    zipIn: ZipInputStream,
-    patches: Map[ARef, StreamingTransform.CellPatch]
-  ): Array[Byte] =
-    // Read entry into buffer first (SAX doesn't work well with ZipInputStream)
-    val entryBuffer = new ByteArrayOutputStream()
-    val buffer = new Array[Byte](8192)
-    var read = zipIn.read(buffer)
-    while read != -1 do
-      entryBuffer.write(buffer, 0, read)
-      read = zipIn.read(buffer)
-
-    val entryBytes = entryBuffer.toByteArray
-
-    // Use early-abort optimization for large files with patches in early rows
-    val analysis = StreamingTransform.analyzePatches(patches)
-    val useEarlyAbort = analysis.exists { a =>
-      // Only use early abort if:
-      // 1. File is large enough (>1MB decompressed)
-      // 2. Max target row is early in the file (rough heuristic: max row < 10000)
-      entryBytes.length > 1_000_000 && a.maxRow < 10_000
-    }
-
-    if useEarlyAbort then transformWorksheetEntryWithEarlyAbort(entryBytes, patches)
-    else
-      // Standard full transform
-      val entryIn = new ByteArrayInputStream(entryBytes)
-      val baos = new ByteArrayOutputStream()
-      StreamingTransform.transformWorksheet(entryIn, baos, patches)
-      baos.toByteArray
-
-  /**
-   * Transform worksheet entry with early-abort optimization.
-   *
-   * Uses byte splicing to avoid parsing rows after the target range:
-   *
-   * ```
-   * Input:  <sheetData>...<row r="1">TRANSFORM</row><row r="2">...</row>...</sheetData><mergeCells>...
-   * Output: <sheetData>...<row r="1">MODIFIED</row><row r="2">...</row>...</sheetData><mergeCells>...
-   *         └────── SAX transform ──────┘└─────────── byte splice from original ──────────────────┘
-   * ```
-   *
-   * The SAX transform handles rows up to the target range, then aborts. Remaining rows are copied
-   * directly from the original bytes, preserving them without parsing.
-   */
-  @SuppressWarnings(
-    Array(
-      "org.wartremover.warts.Var",
-      "org.wartremover.warts.While",
-      "org.wartremover.warts.Return"
-    )
-  )
-  private def transformWorksheetEntryWithEarlyAbort(
-    entryBytes: Array[Byte],
-    patches: Map[ARef, StreamingTransform.CellPatch]
-  ): Array[Byte] =
-    // Use early-abort transform
-    val result = StreamingTransform.transformWorksheetWithEarlyAbort(entryBytes, patches)
-
-    if result.aborted then
-      // Find the start of the row where we aborted in original bytes
-      // Try common patterns: <row r="N" or <row  r="N" (with space/newline)
-      val rowPatterns = Seq(
-        s"""<row r="${result.abortedAtRow}"""",
-        s"""<row  r="${result.abortedAtRow}"""" // Sometimes has extra whitespace
-      ).map(_.getBytes(StandardCharsets.UTF_8))
-
-      val rowStartPosition = rowPatterns.view.flatMap(p => indexOfBytes(entryBytes, p)).headOption
-
-      rowStartPosition match
-        case Some(spliceFrom) =>
-          // Splice: transformed prefix + original from aborted row to end
-          val output = new ByteArrayOutputStream(entryBytes.length)
-          output.write(result.outputBytes)
-          output.write(entryBytes, spliceFrom, entryBytes.length - spliceFrom)
-          output.toByteArray
-        case None =>
-          // Can't find row - fall back to full transform
-          val entryIn = new ByteArrayInputStream(entryBytes)
-          val baos = new ByteArrayOutputStream()
-          StreamingTransform.transformWorksheet(entryIn, baos, patches)
-          baos.toByteArray
-    else
-      // No early abort - use full transform result
-      result.outputBytes
-
-  /**
-   * Find index of byte sequence in array.
-   *
-   * Uses naive search - sufficient for our use case where pattern is short and appears early in
-   * large files.
-   */
-  @SuppressWarnings(
-    Array(
-      "org.wartremover.warts.Var",
-      "org.wartremover.warts.While",
-      "org.wartremover.warts.Return"
-    )
-  )
-  private def indexOfBytes(haystack: Array[Byte], needle: Array[Byte]): Option[Int] =
-    if needle.isEmpty || haystack.length < needle.length then return None
-
-    val end = haystack.length - needle.length
-    var i = 0
-    while i <= end do
-      var j = 0
-      var matches = true
-      while j < needle.length && matches do
-        if haystack(i + j) != needle(j) then matches = false
-        j += 1
-      if matches then return Some(i)
-      i += 1
-    None
 
   private def normalizeWorksheetPath(path: String): String =
     val trimmed = if path.startsWith("/") then path.drop(1) else path
