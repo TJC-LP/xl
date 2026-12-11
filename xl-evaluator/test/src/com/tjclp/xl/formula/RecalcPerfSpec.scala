@@ -366,6 +366,30 @@ class RecalcPerfSpec extends FunSuite:
     assertEquals(counted(infallible = false), Vector(3L * n, 2L * n))
   }
 
+  // A whole column against a whole row is 17 billion positions. The lazy fill validates every
+  // position before it hands the array out, so without a size check this walked them all (hours);
+  // main refuses such a box up front, and so does the lazy path.
+  test("#735: a whole column crossed with a whole row through IF or CHOOSE is refused fast") {
+    List(
+      "=IF(ROW(A:A)>0,COLUMN(1:1),0)",
+      "=CHOOSE(1+(ROW(A:A)>0),COLUMN(1:1),0)",
+      "=IF(ROW(A:A)>0,MOD(COLUMN(1:1),2),0)",
+      // a lifted call that replays lazily (#1177) takes the same branch
+      "=MOD(ROW(A:A),COLUMN(1:1))",
+      "=ABS(ROW(A:A)-COLUMN(1:1))"
+    ).foreach { text =>
+      val parsed = FormulaParser.parse(text).fold(e => fail(e.toString), identity)
+      val started = System.nanoTime()
+      val result =
+        Evaluator.arrayInstance.eval(parsed, template, Clock.system, Some(Workbook(template)), None)
+      val millis = (System.nanoTime() - started) / 1000000
+      result match
+        case Left(err) => assert(err.toString.contains("exceeds"), s"$text: $err")
+        case Right(_) => fail(s"$text: expected the box to be refused")
+      assert(millis < 5000, s"$text took $millis ms to refuse")
+    }
+  }
+
   test("GH-736: finite reference arithmetic observes blank padding and full constant alignment") {
     val sheet = Sheet(SheetName.unsafe("Small")).put(ref"A2", num(BigDecimal(2)))
     val array = templateArray(sheet, "=INDEX(A2:A5,0)+{10;20;30;40}")

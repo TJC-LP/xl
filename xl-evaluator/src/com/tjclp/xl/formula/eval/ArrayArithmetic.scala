@@ -954,8 +954,12 @@ object ArrayArithmetic:
       // Validate in row-major order, just like computeBox. Known-pure operators may then
       // recompute a cell without storing the full result; public callbacks never enter here.
       def value(r: Int, c: Int) = elem(operands.map(op => getWithBroadcastCV(op, r, c)))
+      // a whole column against a whole row is 17 billion positions: refuse before any walk,
+      // whether or not the call can fail (an infallible fill is still read cell by cell later)
       val failure =
-        if infallible then None
+        if outCells > ArrayResult.MaxBoxCells then
+          Some(ArrayResult.tooLarge("array operation", outRows.toLong, outCols.toLong))
+        else if infallible then None
         else
           (0 until outRows).iterator
             .flatMap { r =>
