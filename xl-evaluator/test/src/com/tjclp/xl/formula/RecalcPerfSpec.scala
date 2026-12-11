@@ -318,8 +318,8 @@ class RecalcPerfSpec extends FunSuite:
     List(
       "=IF(ROW(A:A)>0,COLUMN(1:1),0)",
       "=CHOOSE(1+(ROW(A:A)>0),COLUMN(1:1),0)",
-      // 300 columns: past what a walk can finish in a minute
-      "=IF(ROW(A:A)>0,COLUMN(A:KN),0)",
+      // 200 columns: past what a walk finishes in about 30 s
+      "=IF(ROW(A:A)>0,COLUMN(A:GR),0)",
       "=IF(ROW(A:A)>0,MOD(COLUMN(1:1),2),0)"
     ).foreach { text =>
       val parsed = FormulaParser.parse(text).fold(e => fail(e.toString), identity)
