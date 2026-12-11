@@ -3,7 +3,8 @@ package com.tjclp.xl.io.streaming
 import com.tjclp.xl.styles.font.FontScript
 
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream, InputStream, OutputStream}
-import org.xml.sax.{Attributes, InputSource}
+import org.xml.sax.{Attributes, InputSource, Locator}
+import org.xml.sax.ext.Locator2
 import org.xml.sax.helpers.DefaultHandler
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
 import com.tjclp.xl.cells.{CellValue, FormulaKind}
@@ -20,7 +21,7 @@ import com.tjclp.xl.styles.font.Underline
 import scala.collection.mutable
 
 /**
- * SAX→StAX streaming transformer for O(1) memory worksheet modifications.
+ * SAX→StAX streaming transformer for worksheet modifications.
  *
  * This transformer reads worksheet XML via SAX parser and emits to StAX writer, modifying only
  * cells in the target range. All other content passes through unchanged.
@@ -30,7 +31,7 @@ import scala.collection.mutable
  *   - Value changes (text, number, boolean, formula)
  *   - Combined style + value changes
  *
- * Memory: O(1) - no cell data buffered, only current element state
+ * Memory includes the supplied patches and metadata, their indexes, and the current XML element.
  */
 object StreamingTransform:
 
@@ -106,12 +107,11 @@ object StreamingTransform:
   final case class PatchAnalysis(minRow: Int, maxRow: Int, patchCount: Int)
 
   /** Analyze patches to determine row bounds for early abort optimization. */
-  @SuppressWarnings(Array("org.wartremover.warts.IterableOps"))
   def analyzePatches(patches: Map[ARef, CellPatch]): Option[PatchAnalysis] =
-    if patches.isEmpty then None
-    else
-      val rows = patches.keys.map(_.row.index1).toSeq
-      Some(PatchAnalysis(rows.min, rows.max, patches.size))
+    for
+      first <- patches.keysIterator.map(_.row.index1).minOption
+      last <- patches.keysIterator.map(_.row.index1).maxOption
+    yield PatchAnalysis(first, last, patches.size)
 
   /**
    * Exception signaling early abort during write transform.
@@ -122,12 +122,17 @@ object StreamingTransform:
   private[streaming] final class EarlyAbortWrite(val abortedAtRow: Int)
       extends RuntimeException(null, null, false, false)
 
-  /** Minimum rows in file to enable early abort (overhead not worth it for small files) */
-  private val earlyAbortRowThreshold = 1000
+  /** A contiguous style edit, including empty positions. Keep one remap per source style. */
+  private[streaming] final case class RangeStyles(
+    range: CellRange,
+    remap: Map[Int, Int],
+    replacement: Option[Int]
+  ):
+    val rows: Range = range.rowStart.index1 to range.rowEnd.index1
+    val cols: Range = range.colStart.index0 to range.colEnd.index0
 
-  // ========== Shared Utility Functions ==========
-  // These functions are extracted to reduce code duplication between
-  // TransformHandler and EarlyAbortTransformHandler.
+    def patch(style: Int): CellPatch =
+      CellPatch.SetStyle(replacement.orElse(remap.get(style)).getOrElse(0))
 
   /** Determine OOXML cell type for a CellValue */
   private[streaming] def cellTypeForValue(value: CellValue): String =
@@ -292,7 +297,7 @@ object StreamingTransform:
   /**
    * Transform worksheet XML, applying patches to target cells.
    *
-   * Streams input→output with O(1) memory, modifying only cells in the patches map.
+   * Streams input→output in bounded buffers, modifying only cells in the patches map.
    *
    * @param input
    *   Source worksheet XML stream
@@ -311,7 +316,7 @@ object StreamingTransform:
   /**
    * Transform worksheet XML, applying cell patches and worksheet metadata.
    *
-   * Streams input→output with O(1) memory, modifying:
+   * Streams input→output in bounded buffers, modifying:
    *   - Cell values and styles (from patches map)
    *   - Column definitions (injected before sheetData)
    *   - Merged cell ranges (injected after sheetData)
@@ -332,16 +337,34 @@ object StreamingTransform:
     patches: Map[ARef, CellPatch],
     worksheetMetadata: WorksheetMetadata
   ): Unit =
+    transformRows(input, output, patches, worksheetMetadata, None, None, splice = false)
+    ()
+
+  /** SAX owns the parse and chooses the cut. Only the ZIP path requests raw tail copying. */
+  private[streaming] def transformRows(
+    input: InputStream,
+    output: OutputStream,
+    patches: Map[ARef, CellPatch],
+    metadata: WorksheetMetadata,
+    styles: Option[RangeStyles],
+    abortAfter: Option[Int],
+    splice: Boolean
+  ): Option[Int] =
     val writer = StaxSaxWriter.create(output)
-    val handler = new TransformHandler(writer, patches, worksheetMetadata)
-
-    // GH-350: shared XXE hardening + benign-doctype strip, matching the in-memory parseSafe path
+    // GH-350: strip the benign prolog before tracking read-ahead. All row bytes are unchanged.
+    val source = XmlSecurity.stripLeadingDoctypeStream(input)
+    val probe = Option.when(splice && abortAfter.isDefined)(new WorksheetSpliceInput(source))
+    val handler = new TransformHandler(writer, patches, metadata, styles, abortAfter, probe)
     val parser = XmlSecurity.secureSaxParserFactory().newSAXParser()
-
-    // Note: Caller is responsible for closing input stream.
-    // When used with ZipInputStream, the entry is managed by the caller.
-    parser.parse(InputSource(XmlSecurity.stripLeadingDoctypeStream(input)), handler)
-    writer.flush()
+    try
+      parser.parse(InputSource(probe.getOrElse(source)), handler)
+      writer.flush()
+      None
+    catch
+      case e: EarlyAbortWrite =>
+        writer.flush()
+        probe.foreach(_.writeSuffix(output))
+        Some(e.abortedAtRow)
 
   /**
    * Result of early-abort transform operation.
@@ -362,9 +385,8 @@ object StreamingTransform:
   /**
    * Transform worksheet XML with early-abort optimization.
    *
-   * For patches targeting only early rows in a large file, this aborts SAX parsing after processing
-   * all target rows and finding the end of sheetData section. The remaining bytes (mergeCells,
-   * pageMargins, etc.) are spliced directly without parsing.
+   * This byte-array API returns the transformed prefix ending immediately before the first row past
+   * the last target. The ZIP path uses the same handler with stream inputs and outputs.
    *
    * @param entryBytes
    *   Source worksheet XML as byte array
@@ -383,31 +405,17 @@ object StreamingTransform:
         EarlyAbortResult(entryBytes, aborted = false, abortedAtRow = 0)
 
       case Some(analysis) =>
-        // Use early abort only if targeting early rows
-        // (not worth it if patches are in the last 20% of file)
         val baos = new ByteArrayOutputStream()
-        val writer = StaxSaxWriter.create(baos)
-        val handler = new EarlyAbortTransformHandler(writer, patches, analysis.maxRow)
-
-        // GH-350: hardened parser + doctype strip; the splice below pattern-matches on the
-        // ORIGINAL entryBytes, so stripping the parse input cannot skew it
-        val parser = XmlSecurity.secureSaxParserFactory().newSAXParser()
-
-        try
-          parser.parse(
-            InputSource(
-              XmlSecurity.stripLeadingDoctypeStream(new ByteArrayInputStream(entryBytes))
-            ),
-            handler
-          )
-          writer.flush()
-          // Full parse completed - no early abort
-          EarlyAbortResult(baos.toByteArray, aborted = false, abortedAtRow = 0)
-        catch
-          case e: EarlyAbortWrite =>
-            // Early abort triggered - need to splice remaining bytes from aborted row
-            writer.flush()
-            EarlyAbortResult(baos.toByteArray, aborted = true, abortedAtRow = e.abortedAtRow)
+        val row = transformRows(
+          new ByteArrayInputStream(entryBytes),
+          baos,
+          patches,
+          WorksheetMetadata(),
+          None,
+          Some(analysis.maxRow),
+          splice = false
+        )
+        EarlyAbortResult(baos.toByteArray, row.isDefined, row.getOrElse(0))
 
   /**
    * Pre-scan worksheet to collect existing style IDs for cells in range.
@@ -426,16 +434,36 @@ object StreamingTransform:
     range: Set[ARef]
   ): Map[ARef, Int] =
     val result = mutable.Map[ARef, Int]()
-    val handler = new StyleScanHandler(range, result)
-
-    // GH-350: shared XXE hardening + benign-doctype strip, matching the in-memory parseSafe path
-    val parser = XmlSecurity.secureSaxParserFactory().newSAXParser()
-
-    try parser.parse(InputSource(XmlSecurity.stripLeadingDoctypeStream(input)), handler)
-    finally
-      scala.util.Try(input.close()) // Log-worthy but not fatal; stream may already be closed
-
+    scanStyles(input) { (ref, style) =>
+      if range.contains(ref) then result(ref) = style
+    }
     result.toMap
+
+  /** A style pass needs just the distinct xf IDs, including 0 if the range contains gaps. */
+  @SuppressWarnings(Array("org.wartremover.warts.Var"))
+  private[streaming] def scanStyleIds(input: InputStream, range: CellRange): Vector[Int] =
+    val ids = mutable.Set.empty[Int]
+    var count = 0L
+    scanStyles(input) { (ref, style) =>
+      if range.contains(ref) then
+        ids += style
+        // A duplicate cell must not hide a missing position later in the range.
+        val row = ref.row.index0 - range.rowStart.index0
+        val col = ref.col.index0 - range.colStart.index0
+        if row.toLong * range.width + col == count then count += 1
+    }
+    // The default for implicit cells is appended after all styles found in the file.
+    val ordered = ids.toVector.sorted
+    if count < range.cellCount && !ids.contains(0) then ordered :+ 0 else ordered
+
+  private def scanStyles(input: InputStream)(visit: (ARef, Int) => Unit): Unit =
+    val parser = XmlSecurity.secureSaxParserFactory().newSAXParser()
+    try
+      parser.parse(
+        InputSource(XmlSecurity.stripLeadingDoctypeStream(input)),
+        new StyleScanHandler(visit)
+      )
+    finally scala.util.Try(input.close())
 
   /**
    * GH-935 review 2: what a streamed merge must know about a worksheet, from one SAX pass: the
@@ -523,69 +551,80 @@ object StreamingTransform:
   private class TransformHandler(
     writer: SaxWriter,
     patches: Map[ARef, CellPatch],
-    worksheetMetadata: WorksheetMetadata = WorksheetMetadata()
+    worksheetMetadata: WorksheetMetadata,
+    styles: Option[RangeStyles],
+    abortAfter: Option[Int],
+    probe: Option[WorksheetSpliceInput]
   ) extends DefaultHandler:
 
-    private var inDocument = false
-    private var currentCellRef: Option[String] = None
     private var currentPatch: Option[CellPatch] = None
-    private var pendingCharacters: StringBuilder = new StringBuilder
+    private val pendingCharacters = new StringBuilder
     private var depth = 0
     private var cellDepth = 0 // Depth when we entered a patched cell
     private var skipContent = false // Skip content for value-patched cells
     private var contentWritten = false // Have we written replacement content?
 
-    private val patchesByRow: Map[Int, Map[Int, CellPatch]] =
-      patches.toSeq
-        .groupBy { case (ref, _) => ref.row.index1 }
+    private val patchesByRow: Map[Int, Vector[Int]] =
+      patches.keysIterator.toVector
+        .groupMap(_.row.index1)(_.col.index0)
         .view
-        .mapValues(entries => entries.map { case (ref, patch) => ref.col.index0 -> patch }.toMap)
+        .mapValues(_.sorted)
         .toMap
-    private val sortedPatchRows: Vector[Int] = patchesByRow.keys.toVector.sorted
+    private val sortedPatchRows: IndexedSeq[Int] =
+      styles.fold[IndexedSeq[Int]](patchesByRow.keys.toVector.sorted)(_.rows)
+    private def patchColumns(row: Int): IndexedSeq[Int] =
+      styles match
+        case Some(plan) if plan.rows.contains(row) => plan.cols
+        case Some(_) => Vector.empty
+        case None => patchesByRow.getOrElse(row, Vector.empty)
+    private def missingPatch(ref: ARef): Option[CellPatch] =
+      styles match
+        case Some(plan) => Some(plan.patch(0))
+        case None => patches.get(ref)
     private var nextPatchRowPos = 0
 
     private var inSheetData = false
     private var inRow = false
     private var currentRowIndex = 0
     private var lastSourceRowIndex = 0
-    private var currentRowPatches: Map[Int, CellPatch] = Map.empty
-    private var currentRowPatchCols: Vector[Int] = Vector.empty
+    private var currentRowPatchCols: IndexedSeq[Int] = Vector.empty
     private var nextPatchColPos = 0
 
     // Track namespaces for proper emission
-    private val namespaceBindings = mutable.Map[String, String]()
     private val pendingNamespaces = mutable.ListBuffer[(String, String)]()
 
     // Worksheet metadata state
     private val hasColumnsToInject = worksheetMetadata.columns.nonEmpty
     private val hasMergesToInject =
       worksheetMetadata.addMerges.nonEmpty || worksheetMetadata.removeMerges.nonEmpty
-    private var sawOriginalCols = false
     // GH-1004: the source's <sheetFormatPr> defaults (it precedes <cols>), for unsized <col>s
     private var sourceDefaultColWidth: Option[Double] = None
     private var sourceBaseColWidth: Option[Int] = None
     private var inOriginalCols = false
-    private var colsDepth = 0
-    private var sawMergeCells = false
     private var inMergeCells = false
-    private var mergeCellsDepth = 0
-    private val existingMerges = mutable.Set[CellRange]()
+    private var locator: Option[Locator2] = None
+    private var tryAbort = abortAfter.isDefined
+    override def setDocumentLocator(location: Locator): Unit =
+      location match
+        case l: Locator2 => locator = Some(l)
+        case _ => ()
+
+    private def canSplice(row: Int): Boolean =
+      probe.forall { p =>
+        // The generated prefix is UTF-8. Other encodings require a full transcode.
+        locator.flatMap(l => Option(l.getEncoding)).exists(_.equalsIgnoreCase("UTF-8")) &&
+        p.atRow(row)
+      }
 
     override def startDocument(): Unit =
       writer.startDocument()
-      inDocument = true
 
     override def endDocument(): Unit =
       writer.endDocument()
       writer.flush()
-      inDocument = false
 
     override def startPrefixMapping(prefix: String, uri: String): Unit =
-      namespaceBindings(prefix) = uri
       pendingNamespaces += ((prefix, uri))
-
-    override def endPrefixMapping(prefix: String): Unit =
-      namespaceBindings.remove(prefix)
 
     override def startElement(
       uri: String,
@@ -593,23 +632,16 @@ object StreamingTransform:
       qName: String,
       attributes: Attributes
     ): Unit =
+      if tryAbort then probe.foreach(_.nextElement())
       flushCharacters()
       depth += 1
 
-      // If we're skipping content inside a value-patched cell, don't emit child elements
-      if skipContent && depth > cellDepth then return
-
-      // Skip original cols if we're replacing with our own
-      if inOriginalCols && depth > colsDepth then return
-
-      // Track and skip original mergeCells if we're rebuilding it
-      if inMergeCells then
-        if localName == "mergeCell" then
-          // Collect existing merge refs
-          Option(attributes.getValue("ref")).foreach { refStr =>
-            CellRange.parse(refStr).toOption.foreach(existingMerges += _)
-          }
-        return // Skip all mergeCells content - we'll rebuild it
+      // The caller supplies the final merge set, emitted at the end of sheetData.
+      // Drop declarations belonging to skipped elements instead of accumulating them
+      // and leaking them into the next element that is actually written.
+      if (skipContent && depth > cellDepth) || inOriginalCols || inMergeCells then
+        pendingNamespaces.clear()
+        return
 
       if localName == "sheetFormatPr" then
         sourceDefaultColWidth =
@@ -618,11 +650,10 @@ object StreamingTransform:
 
       localName match
         case "cols" =>
-          sawOriginalCols = true
           if hasColumnsToInject then
             // Skip original cols - we'll inject our own before sheetData
             inOriginalCols = true
-            colsDepth = depth
+            pendingNamespaces.clear()
           else
             // Pass through original cols
             if uri.nonEmpty then writer.startElement(qName, uri) else writer.startElement(qName)
@@ -645,9 +676,11 @@ object StreamingTransform:
           lastSourceRowIndex = rowIndex
           if inSheetData then
             emitMissingRowsBefore(rowIndex)
+            if tryAbort && abortAfter.exists(rowIndex > _) then
+              tryAbort = false
+              if canSplice(rowIndex) then throw new EarlyAbortWrite(rowIndex)
             currentRowIndex = rowIndex
-            currentRowPatches = patchesByRow.getOrElse(rowIndex, Map.empty)
-            currentRowPatchCols = currentRowPatches.keys.toVector.sorted
+            currentRowPatchCols = patchColumns(rowIndex)
             nextPatchColPos = 0
             inRow = true
             if nextPatchRowPos < sortedPatchRows.size &&
@@ -662,11 +695,10 @@ object StreamingTransform:
           writeRowAttributes(attributes, rowProps)
 
         case "mergeCells" =>
-          sawMergeCells = true
           if hasMergesToInject then
             // Skip original mergeCells - we'll rebuild it after sheetData
             inMergeCells = true
-            mergeCellsDepth = depth
+            pendingNamespaces.clear()
           else
             // Pass through original mergeCells
             if uri.nonEmpty then writer.startElement(qName, uri) else writer.startElement(qName)
@@ -683,11 +715,15 @@ object StreamingTransform:
               emitMissingCellsBefore(ref.col.index0)
               consumeCurrentCellIfPatched(ref.col.index0)
           }
-          currentCellRef = cellRef
 
           // Parse cell reference and check for patch
           val patch = parsedRef.flatMap { ref =>
-            val explicit = patches.get(ref)
+            val explicit = styles match
+              case Some(plan) if plan.range.contains(ref) =>
+                Some(
+                  plan.patch(Option(attributes.getValue("s")).flatMap(_.toIntOption).getOrElse(0))
+                )
+              case _ => patches.get(ref)
             if worksheetMetadata.clearContents.exists(_.contains(ref)) then
               explicit match
                 case Some(CellPatch.SetStyle(id)) =>
@@ -778,17 +814,13 @@ object StreamingTransform:
 
       // Skip original cols we're replacing
       if inOriginalCols then
-        if localName == "cols" then
-          inOriginalCols = false
-          colsDepth = 0
+        if localName == "cols" then inOriginalCols = false
         depth -= 1
         return
 
       // Skip original mergeCells we're rebuilding
       if inMergeCells then
-        if localName == "mergeCells" then
-          inMergeCells = false
-          mergeCellsDepth = 0
+        if localName == "mergeCells" then inMergeCells = false
         depth -= 1
         return
 
@@ -809,8 +841,8 @@ object StreamingTransform:
       if localName == "sheetData" then
         emitRemainingRows()
         // Inject mergeCells after sheetData if we have merges
-        if hasMergesToInject || existingMerges.nonEmpty then
-          val finalMerges = (existingMerges.toSet ++ worksheetMetadata.addMerges) --
+        if hasMergesToInject then
+          val finalMerges = worksheetMetadata.addMerges --
             worksheetMetadata.removeMerges
           if finalMerges.nonEmpty then
             // Close sheetData first, then emit mergeCells
@@ -824,14 +856,12 @@ object StreamingTransform:
       depth -= 1
 
       if localName == "c" then
-        currentCellRef = None
         currentPatch = None
         skipContent = false
         cellDepth = 0
       if localName == "row" then
         inRow = false
         currentRowIndex = 0
-        currentRowPatches = Map.empty
         currentRowPatchCols = Vector.empty
         nextPatchColPos = 0
       if localName == "sheetData" then inSheetData = false
@@ -841,13 +871,21 @@ object StreamingTransform:
       if skipContent && depth > cellDepth then return
       if inOriginalCols then return
       if inMergeCells then return
-      pendingCharacters.appendAll(ch, start, length)
+      appendCharacters(ch, start, length)
 
     override def ignorableWhitespace(ch: Array[Char], start: Int, length: Int): Unit =
       if skipContent && depth > cellDepth then return
       if inOriginalCols then return
       if inMergeCells then return
+      appendCharacters(ch, start, length)
+
+    private def appendCharacters(ch: Array[Char], start: Int, length: Int): Unit =
       pendingCharacters.appendAll(ch, start, length)
+      // XML allows long runs of whitespace and text. Bound the UTF-8 encoder's
+      // scratch space without separating a surrogate pair split over SAX callbacks.
+      val size = pendingCharacters.length
+      if size >= 8192 && !Character.isHighSurrogate(pendingCharacters.charAt(size - 1)) then
+        flushCharacters()
 
     private def emitPendingNamespaces(): Unit =
       pendingNamespaces.foreach { case (prefix, nsUri) =>
@@ -885,7 +923,7 @@ object StreamingTransform:
       do
         val colIndex = currentRowPatchCols(nextPatchColPos)
         val ref = ARef.from1(colIndex + 1, currentRowIndex)
-        currentRowPatches.get(colIndex).foreach { patch =>
+        missingPatch(ref).foreach { patch =>
           writePatchedCell(ref, patch)
         }
         nextPatchColPos += 1
@@ -894,7 +932,7 @@ object StreamingTransform:
       while nextPatchColPos < currentRowPatchCols.size do
         val colIndex = currentRowPatchCols(nextPatchColPos)
         val ref = ARef.from1(colIndex + 1, currentRowIndex)
-        currentRowPatches.get(colIndex).foreach { patch =>
+        missingPatch(ref).foreach { patch =>
           writePatchedCell(ref, patch)
         }
         nextPatchColPos += 1
@@ -905,14 +943,13 @@ object StreamingTransform:
       then nextPatchColPos += 1
 
     private def writePatchedRow(rowIndex: Int): Unit =
-      val rowPatches = patchesByRow.getOrElse(rowIndex, Map.empty)
-      if rowPatches.nonEmpty then
+      val cols = patchColumns(rowIndex)
+      if cols.nonEmpty then
         writer.startElement("row")
         writer.writeAttribute("r", rowIndex.toString)
-        val cols = rowPatches.keys.toVector.sorted
         cols.foreach { colIndex =>
           val ref = ARef.from1(colIndex + 1, rowIndex)
-          writePatchedCell(ref, rowPatches(colIndex))
+          missingPatch(ref).foreach(patch => writePatchedCell(ref, patch))
         }
         writer.endElement()
 
@@ -1103,8 +1140,7 @@ object StreamingTransform:
    */
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private class StyleScanHandler(
-    targetRefs: Set[ARef],
-    result: mutable.Map[ARef, Int]
+    visit: (ARef, Int) => Unit
   ) extends DefaultHandler:
 
     override def startElement(
@@ -1116,372 +1152,7 @@ object StreamingTransform:
       if localName == "c" then
         Option(attributes.getValue("r")).foreach { refStr =>
           ARef.parse(refStr).toOption.foreach { ref =>
-            if targetRefs.contains(ref) then
-              val styleId = Option(attributes.getValue("s")).flatMap(_.toIntOption).getOrElse(0)
-              result(ref) = styleId
+            val styleId = Option(attributes.getValue("s")).flatMap(_.toIntOption).getOrElse(0)
+            visit(ref, styleId)
           }
         }
-
-  /**
-   * SAX handler that transforms worksheet XML with early-abort optimization.
-   *
-   * This handler extends the standard transform logic but tracks row indices. When we see a row
-   * past the maximum target row, we close the sheetData element and throw EarlyAbortWrite to abort
-   * parsing.
-   *
-   * The remaining bytes (mergeCells, pageMargins, etc.) are handled by the caller via byte
-   * splicing.
-   */
-  @SuppressWarnings(
-    Array(
-      "org.wartremover.warts.Var",
-      "org.wartremover.warts.While",
-      "org.wartremover.warts.Return"
-    )
-  )
-  private[streaming] class EarlyAbortTransformHandler(
-    writer: SaxWriter,
-    patches: Map[ARef, CellPatch],
-    maxTargetRow: Int
-  ) extends DefaultHandler:
-
-    private var inDocument = false
-    private var currentCellRef: Option[String] = None
-    private var currentPatch: Option[CellPatch] = None
-    private var pendingCharacters: StringBuilder = new StringBuilder
-    private var depth = 0
-    private var cellDepth = 0
-    private var skipContent = false
-    private var contentWritten = false
-
-    private val patchesByRow: Map[Int, Map[Int, CellPatch]] =
-      patches.toSeq
-        .groupBy { case (ref, _) => ref.row.index1 }
-        .view
-        .mapValues(entries => entries.map { case (ref, patch) => ref.col.index0 -> patch }.toMap)
-        .toMap
-    private val sortedPatchRows: Vector[Int] = patchesByRow.keys.toVector.sorted
-    private var nextPatchRowPos = 0
-
-    // Row tracking for early abort
-    private var currentRowIndex = 0
-    private var lastSourceRowIndex = 0
-    private var currentRowPatches: Map[Int, CellPatch] = Map.empty
-    private var currentRowPatchCols: Vector[Int] = Vector.empty
-    private var nextPatchColPos = 0
-    private var inSheetData = false
-    private var pastTargetRows = false
-    private var sheetDataDepth = 0
-
-    // Track namespaces for proper emission
-    private val namespaceBindings = mutable.Map[String, String]()
-    private val pendingNamespaces = mutable.ListBuffer[(String, String)]()
-
-    override def startDocument(): Unit =
-      writer.startDocument()
-      inDocument = true
-
-    override def endDocument(): Unit =
-      writer.endDocument()
-      writer.flush()
-      inDocument = false
-
-    override def startPrefixMapping(prefix: String, uri: String): Unit =
-      namespaceBindings(prefix) = uri
-      pendingNamespaces += ((prefix, uri))
-
-    override def endPrefixMapping(prefix: String): Unit =
-      namespaceBindings.remove(prefix)
-
-    override def startElement(
-      uri: String,
-      localName: String,
-      qName: String,
-      attributes: Attributes
-    ): Unit =
-      flushCharacters()
-      depth += 1
-
-      // Track sheetData for early abort
-      if localName == "sheetData" then
-        inSheetData = true
-        sheetDataDepth = depth
-
-      // Check for early abort condition: first row past max target
-      if localName == "row" && inSheetData then
-        val rowIndex = parseRowIndex(attributes)
-        currentRowIndex = rowIndex
-        lastSourceRowIndex = rowIndex
-        emitMissingRowsBefore(rowIndex)
-        currentRowPatches = patchesByRow.getOrElse(rowIndex, Map.empty)
-        currentRowPatchCols = currentRowPatches.keys.toVector.sorted
-        nextPatchColPos = 0
-        if nextPatchRowPos < sortedPatchRows.size &&
-          sortedPatchRows(nextPatchRowPos) == rowIndex
-        then nextPatchRowPos += 1
-        if rowIndex > maxTargetRow && !pastTargetRows then
-          // Abort WITHOUT closing sheetData - caller will splice remaining rows from original
-          pastTargetRows = true
-          writer.flush()
-          throw new EarlyAbortWrite(rowIndex)
-
-      // If past target rows, don't process (shouldn't reach here due to exception)
-      if pastTargetRows then return
-
-      // If we're skipping content inside a value-patched cell, don't emit child elements
-      if skipContent && depth > cellDepth then return
-
-      localName match
-        case "sheetData" =>
-          if uri.nonEmpty then writer.startElement(qName, uri) else writer.startElement(qName)
-          emitPendingNamespaces()
-
-          // Write all attributes unchanged
-          for i <- 0 until attributes.getLength do
-            writer.writeAttribute(attributes.getQName(i), attributes.getValue(i))
-
-        case "row" =>
-          if uri.nonEmpty then writer.startElement(qName, uri) else writer.startElement(qName)
-          emitPendingNamespaces()
-
-          // Write all attributes unchanged
-          for i <- 0 until attributes.getLength do
-            writer.writeAttribute(attributes.getQName(i), attributes.getValue(i))
-
-        case "c" =>
-          // Cell element - check if we need to patch it
-          val cellRef = Option(attributes.getValue("r"))
-          val parsedRef = cellRef.flatMap(ref => ARef.parse(ref).toOption)
-          parsedRef.foreach { ref =>
-            if inSheetData && currentRowPatchCols.nonEmpty then
-              emitMissingCellsBefore(ref.col.index0)
-              consumeCurrentCellIfPatched(ref.col.index0)
-          }
-          currentCellRef = cellRef
-
-          // Parse cell reference and check for patch
-          val patch = parsedRef.flatMap(patches.get)
-          currentPatch = patch
-          cellDepth = depth
-          contentWritten = false
-
-          // Determine if we need to skip original content (for value patches)
-          skipContent = patch match
-            case Some(_: CellPatch.SetValue) => true
-            case Some(_: CellPatch.SetStyleAndValue) => true
-            case _ => false
-
-          // Start element with potentially modified attributes
-          if uri.nonEmpty then writer.startElement(qName, uri) else writer.startElement(qName)
-
-          // Emit pending namespace declarations
-          emitPendingNamespaces()
-
-          // Determine new cell type and style for value patches
-          val (newType, newStyle) = patch match
-            case Some(CellPatch.SetValue(value, preserveStyle)) =>
-              val t = cellTypeForValue(value)
-              val s =
-                if preserveStyle then Option(attributes.getValue("s")).flatMap(_.toIntOption)
-                else None
-              (Some(t), s)
-            case Some(CellPatch.SetStyleAndValue(styleId, value)) =>
-              (Some(cellTypeForValue(value)), Some(styleId))
-            case Some(CellPatch.SetStyle(styleId)) =>
-              (None, Some(styleId))
-            case None =>
-              (None, None)
-
-          // Write attributes
-          var hasStyle = false
-          var hasType = false
-          for i <- 0 until attributes.getLength do
-            val attrQName = attributes.getQName(i)
-            val attrValue = attributes.getValue(i)
-
-            if attrQName == "s" then
-              hasStyle = true
-              newStyle match
-                case Some(sid) => writer.writeAttribute("s", sid.toString)
-                case None => writer.writeAttribute(attrQName, attrValue)
-            else if attrQName == "t" then
-              hasType = true
-              newType match
-                case Some(t) if t.nonEmpty => writer.writeAttribute("t", t)
-                case Some(_) => () // Empty type = number, don't write
-                case None => writer.writeAttribute(attrQName, attrValue)
-            else if skipContent && (attrQName == "cm" || attrQName == "vm") then
-              // GH-714: cell/value metadata describe the content a value patch replaces — a
-              // dynamic-array marker or a rich value (image in cell). Left on the new value, `cm`
-              // turns a plain formula into a phantom dynamic array; a stream write never authors
-              // either.
-              ()
-            else writer.writeAttribute(attrQName, attrValue)
-
-          // Add missing attributes if needed
-          newStyle.foreach { sid =>
-            if !hasStyle && sid > 0 then writer.writeAttribute("s", sid.toString)
-          }
-          newType.foreach { t =>
-            if !hasType && t.nonEmpty then writer.writeAttribute("t", t)
-          }
-
-        case _ =>
-          // Other elements - pass through unchanged
-          if uri.nonEmpty then writer.startElement(qName, uri) else writer.startElement(qName)
-          emitPendingNamespaces()
-
-          // Write all attributes unchanged
-          for i <- 0 until attributes.getLength do
-            writer.writeAttribute(attributes.getQName(i), attributes.getValue(i))
-
-    override def endElement(uri: String, localName: String, qName: String): Unit =
-      // If past target rows, don't process (shouldn't reach here due to exception)
-      if pastTargetRows then
-        depth -= 1
-        return
-
-      // If we're skipping content inside a value-patched cell
-      if skipContent && depth > cellDepth then
-        depth -= 1
-        return
-
-      flushCharacters()
-
-      // For value-patched cells, write replacement content before closing
-      if localName == "c" && skipContent && !contentWritten then
-        currentPatch match
-          case Some(CellPatch.SetValue(value, _)) =>
-            writeCellContent(value)
-            contentWritten = true
-          case Some(CellPatch.SetStyleAndValue(_, value)) =>
-            writeCellContent(value)
-            contentWritten = true
-          case _ => ()
-
-      if localName == "row" && inSheetData then emitRemainingCells()
-      if localName == "sheetData" then emitRemainingRows()
-
-      writer.endElement()
-      depth -= 1
-
-      if localName == "c" then
-        currentCellRef = None
-        currentPatch = None
-        skipContent = false
-        cellDepth = 0
-
-      if localName == "row" then
-        currentRowIndex = 0
-        currentRowPatches = Map.empty
-        currentRowPatchCols = Vector.empty
-        nextPatchColPos = 0
-
-      if localName == "sheetData" then inSheetData = false
-
-    override def characters(ch: Array[Char], start: Int, length: Int): Unit =
-      if pastTargetRows then return
-      // Skip content for value-patched cells
-      if skipContent && depth > cellDepth then return
-      pendingCharacters.appendAll(ch, start, length)
-
-    override def ignorableWhitespace(ch: Array[Char], start: Int, length: Int): Unit =
-      if pastTargetRows then return
-      if skipContent && depth > cellDepth then return
-      pendingCharacters.appendAll(ch, start, length)
-
-    private def emitPendingNamespaces(): Unit =
-      pendingNamespaces.foreach { case (prefix, nsUri) =>
-        if prefix.isEmpty then writer.writeAttribute("xmlns", nsUri)
-        else writer.writeAttribute(s"xmlns:$prefix", nsUri)
-      }
-      pendingNamespaces.clear()
-
-    private def flushCharacters(): Unit =
-      if pendingCharacters.nonEmpty then
-        // Skip flushing if we're inside a value-patched cell's content
-        if !(skipContent && depth > cellDepth) then
-          writer.writeCharacters(pendingCharacters.toString)
-        pendingCharacters.clear()
-
-    private def parseRowIndex(attributes: Attributes): Int =
-      Option(attributes.getValue("r")).flatMap(_.toIntOption).getOrElse(lastSourceRowIndex + 1)
-
-    private def emitMissingRowsBefore(targetRow: Int): Unit =
-      while nextPatchRowPos < sortedPatchRows.size && sortedPatchRows(nextPatchRowPos) < targetRow
-      do
-        val rowIndex = sortedPatchRows(nextPatchRowPos)
-        writePatchedRow(rowIndex)
-        nextPatchRowPos += 1
-
-    private def emitRemainingRows(): Unit =
-      while nextPatchRowPos < sortedPatchRows.size do
-        val rowIndex = sortedPatchRows(nextPatchRowPos)
-        writePatchedRow(rowIndex)
-        nextPatchRowPos += 1
-
-    private def emitMissingCellsBefore(targetCol: Int): Unit =
-      while nextPatchColPos < currentRowPatchCols.size &&
-        currentRowPatchCols(nextPatchColPos) < targetCol
-      do
-        val colIndex = currentRowPatchCols(nextPatchColPos)
-        val ref = ARef.from1(colIndex + 1, currentRowIndex)
-        currentRowPatches.get(colIndex).foreach { patch =>
-          writePatchedCell(ref, patch)
-        }
-        nextPatchColPos += 1
-
-    private def emitRemainingCells(): Unit =
-      while nextPatchColPos < currentRowPatchCols.size do
-        val colIndex = currentRowPatchCols(nextPatchColPos)
-        val ref = ARef.from1(colIndex + 1, currentRowIndex)
-        currentRowPatches.get(colIndex).foreach { patch =>
-          writePatchedCell(ref, patch)
-        }
-        nextPatchColPos += 1
-
-    private def consumeCurrentCellIfPatched(colIndex: Int): Unit =
-      if nextPatchColPos < currentRowPatchCols.size &&
-        currentRowPatchCols(nextPatchColPos) == colIndex
-      then nextPatchColPos += 1
-
-    private def writePatchedRow(rowIndex: Int): Unit =
-      val rowPatches = patchesByRow.getOrElse(rowIndex, Map.empty)
-      if rowPatches.nonEmpty then
-        writer.startElement("row")
-        writer.writeAttribute("r", rowIndex.toString)
-        val cols = rowPatches.keys.toVector.sorted
-        cols.foreach { colIndex =>
-          val ref = ARef.from1(colIndex + 1, rowIndex)
-          writePatchedCell(ref, rowPatches(colIndex))
-        }
-        writer.endElement()
-
-    private def writePatchedCell(ref: ARef, patch: CellPatch): Unit =
-      writer.startElement("c")
-      writer.writeAttribute("r", ref.toA1)
-      val (newType, newStyle) = patch match
-        case CellPatch.SetValue(value, _) =>
-          (Some(cellTypeForValue(value)), None)
-        case CellPatch.SetStyle(styleId) =>
-          (None, Some(styleId))
-        case CellPatch.SetStyleAndValue(styleId, value) =>
-          (Some(cellTypeForValue(value)), Some(styleId))
-      newStyle.foreach { sid =>
-        if sid > 0 then writer.writeAttribute("s", sid.toString)
-      }
-      newType.foreach { t =>
-        if t.nonEmpty then writer.writeAttribute("t", t)
-      }
-      patch match
-        case CellPatch.SetValue(value, _) => writeCellContent(value)
-        case CellPatch.SetStyleAndValue(_, value) => writeCellContent(value)
-        case _ => ()
-      writer.endElement()
-
-    // Delegate to companion object shared utility functions
-    private def cellTypeForValue(value: CellValue): String =
-      StreamingTransform.cellTypeForValue(value)
-
-    private def writeCellContent(value: CellValue): Unit =
-      StreamingTransform.writeCellContent(writer, value)
