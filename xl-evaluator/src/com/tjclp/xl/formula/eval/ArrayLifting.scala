@@ -112,6 +112,17 @@ private[formula] object ArrayLifting:
         case other => TExpr.Lit(other)
 
   /**
+   * #1177: lifted functions whose per-element call never returns a host failure: over any value
+   * they yield a number or an Excel error value (`ArrayLiftingLawsSpec` checks each over odd
+   * inputs). Only these replay lazily over a lazy axis, with no validation walk, so each element is
+   * computed once per read.
+   */
+  val neverFailing: Set[String] =
+    Set("ABS", "INT", "MOD", "ROUND", "ROUNDUP", "ROUNDDOWN", "SIGN", "TRUNC", "SQRT")
+
+  def neverFails(name: String): Boolean = neverFailing.contains(name)
+
+  /**
    * One output element from one call: a value (a nested array keeps its top-left element); an Excel
    * error value keeps its code; an element that failed to coerce (TypeMismatch/CodecFailed) is
    * `#VALUE!`, Excel's answer for it. Host failures (EvalFailed, RefError, CircularRef) fail the

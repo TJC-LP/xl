@@ -649,7 +649,7 @@ object ArrayArithmetic:
     ifTrue: ArrayResult,
     ifFalse: ArrayResult
   ): Either[EvalError, ArrayResult] =
-    broadcastN(Vector(cond, ifTrue, ifFalse), pureFill = true) { elements =>
+    broadcastN(Vector(cond, ifTrue, ifFalse), pureFill = true, infallible = true) { elements =>
       val condCV = elements.headOption.getOrElse(CellValue.Empty)
       carriedError(condCV) match
         case Some(err) => Right(CellValue.Error(err))
@@ -669,7 +669,7 @@ object ArrayArithmetic:
   def broadcastChoose(operands: Vector[ArrayResult])(using
     xlDateSystem: DateSystem = DateSystem.Excel1900
   ): Either[EvalError, ArrayResult] =
-    broadcastN(operands, pureFill = true) { elements =>
+    broadcastN(operands, pureFill = true, infallible = true) { elements =>
       val index = elements.headOption.getOrElse(CellValue.Empty)
       carriedError(index) match
         case Some(err) => Right(CellValue.Error(err))
@@ -932,7 +932,10 @@ object ArrayArithmetic:
   private[formula] def broadcastN(
     operands: Vector[ArrayResult],
     perCell: Boolean = false,
-    pureFill: Boolean = false
+    pureFill: Boolean = false,
+    // #1177: `elem` never returns a Left, so the lazy path needs no validation walk (which would
+    // read every operand element, and compute every lazy one, once more before any consumer does)
+    infallible: Boolean = false
   )(
     elem: Vector[CellValue] => Either[EvalError, CellValue]
   ): Either[EvalError, ArrayResult] =
@@ -951,11 +954,14 @@ object ArrayArithmetic:
       // Validate in row-major order, just like computeBox. Known-pure operators may then
       // recompute a cell without storing the full result; public callbacks never enter here.
       def value(r: Int, c: Int) = elem(operands.map(op => getWithBroadcastCV(op, r, c)))
-      val failure = (0 until outRows).iterator
-        .flatMap { r =>
-          (0 until outCols).iterator.map(c => value(r, c))
-        }
-        .collectFirst { case Left(err) => err }
+      val failure =
+        if infallible then None
+        else
+          (0 until outRows).iterator
+            .flatMap { r =>
+              (0 until outCols).iterator.map(c => value(r, c))
+            }
+            .collectFirst { case Left(err) => err }
       failure match
         case Some(err) => Left(err)
         case None =>

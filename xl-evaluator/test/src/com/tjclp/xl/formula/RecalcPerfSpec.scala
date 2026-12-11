@@ -311,6 +311,61 @@ class RecalcPerfSpec extends FunSuite:
     }
   }
 
+  // #1177: the functions that never fail (ArrayLifting.neverFailing) replay lazily over a lazy axis
+  test("#1177: never-failing lifted calls over whole-axis positions retain no numeric box") {
+    val formulas = Vector(
+      "=MOD(ROW(A:A),7)" -> num(BigDecimal(1048576 % 7)),
+      "=IF(MOD(ROW(A:A),2)=0,1,0)" -> num(1),
+      "=ABS(COLUMN(1:1)-5)" -> num(BigDecimal(16379))
+    )
+    formulas.foreach { (text, last) =>
+      val array = templateArray(template, text)
+      assertEquals(array.retainedBoxCells, 0L, text)
+      assert(array.hasLazyDenseBox, text)
+      val (r, c) = if text.contains("COLUMN") then (0, 16383) else (1048575, 0)
+      assertEquals(array(r, c), last, text)
+    }
+    List(
+      "=SUMPRODUCT(IF(MOD(ROW(A1:A9),2)=0,1,0))" -> 4,
+      "=SUMPRODUCT(INT(ROW(A1:A9)/2))" -> 20,
+      "=SUMPRODUCT(ABS(ROW(A1:A9)-5))" -> 20,
+      "=SUMPRODUCT(ROUND(ROW(A1:A9)/3,0))" -> 15,
+      "=SUMPRODUCT(MOD(ROW(A1:A9),4))" -> 13
+    ).foreach { (text, expected) =>
+      assertEquals(template.evaluateFormula(text), Right(num(BigDecimal(expected))), text)
+    }
+    // a cell read in a lifted slot is not replayed per position
+    assertEquals(templateArray(template, "=MOD(ROW(A1:A5),B2)").retainedBoxCells, 5L)
+  }
+
+  // #1177: a lazy layer computes an element when a consumer reads it. A layer whose element
+  // function cannot fail (`infallible`) has no validation walk, so a stack of them computes each
+  // element once per layer per read; with the walk, a layer computes it again and so does every
+  // layer above it (IF(MOD(ROW)) evaluated MOD three times).
+  test("#1177: an infallible lazy stack computes each element once per consumer") {
+    import com.tjclp.xl.formula.eval.ArrayArithmetic
+    val n = 1000
+    val positions = ArrayResult.lazyDense(n, 1)((r, _) => num(BigDecimal(r + 1)))
+    def counted(infallible: Boolean) =
+      val counts = Array(0L, 0L)
+      def layer(index: Int, operand: ArrayResult) =
+        ArrayArithmetic
+          .broadcastN(Vector(operand), pureFill = true, infallible = infallible) { elements =>
+            counts(index) += 1
+            Right(elements.headOption.getOrElse(CellValue.Empty))
+          }
+          .fold(e => fail(e.toString), identity)
+      val top = layer(1, layer(0, positions))
+      if infallible then
+        assertEquals(counts.toVector, Vector(0L, 0L), "nothing is computed until a consumer reads")
+      assertEquals(top.tally.map(_._2).sum, n.toLong)
+      counts.toVector
+    // one consumer pass: every layer computes each element once
+    assertEquals(counted(infallible = true), Vector(n.toLong, n.toLong))
+    // the validation walks cost the lower layer one more computation per layer above it
+    assertEquals(counted(infallible = false), Vector(3L * n, 2L * n))
+  }
+
   test("GH-736: finite reference arithmetic observes blank padding and full constant alignment") {
     val sheet = Sheet(SheetName.unsafe("Small")).put(ref"A2", num(BigDecimal(2)))
     val array = templateArray(sheet, "=INDEX(A2:A5,0)+{10;20;30;40}")

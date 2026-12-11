@@ -210,6 +210,44 @@ class ArrayLiftingLawsSpec extends ScalaCheckSuite:
     )
   }
 
+  test("#1177: the never-failing functions lift and never return a host failure") {
+    import com.tjclp.xl.formula.eval.ArrayLifting
+    // numbers (zero, fractions, the extremes), text, a logical and every error value
+    val odd = List(
+      "0",
+      "1",
+      "-1",
+      "2.5",
+      "-7.25",
+      "1E+300",
+      "-1E+300",
+      "\"abc\"",
+      "\"\"",
+      "\"12\"",
+      "TRUE",
+      "#N/A",
+      "#DIV/0!",
+      "#NUM!",
+      "#VALUE!",
+      "#REF!"
+    )
+    val row = odd.mkString("{", ",", "}")
+    val column = odd.mkString("{", ";", "}")
+    val binary = Set("MOD", "ROUND", "ROUNDUP", "ROUNDDOWN", "TRUNC")
+    ArrayLifting.neverFailing.foreach { fn =>
+      assert(
+        FunctionRegistry.all.exists(spec => spec.name == fn && spec.flags.lift != ArrayLift.Off),
+        s"$fn is lifted"
+      )
+      // every pair of odd values, as one lifted call over a row and a column
+      val text = if binary.contains(fn) then s"=$fn($row,$column)" else s"=$fn($row)"
+      val parsed = FormulaParser.parse(text).fold(e => fail(s"$text: $e"), identity)
+      Evaluator.arrayInstance.eval(parsed, base, Clock.system, Some(Workbook(base)), None) match
+        case Right(_: ArrayResult) => ()
+        case other => fail(s"$text is not an array of values: $other")
+    }
+  }
+
   test("the excluded functions do not lift") {
     val registered = FunctionRegistry.all.map(spec => spec.name.toUpperCase -> spec).toMap
     excluded.foreach { fn =>
