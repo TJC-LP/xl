@@ -282,6 +282,45 @@ class RecalcPerfSpec extends FunSuite:
     assertEquals(array.tally.size, 201)
   }
 
+  // #735: ROW(A:A) is a million positions. IF, CHOOSE and the pure scalar functions lifted over it
+  // replay from the lazy positions, so what a formula retains does not grow with the sheet's rows
+  // (the retained box is a count of cells held, not a wall-clock budget, #843). Before, each
+  // of these held a million numbers: an `evala` of `=SUM(MOD(ROW(A:A),7))` needed a 96 MB heap,
+  // `=SUM(INT(ROW(A:A)/2))` 192 MB.
+  test("#735: IF, CHOOSE and lifted pure calls over whole-axis positions retain no numeric box") {
+    val formulas = Vector(
+      "=IF(ROW(A:A)>5,1,0)" -> num(1),
+      "=IF(ROW(A:A)>5,ROW(A:A),0)" -> num(BigDecimal(1048576)),
+      "=CHOOSE(1+(ROW(A:A)>5),1,2)" -> num(2),
+      "=IFS(ROW(A:A)>5,1,TRUE,0)" -> num(1),
+      "=MOD(ROW(A:A),7)" -> num(BigDecimal(1048576 % 7)),
+      "=INT(ROW(A:A)/2)" -> num(BigDecimal(524288)),
+      "=ABS(ROW(A:A)-5)" -> num(BigDecimal(1048571)),
+      "=IF(MOD(ROW(A:A),2)=0,1,0)" -> num(1),
+      "=ROUND(COLUMN(1:1)/3,0)" -> num(BigDecimal(5461))
+    )
+    formulas.foreach { (text, last) =>
+      val array = templateArray(template, text)
+      assertEquals(array.retainedBoxCells, 0L, text)
+      assert(array.hasLazyDenseBox, text)
+      // the last position of the axis (a column's last row, the row's last column)
+      val (r, c) = if text.contains("COLUMN") then (0, 16383) else (1048575, 0)
+      assertEquals(array(r, c), last, text)
+    }
+    // the values themselves, summed
+    assertEquals(
+      template.evaluateFormula("=SUM(IF(ROW(A:A)>5,1,0))"),
+      Right(num(BigDecimal(1048571)))
+    )
+    assertEquals(template.evaluateFormula("=SUM(MOD(ROW(A:A),7))"), Right(num(BigDecimal(3145726))))
+    assertEquals(
+      template.evaluateFormula("=SUM(IF(MOD(ROW(A:A),2)=0,1,0))"),
+      Right(num(BigDecimal(524288)))
+    )
+    // a lifted slot that is a cell read stays eager: the read is not replayed per position
+    assertEquals(templateArray(template, "=MOD(ROW(A1:A5),B2)").retainedBoxCells, 5L)
+  }
+
   test("GH-736: finite reference arithmetic observes blank padding and full constant alignment") {
     val sheet = Sheet(SheetName.unsafe("Small")).put(ref"A2", num(BigDecimal(2)))
     val array = templateArray(sheet, "=INDEX(A2:A5,0)+{10;20;30;40}")

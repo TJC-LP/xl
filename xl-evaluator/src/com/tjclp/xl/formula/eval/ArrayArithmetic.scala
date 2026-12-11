@@ -649,7 +649,7 @@ object ArrayArithmetic:
     ifTrue: ArrayResult,
     ifFalse: ArrayResult
   ): Either[EvalError, ArrayResult] =
-    broadcastN(Vector(cond, ifTrue, ifFalse)) { elements =>
+    broadcastN(Vector(cond, ifTrue, ifFalse), pureFill = true) { elements =>
       val condCV = elements.headOption.getOrElse(CellValue.Empty)
       carriedError(condCV) match
         case Some(err) => Right(CellValue.Error(err))
@@ -669,7 +669,7 @@ object ArrayArithmetic:
   def broadcastChoose(operands: Vector[ArrayResult])(using
     xlDateSystem: DateSystem = DateSystem.Excel1900
   ): Either[EvalError, ArrayResult] =
-    broadcastN(operands) { elements =>
+    broadcastN(operands, pureFill = true) { elements =>
       val index = elements.headOption.getOrElse(CellValue.Empty)
       carriedError(index) match
         case Some(err) => Right(CellValue.Error(err))

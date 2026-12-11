@@ -2942,7 +2942,24 @@ private class EvaluatorImpl(
               case _ => false
             }
           val perCell = !arrays.forall(_.isDense) && drawsPerElement
-          ArrayArithmetic.broadcastN(arrays, perCell) { elements =>
+          // #735: a call whose every argument is a lifted slot already read as a value or a
+          // literal (none left to evaluate per element), that is deterministic and reads no cell of its own, replays
+          // from its lazy operands instead of storing one value per position (ROW(A:A) is a
+          // million of them)
+          @scala.annotation.tailrec
+          def literal(expr: TExpr[?]): Boolean = expr match
+            case TExpr.Coerced(inner, _) => literal(inner)
+            case TExpr.ToInt(inner) => literal(inner)
+            case TExpr.Lit(_: ArrayResult) => false
+            case TExpr.Lit(_) | TExpr.ErrorLit(_, _) => true
+            case _ => false
+          def replayable: Boolean =
+            perElement.isEmpty && !call.spec.flags.volatile && !call.spec.flags.dynamicDeps &&
+              !SumProductTail.draws(call.spec) &&
+              plan.forall((expr, _, value) => value != SlotValue.Keep || literal(expr)) &&
+              call.spec.argSpec.scalarSlots(call.args).size ==
+              call.spec.argSpec.toValues(call.args).size
+          ArrayArithmetic.broadcastN(arrays, perCell, pureFill = replayable) { elements =>
             val args = argsFor(elements)
             ArrayLifting.elementResult(perElement.fold(call.spec.eval(args, ctx))(_(args)))
           }
