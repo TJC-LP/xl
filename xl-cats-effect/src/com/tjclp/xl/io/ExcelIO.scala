@@ -12,15 +12,13 @@ import com.tjclp.xl.api.Workbook
 import com.tjclp.xl.error.{XLError, XLException, XLResult}
 import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.addressing.{ARef, SheetName}
-import com.tjclp.xl.cells.Comment
 import com.tjclp.xl.ooxml.{
   CellMetadataIndex,
-  OoxmlComments,
+  CellMetadataLookup,
   OoxmlStyles,
   Relationships,
   SheetKinds,
   SheetMetadataPart,
-  SSTEntry,
   SstPolicy,
   XlsxReader,
   XlsxWriter,
@@ -32,9 +30,14 @@ import com.tjclp.xl.ooxml.metadata.{LightMetadata, WorkbookMetadataReader}
 import com.tjclp.xl.ooxml.style.WorkbookStyles
 import com.tjclp.xl.io.streaming.XlsbRowWriter
 import com.tjclp.xl.io.streaming.{
+  DynamicCellIndex,
+  SaxCellComment,
+  SaxCellMetadata,
   SaxSharedStringsReader,
   SaxSingleCellReader,
   StreamingCellDetails,
+  StringLookup,
+  XlsxSharedStringIndex,
   ZipEntryGuard
 }
 import com.tjclp.xl.io.StreamingXmlWriter.RowEncoder
@@ -50,16 +53,16 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     with ExcelR[F]:
 
   /**
-   * Where the row streaming writers put their phase-1 scratch file.
+   * Where row readers and writers keep temporary indexes and worksheet bodies.
    *
    * `None` uses the JVM's `java.io.tmpdir`. Point it elsewhere when that directory is small,
    * read-only, or slower than the output volume — a container's tmpfs, say. All row writers spill
    * their worksheet bodies before assembling the ZIP.
    *
    * A member rather than a constructor parameter so that adding the setting did not change this
-   * class's constructor signature, which consumers compiled against an earlier release link to.
-   * Consulted exactly once per spilled sheet, so an override that varies between reads decides one
-   * sheet at a time rather than being sampled twice for the same file.
+   * class's constructor signature, which consumers compiled against an earlier release link to. Use
+   * an existing, writable directory with enough space for the uncompressed worksheet bodies and any
+   * shared-string or formula indexes needed by the operation.
    */
   def spillDir: Option[Path] = None
 
@@ -87,11 +90,9 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
 
   /**
    * GH-714: the ZIP inflation-size and compression-ratio limits the streaming reads (`readStream`,
-   * `readSheetStream`, `streamCellDetails` and their variants) apply to the two small parts they
-   * read whole besides the shared-string table: `xl/_rels/workbook.xml.rels` and the cell-metadata
-   * part it names. The default limits (a metadata part is a few KB); the shared-string table keeps
-   * its own policy, set by [[loadSharedStrings]]'s config. A member, like [[spillDir]], so the
-   * constructor's signature is unchanged.
+   * `readSheetStream`, `streamCellDetails` and their variants) apply to workbook relationships and
+   * cell metadata. XML row streams keep the library's existing permissive policy for shared
+   * strings. [[loadSharedStrings]] takes its own explicit configuration.
    */
   def streamLimits: XlsxReader.ReaderConfig = XlsxReader.ReaderConfig.default
 
@@ -179,7 +180,7 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     }
 
   /**
-   * Stream rows from first sheet with constant memory.
+   * Stream rows from first sheet with bounded row buffers.
    *
    * Uses SAX parser (javax.xml.parsers.SAXParser) for 3-4x speedup vs fs2-data-xml.
    *
@@ -188,9 +189,9 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
    * cells may appear in arbitrary physical order.
    *
    * GH-714: besides the worksheet it reads `xl/_rels/workbook.xml.rels` and the cell-metadata part
-   * whole, under [[streamLimits]] (the default ZIP size and 100:1 ratio limits): a part over them
-   * fails the whole read with a `SecurityError`, even when only the dynamic-array index is at
-   * stake. [[withStreamLimits]] sets other limits.
+   * under [[streamLimits]] (the default ZIP size and 100:1 ratio limits): a part over them fails
+   * the whole read with a `SecurityError`, even when only the dynamic-array index is at stake.
+   * [[withStreamLimits]] sets other limits.
    */
   def readStream(path: Path): Stream[F, RowData] =
     Stream
@@ -216,15 +217,15 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
       }
 
   /**
-   * Stream rows from sheet by name with constant memory.
+   * Stream rows from sheet by name with bounded row buffers.
    *
    * Uses SAX parser (javax.xml.parsers.SAXParser) for 3-4x speedup vs fs2-data-xml. The
    * shared-formula ordering constraint documented on `readStream` also applies.
    *
    * GH-714: besides the worksheet it reads `xl/_rels/workbook.xml.rels` and the cell-metadata part
-   * whole, under [[streamLimits]] (the default ZIP size and 100:1 ratio limits): a part over them
-   * fails the whole read with a `SecurityError`, even when only the dynamic-array index is at
-   * stake. [[withStreamLimits]] sets other limits.
+   * under [[streamLimits]] (the default ZIP size and 100:1 ratio limits): a part over them fails
+   * the whole read with a `SecurityError`, even when only the dynamic-array index is at stake.
+   * [[withStreamLimits]] sets other limits.
    */
   def readSheetStream(path: Path, sheetName: String): Stream[F, RowData] =
     Stream
@@ -276,7 +277,7 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
       .flatMap(zipFile => readStreamByName(zipFile, sheetName, Some(range), Sync[F].pure(sst)))
 
   /**
-   * Stream rows from sheet by index (1-based) with constant memory.
+   * Stream rows from sheet by index (1-based) with bounded row buffers.
    *
    * The shared-formula ordering constraint documented on `readStream` also applies.
    */
@@ -318,7 +319,9 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     Sync[F]
       .blocking {
         if WorkbookFile.binary(path, streamLimits) then
-          scala.util.Using.resource(new ZipFile(path.toFile))(XlsbReads.metadata(_, streamLimits))
+          scala.util.Using.resource(new ZipFile(path.toFile))(
+            XlsbReads.metadata(_, streamLimits, spillDir = spillDir)
+          )
         else WorkbookMetadataReader.read(path)
       }
       .flatMap(r => Sync[F].fromEither(r.leftMap(XLException(_))))
@@ -374,10 +377,9 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
    * held to the reader's ZIP-bomb limits (GH-640) — `None` when the file has none. Inflation stops
    * one byte past `config.maxUncompressedSize` and the inflated/compressed ratio is held to
    * `config.maxCompressionRatio` (0 disables either, as in [[XlsxReader.ReaderConfig]]); a breach
-   * fails with an [[XLException]] carrying `XLError.SecurityError`. The table is the one part a
-   * streaming read holds in memory and its parse is most of a small read's cost, so load it once
-   * and hand it to [[readSheetStreamRange]], [[readSheetStream]] and [[streamCellDetails]] when
-   * several reads share one file.
+   * fails with an [[XLException]] carrying `XLError.SecurityError`. This API explicitly
+   * materializes the table and reverse indexes for callers who choose to share them across reads.
+   * To bound heap use, call the row or single-cell APIs without passing a preloaded table.
    */
   def loadSharedStrings(
     path: Path,
@@ -394,19 +396,14 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
       )
 
   /**
-   * Read single cell details using streaming with O(1) worksheet memory.
-   *
-   * Pre-loads styles.xml (~200KB-1.5MB), sharedStrings.xml (through the same SAX parser as the row
-   * streams — a million-string table is tens of MB, GH-640) and comments (~10-100KB), then streams
-   * the worksheet until the target cell is found (early-abort optimization).
-   *
-   * Time: O(position of cell in file). Memory: the table plus the styles, whatever the worksheet's
-   * size.
+   * Read one cell, including its style, comment and formula dependencies. Scan only through the
+   * requested cell when possible. Shared strings and comments still require full passes over their
+   * parts. Indexes that exceed the in-memory budgets spill under [[spillDir]].
    *
    * GH-714: besides the worksheet it reads `xl/_rels/workbook.xml.rels` and the cell-metadata part
-   * whole, under [[streamLimits]] (the default ZIP size and 100:1 ratio limits): a part over them
-   * fails the whole read with a `SecurityError`, even when only the dynamic-array index is at
-   * stake. [[withStreamLimits]] sets other limits.
+   * under [[streamLimits]] (the default ZIP size and 100:1 ratio limits): a part over them fails
+   * the whole read with a `SecurityError`, even when only the dynamic-array index is at stake.
+   * [[withStreamLimits]] sets other limits.
    *
    * @param path
    *   Path to XLSX file
@@ -453,67 +450,91 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
             targetRef,
             preloaded,
             streamLimits,
-            parseFormulaDependencies
+            parseFormulaDependencies,
+            spillDir
           )
         case false =>
-          Sync[F].blocking(streamCellDetailsSync(zip, sheetName, targetRef, preloaded)).rethrow
+          val supplied = preloaded.map((t, st) => (StringLookup.loaded(t), st))
+          Sync[F].blocking(streamCellDetailsSync(zip, sheetName, targetRef, supplied)).rethrow
       }
     }
+
+  private[xl] def xmlCellDetails(
+    path: Path,
+    sheetName: String,
+    ref: ARef,
+    lookup: StringLookup,
+    styles: WorkbookStyles
+  ): F[StreamingCellDetails] =
+    Sync[F].blocking {
+      scala.util.Using.resource(new ZipFile(path.toFile))(zip =>
+        streamCellDetailsSync(zip, sheetName, ref, Some((lookup, styles)))
+      )
+    }.rethrow
 
   private def streamCellDetailsSync(
     zipFile: ZipFile,
     sheetName: String,
     targetRef: ARef,
-    preloaded: Option[(Option[SharedStrings], WorkbookStyles)]
+    preloaded: Option[(StringLookup, WorkbookStyles)]
   ): Either[Throwable, StreamingCellDetails] =
-    for
-      // Validate the relationship part and its metadata before any worksheet lookup reads them.
-      cellMetadata <- loadCellMetadataIndexSync(zipFile, streamLimits)
-      // 1. Resolve worksheet path from workbook metadata
-      worksheetPath <- resolveWorksheetPathByNameSync(zipFile, sheetName).leftMap(new Exception(_))
+    scala.util.Using
+      .resources(new XlsxSharedStringIndex(spillDir), new DynamicCellIndex(spillDir)) {
+        (index, metadata) =>
+          for
+            // Validate the relationship part and its metadata before any worksheet lookup reads them.
+            _ <- buildMetadataIndex(zipFile, streamLimits, metadata)
+            // 1. Resolve worksheet path from workbook metadata
+            worksheetPath <- resolveWorksheetPathByNameSync(zipFile, sheetName).leftMap(
+              new Exception(_)
+            )
 
-      // 2. Load styles.xml (0.2-1.5MB), unless the caller holds them
-      styles <- preloaded.fold(loadStylesSync(zipFile))(p => Right(p._2)).leftMap(new Exception(_))
+            // 2. Load styles.xml (0.2-1.5MB), unless the caller holds them
+            styles <- preloaded
+              .fold(loadStylesSync(zipFile))(p => Right(p._2))
+              .leftMap(new Exception(_))
 
-      // 3. Load sharedStrings.xml through the SAX reader, unless the caller holds it. The
-      // library's own entry point applies no limit, like the row streams; a caller with a limit to
-      // enforce loads the table through `loadSharedStrings` and passes it in
-      sst <- preloaded.fold(
-        loadSharedStringsSaxSync(zipFile, XlsxReader.ReaderConfig.permissive)
-      )(p => Right(p._1))
+            sst <- preloaded match
+              case Some((lookup, _)) => Right(lookup)
+              case None =>
+                buildStringLookup(zipFile, XlsxReader.ReaderConfig.permissive, index).map(_ =>
+                  index
+                )
+            comment <- SaxCellComment.read(
+              zipFile,
+              worksheetPath,
+              targetRef,
+              streamLimits,
+              spillDir
+            )
 
-      // 4. Load comments for this sheet (10-100KB)
-      comments <- loadCommentsSync(zipFile, worksheetPath).leftMap(new Exception(_))
+            // 5. Stream worksheet with early-abort to find target cell
+            cellResult <- extractCellSync(zipFile, worksheetPath, targetRef, sst, metadata)
+              .leftMap(new Exception(_))
 
-      // 5. Stream worksheet with early-abort to find target cell
-      cellResult <- extractCellSync(zipFile, worksheetPath, targetRef, sst, cellMetadata)
-        .leftMap(new Exception(_))
+            // 6. Resolve style from styleId
+            resolvedStyle = cellResult.flatMap(_.styleId).flatMap(styles.styleAt)
 
-      // 6. Resolve style from styleId
-      resolvedStyle = cellResult.flatMap(_.styleId).flatMap(styles.styleAt)
+            // 8. Parse formula dependencies if cell has a formula
+            dependencies = cellResult.flatMap(_.formulaText) match
+              case Some(formula) => parseFormulaDependencies(formula)
+              case None => Vector.empty
 
-      // 7. Get comment for this cell
-      comment = comments.get(targetRef)
-
-      // 8. Parse formula dependencies if cell has a formula
-      dependencies = cellResult.flatMap(_.formulaText) match
-        case Some(formula) => parseFormulaDependencies(formula)
-        case None => Vector.empty
-
-      // 9. Build result
-      value = cellResult
-        .map(_.value)
-        .getOrElse(
-          com.tjclp.xl.cells.CellValue.Empty
-        )
-    yield StreamingCellDetails(
-      ref = targetRef,
-      value = value,
-      style = resolvedStyle,
-      comment = comment,
-      dependencies = dependencies,
-      dependentsUnavailable = true
-    )
+            // 9. Build result
+            value = cellResult
+              .map(_.value)
+              .getOrElse(
+                com.tjclp.xl.cells.CellValue.Empty
+              )
+          yield StreamingCellDetails(
+            ref = targetRef,
+            value = value,
+            style = resolvedStyle,
+            comment = comment,
+            dependencies = dependencies,
+            dependentsUnavailable = true
+          )
+      }
 
   // Helper: Load styles.xml and parse into WorkbookStyles
   private def loadStylesSync(zipFile: ZipFile): Either[String, WorkbookStyles] =
@@ -573,54 +594,13 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
         catch case limit: ZipEntryGuard.LimitExceeded => Left(new XLException(limit.error))
         finally stream.close()
 
-  // Helper: Load comments for specific sheet
-  private def loadCommentsSync(
-    zipFile: ZipFile,
-    worksheetPath: String
-  ): Either[String, Map[ARef, Comment]] =
-    // Parse worksheet relationships to find comment path
-    val relsPath = relatedRelsPath(worksheetPath)
-    val relsEntry = Option(zipFile.getEntry(relsPath))
-
-    val commentPathOpt: Option[String] = relsEntry.flatMap { entry =>
-      val xml = new String(zipFile.getInputStream(entry).readAllBytes(), "UTF-8")
-      XmlSecurity.parseSafe(xml, relsPath).toOption.flatMap { elem =>
-        Relationships.fromXml(elem).toOption.flatMap { rels =>
-          rels.relationships.find(_.`type` == XmlUtil.relTypeComments).map { rel =>
-            resolveRelatedPartPath(worksheetPath, rel.target)
-          }
-        }
-      }
-    }
-
-    commentPathOpt match
-      case None => Right(Map.empty) // No comments for this sheet
-      case Some(commentPath) =>
-        val commentsEntry = Option(zipFile.getEntry(commentPath))
-        commentsEntry match
-          case None => Right(Map.empty) // Comment file not found (graceful)
-          case Some(entry) =>
-            val xml = new String(zipFile.getInputStream(entry).readAllBytes(), "UTF-8")
-            XmlSecurity.parseSafe(xml, commentPath) match
-              case Left(err) => Left(s"Failed to parse comments: ${err.message}")
-              case Right(elem) =>
-                OoxmlComments.fromXml(elem) match
-                  case Left(err) => Left(s"Failed to parse comments: $err")
-                  case Right(ooxmlComments) =>
-                    // The in-memory reader's conversion, so the two paths agree on the text: the
-                    // author prefix XL writes is stripped and an empty author is unauthored
-                    XlsxReader
-                      .convertToDomainComments(ooxmlComments, commentPath)
-                      .left
-                      .map(err => s"Failed to parse comments: ${err.message}")
-
   // Helper: Extract single cell using SAX parser with early-abort
   private def extractCellSync(
     zipFile: ZipFile,
     worksheetPath: String,
     targetRef: ARef,
-    sst: Option[SharedStrings],
-    cellMetadata: CellMetadataIndex
+    sst: StringLookup,
+    cellMetadata: CellMetadataLookup
   ): Either[String, Option[SaxSingleCellReader.CellResult]] =
     val sheetEntry = Option(zipFile.getEntry(worksheetPath))
     sheetEntry match
@@ -630,23 +610,40 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
         try
           Right(
             SaxSingleCellReader
-              .extractCell(stream, targetRef, sst, cellMetadata)
+              .extractIndexed(stream, targetRef, sst, cellMetadata, spillDir)
           )
         finally stream.close()
 
   /**
-   * GH-714: the package's dynamic-array `cm` indices, following its sheetMetadata relationship.
-   * Both parts use the same inflation-size and compression-ratio guard as the SST. Validate them
-   * before worksheet resolution, which also reads workbook.xml.rels. Missing or malformed XML, and
-   * an entry that cannot be inflated (a `ZipException` from a damaged entry, a truncated stream),
-   * keep the existing empty-index fallback: the index is optional, and these reads never failed on
-   * it before. Exceeding a ZIP limit is a typed security failure. Also shared by the CLI's
-   * streaming spill preflight so patch writers resolve exactly the same dynamic anchors.
+   * Materialized view of the dynamic-array directory for compatibility checks. Normal reads and CLI
+   * spill inspection scope the underlying disk-backed index to the operation. Both parts use the
+   * same inflation-size and compression-ratio guard as the SST. Validate them before worksheet
+   * resolution, which also reads workbook.xml.rels. Missing or malformed XML, and an entry that
+   * cannot be inflated (a `ZipException` from a damaged entry, a truncated stream), keep the
+   * existing empty-index fallback: the index is optional, and these reads never failed on it
+   * before. Exceeding a ZIP limit is a typed security failure. Also shared by the CLI's streaming
+   * spill preflight so patch writers resolve exactly the same dynamic anchors.
    */
   private[xl] def loadCellMetadataIndexSync(
     zipFile: ZipFile,
     config: XlsxReader.ReaderConfig = XlsxReader.ReaderConfig.default
   ): Either[Throwable, CellMetadataIndex] =
+    scala.util.Using.resource(new DynamicCellIndex(spillDir)) { index =>
+      buildMetadataIndex(zipFile, config, index).map(_ => CellMetadataIndex(index.entries.toMap))
+    }
+
+  private def metadataForStream(zip: ZipFile): Resource[F, DynamicCellIndex] =
+    Resource
+      .fromAutoCloseable(Sync[F].delay(new DynamicCellIndex(spillDir)))
+      .evalTap(index =>
+        Sync[F].interruptibleMany(buildMetadataIndex(zip, streamLimits, index)).rethrow
+      )
+
+  private[xl] def buildMetadataIndex(
+    zipFile: ZipFile,
+    config: XlsxReader.ReaderConfig,
+    index: DynamicCellIndex
+  ): Either[Throwable, Unit] =
     def text(path: String): Either[Throwable, Option[String]] =
       Option(zipFile.getEntry(path)) match
         case None => Right(None)
@@ -665,12 +662,18 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
         .flatMap(xml => XmlSecurity.parseSafe(xml, "xl/_rels/workbook.xml.rels").toOption)
         .flatMap(elem => Relationships.fromXml(elem).toOption)
         .flatMap(SheetMetadataPart.locate)
-      metadata <- path.fold[Either[Throwable, Option[(String, String)]]](Right(None))(p =>
-        text(p).map(_.map(p -> _))
-      )
-    yield metadata
-      .map((p, xml) => SheetMetadataPart.parse(xml, p))
-      .getOrElse(CellMetadataIndex.empty)
+      _ <- path.flatMap(p => Option(zipFile.getEntry(p))) match
+        case None => Right(())
+        case Some(entry) =>
+          try
+            scala.util.Using.resource(ZipEntryGuard.open(zipFile, entry, config))(
+              SaxCellMetadata.read(_, index)
+            )
+            Right(())
+          catch
+            case limit: ZipEntryGuard.LimitExceeded => Left(new XLException(limit.error))
+            case _: java.util.zip.ZipException | _: java.io.EOFException => Right(())
+    yield ()
 
   // Helper: Parse formula dependencies (referenced cells)
   private def parseFormulaDependencies(formula: String): Vector[String] =
@@ -705,7 +708,7 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     range: Option[CellRange]
   ): Stream[F, RowData] =
     Stream
-      .eval(Sync[F].blocking(loadCellMetadataIndexSync(zipFile, streamLimits)).rethrow)
+      .resource(metadataForStream(zipFile))
       .flatMap { metadata =>
         Stream
           .eval(
@@ -757,18 +760,29 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
           zipFile,
           sheetName,
           range,
-          sst.map(_.fold(Vector.empty[SSTEntry])(_.strings))
+          Resource.eval(sst.map(StringLookup.loaded))
         )
     }
+
+  /** Reuse a resource-scoped, possibly disk-backed table across several XML sheet reads. */
+  private[xl] def readXmlRows(
+    path: Path,
+    sheetName: String,
+    range: Option[CellRange],
+    lookup: StringLookup
+  ): Stream[F, RowData] =
+    Stream
+      .resource(Resource.fromAutoCloseable(Sync[F].blocking(new ZipFile(path.toFile))))
+      .flatMap(zip => readXmlStreamByName(zip, sheetName, range, Resource.pure(lookup)))
 
   private def readXmlStreamByName(
     zipFile: ZipFile,
     sheetName: String,
     range: Option[CellRange],
-    sst: F[Vector[SSTEntry]]
+    sst: Resource[F, StringLookup]
   ): Stream[F, RowData] =
     Stream
-      .eval(Sync[F].blocking(loadCellMetadataIndexSync(zipFile, streamLimits)).rethrow)
+      .resource(metadataForStream(zipFile))
       .flatMap { metadata =>
         Stream
           .eval(
@@ -787,11 +801,11 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     zipFile: ZipFile,
     worksheetPath: String,
     range: Option[CellRange],
-    sst: F[Vector[SSTEntry]],
-    cellMetadata: CellMetadataIndex
+    sst: Resource[F, StringLookup],
+    cellMetadata: CellMetadataLookup
   ): Stream[F, RowData] =
     Stream
-      .eval(sst)
+      .resource(sst)
       .flatMap { sst =>
         // Stream specified worksheet
         val wsEntry = Option(zipFile.getEntry(worksheetPath))
@@ -812,7 +826,8 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
                   rowBounds,
                   colBounds,
                   cellMetadata,
-                  t => com.tjclp.xl.ooxml.PhoneticXml.resolve(t, phoneticFonts)
+                  t => com.tjclp.xl.ooxml.PhoneticXml.resolve(t, phoneticFonts),
+                  spillDir
                 )
               }
           case None =>
@@ -821,12 +836,65 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
             )
       }
 
-  /** The table for a row stream that loads its own: the SAX parse, no entry limit (as always). */
-  private def loadSharedStringsForStream(zipFile: ZipFile): F[Vector[SSTEntry]] =
+  /** A bounded lookup for the CLI. The caller can memoize acquisition for the command lifetime. */
+  private[xl] def xmlStrings(
+    path: Path,
+    config: XlsxReader.ReaderConfig
+  ): Resource[F, StringLookup] =
+    stringLookup(index =>
+      scala.util.Using.resource(new ZipFile(path.toFile))(zip =>
+        buildStringLookup(zip, config, index)
+      )
+    )
+
+  private def loadSharedStringsForStream(zipFile: ZipFile): Resource[F, StringLookup] =
+    stringLookup(index => buildStringLookup(zipFile, XlsxReader.ReaderConfig.permissive, index))
+
+  private def stringLookup(
+    build: XlsxSharedStringIndex => Either[Throwable, Unit]
+  ): Resource[F, StringLookup] =
+    Resource
+      .fromAutoCloseable(Sync[F].delay(new XlsxSharedStringIndex(spillDir)))
+      .evalTap(index => Sync[F].interruptibleMany(build(index)).rethrow)
+      .widen[StringLookup]
+
+  private def buildStringLookup(
+    zipFile: ZipFile,
+    config: XlsxReader.ReaderConfig,
+    index: XlsxSharedStringIndex
+  ): Either[Throwable, Unit] =
+    Option(zipFile.getEntry("xl/sharedStrings.xml")) match
+      case None => Right(())
+      case Some(entry) =>
+        try
+          scala.util.Using.resource(ZipEntryGuard.open(zipFile, entry, config)) { stream =>
+            SaxSharedStringsReader
+              .foreachEntry(stream)(index.append)
+              .leftMap(err => new Exception(s"Failed to parse shared strings: $err"))
+              .flatMap { _ =>
+                if index.hasPhonetics then
+                  loadStylesSync(zipFile, config)
+                    .leftMap(new Exception(_))
+                    .map(t => index.finish(Some(t)))
+                else Right(index.finish(None))
+              }
+          }
+        catch case limit: ZipEntryGuard.LimitExceeded => Left(new XLException(limit.error))
+
+  /**
+   * A sheet directory with declared dimensions, visibility and epoch, without a defined-name
+   * collection. Use readMetadata for commands that need defined names.
+   */
+  private[xl] def readSheetMetadata(path: Path): F[LightMetadata] =
     Sync[F]
-      .blocking(loadStringEntries(zipFile, XlsxReader.ReaderConfig.permissive))
-      .rethrow
-      .map(_.fold(Vector.empty[SSTEntry])(_.strings))
+      .blocking {
+        if WorkbookFile.binary(path, streamLimits) then
+          scala.util.Using.resource(new ZipFile(path.toFile))(
+            XlsbReads.metadata(_, streamLimits, includeNames = false, spillDir = spillDir)
+          )
+        else WorkbookMetadataReader.readSheetMetadata(path, XlsxReader.ReaderConfig.default)
+      }
+      .flatMap(r => Sync[F].fromEither(r.leftMap(XLException(_))))
 
   private final case class WorksheetRef(
     name: String,
@@ -875,8 +943,10 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     wbEntry match
       case None => Left("Missing xl/workbook.xml")
       case Some(entry) =>
-        val xml = new String(zipFile.getInputStream(entry).readAllBytes(), "UTF-8")
-        XmlSecurity.parseSafe(xml, "xl/workbook.xml") match
+        val header = scala.util.Using.resource(zipFile.getInputStream(entry))(
+          com.tjclp.xl.ooxml.metadata.WorkbookSheetHeader.read
+        )
+        header match
           case Left(err) => Left(s"Failed to parse workbook.xml: ${err.message}")
           case Right(wbXml) =>
             val sheets = (wbXml \ "sheets" \ "sheet").toVector
@@ -941,14 +1011,6 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
       val baseDir = Option(java.nio.file.Paths.get(basePartPath).getParent)
         .getOrElse(java.nio.file.Paths.get(""))
       baseDir.resolve(target).normalize().toString.replace('\\', '/')
-
-  private def relatedRelsPath(partPath: String): String =
-    val path = java.nio.file.Paths.get(partPath)
-    val parent = Option(path.getParent).map(_.toString).filter(_.nonEmpty)
-    val fileName = path.getFileName.toString
-    parent match
-      case Some(dir) => s"$dir/_rels/$fileName.rels"
-      case None => s"_rels/$fileName.rels"
 
   /**
    * Streaming write with bounded row and shared-string buffers.
@@ -1772,7 +1834,8 @@ object ExcelIO:
     new ExcelIO[F](handler)
 
   /**
-   * Create ExcelIO whose streaming writers spill into `dir` instead of `java.io.tmpdir`.
+   * Create ExcelIO whose streaming readers and writers spill into `dir` instead of
+   * `java.io.tmpdir`.
    *
    * Shorthand for `instance[F].withSpillDir(dir)`; chain [[ExcelIO.withSpillDir]] off
    * [[withWarnings]] to combine it with a warning handler.

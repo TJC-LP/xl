@@ -15,7 +15,7 @@ import com.tjclp.xl.addressing.{ARef, SheetName}
 import com.tjclp.xl.context.{SourceContext, SourceContent, XlsbSource}
 import com.tjclp.xl.cells.{ArrayMode, CellValue}
 import com.tjclp.xl.ooxml.{SSTEntry, SharedStrings}
-import com.tjclp.xl.io.streaming.XlsbTableCatalog
+import com.tjclp.xl.io.streaming.{XlsbSheetRelationships, XlsbTableCatalog}
 import com.tjclp.xl.ooxml.xlsb.{
   XlsbDynamicMetadata,
   XlsbConditionalFormats,
@@ -356,15 +356,18 @@ private[io] object XlsbImport:
       val known = if symbols.nonEmpty then Right(symbols) else linkedNames(c.main, c.rels)
       known.map(_.view.mapValues(_.tabs).toMap)
 
-    def tableCatalog(c: Catalog): XLResult[Map[Int, XlsbFormula.Table]] =
+    def tableCatalog(
+      c: Catalog,
+      spillDir: Option[Path] = None
+    ): XLResult[Map[Int, XlsbFormula.Table]] =
       c.worksheets
         .flatTraverse { (tab, sheetPath) =>
           val rp = relsPath(sheetPath)
           if entry(rp).isEmpty then Right(Vector.empty)
           else
             for
-              rs <- relationships(rp)
-              entries <- rs.findAllByType(XmlUtil.relTypeTable).toVector.traverse { rel =>
+              rs <- XlsbSheetRelationships.select(this, rp, XmlUtil.relTypeTable, spillDir)
+              entries <- rs.relationships.toVector.traverse { rel =>
                 for
                   p <- target(sheetPath, rel)
                   in <- openPart(p)
@@ -380,17 +383,21 @@ private[io] object XlsbImport:
     def modelData(
       c: Catalog,
       cached: Option[Option[SharedStrings]] = None,
-      styleCache: Option[WorkbookStyles] = None
+      styleCache: Option[WorkbookStyles] = None,
+      dynamicCache: Option[Map[Int, ArrayMode.Dynamic]] = None,
+      spillDir: Option[Path] = None
     ): XLResult[ModelData] =
       for
         st <- styleCache.fold(styles(c))(Right(_))
         strings <- cached.fold(sharedStrings(c, st))(Right(_))
-        dynamic <- optionalPart(c.main, c.rels, XmlUtil.relTypeSheetMetadata)(p =>
-          part(p).flatMap(XlsbDynamicMetadata.read(p, _))
-        )
+        dynamic <- dynamicCache.fold(
+          optionalPart(c.main, c.rels, XmlUtil.relTypeSheetMetadata)(p =>
+            part(p).flatMap(XlsbDynamicMetadata.read(p, _))
+          ).map(_.getOrElse(Map.empty[Int, ArrayMode.Dynamic]))
+        )(Right(_))
         externals <- externalTabs(c)
-        catalog <- tableCatalog(c)
-      yield ModelData(st, strings, dynamic.getOrElse(Map.empty), externals, catalog)
+        catalog <- tableCatalog(c, spillDir)
+      yield ModelData(st, strings, dynamic, externals, catalog)
 
     private val access = XlsbObjectReader.Access(
       part,

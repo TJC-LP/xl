@@ -1,6 +1,6 @@
 package com.tjclp.xl.ooxml.metadata
 
-import java.io.InputStream
+import java.io.{InputStream, OutputStream}
 import java.nio.file.Path
 import java.util.zip.{ZipEntry, ZipFile}
 
@@ -104,12 +104,32 @@ object WorkbookMetadataReader:
    * at the first `<dimension>`/`<sheetData>`, so they never inflate a part in memory.
    */
   def read(path: Path, config: ReaderConfig): XLResult[LightMetadata] =
+    readMetadata(path, config, names = true, dimensions = true)
+
+  /** Sheet listings and views do not consume defined names. The full metadata API still does. */
+  private[xl] def readSheetMetadata(path: Path, config: ReaderConfig): XLResult[LightMetadata] =
+    readMetadata(path, config, names = false, dimensions = true)
+
+  private def readMetadata(
+    path: Path,
+    config: ReaderConfig,
+    names: Boolean,
+    dimensions: Boolean
+  ): XLResult[LightMetadata] =
     openZipFile(path).flatMap { zipFile =>
       try
         for
           // Parse workbook.xml
-          wbXml <- readPart(zipFile, "xl/workbook.xml", config)
-          wbElem <- XmlSecurity.parseSafe(wbXml, "xl/workbook.xml")
+          wbElem <-
+            if names then
+              readPart(zipFile, "xl/workbook.xml", config)
+                .flatMap(XmlSecurity.parseSafe(_, "xl/workbook.xml"))
+            else
+              Option(zipFile.getEntry("xl/workbook.xml"))
+                .toRight(
+                  XLError.ParseError("xl/workbook.xml", "Missing required part: xl/workbook.xml")
+                )
+                .flatMap(entry => withEntry(zipFile, entry, config)(WorkbookSheetHeader.read))
 
           // Parse workbook.xml.rels to map rId -> sheet path
           wbRels <- readPartOpt(zipFile, "xl/_rels/workbook.xml.rels", config)
@@ -136,7 +156,8 @@ object WorkbookMetadataReader:
               .fold(s"xl/worksheets/sheet${ref.sheetId}.xml")(rel =>
                 Relationships.resolveWorkbookTarget(rel.target)
               )
-            val dimension = readDimensionFromWorksheet(zipFile, fullPath)
+            val dimension =
+              if dimensions then readDimensionFromWorksheet(zipFile, fullPath) else None
             Right(
               SheetInfo(
                 name = ref.name,
@@ -168,27 +189,7 @@ object WorkbookMetadataReader:
    * Even faster than read() when only sheet names are needed.
    */
   def readSheetList(path: Path): XLResult[Vector[SheetInfo]] =
-    openZipFile(path).flatMap { zipFile =>
-      try
-        for
-          wbXml <- readPart(zipFile, "xl/workbook.xml", ReaderConfig.default)
-          wbElem <- XmlSecurity.parseSafe(wbXml, "xl/workbook.xml")
-          wbRels <- readPartOpt(zipFile, "xl/_rels/workbook.xml.rels", ReaderConfig.default)
-          rIdMap = parseRelationships(wbRels)
-          allRefs <- parseSheetRefs(wbElem)
-        // GH-785: worksheets only, as `read` lists them
-        yield allRefs
-          .filter(ref => SheetKinds.isWorksheet(rIdMap.get(ref.rId).map(_.relType)))
-          .map { ref =>
-            SheetInfo(
-              name = ref.name,
-              sheetId = ref.sheetId,
-              state = ref.state,
-              dimension = None
-            )
-          }
-      finally zipFile.close()
-    }
+    readMetadata(path, ReaderConfig.default, names = false, dimensions = false).map(_.sheets)
 
   /**
    * Read only the defined names (no sheet info).
@@ -251,16 +252,29 @@ object WorkbookMetadataReader:
     entry: ZipEntry,
     config: ReaderConfig
   ): XLResult[Array[Byte]] =
+    withEntry(zipFile, entry, config)(in => Right(in.readAllBytes()))
+
+  /**
+   * One extra byte detects an oversized entry. SAX closes its input on error, so the caller owns
+   * the raw stream and drains the bounded remainder to preserve the priority of ZIP limit errors.
+   */
+  private def withEntry[A](
+    zipFile: ZipFile,
+    entry: ZipEntry,
+    config: ReaderConfig
+  )(read: InputStream => XLResult[A]): XLResult[A] =
     val is = zipFile.getInputStream(entry)
     try
       val cap =
         if config.maxUncompressedSize > 0 then
           math.min(config.maxUncompressedSize, (Int.MaxValue - 1).toLong).toInt
         else Int.MaxValue - 1
-      val bytes = is.readNBytes(cap + 1)
+      val bounded = new EntryStream(is, cap + 1)
+      val result = read(bounded)
+      bounded.transferTo(OutputStream.nullOutputStream())
       val compressed = entry.getCompressedSize
-      val ratio = if compressed > 0 then bytes.length.toDouble / compressed.toDouble else 0.0
-      if bytes.length > cap then
+      val ratio = if compressed > 0 then bounded.count.toDouble / compressed.toDouble else 0.0
+      if bounded.count > cap then
         Left(
           XLError.SecurityError(
             s"Uncompressed size of '${entry.getName}' exceeds limit (${config.maxUncompressedSize} bytes)"
@@ -273,8 +287,26 @@ object WorkbookMetadataReader:
             f"Compression ratio ($ratio%.1f:1) for '${entry.getName}' exceeds limit (${config.maxCompressionRatio}:1) - possible ZIP bomb"
           )
         )
-      else Right(bytes)
+      else result
     finally is.close()
+
+  @SuppressWarnings(Array("org.wartremover.warts.Var"))
+  private final class EntryStream(in: InputStream, limit: Int) extends InputStream:
+    private var consumed = 0
+    def count: Int = consumed
+    override def read(): Int =
+      if consumed >= limit then -1
+      else
+        val b = in.read()
+        if b >= 0 then consumed += 1
+        b
+    override def read(bytes: Array[Byte], offset: Int, len: Int): Int =
+      if len == 0 then 0
+      else if consumed >= limit then -1
+      else
+        val n = in.read(bytes, offset, len.min(limit - consumed))
+        if n > 0 then consumed += n
+        n
 
   /** One workbook relationship's type and target. */
   private final case class WbRel(relType: String, target: String)
