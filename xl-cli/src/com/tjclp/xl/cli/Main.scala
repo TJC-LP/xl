@@ -2949,8 +2949,9 @@ EXAMPLES:
     val lint =
       if com.tjclp.xl.io.WorkbookFile.binary(file, config) then
         com.tjclp.xl.io.XlsbPackageLint.lint(file, config)
-      else if stream then WorkbookLint.lintStream(file, LintCommands.formulaCheck)
-      else WorkbookLint.lint(file, LintCommands.formulaCheck)
+      else if stream then
+        WorkbookLint.lintStream(file, LintCommands.formulaCheck, LintCommands.validationCheck)
+      else WorkbookLint.lint(file, LintCommands.formulaCheck, LintCommands.validationCheck)
     IO.blocking(lint).flatMap {
       case Right(findings) =>
         val output = format match

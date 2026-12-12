@@ -326,6 +326,18 @@ object TestFixtures:
       .put(ref"B4", CellValue.Formula("SUM(B1:B3)", None))
     Workbook(Vector(data, Sheet("Summary"))).recalculate().workbook
 
+  /** GH-1175: a list validation sourced from `ref:INDEX(…)`, which Excel removes on open. */
+  private def dynamicDropdownBook(): Workbook =
+    Workbook(
+      Sheet("Scorecard")
+        .put(ref"T34", 1)
+        .put(ref"T35", 2)
+        .withDataValidation(
+          ref"D4:D4",
+          DataValidation.list("$T$34:INDEX($T$34:$T$45,COUNT($T$34:$T$45))")
+        )
+    )
+
   /** File names the golden args refer to, relative to `<DIR>`. */
   val files: Map[String, () => Workbook] = Map(
     "simple.xlsx" -> (() => simpleBook()),
@@ -347,7 +359,8 @@ object TestFixtures:
     "precise.xlsx" -> (() => preciseBook()),
     "qualified.xlsx" -> (() => qualifiedBook()),
     "ranges.xlsx" -> (() => rangesBook()),
-    "sumifs.xlsx" -> (() => sumifsBook())
+    "sumifs.xlsx" -> (() => sumifsBook()),
+    "dynamic-dropdown.xlsx" -> (() => dynamicDropdownBook())
   )
 
   /** Write every fixture into a fresh temp directory and return it. */

@@ -1,0 +1,11 @@
+## args
+lint
+<DIR>/dynamic-dropdown.xlsx
+## exit
+1
+## stdout
+<DIR>/dynamic-dropdown.xlsx: 1 finding(s)
+  [dv-formula-rejected] xl/worksheets/sheet1.xml: 1 data-validation formula(s) use the range operator ':' on an operand that is not a cell reference (<dataValidation><formula1>). Excel refuses reference operators (union, intersection, ':' with an operand that is not a cell reference) and array constants in validation criteria and removes the validation on open. Put the range in a defined name and point the validation at the name — <dataValidation><formula1>
+## stderr
+Error: <DIR>/dynamic-dropdown.xlsx: 1 finding(s)
+  code: LINT_FINDINGS

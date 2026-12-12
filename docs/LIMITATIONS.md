@@ -456,6 +456,7 @@ date formatting #667 already fixed.
 #### 11. Data Validation Authoring ✅ LIST DROPDOWNS SUPPORTED (0.13.0, #375)
 **Status**: List dropdowns author via `Sheet.withDataValidation(range, DataValidation.list("\"Yes,No\""))` (or `DataValidation.listOf("Yes", "No")`, or a range-ref formula), with `allowBlank`/`showDropdown` (OOXML's inverted `showDropDown` handled), multi-range sqref, structural-edit range shifting, and read-side parse into the model (read→edit→write keeps validations on rewritten sheets). Existing `dataValidations` are still **preserved through edits** since 0.10.0; unmodeled kinds (whole/decimal/date/custom, operators, prompt/error messages) survive byte-faithfully as `DataValidation.Preserved`.
 **Impact**: List dropdowns are authorable programmatically; other validation kinds are preserved but not yet authorable.
+**Formula restriction (#1175)**: Excel refuses reference operators and array constants in validation formulas — a union, an intersection, a `:` with an operand that is not a cell reference (`$T$34:INDEX($T$34:$T$45,COUNT($T$34:$T$45))`), or `{…}` — and removes the validation on open. xl stores validation formulas verbatim and writes such a formula as given; `xl lint` and `Excel.lint` report it as `dv-formula-rejected`. Put the dynamic range in a defined name (`Workbook.withDefinedName`) and point the validation at the name.
 **Remaining**: typed whole/decimal/date/textLength/custom authoring (list-only in v1); no CLI/batch op yet.
 
 ---

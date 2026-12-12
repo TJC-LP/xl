@@ -102,6 +102,15 @@ enum LintCategory derives CanEqual:
   case XlfnMissing
 
   /**
+   * A data-validation `<formula1>`/`<formula2>` (or x14's `<xm:f>` inside one) that uses a
+   * reference operator (union, intersection, or `:` with an operand that is not a cell reference)
+   * or an array constant: Excel refuses these in validation criteria and removes the validation on
+   * open (GH-1175). The rule is the caller's [[WorkbookLint.ValidationFormulaCheck]]; the CLI and
+   * `Excel.lint` pass the evaluator's `ValidationFormula.check`.
+   */
+  case DataValidationFormulaRejected
+
+  /**
    * A `t="inlineStr"` / `t="str"` cell with neither an `<is>` nor a `<v>` — openpyxl's
    * serialization of `value=""`; off-spec, so strict readers reject the sheet (GH-460).
    */
@@ -185,6 +194,7 @@ enum LintCategory derives CanEqual:
     case LintCategory.DefinedNameInvalid => "defined-name-invalid"
     case LintCategory.CalcChainStale => "calc-chain-stale"
     case LintCategory.XlfnMissing => "xlfn-missing"
+    case LintCategory.DataValidationFormulaRejected => "dv-formula-rejected"
     case LintCategory.EmptyInlineStr => "empty-inline-str"
     case LintCategory.IgnorableUndeclared => "mc-ignorable-undeclared"
     case LintCategory.DxfIdOutOfRange => "dxf-id-out-of-range"
@@ -302,6 +312,9 @@ final case class Finding(
  *   - xl 0.23.0–0.23.1's `_xlfn.ANCHORARRAY(Sheet!)REF!` in place of Excel's `Sheet!#REF!` (GH-687)
  *     over the same formula-text sites as the bare-call check (`<f>`, CF, DV, `<definedName>`) —
  *     the rule is the reader's heal (`FormulaStorage.corruptSpillQualifiers`); ONE finding per part
+ *   - data-validation formulas with a reference operator or an array constant (GH-1175) — Excel
+ *     removes the validation on open; the rule is the caller's [[ValidationFormulaCheck]], applied
+ *     to DV `<formula1>`/`<formula2>` and x14's `<xm:f>` inside them; ONE finding per part
  *
  * Lint runs on the RAW ZIP PARTS, never on the parsed domain model — a full read would
  * repair/normalize the very structure lint inspects (the reader silently falls back on unresolved
@@ -382,6 +395,18 @@ object WorkbookLint:
   val noFormulaCheck: FormulaCheck = _ => None
 
   /**
+   * GH-1175: the oracle behind [[LintCategory.DataValidationFormulaRejected]] — given a DV
+   * `<formula1>`/`<formula2>` text (file form, no leading '='), the construct Excel refuses in
+   * validation criteria, `None` when there is none. Like [[FormulaCheck]], the parser is
+   * xl-evaluator's, so the caller supplies it (`ValidationFormula.check`); the CLI and `Excel.lint`
+   * pass it. [[noValidationCheck]] disables the rule.
+   */
+  type ValidationFormulaCheck = String => Option[String]
+
+  /** The validation oracle that accepts every formula: the rule is off (the default). */
+  val noValidationCheck: ValidationFormulaCheck = _ => None
+
+  /**
    * Lint an XLSX file on disk. Only the structural parts are read (workbook, worksheets, rels). The
    * `formula-unparseable` rule is off: pass an oracle to the two-argument form, or use `Excel.lint`
    * from the aggregate `xl` module (GH-674), which supplies the parser the CLI uses.
@@ -390,8 +415,16 @@ object WorkbookLint:
 
   /** [[lint]] with a formula oracle for the `formula-unparseable` rule (GH-663). */
   def lint(path: Path, formulaCheck: FormulaCheck): XLResult[Vector[Finding]] =
+    lint(path, formulaCheck, noValidationCheck)
+
+  /** [[lint]] with both oracles: `formula-unparseable` and `dv-formula-rejected` (GH-1175). */
+  def lint(
+    path: Path,
+    formulaCheck: FormulaCheck,
+    validationCheck: ValidationFormulaCheck
+  ): XLResult[Vector[Finding]] =
     openZipFile(path).flatMap { zip =>
-      try lintSource(ZipFilePartSource(zip), streaming = false, formulaCheck)
+      try lintSource(ZipFilePartSource(zip), streaming = false, formulaCheck, validationCheck)
       finally zip.close()
     }
 
@@ -400,7 +433,15 @@ object WorkbookLint:
 
   /** [[lintBytes]] with a formula oracle for the `formula-unparseable` rule (GH-663). */
   def lintBytes(bytes: Array[Byte], formulaCheck: FormulaCheck): XLResult[Vector[Finding]] =
-    readEntries(bytes).flatMap(lintSource(_, streaming = false, formulaCheck))
+    lintBytes(bytes, formulaCheck, noValidationCheck)
+
+  /** [[lintBytes]] with both oracles (GH-1175). */
+  def lintBytes(
+    bytes: Array[Byte],
+    formulaCheck: FormulaCheck,
+    validationCheck: ValidationFormulaCheck
+  ): XLResult[Vector[Finding]] =
+    readEntries(bytes).flatMap(lintSource(_, streaming = false, formulaCheck, validationCheck))
 
   /**
    * Streaming lint (GH-413 item 4): sheet-class and table parts are SAX-scanned instead of
@@ -411,8 +452,16 @@ object WorkbookLint:
 
   /** [[lintStream]] with a formula oracle for the `formula-unparseable` rule (GH-663). */
   def lintStream(path: Path, formulaCheck: FormulaCheck): XLResult[Vector[Finding]] =
+    lintStream(path, formulaCheck, noValidationCheck)
+
+  /** [[lintStream]] with both oracles (GH-1175). */
+  def lintStream(
+    path: Path,
+    formulaCheck: FormulaCheck,
+    validationCheck: ValidationFormulaCheck
+  ): XLResult[Vector[Finding]] =
     openZipFile(path).flatMap { zip =>
-      try lintSource(ZipFilePartSource(zip), streaming = true, formulaCheck)
+      try lintSource(ZipFilePartSource(zip), streaming = true, formulaCheck, validationCheck)
       finally zip.close()
     }
 
@@ -425,7 +474,15 @@ object WorkbookLint:
 
   /** [[lintStreamBytes]] with a formula oracle for the `formula-unparseable` rule (GH-663). */
   def lintStreamBytes(bytes: Array[Byte], formulaCheck: FormulaCheck): XLResult[Vector[Finding]] =
-    readEntries(bytes).flatMap(lintSource(_, streaming = true, formulaCheck))
+    lintStreamBytes(bytes, formulaCheck, noValidationCheck)
+
+  /** [[lintStreamBytes]] with both oracles (GH-1175). */
+  def lintStreamBytes(
+    bytes: Array[Byte],
+    formulaCheck: FormulaCheck,
+    validationCheck: ValidationFormulaCheck
+  ): XLResult[Vector[Finding]] =
+    readEntries(bytes).flatMap(lintSource(_, streaming = true, formulaCheck, validationCheck))
 
   /** Safely open a ZIP file, converting exceptions to XLResult errors (metadata-reader pattern). */
   private def openZipFile(path: Path): XLResult[ZipFile] =
@@ -470,7 +527,8 @@ object WorkbookLint:
   private def lintSource(
     parts: PartSource,
     streaming: Boolean,
-    formulaCheck: FormulaCheck
+    formulaCheck: FormulaCheck,
+    validationCheck: ValidationFormulaCheck
   ): XLResult[Vector[Finding]] =
     for
       wbXmlOpt <- parts.read(workbookPart)
@@ -497,7 +555,7 @@ object WorkbookLint:
         streaming,
         autoNoTableOf(wbElem),
         chain.candidatesByPath(parts),
-        ScanContext(Set.empty, sst.table, styles.dxfTable, formulaCheck)
+        ScanContext(Set.empty, sst.table, styles.dxfTable, formulaCheck, validationCheck)
       )
       externalResult <- lintExternalLinks(wbElem, wbRels, parts)
       referenced =
@@ -776,7 +834,7 @@ object WorkbookLint:
                   parentDir(path)
                 ) ++
                 scan.boundsFindings ++ scan.formulaFindings ++ scan.xlfnFindings ++
-                scan.corruptSpillFindings ++ scan.emptyInlineFindings ++ scan.ignorableFindings ++ scan.dxfFindings ++
+                scan.corruptSpillFindings ++ scan.dvFormulaFindings ++ scan.emptyInlineFindings ++ scan.ignorableFindings ++ scan.dxfFindings ++
                 sstIndexFindings(path, scan.sstRefs, base.sst) ++
                 externalRefFindings(path, scan.externalRefs, declaredExternalRefs) ++
                 dataTableFindings(path, scan.dataTables, autoNoTable) ++ tableResult._1
@@ -1104,6 +1162,7 @@ object WorkbookLint:
     formulaFindings: Vector[Finding],
     xlfnFindings: Vector[Finding],
     corruptSpillFindings: Vector[Finding],
+    dvFormulaFindings: Vector[Finding],
     externalRefs: ExternalRefFacts,
     dataTables: Vector[RecordFacts],
     chain: ChainSheetFacts,
@@ -1125,7 +1184,8 @@ object WorkbookLint:
     chainCandidates: Set[String],
     sst: Option[SstTableFacts],
     dxf: Option[DxfTableFacts],
-    formulaCheck: FormulaCheck
+    formulaCheck: FormulaCheck,
+    validationCheck: ValidationFormulaCheck
   )
 
   private def scanPart(
@@ -1190,7 +1250,7 @@ object WorkbookLint:
     val chain = cellObs.foldLeft(ChainSheetFacts.empty)(_.add(_, chainCandidates))
     val sstRefs = new SstRefBuilder(ctx.sst)
     cellObs.foreach(sstRefs.add)
-    val textFacts = formulaTextFactsOf(root)
+    val textFacts = formulaTextFactsOf(root, ctx)
     SheetScan(
       root.label,
       mainChildLabelsOf(root),
@@ -1199,6 +1259,7 @@ object WorkbookLint:
       formulaEq,
       xlfnFindings(part, textFacts.xlfn, "formula"),
       corruptSpillFindings(part, textFacts.corruptSpill, "formula"),
+      dvFormulaFindings(part, textFacts.dvRejected),
       extRefs,
       dataTables,
       chain,
@@ -1225,13 +1286,13 @@ object WorkbookLint:
    * scanners, which fold derived facts). The SAX scanner observes exactly the same set
    * (parity-pinned). The same sites feed the GH-687 corrupt-qualifier facts.
    */
-  private def formulaTextFactsOf(root: Elem): FormulaTextFacts =
+  private def formulaTextFactsOf(root: Elem, ctx: ScanContext): FormulaTextFacts =
     def walk(acc: FormulaTextFacts, e: Elem, parent: Option[Elem]): FormulaTextFacts =
       val children = e.child.toVector.collect { case c: Elem => c }
       parent match
         case Some(p) if formulaTextLabels.contains(e.label) && children.isEmpty =>
           val (site, locator) = xlfnSite(e.label, p.label, XmlUtil.getAttrOpt(p, "r"))
-          acc.add(site, locator, e.text)
+          acc.add(site, locator, e.text, validationCheckAt(e.label, p.label, ctx))
         case _ => children.foldLeft(acc)(walk(_, _, Some(e)))
     walk(FormulaTextFacts.empty, root, None)
 
@@ -1334,6 +1395,7 @@ object WorkbookLint:
             formulaEqualsFindings(part, leadingEq) ++ formulaUnparseableFindings(part, unparseable),
             xlfnFindings(part, textFacts.xlfn, "formula"),
             corruptSpillFindings(part, textFacts.corruptSpill, "formula"),
+            dvFormulaFindings(part, textFacts.dvRejected),
             extRefs,
             dataTables,
             chain,
@@ -1450,7 +1512,9 @@ object WorkbookLint:
           case parentLabel :: _ if formulaTextLabels.contains(label) =>
             val (site, locator) =
               xlfnSite(label, parentLabel, if parentLabel == "c" then cellR else None)
-            xlfnCapture = Some(new XlfnCapture(depth, site, locator))
+            xlfnCapture = Some(
+              new XlfnCapture(depth, site, locator, validationCheckAt(label, parentLabel, ctx))
+            )
           case _ => ()
         parents = label :: parents
         depth += 1
@@ -1470,7 +1534,8 @@ object WorkbookLint:
         xlfnCapture match
           case Some(open) if open.depth == depth =>
             if !open.sawChild then
-              textFacts = textFacts.add(open.site, open.locator, open.text.toString)
+              textFacts =
+                textFacts.add(open.site, open.locator, open.text.toString, open.validationCheck)
             xlfnCapture = None
           case _ => ()
         if label == "c" then cellR = None
@@ -1700,7 +1765,12 @@ object WorkbookLint:
    * One open formula-text element in the SAX scanner (GH-577); see [[xlfnSitesOf]] for the rule.
    */
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
-  private final class XlfnCapture(val depth: Int, val site: String, val locator: String):
+  private final class XlfnCapture(
+    val depth: Int,
+    val site: String,
+    val locator: String,
+    val validationCheck: Option[ValidationFormulaCheck]
+  ):
     val text: java.lang.StringBuilder = new java.lang.StringBuilder
     var sawChild: Boolean = false
 
@@ -1811,15 +1881,69 @@ object WorkbookLint:
    * ([[FormulaStorage.corruptSpillQualifiers]] — the names slot of the second [[XlfnFacts]] holds
    * the qualifiers, bounded by the distinct sheet names).
    */
-  private final case class FormulaTextFacts(xlfn: XlfnFacts, corruptSpill: XlfnFacts):
-    def add(site: String, locator: String, text: String): FormulaTextFacts =
+  private final case class FormulaTextFacts(
+    xlfn: XlfnFacts,
+    corruptSpill: XlfnFacts,
+    dvRejected: XlfnFacts
+  ):
+    def add(
+      site: String,
+      locator: String,
+      text: String,
+      validationCheck: Option[ValidationFormulaCheck]
+    ): FormulaTextFacts =
       FormulaTextFacts(
         xlfn.add(site, locator, FormulaStorage.bareFutureCalls(text)),
-        corruptSpill.add(site, locator, FormulaStorage.corruptSpillQualifiers(text))
+        corruptSpill.add(site, locator, FormulaStorage.corruptSpillQualifiers(text)),
+        dvRejected.add(site, locator, validationCheck.flatMap(_(text)).toList.toVector)
       )
 
   private object FormulaTextFacts:
-    val empty: FormulaTextFacts = FormulaTextFacts(XlfnFacts.empty, XlfnFacts.empty)
+    val empty: FormulaTextFacts =
+      FormulaTextFacts(XlfnFacts.empty, XlfnFacts.empty, XlfnFacts.empty)
+
+  // ===== Data-validation formulas Excel refuses (GH-1175) =====
+
+  /**
+   * The validation oracle for a formula-text site, `Some` only at a DV formula: a `<formula1>` /
+   * `<formula2>` directly under `<dataValidation>`, or x14's `<xm:f>` inside an `<x14:formula1>` /
+   * `<x14:formula2>` (local names: `f` under `formula1` / `formula2`). Both scanners call it with
+   * the site's local name and its parent's, so they agree.
+   */
+  private def validationCheckAt(
+    label: String,
+    parentLabel: String,
+    ctx: ScanContext
+  ): Option[ValidationFormulaCheck] =
+    val dvSlot = label == "formula1" || label == "formula2"
+    val x14Slot = parentLabel == "formula1" || parentLabel == "formula2"
+    Option.when((dvSlot && parentLabel == "dataValidation") || (label == "f" && x14Slot))(
+      ctx.validationCheck
+    )
+
+  /**
+   * GH-1175: ONE repair finding per part for the DV formulas Excel refuses: the constructs found,
+   * the first-[[xlfnSampleSize]] site sample and the total count; the locator names the first site.
+   */
+  private def dvFormulaFindings(part: String, facts: XlfnFacts): Vector[Finding] =
+    if facts.count == 0L then Vector.empty
+    else
+      val sites =
+        if facts.count > facts.sample.size then
+          s"first ${facts.sample.size}: ${facts.sample.mkString(", ")}, …"
+        else facts.sample.mkString(", ")
+      val constructs = facts.functions.toVector.sorted.mkString("; ")
+      Vector(
+        Finding(
+          part,
+          LintCategory.DataValidationFormulaRejected,
+          facts.firstLocator.getOrElse(""),
+          s"${facts.count} data-validation formula(s) use $constructs ($sites). Excel refuses " +
+            "reference operators (union, intersection, ':' with an operand that is not a cell " +
+            "reference) and array constants in validation criteria and removes the validation " +
+            "on open. Put the range in a defined name and point the validation at the name"
+        )
+      )
 
   /**
    * GH-687: ONE repair finding per part for the formula-text sites carrying xl 0.23.0–0.23.1's

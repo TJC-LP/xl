@@ -3,15 +3,17 @@ package com.tjclp.xl.io
 import java.nio.file.{Path, Paths}
 
 import com.tjclp.xl.error.XLResult
-import com.tjclp.xl.formula.parser.UnparseableFormula
+import com.tjclp.xl.formula.parser.{UnparseableFormula, ValidationFormula}
 import com.tjclp.xl.ooxml.lint.{Finding, WorkbookLint}
 
 /**
  * The structural lint `xl lint` runs, for the sync `Excel` facade (GH-674): every repair and
- * hygiene rule of [[com.tjclp.xl.ooxml.lint.WorkbookLint]] INCLUDING `formula-unparseable`, which
- * the one-argument `WorkbookLint.lint(path)` leaves off because xl-ooxml cannot see the formula
- * parser. The oracle is the CLI's own ([[com.tjclp.xl.formula.parser.UnparseableFormula]]), so a
- * script and `xl lint` report the same findings for the same file.
+ * hygiene rule of [[com.tjclp.xl.ooxml.lint.WorkbookLint]] INCLUDING `formula-unparseable` and
+ * `dv-formula-rejected` (GH-1175), which the one-argument `WorkbookLint.lint(path)` leaves off
+ * because xl-ooxml cannot see the formula parser. The oracles are the CLI's own
+ * ([[com.tjclp.xl.formula.parser.UnparseableFormula]],
+ * [[com.tjclp.xl.formula.parser.ValidationFormula]]), so a script and `xl lint` report the same
+ * findings for the same file.
  *
  * {{{
  * import com.tjclp.xl.scripting.{*, given}
@@ -35,7 +37,7 @@ object ExcelLint:
     def lint(path: Path): XLResult[Vector[Finding]] =
       if WorkbookFile.binary(path, com.tjclp.xl.ooxml.XlsxReader.ReaderConfig.default) then
         XlsbPackageLint.lint(path)
-      else WorkbookLint.lint(path, UnparseableFormula.check)
+      else WorkbookLint.lint(path, UnparseableFormula.check, ValidationFormula.check)
 
     /**
      * `xl lint --stream`: sheet and table parts are SAX-scanned, so memory stays O(1) in the row
@@ -47,4 +49,4 @@ object ExcelLint:
     def lintStream(path: Path): XLResult[Vector[Finding]] =
       if WorkbookFile.binary(path, com.tjclp.xl.ooxml.XlsxReader.ReaderConfig.default) then
         XlsbPackageLint.lint(path)
-      else WorkbookLint.lintStream(path, UnparseableFormula.check)
+      else WorkbookLint.lintStream(path, UnparseableFormula.check, ValidationFormula.check)

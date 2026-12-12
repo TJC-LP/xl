@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Data-validation lint** (#1175). `xl lint` and `Excel.lint` report `dv-formula-rejected` when
+  a reference operator or array constant causes Excel to remove a validation on open. The new
+  three-argument overloads of `WorkbookLint.lint`, `lintBytes`, `lintStream` and `lintStreamBytes`
+  accept a `ValidationFormulaCheck` to enable this rule. Existing overloads keep it off.
 - Workbook and worksheet editing protection, cell locks and write reservations now round-trip in XLSB and XLSX. Saving a detached workbook retains its worksheet permissions and password verifier.
   Protection attributes the model cannot represent (an empty `password`, a non-boolean flag, an incomplete ISO verifier) read as their defaults and ride through saves verbatim instead of failing the read.
 

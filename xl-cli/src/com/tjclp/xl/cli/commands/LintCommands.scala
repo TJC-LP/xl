@@ -1,6 +1,6 @@
 package com.tjclp.xl.cli.commands
 
-import com.tjclp.xl.formula.parser.UnparseableFormula
+import com.tjclp.xl.formula.parser.{UnparseableFormula, ValidationFormula}
 import com.tjclp.xl.ooxml.lint.{Finding, LintSeverity, WorkbookLint}
 
 /**
@@ -18,6 +18,12 @@ object LintCommands:
    * and is not a finding is documented on [[UnparseableFormula]].
    */
   val formulaCheck: WorkbookLint.FormulaCheck = UnparseableFormula.check
+
+  /**
+   * GH-1175: the oracle behind `dv-formula-rejected` — the reference operators and array constants
+   * Excel refuses in data-validation criteria, shared with `Excel.lint`. See [[ValidationFormula]].
+   */
+  val validationCheck: WorkbookLint.ValidationFormulaCheck = ValidationFormula.check
 
   /** The findings that fail the gate: every repair, plus info and hygiene under `--strict`. */
   def gating(findings: Vector[Finding], strict: Boolean): Vector[Finding] =
