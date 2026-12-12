@@ -152,6 +152,45 @@ class WorkbookMetadataReaderSpec extends FunSuite:
     finally Files.deleteIfExists(path)
   }
 
+  test("sheet listings return a workbook parse error for unknown encodings and malformed bytes") {
+    val source = createTempWorkbook(Vector(Sheet("Data")))
+    val target = Files.createTempFile("metadata-encoding-", ".xlsx")
+    try
+      val unknown =
+        """<?xml version="1.0" encoding="UNKNOWN-ENCODING"?><workbook/>""".getBytes(UTF_8)
+      val invalid =
+        "<workbook>".getBytes(UTF_8) ++ Array(0xc3.toByte) ++ "</workbook>".getBytes(UTF_8)
+      for xml <- List(unknown, invalid) do
+        rewriteZip(source, target) { (name, bytes) =>
+          if name == "xl/workbook.xml" then xml else bytes
+        }
+        WorkbookMetadataReader.readSheetList(target) match
+          case Left(XLError.ParseError("xl/workbook.xml", reason)) => assert(reason.nonEmpty)
+          case other => fail(s"expected a workbook parse error, got $other")
+    finally
+      Files.deleteIfExists(source)
+      Files.deleteIfExists(target)
+  }
+
+  test("sheet directory drains the guarded tail after an unsupported encoding declaration") {
+    val source = createTempWorkbook(Vector(Sheet("Data")))
+    val target = Files.createTempFile("metadata-encoding-limit-", ".xlsx")
+    try
+      val invalid = """<?xml version="1.0" encoding="UNKNOWN-ENCODING"?><workbook/>"""
+      rewriteZip(source, target) { (name, bytes) =>
+        if name == "xl/workbook.xml" then (invalid + " " * 100000).getBytes(UTF_8) else bytes
+      }
+      val config = XlsxReader.ReaderConfig(maxUncompressedSize = 65536, maxCompressionRatio = 0)
+      WorkbookMetadataReader.readSheetMetadata(target, config) match
+        case Left(XLError.SecurityError(reason)) =>
+          assert(reason.contains("xl/workbook.xml"), reason)
+          assert(reason.contains("65536 bytes"), reason)
+        case other => fail(s"expected a size limit error, got $other")
+    finally
+      Files.deleteIfExists(source)
+      Files.deleteIfExists(target)
+  }
+
   test("readDimension: reads dimension for specific sheet") {
     val sheet1 = Sheet(SheetName.unsafe("Small")).put("A1" -> "x", "B2" -> "y")
     val sheet2 = Sheet(SheetName.unsafe("Large")).put("A1" -> 1, "Z100" -> 100)

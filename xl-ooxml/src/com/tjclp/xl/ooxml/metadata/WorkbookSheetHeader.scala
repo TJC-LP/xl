@@ -1,6 +1,7 @@
 package com.tjclp.xl.ooxml.metadata
 
-import java.io.InputStream
+import java.io.{CharConversionException, InputStream, UnsupportedEncodingException}
+import java.nio.charset.CharacterCodingException
 import org.xml.sax.{Attributes, InputSource, SAXParseException}
 import org.xml.sax.helpers.DefaultHandler
 
@@ -35,6 +36,11 @@ private[xl] object WorkbookSheetHeader:
           )
         )
       case e: org.xml.sax.SAXException => Left(XLError.ParseError(path, e.getMessage))
+      // SAX can report decoding failures directly from its byte reader. Return a result so
+      // the caller can still drain the guarded entry and give ZIP limits precedence.
+      case e @ (_: UnsupportedEncodingException | _: CharConversionException |
+          _: CharacterCodingException) =>
+        Left(XLError.ParseError(path, Option(e.getMessage).getOrElse(e.toString)))
 
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private final class Directory extends DefaultHandler:
