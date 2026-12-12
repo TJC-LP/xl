@@ -139,6 +139,47 @@ class LookupUncachedKeysSpec extends FunSuite:
     assertEquals(eval(cyclicRow, "=HLOOKUP(7,A1:C2,2,FALSE)"), CellValue.Error(CellError.Value))
   }
 
+  test("#1180: a cyclic LET result yields #VALUE! through a lookup") {
+    // A bare reference may be deferred until the body reads it. Arithmetic in the nested
+    // binding forces the failure through both LET wrappers during binding evaluation.
+    List("=LET(x,C2,x+1)", "=LET(y,LET(x,C2+1,x),y)").foreach { formula =>
+      val sheet = column
+        .put(ref"A1", num(0))
+        .put(ref"A2", num(1))
+        .put(ref"B2", CellValue.Formula(formula))
+        .put(ref"C2", CellValue.Formula("=B2*2"))
+      val raw = evalRaw(sheet, "=B2")
+      assert(raw.left.exists(Evaluator.isDynamicCycle), s"$formula: $raw")
+      assertEquals(eval(sheet, "=VLOOKUP(1,A1:B3,2,FALSE)"), CellValue.Error(CellError.Value))
+    }
+  }
+
+  test("#1180: LET preserves the defined-name cycle kind and binding diagnostic") {
+    val book = Workbook(column)
+    val named = book.copy(metadata =
+      book.metadata.copy(definedNames =
+        Vector(
+          com.tjclp.xl.workbooks.DefinedName("ping", "=pong"),
+          com.tjclp.xl.workbooks.DefinedName("pong", "=ping")
+        )
+      )
+    )
+    evalRaw(column, "=LET(x,ping+1,x)", Some(named)) match
+      case Left(EvalError.EvalFailed(reason, _, Some(EvalError.CycleKind.DefinedName))) =>
+        assert(reason.contains("LET binding"), reason)
+      case other => fail(s"expected the wrapped defined-name cycle, got $other")
+  }
+
+  test("#1180: a non-cycle host failure within LET still fails the lookup") {
+    val sheet = column
+      .put(ref"B2", CellValue.Formula("=LET(x,C2+1,x)"))
+      .put(ref"C2", CellValue.Formula("=NOSUCHFN(1)"))
+    evalRaw(sheet, "=VLOOKUP(7,A1:B3,2,FALSE)") match
+      case Left(EvalError.EvalFailed(reason, _, None)) =>
+        assert(reason.contains("LET binding"), reason)
+      case other => fail(s"expected a wrapped host failure, got $other")
+  }
+
   test("XLOOKUP searching backward over a whole column for an empty text key") {
     // A50 holds the empty string; the blanks past the used range never match a lookup value, so
     // the backward search starts at the used range's end and finds A50

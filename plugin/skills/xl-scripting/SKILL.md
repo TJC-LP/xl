@@ -1,6 +1,6 @@
 ---
 name: xl-scripting
-description: "Write type-safe Scala scripts against the xl library (com.tjclp::xl, via scala-cli) for complex Excel/.xlsx work: bulk or conditional transformations, multi-file pipelines, typed data extraction into Scala types, formula-heavy model building, and streaming 100k+ row files. Prefer over the xl-cli skill when a task needs loops, intermediate computation, or many dependent edits that would round-trip the file repeatedly; use xl-cli for quick reads, single edits, and visual exports."
+description: "Write type-safe Scala scripts against the xl library (com.tjclp::xl, via scala-cli) for complex Excel work (.xlsx, .xlsm, .xlsb): bulk or conditional transformations, multi-file pipelines, typed data extraction into Scala types, formula-heavy model building, and streaming 100k+ row files. Prefer over the xl-cli skill when a task needs loops, intermediate computation, or many dependent edits that would round-trip the file repeatedly; use xl-cli for quick reads, single edits, and visual exports."
 ---
 
 # XL Scripting - Type-Safe Excel in Scala
@@ -37,7 +37,7 @@ The canonical header for every script (this is the single source of truth — re
 
 ```scala
 //> using scala 3.9.0
-//> using dep com.tjclp::xl:0.28.1
+//> using dep com.tjclp::xl:0.29.0
 
 import com.tjclp.xl.scripting.{*, given}
 
@@ -115,7 +115,7 @@ val r = wb.recalculate()                           // RecalcResult: total, per-c
 r.certified; r.errors.map(_.render); r.workbook    // certified = no host error AND every cycle converged; then write r.workbook
 r.excelErrors.isEmpty                              // 0.14.0: #DIV/0!/#REF!/… are VALUES, not errors — certified stays true (even for a cycle that converged ONTO an error: SccReport.errorValued, 0.24.0); gate on this too
 Excel.writeChecked(wb, "out.xlsx")                 // 0.21.0: cache ONLY the uncached formulas + write + RecalcResult — THE write for a built model
-Excel.writeRecalculated(wb, "out.xlsx")            // 0.13.0: recompute EVERY formula + write + RecalcResult; both take a RecalcOptions (0.21.0)
+Excel.writeRecalculated(wb, "out.xlsx")            // 0.13.0: full recalculation + write + RecalcResult; both take a RecalcOptions (0.21.0)
 Excel.lint("out.xlsx")                             // 0.24.0: XLResult[Vector[Finding]]: the rules `xl lint` runs, formula-unparseable included (#674); gate on f.severity == LintSeverity.Repair
 
 // Errors: XLResult[A] = Either[XLError, A]; unwrap ONCE at the edge
@@ -129,7 +129,7 @@ orExit(wb.update("Sales", f))                      // 0.21.0: or print "Error: �
 
 ```scala
 //> using scala 3.9.0
-//> using dep com.tjclp::xl:0.28.1
+//> using dep com.tjclp::xl:0.29.0
 import com.tjclp.xl.scripting.{*, given}
 
 val wb = Excel.read("input.xlsx")
@@ -260,7 +260,7 @@ A `Patch` is sheet-local and formula-blind. `Edit` is the operation vocabulary b
 
 ```scala
 //> using scala 3.9.0
-//> using dep com.tjclp::xl:0.28.1
+//> using dep com.tjclp::xl:0.29.0
 import com.tjclp.xl.scripting.{*, given}
 
 val Data = SheetName.unsafe("Data")
@@ -364,7 +364,7 @@ if !result.isClean then
   result.errors.foreach(e => println(s"⚠ ${e.render}"))          // e.g. "Model!A7: Circular reference"
 ```
 
-**A freshly built model is written with `writeChecked` or `writeRecalculated`, never `Excel.write`.** `Excel.writeChecked(wb, path)` (0.21.0) computes only the formulas that have no cached value — in dependency order, reading every input's cache as it is — writes the workbook, and returns the `RecalcResult`; every cache the book already carried (Excel's, another engine's) is written byte for byte, so an edited model keeps what it had and gains what it lacked. `Excel.writeRecalculated(wb, path)` (0.13.0) recomputes *every* formula instead — reach for it when the caches themselves are suspect. Both write even when some formulas fail (errors are data; failed cells stay uncached and Excel computes them on open), and both take a `RecalcOptions` (0.21.0) for a fixed clock, seeded rng, iterative mode or parallelism. The pure step is `wb.recalculate()`: it evaluates every formula across all sheets in dependency order, resolves cross-sheet references automatically, isolates reference cycles (the rest of the workbook still computes), and reports failures per cell in `result.errors`; `result.toEither` gives `Left(errors)` for pipelines that must abort before anything lands on disk — then `Excel.write(result.workbook, path)` is the one legitimate plain write of a model, because the workbook is already cached. **Excel error values are results, not failures** (0.14.0): `=1/0` evaluates to `#DIV/0!` — catchable with `IFERROR`, cached into the written file exactly like Excel would, and listed via `result.excelErrors` rather than `result.errors` (which carries only host failures: parse errors, missing sheets, cycles). For one-off questions: `wb.evaluateFormula("=SUM(Data!A:A)", "Summary")`.
+**A freshly built model is written with `writeChecked` or `writeRecalculated`, never `Excel.write`.** `Excel.writeChecked(wb, path)` (0.21.0) computes only the formulas that have no cached value — in dependency order, reading every input's cache as it is — writes the workbook, and returns the `RecalcResult`; every cache the book already carried (Excel's, another engine's) is written byte for byte, so an edited model keeps what it had and gains what it lacked. `Excel.writeRecalculated(wb, path)` (0.13.0) runs a full pass. Since 0.29.0 an unsupported function with a saved result can keep that result, so its dependents may still use a stale value. Both write even when some formulas fail (errors are data; failed cells stay uncached and Excel computes them on open), and both take a `RecalcOptions` (0.21.0) for a fixed clock, seeded rng, iterative mode or parallelism. The pure step is `wb.recalculate()`: it traverses all sheets in dependency order, resolves cross-sheet references automatically, isolates reference cycles (the rest of the workbook still computes), and reports failures per cell in `result.errors`; `result.toEither` gives `Left(errors)` for pipelines that must abort before anything lands on disk — then `Excel.write(result.workbook, path)` is the one legitimate plain write of a model, because the workbook is already cached. **Excel error values are results, not failures** (0.14.0): `=1/0` evaluates to `#DIV/0!` — catchable with `IFERROR`, cached into the written file exactly like Excel would, and listed via `result.excelErrors` rather than `result.errors` (which carries only host failures: parse errors, missing sheets, cycles). For one-off questions: `wb.evaluateFormula("=SUM(Data!A:A)", "Summary")`.
 
 **Qualified plain table columns** (0.27.0, [#669](https://github.com/TJC-LP/xl/issues/669)): `SUM(Orders[qty])` and range-only consumers such as `COUNTIF(Orders[qty],">1")` resolve the table's `displayName` across the workbook and read its data rows, excluding headers/totals. Column identifiers in this slice contain letters, digits, spaces, underscores or periods. Raw table metadata updates require an explicit `wb.recalculate()` to refresh existing caches. Copying formulas preserves these identifiers; horizontal fill that advances table columns, row-relative/unqualified references, special selectors and escaped/nested column syntax remain unsupported.
 
@@ -382,7 +382,7 @@ wb.recalculateAfterEdit(sheet, Set(ref"A1"), opts)      // only the edit's depen
 wb.recalculateUncached(opts)                            // only cache-less formulas; cached cells never touched
 ```
 
-**Renaming a sheet rewrites its references** (since 0.20.0, [#559](https://github.com/TJC-LP/xl/issues/559)): `SheetRenamer.rename(wb, SheetName.unsafe("Sheet1"), SheetName.unsafe("Q1 Data"))` renames the tab AND rewrites `Sheet1!A1` → `'Q1 Data'!A1` in cell formulas on every sheet, defined names, CF and DV formulas, caches preserved; it refuses (`Left`) when a dependent that mentions the sheet cannot be parsed. `Workbook.rename` alone stays tab-only. `SheetRenamer.references(wb, sheet)` lists the cells a rename would touch; `FormulaOps.renameSheet/shift/mentionsSheet` are the string-level pieces.
+**Renaming a sheet rewrites its references** (since 0.20.0, [#559](https://github.com/TJC-LP/xl/issues/559)): `SheetRenamer.rename(wb, SheetName.unsafe("Sheet1"), SheetName.unsafe("Q1 Data"))` renames the tab AND rewrites `Sheet1!A1` → `'Q1 Data'!A1` in cell formulas on every sheet, defined names, CF and DV formulas, caches preserved; since 0.29.0 this works even in `=MYADDIN(Sheet1!A1:Sheet1!B2)`. A 3-D reference or malformed dependent can still cause a refusal (`Left`). `Workbook.rename` alone stays tab-only. `SheetRenamer.references(wb, sheet)` lists the cells a rename would touch; `FormulaOps.renameSheet/shift/mentionsSheet` are the string-level pieces.
 
 The function registry (SUM/SUMIFS/VLOOKUP/XLOOKUP/INDEX/MATCH/INDIRECT/MROUND/RAND/NPV/IRR/SEARCH/N/HYPERLINK/CELL/... plus LET) — the authoritative list is `xl functions --json`.
 
@@ -394,7 +394,7 @@ Native Excel `TABLE()` two-variable data tables (0.18.0) — the house sensitivi
 
 ```scala
 //> using scala 3.9.0
-//> using dep com.tjclp::xl:0.28.1
+//> using dep com.tjclp::xl:0.29.0
 import com.tjclp.xl.scripting.{*, given}
 
 val model = Sheet("Sensitivity")
@@ -454,7 +454,7 @@ val sales = orExit(wb("Sales"))                      // SheetNotFound → printe
 
 ```scala
 //> using scala 3.9.0
-//> using dep com.tjclp::xl:0.28.1
+//> using dep com.tjclp::xl:0.29.0
 import com.tjclp.xl.scripting.{*, given}
 import java.nio.file.{Files, Paths}
 import scala.jdk.CollectionConverters.*
@@ -476,7 +476,7 @@ println(s"merged ${inputs.size} files, ${merged.sheets.size} sheets")
 
 ```scala
 //> using scala 3.9.0
-//> using dep com.tjclp::xl:0.28.1
+//> using dep com.tjclp::xl:0.29.0
 import com.tjclp.xl.scripting.{*, given}
 
 val data = List(("North", 125000.50), ("South", 98000.25), ("West", 143500.00))
@@ -499,18 +499,25 @@ val result = Excel.writeChecked(Workbook(report), "/tmp/q2-report.xlsx") // cach
 println(if result.isClean then "✓ report written" else result.errors.map(_.render).mkString("\n"))
 ```
 
-### Streaming a 500k-row file (constant memory)
+### Binary and encrypted workbooks
+
+For XLSB edits, use `orExit(Excel.readXlsb(path))` and `orExit(Excel.writeXlsb(wb, out))`.
+Keep the source unchanged until the save completes. `Excel.readXlsbValues` discards formulas
+and formatting. Cross-format writes use strict conversion. For password-protected files
+use `OfficeCrypto`, including on output. See [binary I/O and conversion](reference/API.md#xlsb-and-format-conversion-0290).
+
+### Streaming a 500k-row file
 
 ```scala
 //> using scala 3.9.0
-//> using dep com.tjclp::xl:0.28.1
+//> using dep com.tjclp::xl:0.29.0
 import com.tjclp.xl.scripting.{*, given}
 import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 import java.nio.file.Paths
 
 val excel = ExcelIO.instance[IO]
-val total = excel.readStream(Paths.get("huge.xlsx"))      // fs2.Stream[IO, RowData], O(1) memory
+val total = excel.readStream(Paths.get("huge.xlsx"))      // fs2.Stream[IO, RowData]
   .map(_.cells.get(2))                                    // column C (0-based)
   .collect { case Some(CellValue.Number(n)) => n }
   .compile.fold(BigDecimal(0))(_ + _)
@@ -518,7 +525,12 @@ val total = excel.readStream(Paths.get("huge.xlsx"))      // fs2.Stream[IO, RowD
 println(s"column C total: $total")
 ```
 
-Switch to streaming above ~100k rows; `Excel.read` loads the whole workbook. Streaming writes: `Stream.emits(rows).through(excel.writeStream(path, "Sheet1")).compile.drain` with `RowData(rowIndex, Map(colIdx -> CellValue))`.
+For fixed workbook structure, row size and chunk size, streaming bounds heap as the row
+count grows. Large indexes and staged output can require temporary disk. Use
+`ExcelIO.withSpillDir[IO](dir)` to choose a private directory because scratch files can
+contain plaintext. Keep the consumer bounded with a fold or
+`rows.through(excel.writeStream(path, "Sheet1")).compile.drain`. Plain `writeStream`
+ignores style IDs. Use a full workbook edit to preserve sheet objects.
 
 ## Gotchas
 

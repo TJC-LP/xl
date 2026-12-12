@@ -2,7 +2,7 @@
 
 > **Track Progress**: [GitHub Issues](https://github.com/TJC-LP/xl/issues)
 
-**Last Updated**: 2026-11-12
+**Last Updated**: 2026-12-12
 
 > **Completed release records**: [archive/plan/v0.10.0-execution.md](../archive/plan/v0.10.0-execution.md) (0.10.0 tracker) and [archive/plan/v0.10.0-triage.md](../archive/plan/v0.10.0-triage.md) (rationale + per-issue verdicts).
 
@@ -10,9 +10,10 @@
 
 ## TL;DR
 
-**Current Status**: Production-ready with **129 formula functions** (incl. dynamic arrays SEQUENCE/SORT/UNIQUE/FILTER, OFFSET, RRI, the `@` implicit-intersection operator and the `x#` spill reference), **structural editing** (insert/delete rows & columns with formula rewriting), the **scripting prelude** (`com.tjclp.xl.scripting`), whole-workbook `recalculate`, named-range & hyperlink authoring, **typed charts + embedded pictures** (0.12.0), **conditional formatting** (0.12.1), SAX streaming (36% faster than POI), Excel tables, and full OOXML round-trip. 10,988 tests (0.28.1 release branch, 2026-11-28).
+**Current Version**: **0.29.0** (XLSB, Office encryption, bounded row streaming and formula compatibility)
 
-**Current Version**: **0.28.1** (`DATEVALUE` and date text as serials (#953, #956); IRR/XIRR bracketing fallback (#954); cached add-in formulas keep their values (#962); package-manager-only rasterizer hints)
+XL supports structural editing, formula recalculation, charts, tables, conditional formatting and
+a Scala scripting prelude. See [project status](../STATUS.md) for coverage and limitations.
 
 ---
 
@@ -22,6 +23,15 @@ The full open backlog (triaged 2026-06-10) is scheduled as **six waves → four 
 executed as a parallel multi-agent run via `.claude/workflows/issue-wave.js` (baseline gate →
 worktree-isolated TDD clusters → adversarial review → integration). This roadmap is the single
 source of truth for scheduling.
+
+### v0.29.0 — Excel binary workbooks and large-file streaming (Released 2026-12-12)
+
+**Workbook formats.** XL reads, edits, streams and writes XLSB and reports features at risk
+during conversion. The aggregate now includes `xl-office-crypto` for password-protected files.
+
+**Streaming and formulas.** Large indexes can spill to temporary disk. Streamed merges check
+for indirect stale caches (#1069), and LET preserves cycle errors during lookups (#1180).
+See the [release notes](../../CHANGELOG.md#0290---2026-12-12) for Scala migration details.
 
 ### v0.28.1 — Evaluator parity: DATEVALUE, IRR fallback, cached add-in formulas (Released 2026-11-28)
 

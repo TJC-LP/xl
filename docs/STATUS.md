@@ -1,12 +1,19 @@
 # XL Project Status
 
-**Last Updated**: 2026-11-28 (0.28.1)
+**Last Updated**: 2026-12-12 (0.29.0)
 
 ## Current State
 
 > **For detailed phase completion status and roadmap, see [plan/roadmap.md](plan/roadmap.md)**
 
 ### What Works (Production-Ready)
+
+**New in 0.29.0** (2026-12-12)
+
+- Read, edit, stream and write [Excel binary workbooks](reference/xlsb.md). Check [conversion fidelity](reference/xlsb-conversion.md) before changing formats. The new `xl-office-crypto` module handles password-encrypted workbooks.
+- Stream XLSX and XLSB rows with bounded heap for a fixed workbook structure, row size and input chunk size. Large indexes spill to [temporary disk](reference/performance-guide.md#streaming-read-mode).
+- Streamed merges detect affected formula caches across sheets and through uncached formulas (#1069). LET preserves the cycle information needed by lookups (#1180).
+- Scala clients should recompile and check the [migration notes](../CHANGELOG.md#upgrading-from-028x) for changes to pattern matches, dependency graphs and financial formulas.
 
 **New in 0.28.1** (2026-11-28) — Excel parity in the evaluator and package-manager-only rasterizer hints; no **Breaking** entries, each fix a marked behaviour change:
 - ✅ **`DATEVALUE` and date text** (#953, #956) — `=DATEVALUE("12/31/2028")` is 47118 in Excel's US date forms; date text is its serial in `VALUE`, arithmetic and numeric or date arguments, and in XIRR's and XNPV's dates range
@@ -267,7 +274,7 @@
 - ✅ HTML export: `sheet.toHtml(ref"A1:B10")`
 - ✅ **Formula Parsing** (WI-07 complete): TExpr GADT, FormulaParser, FormulaPrinter with round-trip verification and scientific notation
 - ✅ **Formula Evaluation** (WI-08 complete): Pure functional evaluator with total error handling, short-circuit semantics, and Excel-compatible behavior
-- ✅ **Function Library**: **108 built-in functions** (aggregate, conditional, logical, text, date, financial, lookup, math, statistical, dynamic arrays), extensible type class parser, evaluation API. 0.10.0 added IFS, SWITCH, CHOOSE, LARGE, SMALL, RANK, PERCENTILE, QUARTILE, HLOOKUP, MAXIFS, MINIFS, OFFSET, and the spill functions SEQUENCE/SORT/UNIQUE/FILTER (#76, #120, #122); 0.11.2 added INDIRECT (GH-274), RAND/RANDBETWEEN via the seeded Rng capability (GH-115), and LET lexical bindings (GH-193) (dynamic text-to-reference resolution with deferred-bucket recalculation).
+- ✅ **Function Library**: **129 registered functions plus LET** (aggregate, conditional, logical, text, date, financial, lookup, math, statistical, dynamic arrays), extensible type class parser, evaluation API. 0.10.0 added IFS, SWITCH, CHOOSE, LARGE, SMALL, RANK, PERCENTILE, QUARTILE, HLOOKUP, MAXIFS, MINIFS, OFFSET, and the spill functions SEQUENCE/SORT/UNIQUE/FILTER (#76, #120, #122); 0.11.2 added INDIRECT (GH-274), RAND/RANDBETWEEN via the seeded Rng capability (GH-115), and LET lexical bindings (GH-193) (dynamic text-to-reference resolution with deferred-bucket recalculation).
 - ✅ **Dependency Graph** (WI-09d complete): Circular reference detection (Tarjan's SCC), topological sort (Kahn's algorithm), safe evaluation with cycle detection
 - ✅ **Cross-Sheet Formula References** (TJC-351): Single cell refs (`=Sales!A1`), range refs (`=SUM(Sales!A1:A10)`), arithmetic with cross-sheet refs, workbook-level cycle detection (`QualifiedGraph.of(wb).sccs`)
 
@@ -283,11 +290,11 @@
 **Streaming API**:
 - ✅ Excel[F[_]] algebra trait
 - ✅ ExcelIO[IO] interpreter
-- ✅ `readStream` / `readSheetStream` / `readStreamByIndex` – constant‑memory streaming read (fs2.io.readInputStream + fs2‑data‑xml)
-- ✅ `writeStream` / `writeStreamsSeq` – constant‑memory streaming write (fs2‑data‑xml)
+- ✅ `readStream` / `readSheetStream` / `readStreamByIndex` – read rows in bounded batches
+- ✅ `writeStream` / `writeStreamsSeq` – write rows with disk-backed staging
 - ✅ `writeWorkbookStream` – lower-allocation SAX/StAX write for in-memory workbooks; preserves merges, comments, tables, row/column properties, and freeze panes
 - ✅ SAX/StAX write backend – opt-in via `WriterConfig(backend = XmlBackend.SaxStax)`
-- ✅ Benchmark: 100k rows in ~1.8s read (~10MB constant memory) / ~1.1s write (~10MB constant memory)
+- ✅ Earlier benchmark on 100k rows used ~10 MB of heap and took ~1.8s to read and ~1.1s to write
 
 **Output Configuration** (P6.7 Complete):
 - ✅ WriterConfig with compression and prettyPrint options
@@ -304,18 +311,19 @@
 
 ### Test Coverage
 
-**10,988 test cases** (the 0.28.1 release branch, 2026-11-28): 10,987 passed, 0 failed, one platform-specific ACL test skipped. Counts include skipped cases.
+**12,430 test cases** (the 0.29.0 release branch, 2026-12-12): 12,429 passed, 0 failed, one platform-specific ACL test skipped. Counts include skipped cases.
 
 
 | Module | Tests | Covers |
 |--------|-------|--------|
-| xl-evaluator | 4726 | parser, evaluator, 129-function library, dependency graph, cross-sheet formulas, recalculation, structural editing, Excel comparison total order, array CSE semantics |
-| xl-core | 2020 | addressing laws, Patch/StylePatch monoids, codecs, optics, RichText, interpolation, render (HTML/SVG), styles DSL, charts, drawings, conditional formatting |
-| xl-ooxml | 1528 | round-trips (cells, styles, tables, comments, hyperlinks, charts, drawings, conditional formatting), compression, security (XXE, ZIP bomb), preservation |
-| xl-cli | 2261 | command parsing, batch ops, view/eval/export, streaming mode, memory guard (GH-636) |
-| xl-cats-effect | 224 | streaming I/O, O(1) memory verification, SAX/StAX write, spill-directory routing |
+| xl-evaluator | 5345 | parser, evaluator, function registry, dependency graph, cross-sheet formulas, recalculation, structural editing, Excel comparison total order, array CSE semantics |
+| xl-core | 2090 | addressing laws, Patch/StylePatch monoids, codecs, optics, RichText, interpolation, render (HTML/SVG), styles DSL, charts, drawings, conditional formatting |
+| xl-ooxml | 1795 | round-trips (cells, styles, tables, comments, hyperlinks, charts, drawings, conditional formatting), compression, security (XXE, ZIP bomb), preservation |
+| xl-cli | 2435 | command parsing, batch ops, view/eval/export, streaming mode, memory guard (GH-636) |
+| xl-cats-effect | 484 | XLSX and XLSB row streams, bounded heap, temporary storage |
+| xl-office-crypto | 7 | password-protected Office packages, Standard and Agile encryption |
 | xl-agent | 153 | benchmark engine, skill abstraction, failure-path diagnostics, release-asset resolution |
-| xl (prelude) | 76 | external-consumer probes (`xl/test/src/xlprelude/`) |
+| xl (prelude) | 121 | external-consumer probes (`xl/test/src/xlprelude/`) |
 | xl-testkit | 0 | placeholder (no sources yet) |
 
 
@@ -330,18 +338,19 @@ See [reference/testing-guide.md](reference/testing-guide.md) for suite structure
 **Formula System** (WI-07, WI-08, WI-09a/b/c/d - Production Ready):
 - ✅ **Parsing** (WI-07): Typed AST (TExpr GADT), FormulaParser, FormulaPrinter, round-trip verification, 57 tests
 - ✅ **Evaluation** (WI-08): Pure functional evaluator, total error handling, short-circuit semantics, 58 tests
-- ✅ **Function Library** (WI-09a-h + TJC-1055 complete): **108 built-in functions**, extensible type class parser, evaluation API
+- ✅ **Function Library** (WI-09a-h + TJC-1055 complete): **129 registered functions plus LET**, extensible type class parser, evaluation API
   - **Aggregate** (12): SUM, COUNT, COUNTA, COUNTBLANK, AVERAGE, MEDIAN, MIN, MAX, STDEV, STDEVP, VAR, VARP
   - **Statistical** (5): LARGE, SMALL, RANK, PERCENTILE, QUARTILE
   - **Conditional** (9): SUMIF, COUNTIF, SUMIFS, COUNTIFS, AVERAGEIF, AVERAGEIFS, MAXIFS, MINIFS, SUMPRODUCT
-  - **Logical / Selection** (13): IF, IFS, IFERROR, SWITCH, CHOOSE, AND, OR, NOT, ISNUMBER, ISTEXT, ISBLANK, ISERR, ISERROR
-  - **Text** (12): CONCATENATE, LEFT, RIGHT, MID, LEN, UPPER, LOWER, TRIM, FIND, SUBSTITUTE, TEXT, VALUE
-  - **Date** (12): TODAY, NOW, DATE, YEAR, MONTH, DAY, EOMONTH, EDATE, DATEDIF, NETWORKDAYS, WORKDAY, YEARFRAC
-  - **Math** (16): ABS, ROUND, ROUNDUP, ROUNDDOWN, INT, MOD, POWER, SQRT, LOG, LN, EXP, FLOOR, CEILING, TRUNC, SIGN, PI
-  - **Financial** (9): NPV, IRR, XNPV, XIRR, PMT, FV, PV, RATE, NPER
-  - **Lookup / Reference** (12): VLOOKUP, HLOOKUP, XLOOKUP, INDEX, MATCH, OFFSET, INDIRECT, ROW, COLUMN, ROWS, COLUMNS, ADDRESS
-  - **Dynamic Arrays** (5): TRANSPOSE, SEQUENCE, SORT, UNIQUE, FILTER
+  - **Logical / Selection** (20): IF, IFS, IFERROR, SWITCH, CHOOSE, AND, OR, NOT, ISNUMBER, ISTEXT, ISBLANK, ISERR, ISERROR, FALSE, TRUE, IFNA, ISNA, ISNONTEXT, NA, ERROR.TYPE
+  - **Text** (15): CONCATENATE, LEFT, RIGHT, MID, LEN, UPPER, LOWER, TRIM, FIND, SUBSTITUTE, TEXT, VALUE, SEARCH, T, N
+  - **Date** (13): TODAY, NOW, DATE, YEAR, MONTH, DAY, EOMONTH, EDATE, DATEDIF, NETWORKDAYS, WORKDAY, YEARFRAC, DATEVALUE
+  - **Math** (17): ABS, ROUND, ROUNDUP, ROUNDDOWN, INT, MOD, POWER, SQRT, LOG, LN, EXP, FLOOR, CEILING, TRUNC, SIGN, PI, MROUND
+  - **Financial** (12): NPV, IRR, XNPV, XIRR, PMT, FV, PV, RATE, NPER, RRI, SLN, SYD
+  - **Lookup / Reference** (17): VLOOKUP, HLOOKUP, XLOOKUP, INDEX, MATCH, OFFSET, INDIRECT, ROW, COLUMN, ROWS, COLUMNS, ADDRESS, AREAS, CELL, HYPERLINK, LOOKUP, XMATCH
+  - **Dynamic Arrays** (7): TRANSPOSE, SEQUENCE, SORT, UNIQUE, FILTER, ANCHORARRAY, SINGLE
   - **Random** (2): RAND, RANDBETWEEN
+  - **Special form** (1): LET
   - FunctionSpec registry: macro-collected specs with extensible registry
   - APIs: sheet.evaluateFormula(), sheet.evaluateCell(), sheet.evaluateForRangePerCell(), wb.recalculate()
   - Clock trait for pure date/time functions (deterministic testing)
@@ -376,8 +385,7 @@ See [reference/testing-guide.md](reference/testing-guide.md) for suite structure
 ### Streaming I/O Limitations
 
 **Row-stream write path** (✅ Working):
-- ✅ True constant-memory row streaming with `writeStream` / `writeStreamsSeq`
-- ✅ O(1) memory regardless of file size
+- ✅ `writeStream` / `writeStreamsSeq` consume bounded batches and stage worksheet bodies on disk
 - ✅ Shared strings table by default (GH-223; `SstPolicy.Never` keeps inline strings)
 - ✅ Per-cell styles from a declared table: `writeStreamStyled` / `writeStreamStyledWithAutoDetect` (GH-223, GH-675); the unstyled writers emit the default style only
 - ⚠️  No row-stream API for workbook metadata such as merged ranges, comments, tables, and freeze panes
@@ -387,19 +395,13 @@ See [reference/testing-guide.md](reference/testing-guide.md) for suite structure
 - ✅ Preserves full workbook metadata handled by the OOXML writer, including merges, comments, tables, row/column properties, and freeze panes
 - ⚠️  Not a row-input streaming API; the `Workbook` is already in memory
 
-**Read Path** (✅ P6.6 Complete):
-- ✅ **True constant-memory streaming** - uses `fs2.io.readInputStream`
-- ✅ O(1) memory for worksheet data (unlimited rows supported)
-- ✅ Streams worksheet XML incrementally (4KB chunks)
-- ⚠️  SharedStrings Table (SST) materialized in memory (~10MB typical, scales with unique strings)
-- ✅ Large files (500k+ rows) process without OOM
-- ✅ Memory tests verify O(1) behavior
+**Row-stream reads and writes**
 
-**Result**:
-- Both streaming **read and write** achieve constant memory for worksheet data ✅
-- 500k rows: ~10-20MB memory (worksheet streaming + SST materialized)
-- 1M+ rows supported without memory issues (unless >100k unique strings)
-- **Design tradeoff**: SST materialization acceptable for most use cases (text typically <10MB)
+Heap use is bounded as rows grow for a fixed workbook structure, row size and chunk size.
+Large shared-string tables, formula groups and dynamic-array indexes can spill to disk.
+`loadSharedStrings` explicitly materializes the table, and collecting rows retains the result.
+Choose an existing private directory with `ExcelIO.withSpillDir` or the CLI's `XL_SPILL_DIR`.
+See [streaming memory and disk usage](reference/performance-guide.md#streaming-read-mode).
 
 ### Security & Safety
 
@@ -421,7 +423,7 @@ See [reference/testing-guide.md](reference/testing-guide.md) for suite structure
 - ✅ P7: String interpolation Phase 1 (runtime validation for all macros)
 - ✅ P8: String interpolation Phase 2 (compile-time optimization)
 - ✅ P31: Optics, RichText, HTML export, enhanced ergonomics
-- ✅ **Formula System** (WI-07/08/09): Parser, evaluator, 108 functions, dependency graph, cycle detection
+- ✅ **Formula System** (WI-07/08/09): Parser, evaluator, 129 registered functions plus LET, dependency graph, cycle detection
 - ✅ **Excel Tables** (WI-10): Structured data with headers, AutoFilter, styling
 - ✅ **Benchmarks** (WI-15): JMH performance suite (XL vs POI)
 - ✅ **SAX Write** (WI-17): Fast SAX/StAX streaming write path
@@ -508,8 +510,9 @@ xl-cats-effect/src/com/tjclp/xl/io/
 ```
 
 ### Completed Modules (Additional)
-- `xl-evaluator/` ✅ **Complete** (WI-07/08/09 - formula parsing, evaluation, 108 functions, dependency graph, structural editing, recalculation)
-- `xl-cli/` ✅ **Complete** (stateless `xl` CLI: 46 subcommands, 27 batch ops, rendering, streaming mode)
+- `xl-evaluator/` ✅ **Complete** (WI-07/08/09 - formula parsing, evaluation, 129 registered functions plus LET, dependency graph, structural editing, recalculation)
+- `xl-office-crypto/` ✅ Password-protected packages
+- `xl-cli/` ✅ Stateless CLI with XLSX and XLSB support. Use `xl schema` and `xl batch --schema` for the current commands and batch operations.
 - `xl-agent/` ✅ **Complete** (AI agent benchmark runner)
 - `xl-benchmarks/` ✅ **Complete** (WI-15 - JMH performance benchmarks)
 
@@ -566,17 +569,12 @@ xl-cats-effect/src/com/tjclp/xl/io/
 - ✨ **XL is fastest for small-medium files** (< 5k rows): 35% faster streaming, 26% faster in-memory
 - ✅ **XL competitive on large files**: Within 8% of POI on 10k row streaming reads
 - 🔧 **Write optimization**: Future work (Phase 3) - POI currently 49% faster
-- 💾 **Constant memory**: Streaming uses O(1) memory regardless of file size
+- 💾 **Bounded row batches** keep heap usage independent of row count for a fixed workload shape
 - ⚡ **SAX parser**: 3.8x speedup vs previous fs2-data-xml implementation
 
-**Recommendation**: Use `ExcelIO.readStream()` for production workloads (fastest for <5k rows, constant memory).
+Use `ExcelIO.readStream()` for large files when the consumer can process each row and discard it.
 
-### Streaming Implementation (P5 + P6.6 Complete) ✅
-
-**Memory characteristics**:
-- **Write**: **~10MB constant memory** (O(1)) ✅
-- **Read**: **~10MB constant memory** (O(1)) ✅ (P6.6 fixed with fs2.io.readInputStream)
-- **Scalability**: Can handle 1M+ rows without OOM ✅
+### Streaming benchmarks
 
 **Performance characteristics** (validated with JMH):
 - **Streaming vs in-memory**: Streaming 1.7x faster for large files (8.4ms streaming vs 14.1ms in-memory @ 10k rows)
@@ -591,7 +589,7 @@ xl-cats-effect/src/com/tjclp/xl/io/
 | **Read 100k** | 1.8s @ 10MB | ~8s @ 1GB | **4.4x faster, 100x less memory** ✅ |
 | **Read 500k** | ~9s @ 10MB | OOM @ 1GB+ | **Constant memory vs OOM** ✅ |
 
-**Note**: The SXSSF comparison figures above are approximate (POI columns marked `~` are estimates); the JMH tables earlier in this section are the measured numbers. True O(1) streaming is verified by memory tests.
+**Note**: The SXSSF comparison figures above are approximate (POI columns marked `~` are estimates); the JMH tables earlier in this section are the measured numbers. The heap figures apply to these workloads. Disk use grows with the data staged for the write and with spilled indexes.
 
 **Result for Writes**: Exceeded goal of 3-5x throughput, achieved 80x memory improvement with constant memory.
 

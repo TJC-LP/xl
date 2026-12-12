@@ -1513,17 +1513,22 @@ object StreamingWriteCommands:
    * sheets only when a merge cleared a value. Later writes can change the same precedent without
    * refreshing its cache. An opaque reference can reach any cleared cell.
    *
-   * Formulas the batch writes carry no cache, so only the file's own cached formulas are scanned,
-   * and none under `--no-recalc`, where memory keeps every cache as well. Defined names resolve
-   * from the workbook's metadata: a name reads what its definition reads, and only a name that is
-   * missing, does not parse, or computes its reference is opaque. A formula whose cache the
-   * in-memory recalculation pins (a data table, a cached add-in call, a closed external workbook)
-   * keeps the same cache either way, so it is skipped.
+   * GH-1069: a cached formula can read a cleared value through uncached formulas, including
+   * formulas written by this batch. First check direct reads and note which sheets have uncached
+   * formulas. Only if a bridge reads a cleared value and a cache survives do we make one more pass
+   * to index reverse dependencies. No scan under `--no-recalc`. Defined names resolve from the
+   * workbook's metadata: a name reads what its definition reads, and only a name that is missing,
+   * does not parse, or computes its reference is opaque. A formula whose cache the in-memory
+   * recalculation pins (a data table, a cached add-in call, a closed external workbook) keeps the
+   * same cache either way, so it is skipped.
    *
    * An XLSB source takes the same check over its binary row stream. Its table parts and shared
    * formulas are not inspected here, so a structured reference into a table and a `#REF!` text both
    * count as opaque there: the binary path refuses at least as often as the XML one, never less.
    */
+  @SuppressWarnings(
+    Array("org.wartremover.warts.Var")
+  ) // local to one IO.defer, one sequential scan
   private def refuseStaleMergeCaches(
     path: Path,
     meta: LightMetadata,
@@ -1569,17 +1574,20 @@ object StreamingWriteCommands:
                         )
                       }
                     }
-                    opaqueNames.update(key, isOpaque)
+                    // Unknown names can be distinct for every uncached formula.
+                    if definitions.nonEmpty then opaqueNames.update(key, isOpaque)
                     isOpaque
 
             val nameOpaque: (String, Option[SheetName]) => Boolean =
               (name, _) => nameOpaqueFrom(name, Set.empty)
 
-            // A dynamic call is opaque only when it can reach the edited sheet. OFFSET's window
+            // A dynamic call is opaque only when it can reach the target sheet. OFFSET's window
             // stays on its base's sheet, so a written base elsewhere cannot; a spill read (`x#`)
             // reaches only a spill, and a merge over a spill is refused before this scan. INDIRECT
             // and any other dynamic call can read anywhere.
-            def dynamicCallOpaque(home: SheetName)(call: TExpr.Call[?]): Boolean =
+            def dynamicCallOpaque(home: SheetName, target: SheetName)(
+              call: TExpr.Call[?]
+            ): Boolean =
               call.spec.name match
                 case "ANCHORARRAY" => false
                 case "OFFSET" =>
@@ -1595,115 +1603,158 @@ object StreamingWriteCommands:
                     case ArgValue.Range(TExpr.RangeLocation.CrossSheet(sheet, _, _)) => Some(sheet)
                     case _ => None
                   }
-                  base.forall(_.value.equalsIgnoreCase(editedSheet.value))
+                  base.forall(_.value.equalsIgnoreCase(target.value))
                 case _ => true
 
-            // `sharedRef`: the text is the #REF! a one-pass read emits for a shared-formula child
-            // whose master it has not seen; the original XML survives the transform, so what that
-            // cell reads is unknown here. A stored `#REF!` formula parses as an error that reads
-            // nothing.
-            def refusal(
-              reader: ValueDependencies.Reader,
-              sheet: SheetName,
-              ref: ARef,
-              formula: String,
-              sharedRef: Boolean = false
-            ): Option[CliException] =
-              val parsed =
-                if sharedRef then None
-                else FormulaParser.parse(formula).toOption
-              val opaque = parsed.forall(
-                DependencyGraph.containsOpaqueReference(
-                  _,
-                  nameOpaque,
-                  dynamicCallOpaque(sheet),
-                  // a table that resolves reads its own range, which the reader then checks
-                  column => names.tableRange(column, sheet).isEmpty
-                )
-              )
-              val hit =
-                if opaque then Some(firstClear)
-                else
-                  parsed.iterator
-                    .flatMap(reader.readRanges(_, Some(ref)))
-                    .flatMap(hits)
-                    .nextOption()
-              hit.map { (cleared, op) =>
-                val why =
-                  if opaque then s"cannot rule out a read of ${cleared.toA1}"
-                  else s"reads ${cleared.toA1}"
-                BatchParser.opFailed(
-                  op,
-                  CliException(
-                    CliError(
-                      ErrorCode.UNSUPPORTED_IN_STREAM,
-                      s"${sheet.value}!${ref.toA1} ${why}, which the merge clears; " +
-                        "drop --stream to refresh its cache",
-                      hint = Some("drop --stream to apply it in memory")
-                    )
+            val excel = MemoryGuard.writer.withStreamLimits(config)
+            val sheets = meta.sheets.map(_.name)
+            val edited = sheets.indexOf(editedSheet)
+            val bridges = mutable.BitSet.empty
+            var affected = false
+            var hasCache = false
+
+            def refuse(sheet: Int, ref: ARef, cleared: ARef, op: ScopedOp, why: String) =
+              BatchParser.opFailed(
+                op,
+                CliException(
+                  CliError(
+                    ErrorCode.UNSUPPORTED_IN_STREAM,
+                    s"${sheets(sheet).value}!${ref.toA1} $why ${cleared.toA1}, which the merge clears; " +
+                      "drop --stream to refresh its cache",
+                    hint = Some("drop --stream to apply it in memory")
                   )
                 )
-              }
+              )
 
-            val excel = MemoryGuard.writer.withStreamLimits(config)
-            val editedReader =
-              ValueDependencies.Reader(None, Some(editedSheet), names = Some(names))
-            fs2.Stream
-              .emits(meta.sheets)
-              .covary[IO]
-              .flatMap { info =>
-                val isEdited = info.name == editedSheet
-                val reader =
-                  if isEdited then editedReader
-                  else
-                    ValueDependencies.Reader(
-                      None,
-                      Some(editedSheet),
-                      localReads = false,
-                      names = Some(names),
-                      current = Some(info.name)
-                    )
-                // A #REF! text is the shared-formula placeholder only on a sheet with shared
-                // formulas; that sheet's XML is scanned once, and only if such a text turns up.
-                fs2.Stream.eval(sharesFormulas(path, info.name, config).memoize).flatMap { shared =>
-                  // Formula text does not depend on shared strings, even with a text-valued cache.
-                  excel
-                    .readSheetStream(path, info.name.value, None)
-                    .flatMap { row =>
-                      fs2.Stream.fromIterator[IO](
-                        row.cells.iterator.flatMap {
-                          // A formula without a cache has none to leave stale
-                          case (col, formula @ CellValue.Formula(text, Some(_), _)) =>
-                            val ref = ARef.from1(col + 1, row.rowIndex)
-                            if isEdited && patches.get(ref).flatMap(writtenValue).isDefined then
-                              None
-                            // #1125: an add-in or external pin survives an edit; a function xl lacks does not
-                            else if SheetEvaluator.pinnedCache(formula).isDefined &&
-                              !SheetEvaluator.pinnedUntilEdited(formula)
-                            then None
-                            else if text == "#REF!" then Some(Left(ref))
-                            else refusal(reader, info.name, ref, text).map(Right(_))
-                          case _ => None
-                        },
-                        1
+            // Direct checks only need the edited sheet. During the second pass, a value
+            // read on any sheet with a bridge can participate in a chain. Read ranges stay
+            // compact (even whole columns) and retain the sheet where each name resolves.
+            type ReadRows = SheetName => fs2.Stream[IO, com.tjclp.xl.io.RowData]
+            def scan(index: Option[MergeCacheIndex], rows: ReadRows): IO[Unit] =
+              val sources = index.fold(Vector(edited))(_ =>
+                (bridges.iterator ++ Iterator(edited)).toVector.distinct
+              )
+              val whole = CellRange(ARef.from0(0, 0), ARef.from0(Column.MaxIndex0, Row.MaxIndex0))
+
+              def visitSheet(home: Int): IO[Unit] =
+                val sheet = sheets(home)
+                val readers = sources.map { source =>
+                  val target = sheets(source)
+                  source -> ValueDependencies.Reader(
+                    None,
+                    Some(target),
+                    localReads = home == source,
+                    names = Some(names),
+                    current = Some(sheet)
+                  )
+                }
+
+                // A dependent whose shared master comes later has unknown reads. A
+                // literal #REF! written in the batch has no such dependency.
+                def inspect(ref: ARef, formula: CellValue.Formula, placeholder: Boolean): Unit =
+                  val cached = formula.cachedValue.isDefined
+                  if !cached then bridges += home
+                  else hasCache = true
+                  val parsed =
+                    if placeholder then None else FormulaParser.parse(formula.expression).toOption
+                  readers.foreach { (source, reader) =>
+                    val opaque = parsed.forall(
+                      DependencyGraph.containsOpaqueReference(
+                        _,
+                        nameOpaque,
+                        dynamicCallOpaque(sheet, sheets(source)),
+                        column => names.tableRange(column, sheet).isEmpty
                       )
-                    }
-                    .evalMapFilter {
-                      case Right(error) => IO.pure(Some(error))
-                      case Left(ref) =>
-                        shared.map { placeholder =>
-                          refusal(reader, info.name, ref, "#REF!", sharedRef = placeholder)
+                    )
+                    val ranges =
+                      if opaque then Iterator.single(whole)
+                      else parsed.iterator.flatMap(reader.readRanges(_, Some(ref)))
+                    index match
+                      case None =>
+                        val hit =
+                          if opaque then Some(firstClear) else ranges.flatMap(hits).nextOption()
+                        hit.foreach { (cleared, op) =>
+                          if cached then
+                            throw refuse(
+                              home,
+                              ref,
+                              cleared,
+                              op,
+                              if opaque then "cannot rule out a read of" else "reads"
+                            )
+                          else affected = true
                         }
+                      case Some(graph) =>
+                        ranges.foreach(graph.add(source, _, home, ref, cached))
+                  }
+
+                val batchFormulas = IO.blocking {
+                  if home == edited then
+                    patches.foreach { (ref, patch) =>
+                      writtenValue(patch) match
+                        case Some(f: CellValue.Formula) => inspect(ref, f, placeholder = false)
+                        case _ => ()
                     }
                 }
+                batchFormulas *> sharesFormulas(path, sheet, config).memoize.flatMap { shared =>
+                  // Check shared-formula placeholders lazily and at most once per sheet per pass.
+                  rows(sheet).chunks
+                    .evalMap { chunk =>
+                      val checkShared = chunk.exists(_.cells.valuesIterator.exists {
+                        case CellValue.Formula("#REF!", _, _) => true
+                        case _ => false
+                      })
+                      (if checkShared then shared else IO.pure(false)).flatMap { hasShared =>
+                        IO.blocking {
+                          chunk.foreach { row =>
+                            row.cells.foreachEntry {
+                              case (col, f: CellValue.Formula) =>
+                                val at = ARef.from1(col + 1, row.rowIndex)
+                                val replaced =
+                                  home == edited && patches.get(at).flatMap(writtenValue).isDefined
+                                // A pinned add-in or external cache survives editing. A
+                                // cache for a function XL lacks does not (#1125).
+                                if !replaced && (SheetEvaluator.pinnedCache(f).isEmpty ||
+                                    SheetEvaluator.pinnedUntilEdited(f))
+                                then inspect(at, f, hasShared && f.expression == "#REF!")
+                              case _ => ()
+                            }
+                          }
+                        }
+                      }
+                    }
+                    .compile
+                    .drain
+                }
+
+              sheets.indices.toList.traverse_(visitSheet)
+
+            // A formula cache may itself be a shared string. Skipping the table
+            // would silently turn such a cached reader into an uncached bridge.
+            val input: Resource[IO, ReadRows] =
+              Resource.eval(IO.blocking(WorkbookFile.binary(path, config))).flatMap {
+                case true => Resource.pure(sheet => excel.readSheetStream(path, sheet.value))
+                case false =>
+                  excel.xmlStrings(path, config).map { lookup => sheet =>
+                    excel.readXmlRows(path, sheet.value, None, lookup)
+                  }
               }
-              .take(1)
-              .compile
-              .last
-              .flatMap {
-                case Some(error) => IO.raiseError(error)
-                case None => IO.unit
+            input.use { rows =>
+              scan(None, rows).flatMap { _ =>
+                if !affected || !hasCache then IO.unit
+                else
+                  Resource.fromAutoCloseable(IO.blocking(new MergeCacheIndex(excel.spillDir))).use {
+                    graph =>
+                      scan(Some(graph), rows) *> IO.blocking {
+                        mergeClears.iterator.foreach { (cleared, op) =>
+                          graph.cachedReader(edited, cleared).foreach { (home, ref) =>
+                            throw refuse(home, ref, cleared, op, "may indirectly read")
+                          }
+                        }
+                      }
+                  }
               }
+            }
           }
     }
 

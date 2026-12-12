@@ -344,6 +344,126 @@ class MergeStreamParitySpec extends FunSuite:
     }
   }
 
+  // GH-1069: a formula with no cache of its own can carry a change to a cached reader.
+  private val data = Sheet("Data").put(ref"A1", num(1)).put(ref"B1", num(7))
+  private val merge = """{"op":"merge","range":"A1:B1"}"""
+
+  private def indirectMerge(
+    book: Workbook,
+    ops: String = s"[$merge]",
+    extension: String = "xlsx",
+    noRecalc: Boolean = false
+  )(check: (CliRun, Path) => Unit): Unit = withDir { dir =>
+    val in = dir.resolve(s"input.$extension")
+    val out = dir.resolve(s"output.$extension")
+    write(book, in)
+    val base = List("-f", in.toString, "-s", "Data", "-o", out.toString, "--stream")
+    val flags = if noRecalc then base :+ "--no-recalc" else base
+    check(runIn(ops, (flags ++ List("batch", "-"))*), out)
+  }
+
+  private def refusesCache(reader: String)(result: CliRun, out: Path): Unit =
+    assertNotEquals(result.exit, 0, result.stdout)
+    assert(result.stderr.contains("BATCH_OP_FAILED"), result.stderr)
+    assert(result.stderr.contains(reader), result.stderr)
+    assert(!Files.exists(out), "the refused batch must not publish a workbook")
+
+  private val indirect = data.put(ref"C1", f("B1*2")).put(ref"E1", f("C1+1", Some(num(15))))
+
+  test("GH-1069: a cached reader of an uncached file formula must refresh after a merge") {
+    indirectMerge(Workbook(indirect))(refusesCache("Data!E1"))
+  }
+
+  test("GH-1069: a shared-string index in a formula result still counts as a cache") {
+    import java.nio.charset.StandardCharsets.UTF_8
+    import com.tjclp.xl.cli.read.ReadTestKit
+    import com.tjclp.xl.ooxml.{SstPolicy, WriterConfig}
+
+    withDir { dir =>
+      val in = dir.resolve("text.xlsx")
+      val out = dir.resolve("output.xlsx")
+      val excel = ExcelIO.instance[IO]
+      // Seed SST slot 0, then emulate a producer using t="s" for the formula's result.
+      val book = Workbook(data.put(ref"E1", text("before")))
+      excel.writeWith(book, in, WriterConfig(sstPolicy = SstPolicy.Always)).unsafeRunSync()
+      val body = """<sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>7</v></c>
+        |<c r="C1"><f>B1*2</f></c>
+        |<c r="E1" t="s"><f>IF(C1=14,"before","after")</f><v>0</v></c></row></sheetData>""".stripMargin
+      ReadTestKit
+        .rewriteZip(in) { (name, bytes) =>
+          if name == "xl/worksheets/sheet1.xml" then
+            new String(bytes, UTF_8)
+              .replaceFirst("(?s)<sheetData>.*?</sheetData>", body)
+              .getBytes(UTF_8)
+          else bytes
+        }
+        .unsafeRunSync()
+      val row = excel.readStream(in).compile.lastOrError.unsafeRunSync()
+      assertEquals(row.cells(4), f("""IF(C1=14,"before","after")""", Some(text("before"))))
+      val ops = s"[$merge]"
+      val result = runIn(ops, "-f", in.toString, "-o", out.toString, "--stream", "batch", "-")
+      refusesCache("Data!E1")(result, out)
+    }
+  }
+
+  test("GH-1069: a cycle of uncached readers terminates and reaches any downstream cache") {
+    val loop = data.put(ref"C1", f("B1+D1")).put(ref"D1", f("C1+1"))
+    val safe = loop.put(ref"E1", f("A1+1", Some(num(2))))
+    indirectMerge(Workbook(safe)) { (result, out) =>
+      assertEquals(result.exit, 0, result.stderr)
+      assertEquals(cache(read(out), "E1"), Some(num(2)))
+    }
+    val stale = loop.put(ref"E1", f("D1+1", Some(num(15))))
+    indirectMerge(Workbook(stale))(refusesCache("Data!E1"))
+  }
+
+  // BIFF12 always stores a cache field. A formula introduced in the batch is a bridge in
+  // both formats, even when the file previously held a literal at the same address.
+  for extension <- List("xlsx", "xlsb") do
+    test(
+      s"GH-1069: a batch-authored formula carries a merge clear to a cached reader ($extension)"
+    ) {
+      val source = data.put(ref"C1", num(14)).put(ref"E1", f("C1+1", Some(num(15))))
+      val ops = s"""[{"op":"putf","ref":"C1","formula":"=B1*2"},$merge]"""
+      indirectMerge(Workbook(source), ops, extension)(refusesCache("Data!E1"))
+    }
+
+  private val other = Sheet("Other").put(ref"C1", f("Data!B1*2"))
+
+  test("GH-1069: a cross-sheet bridge propagates to a local reader on its own sheet") {
+    val reader = other.put(ref"D1", f("C1+1", Some(num(15))))
+    indirectMerge(Workbook(data, reader))(refusesCache("Other!D1"))
+  }
+
+  test("GH-1069: reversed file and batch chain reaches a reader in an earlier row") {
+    val source = data
+      .put(ref"C2", f("C3+1", Some(num(17))))
+      .put(ref"C3", f("C4+1"))
+      .put(ref"C4", num(15))
+      .put(ref"C5", f("B1*2"))
+    val ops = s"""[{"op":"putf","ref":"C4","formula":"=C5+1"},$merge]"""
+    indirectMerge(Workbook(source), ops)(refusesCache("Data!C2"))
+  }
+
+  test("GH-1069: an unrelated cache at the same coordinates on another sheet is safe") {
+    val source = data.put(ref"C1", num(41)).put(ref"D1", f("C1+1", Some(num(42))))
+    indirectMerge(Workbook(source, other.put(ref"D1", f("C1+1")))) { (result, out) =>
+      assertEquals(result.exit, 0, result.stderr)
+      val saved = read(out)
+      assertEquals(valueOf(saved, "B1"), CellValue.Empty)
+      assertEquals(cache(saved, "D1"), Some(num(42)))
+    }
+  }
+
+  test("GH-1069: --no-recalc explicitly preserves a cache behind an uncached formula") {
+    indirectMerge(Workbook(indirect), noRecalc = true) { (result, out) =>
+      assertEquals(result.exit, 0, result.stderr)
+      val saved = read(out)
+      assertEquals(valueOf(saved, "B1"), CellValue.Empty)
+      assertEquals(cache(saved, "E1"), Some(num(15)))
+    }
+  }
+
   test("GH-948: a value introduced and cleared in the same batch leaves existing caches valid") {
     withDir { dir =>
       val in = dir.resolve("input.xlsx")
