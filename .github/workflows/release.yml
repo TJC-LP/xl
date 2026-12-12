@@ -5,19 +5,97 @@ on:
     tags:
       - 'v*'  # Triggers on version tags like v0.1.0, v1.0.0
 
-# Prevent concurrent releases
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing annotated tag whose release stopped before publication'
+        required: true
+        type: string
+      tag_object:
+        description: 'Full object ID of the original annotated tag (git rev-parse refs/tags/vX.Y.Z)'
+        required: true
+        type: string
+
+# A manual retry and a tag push share the same publication lock.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-refs/tags/${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 permissions:
-  contents: write  # Required for creating GitHub releases
+  contents: read
 
 jobs:
+  source:
+    name: Verify release tag
+    if: github.repository == 'TJC-LP/xl'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      commit: ${{ steps.tag.outputs.commit }}
+      object: ${{ steps.tag.outputs.object }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve the original annotated tag on main
+        id: tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          EXPECTED: ${{ inputs.tag_object }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?$ ]]
+          ref="refs/tags/$TAG"
+          test "$(git cat-file -t "$ref")" = tag
+          object=$(git rev-parse "$ref")
+          commit=$(git rev-parse "$ref^{commit}")
+          git merge-base --is-ancestor "$commit" origin/main
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$GITHUB_REF" = refs/heads/main
+            test "$object" = "$EXPECTED"
+            # A retry can fix automation, never change the sources being shipped.
+            git diff --exit-code --stat "$commit" HEAD -- . ':(exclude).github/workflows/*' ':(exclude)docs/RELEASING.md'
+          else
+            test "$GITHUB_REF" = "$ref"
+            test "$commit" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+          fi
+          {
+            echo "version=${TAG#v}"
+            echo "commit=$commit"
+            echo "object=$object"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Refuse a retry after publication
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name' > "$RUNNER_TEMP/releases"
+          if grep -Fxq "v$VERSION" "$RUNNER_TEMP/releases"; then
+            echo "::error::GitHub release v$VERSION already exists"
+            exit 1
+          fi
+          for module in xl xl-core xl-ooxml xl-cats-effect xl-office-crypto xl-evaluator; do
+            artifact="${module}_3"
+            url="https://repo.maven.apache.org/maven2/com/tjclp/$artifact/$VERSION/$artifact-$VERSION.pom"
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --retry 2 "$url")
+            if [[ "$code" != 404 ]]; then
+              echo "::error::Cannot confirm $artifact $VERSION is unpublished (HTTP $code)"
+              exit 1
+            fi
+          done
+
   # Build native binaries for multiple platforms in parallel
   build-native:
     name: Build Native (${{ matrix.platform }})
+    needs: source
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
@@ -47,16 +125,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
 
-      - name: Extract version from tag
-        id: version
-        shell: bash
-        run: |
-          VERSION="${GITHUB_REF#refs/tags/v}"
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?$ ]] || exit 1
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
+      # mill.bat resolves both pinned JVMs. The extra Windows setup used an
+      # unzip executable that is no longer on the hosted runner's PATH.
       - name: Set up GraalVM
+        if: runner.os != 'Windows'
         uses: coursier/setup-action@039f736548afa5411c1382f40a5bd9c2d30e0383 # v1.3.9
         with:
           jvm: graalvm-community:25.0.1
@@ -65,14 +141,14 @@ jobs:
         if: runner.os != 'Windows'
         run: ./mill xl-cli.nativeImage
         env:
-          PUBLISH_VERSION: ${{ steps.version.outputs.version }}
+          PUBLISH_VERSION: ${{ needs.source.outputs.version }}
 
       - name: Build native image (Windows)
         if: runner.os == 'Windows'
         run: .\mill.bat xl-cli.nativeImage
         shell: cmd
         env:
-          PUBLISH_VERSION: ${{ steps.version.outputs.version }}
+          PUBLISH_VERSION: ${{ needs.source.outputs.version }}
 
       - name: Verify native XLSB editing, streaming and encryption
         shell: bash
@@ -133,23 +209,23 @@ jobs:
       - name: Smoke test native binary contract (GH-592)
         shell: bash
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.source.outputs.version }}
           EXT: ${{ matrix.extension }}
         run: bash scripts/smoke-cli-contract.sh "$VERSION" "out/xl-cli/nativeImage.dest/native-executable$EXT"
 
       - name: Rename binary (Unix)
         if: runner.os != 'Windows'
-        run: mv out/xl-cli/nativeImage.dest/native-executable xl-${{ steps.version.outputs.version }}-${{ matrix.platform }}
+        run: mv out/xl-cli/nativeImage.dest/native-executable xl-${{ needs.source.outputs.version }}-${{ matrix.platform }}
 
       - name: Rename binary (Windows)
         if: runner.os == 'Windows'
-        run: mv out/xl-cli/nativeImage.dest/native-executable.exe xl-${{ steps.version.outputs.version }}-${{ matrix.platform }}.exe
+        run: mv out/xl-cli/nativeImage.dest/native-executable.exe xl-${{ needs.source.outputs.version }}-${{ matrix.platform }}.exe
         shell: bash
 
       - name: Smoke test renamed binary
         shell: bash
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.source.outputs.version }}
           PLATFORM: ${{ matrix.platform }}
           EXT: ${{ matrix.extension }}
         run: |
@@ -163,15 +239,17 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: xl-${{ steps.version.outputs.version }}-${{ matrix.platform }}
-          path: xl-${{ steps.version.outputs.version }}-${{ matrix.platform }}${{ matrix.extension }}
+          name: xl-${{ needs.source.outputs.version }}-${{ matrix.platform }}
+          path: xl-${{ needs.source.outputs.version }}-${{ matrix.platform }}${{ matrix.extension }}
 
   # Publish to Maven Central and create GitHub release
   release:
     name: Publish to Maven Central
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    needs: build-native
+    permissions:
+      contents: write
+    needs: [source, build-native]
     # Only run on the main repository, not forks
     if: github.repository == 'TJC-LP/xl'
 
@@ -179,6 +257,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ needs.source.outputs.commit }}
           fetch-depth: 0  # Required for version history
           fetch-tags: true
 
@@ -187,19 +266,14 @@ jobs:
         with:
           jvm: temurin:25
 
-      - name: Fetch annotated tags
-        run: git fetch --tags --force
-
       - name: Extract version and tag message
         id: version
+        env:
+          TAG_VERSION: ${{ needs.source.outputs.version }}
+          EXPECTED: ${{ needs.source.outputs.object }}
         run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
-          echo "Publishing version: $TAG_VERSION"
-          # Verify the tag matches semver pattern
-          if ! [[ "$TAG_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?$ ]]; then
-            echo "Error: Tag must be a valid semver version (e.g., v0.1.0, v1.0.0-RC1)"
-            exit 1
-          fi
+          test "$(git rev-parse "refs/tags/v$TAG_VERSION")" = "$EXPECTED"
+          test "$(git rev-parse "refs/tags/v$TAG_VERSION^{commit}")" = "$(git rev-parse HEAD)"
           echo "version=$TAG_VERSION" >> "$GITHUB_OUTPUT"
 
           # Extract annotated tag message (if any) for release notes
@@ -325,6 +399,14 @@ jobs:
           (cd release-assets && sha256sum xl-* > SHA256SUMS)
           ls -la release-assets/
 
+      - name: Confirm the remote tag still matches the build
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+          EXPECTED: ${{ needs.source.outputs.object }}
+        run: |
+          remote=$(git ls-remote --exit-code origin "refs/tags/v$VERSION")
+          test "${remote%%[[:space:]]*}" = "$EXPECTED"
+
       # Central versions are immutable. Finish all local checks and assemble every asset first.
       - name: Publish to Maven Central
         run: ./mill -i mill.javalib.SonatypeCentralPublishModule/
@@ -338,6 +420,8 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v0.1.15
         with:
+          tag_name: v${{ needs.source.outputs.version }}
+          target_commitish: ${{ needs.source.outputs.commit }}
           # Use tag message if available, otherwise generate notes
           body: ${{ steps.version.outputs.body }}
           generate_release_notes: ${{ steps.version.outputs.has_notes != 'true' }}

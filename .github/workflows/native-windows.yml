@@ -1,0 +1,35 @@
+name: Native Windows
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - '.github/workflows/native-windows.yml'
+      - 'scripts/verify-xlsb-native.sh'
+      - 'mill.bat'
+      - 'xl-cli/package.mill'
+
+permissions:
+  contents: read
+
+jobs:
+  native-windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # Match the release build. Mill resolves the pinned JDK and GraalVM.
+      - name: Build native image
+        shell: cmd
+        run: .\mill.bat xl-cli.nativeImage
+
+      - name: Verify XLSB, XML and CLI behavior
+        shell: bash
+        run: |
+          bin=out/xl-cli/nativeImage.dest/native-executable.exe
+          bash scripts/verify-xlsb-native.sh "$bin"
+          bash scripts/smoke-native-xml-security.sh "$bin"
+          bash scripts/smoke-cli-contract.sh - "$bin"

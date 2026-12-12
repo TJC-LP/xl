@@ -92,10 +92,10 @@ exact SHA before running these commands. The annotation supplies the GitHub rele
   notes=$(awk -v title="## [$VERSION] " '
     index($0, title) == 1 {copy=1; next}
     /^## / {copy=0}
-    copy && NF {print}
+    copy {print}
   ' CHANGELOG.md)
   test -n "$notes"
-  git tag -a "v$VERSION" "$MERGE_SHA" -m "xl $VERSION" -m "$notes"
+  git tag --cleanup=verbatim -a "v$VERSION" "$MERGE_SHA" -m "xl $VERSION" -m "$notes"
   git cat-file -t "v$VERSION"   # expected output is tag
   git show --no-patch "v$VERSION"
 )
@@ -120,6 +120,23 @@ before publishing to Maven Central and creating the GitHub release.
    `gh release view "v$VERSION" --json isDraft,assets`.
 3. If a later step fails, inspect publication status before retrying. An already published
    Maven version cannot be redeployed.
+
+### Recover from a failed native build
+
+If a runner or workflow fails **before publication**, first check the run log. The Maven
+publication step must have been skipped. For transient errors, rerun the failed jobs.
+If automation needs a fix, merge it on `main` through a reviewed PR. Keep the original tag.
+Use the annotated tag object ID recorded at the original push, which also identifies the
+original commit and notes.
+
+```bash
+gh workflow run release.yml --ref main -f tag="v$VERSION" -f tag_object="$ORIGINAL_TAG_OBJECT"
+```
+
+This starts a real release. The workflow verifies the original annotated tag on main and
+requires that only workflows and this guide differ. It checks for an existing GitHub release
+and published Maven POMs. All five native jobs and the publication job check out the original
+tagged commit. The workflow verifies the remote tag again before publishing.
 
 ## One-Time Setup
 
