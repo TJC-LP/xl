@@ -1,17 +1,19 @@
 # Releasing XL to Maven Central
 
-This document describes how to release new versions of XL to Maven Central.
+An annotated tag on the squash-merged release commit triggers the [Release workflow](../.github/workflows/release.yml).
+It publishes six Scala artifacts to Maven Central and attaches the CLI and skills to a GitHub release.
 
 ## Prerequisites
 
-Before your first release:
+Before your first release, set up these accounts and keys.
+
 1. Sonatype Central account with verified `com.tjclp` namespace
 2. GPG key uploaded to keyservers
 3. GitHub Secrets configured (see below)
 
 ## Required GitHub Secrets
 
-Configure these in `Settings > Secrets and variables > Actions`:
+Configure the following in `Settings > Secrets and variables > Actions`.
 
 | Secret | Description |
 |--------|-------------|
@@ -20,7 +22,7 @@ Configure these in `Settings > Secrets and variables > Actions`:
 | `PGP_SECRET` | Base64-encoded GPG private key |
 | `PGP_PASSPHRASE` | GPG key passphrase |
 
-Mill auto-imports these as `MILL_*` prefixed environment variables.
+The publish step passes these secrets to Mill as `MILL_*` environment variables.
 
 ## Published Modules
 
@@ -31,56 +33,93 @@ Mill auto-imports these as `MILL_*` prefixed environment variables.
 | xl-ooxml | `xl-ooxml_3` | OOXML readers and writers |
 | xl-cats-effect | `xl-cats-effect_3` | IO interpreters, streaming |
 | xl-evaluator | `xl-evaluator_3` | Formula parser and evaluator |
+| xl-office-crypto | `xl-office-crypto_3` | Password-protected Office packages |
 
-**Not published**: `xl-cli` (CLI binary), `xl-benchmarks` (JMH), `xl-testkit` (internal)
+The aggregate `xl` dependency includes `xl-office-crypto`, which uses Apache POI for Office
+encryption and OLE containers. Applications that need only row I/O can depend on
+`xl-cats-effect` and its transitive dependencies. GitHub Releases distributes the CLI binaries
+and JAR archive. Benchmark and test modules remain internal.
 
 ## Release Steps
 
-### 1. Prepare the Release
+### 1. Prepare the release branch
+
+Follow the [release checklist](../.claude/commands/release-prep.md) for the exact pins, API
+documentation, changelog and branch workflow. Replace `X.Y.Z` with the version being prepared.
+While XL is pre-1.0, choose a minor increment for new features or breaking changes, and a
+patch increment for compatible fixes. Spell out migration steps for each breaking change.
 
 ```bash
-# Ensure you're on main and up-to-date
-git checkout main
-git pull origin main
+git switch main
+git pull --ff-only origin main
+VERSION=X.Y.Z
+git switch -c "release-$VERSION"
+```
 
-# Verify all tests pass
+Update all version pins, move the unreleased notes under a dated version heading and run the
+checks below on the release branch.
+
+```bash
+python3 -B scripts/check-install-version.py --release "$VERSION"
+./mill __.compile
 ./mill __.test
-
-# Verify formatting
-./mill __.checkFormat
+./mill mill.scalalib.scalafmt.ScalafmtModule/checkFormatAll __.sources
+./scripts/test-examples.sh
+./scripts/verify-skill-snippets.sh --local
+PUBLISH_VERSION="$VERSION" ./mill show __.pom
+PUBLISH_VERSION="$VERSION" ./mill xl-cli.assembly
+scripts/smoke-cli-contract.sh "$VERSION" java -jar out/xl-cli/assembly.dest/out.jar
 ```
 
-### 2. Create and Push Tag
+Check that all six POMs and their internal dependencies use the target version. Commit the
+release preparation, open a PR against `main`, wait for the checks to pass and squash-merge it.
+
+### 2. Tag the merge commit
+
+Fetch the merged commit and confirm its SHA against the release PR. Set `MERGE_SHA` to that
+exact SHA before running these commands. The annotation supplies the GitHub release notes.
 
 ```bash
-# Create annotated tag (replace X.Y.Z with actual version)
-git tag -a vX.Y.Z -m "Release X.Y.Z"
+(
+  set -eu
+  git fetch origin main --tags
+  git merge-base --is-ancestor "${MERGE_SHA:?set MERGE_SHA to the release PR merge commit}" origin/main
+  git switch main
+  git merge --ff-only origin/main
+  test "$(git rev-parse HEAD)" = "$MERGE_SHA"
+  python3 -B scripts/check-install-version.py --release "$VERSION"
 
-# Push tag to trigger release workflow
-git push origin vX.Y.Z
+  notes=$(awk -v title="## [$VERSION] " '
+    index($0, title) == 1 {copy=1; next}
+    /^## / {copy=0}
+    copy && NF {print}
+  ' CHANGELOG.md)
+  test -n "$notes"
+  git tag -a "v$VERSION" "$MERGE_SHA" -m "xl $VERSION" -m "$notes"
+  git cat-file -t "v$VERSION"   # expected output is tag
+  git show --no-patch "v$VERSION"
+)
 ```
 
-### 3. Monitor Release
+Review the annotation before pushing. **Pushing this tag starts publication.** Maven Central
+versions are immutable.
 
-1. Go to https://github.com/TJC-LP/xl/actions
-2. Watch the "Release" workflow
-3. Once complete, verify at https://central.sonatype.com
+```bash
+git push origin "refs/tags/v$VERSION"
+```
 
-### 4. Verify Publication
+### 3. Verify publication
 
-After ~10-30 minutes, artifacts should be available:
-- https://repo1.maven.org/maven2/com/tjclp/
+Monitor [GitHub Actions](https://github.com/TJC-LP/xl/actions/workflows/release.yml).
+The five native builds check XLSB and CLI behavior. The release job validates pins,
+runs tests, builds and smoke-tests the CLI JAR, and assembles the archives and checksums
+before publishing to Maven Central and creating the GitHub release.
 
-## Version Numbering
-
-We follow [Semantic Versioning](https://semver.org/):
-
-| Type | Example | When |
-|------|---------|------|
-| MAJOR | 1.0.0 | Breaking API changes |
-| MINOR | 0.2.0 | New features, backward compatible |
-| PATCH | 0.1.1 | Bug fixes, backward compatible |
-| Pre-release | 0.1.0-RC1 | Release candidates |
+1. Verify all six POMs and JARs under [com/tjclp on Maven Central](https://repo1.maven.org/maven2/com/tjclp/).
+2. Check the release's five binaries, JAR archive, two skills and `SHA256SUMS` with
+   `gh release view "v$VERSION" --json isDraft,assets`.
+3. If a later step fails, inspect publication status before retrying. An already published
+   Maven version cannot be redeployed.
 
 ## One-Time Setup
 
@@ -145,7 +184,7 @@ libraryDependencies ++= Seq(
 
 ### Release workflow fails with GPG error
 
-- Verify `PGP_SECRET_BASE64` is correctly base64-encoded
+- Verify `PGP_SECRET` is correctly base64-encoded
 - Verify `PGP_PASSPHRASE` matches the key passphrase
 - Ensure key is uploaded to keyservers
 
@@ -169,6 +208,6 @@ libraryDependencies ++= Seq(
 # Verify in local Ivy cache
 ls ~/.ivy2/local/com/tjclp/
 
-# Check generated POM (version will be X.Y.Z-SNAPSHOT for local builds)
+# Check the version in the generated POM
 cat ~/.ivy2/local/com/tjclp/xl-core_3/*/poms/xl-core_3.pom
 ```

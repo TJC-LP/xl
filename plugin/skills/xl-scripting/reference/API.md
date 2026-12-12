@@ -1,6 +1,6 @@
 # XL Scripting API Reference
 
-Everything below is in scope after `import com.tjclp.xl.scripting.{*, given}`.
+Start with `import com.tjclp.xl.scripting.{*, given}`. Additional imports are shown where needed.
 
 ## Key Types
 
@@ -12,12 +12,12 @@ Everything below is in scope after `import com.tjclp.xl.scripting.{*, given}`.
 | `SheetName` | Validated sheet name (≤31 chars, no `:\/?*[]`). `SheetName("Q1")` → `Either` |
 | `Cell` | `(ref, value, styleId, hyperlink)` — `hyperlink: Option[Hyperlink]` (not a `String`: `Cell(ref, v, None, Some("text"))` does not compile); set with `cell.withHyperlink("https://…")`, read with `cell.hyperlink.map(_.target)` |
 | `Hyperlink` | opaque link target: `Hyperlink("https://…")`, `.target: String` |
-| `CellValue` | enum: `Text`, `Number(BigDecimal)`, `Bool`, `DateTime`, `Formula(expr, cached)`, `RichText`, `Error`, `Empty` |
+| `CellValue` | enum: `Text`, `Number(BigDecimal)`, `Bool`, `DateTime`, `Formula(expr, cached, kind)`, `RichText`, `Error`, `Empty` |
 | `Sheet` | Immutable sheet: `cells: CellStore`, name, merges, comments, col/row properties |
 | `Workbook` | `sheets: Vector[Sheet]` + metadata |
 | `Patch` | Composable change set (monoid): `Put`, `SetCellStyle`, `SetRangeStyle`, `Merge`, `MergeBorder`, `SetComment`, `SetConditionalFormat`, `Remove`, `Batch`, ... |
-| `CellStyle` | font, fill, border, numFmt, alignment (incl. `textRotation`) |
-| `SheetView` | display settings: `(showGridLines, zoomScale, tabSelected)` — see Sheet View & Print Setup |
+| `CellStyle` | font, fill, border, numFmt, alignment (incl. `textRotation`) and cell protection |
+| `SheetView` | display settings including `showGridLines`, `zoomScale` and `tabSelected` — see Sheet View & Print Setup |
 | `PageSetup` | print settings: scale, orientation, fit, header/footer, margins, print area, repeat rows |
 | `DataValidation` | `.Rules(ranges, kind, allowBlank, showDropdown)` \| `.Preserved` — list dropdowns via `DataValidation.list`/`listOf` |
 | `CalcPr` | workbook `<calcPr>`: `(iterativeCalculation, maxIterations, maxChange, calcMode, fullCalcOnLoad, calcId)` — iterative-calc + calculation-mode authoring; `CalcMode.Manual/Auto/AutoNoTable` (0.14.0) |
@@ -46,6 +46,38 @@ Everything below is in scope after `import com.tjclp.xl.scripting.{*, given}`.
 | `EditSchema` / `EditSpec` | the algebra's own metadata: one `EditSpec(name, aliases, batchOp, cliVerb, fields, …)` per `Edit` case (49) — `EditSchema.all`, `find("putf")`, `nameOf(edit)`; the shape of the batch schema, but `xl batch --schema` prints xl-cli's `OpRegistry`, a subset (0.21.0) |
 | `FormulaSupport` | the parser seam the formula-aware edits need; the prelude's `given` is xl-evaluator's, `FormulaSupport.textOnly` refuses drags/structural/rename with `UnsupportedCapability` (0.21.0) |
 | `DisplayWrapper` | `(formatted: String)` with `toString = formatted` — what `sheet.displayCell` returns and what `excel""`/`s""` interpolation renders |
+
+### Upgrading scripts to 0.29.0
+
+- A full `wb.recalculate()` keeps saved results of unsupported functions. Dependents read
+  those values, which may be stale. Calls without a cache and syntax errors still fail.
+  After an edit that reaches an unsupported function, only add-ins get this fallback.
+- `SheetRenamer.rename` can now update both references in `=MYADDIN(Data!A1:Data!B2)`
+  without changing the rest of the text. A 3-D reference or malformed dependent can still
+  cause a refusal.
+
+Recompile clients that depend on evaluator internals or match formula and style records.
+
+- Match `EvalError.EvalFailed(reason, context, cycle)`. The third field is an
+  `Option[EvalError.CycleKind]` (`Reentry`, `CellDepth`, `SpillDepth` or `DefinedName`).
+  Constructors still default the marker to `None`. Equality includes it.
+- Build dependency graphs with `QualifiedGraph.of(wb)`. The public constructor, `copy` and
+  pattern extractor are gone. Use `declaredPrecedentsOf` when a range should count as one
+  reference. Reading `dependencies` or `rangeCells` can expand many large ranges.
+- `TExpr.Aggregate(id, TExpr.RangeLocation.Computed(expr))` now resolves the computed
+  reference before aggregating its cells.
+- In a `Patch.Batch`, XL applies runs of four or more consecutive `Patch.Put` operations
+  in one cell-store rebuild, preserving their order.
+- Match `CellValue.Formula(expr, cached, kind)` and handle `FormulaKind.OpaqueBinary` for
+  unsupported XLSB formula tokens. Prefer named fields over positional patterns for
+  `Sheet`, `CellStyle`, `WorkbookMetadata` and `SourceContext`, which gained fields.
+- Handle `SourceContent.Xlsb` when matching on workbook sources. Use `content.physical`
+  to get `OnDisk` or `InMemory` for either file format.
+- The `TExpr.npv`, `TExpr.irr`, `TExpr.xnpv` and `TExpr.xirr` builders keep their signatures.
+  Code matching raw calls in `com.tjclp.xl.formula.functions` should use `ArgSpec.ValuesArg`
+  for the range or array arguments of `IrrArgs`, `XnpvArgs` and `XirrArgs` (either `Range` or `Constant`).
+  `FunctionSpecs.NpvArgs` now carries the rate, one `ArgSpec.NpvValue` and a list of further
+  values. Each is `Flows` or `Direct`. Errors in referenced cells or array constants propagate.
 
 ## Compile-Time Literals (macros)
 
@@ -277,6 +309,39 @@ Rich text: `"Bold ".bold + "red".red + " plain"` → `RichText`, put directly in
 
 Smart detection: `FormattedParsers.detect(s)` / `s.toFormatted` (prelude) — total: `"$1,234.56"` → Currency, `"45.5%"` → Percent (stored 0.455), `"2025-01-15"` → Date, `"123.4"`/`"true"` → Number/Bool (General), anything else → Text (General).
 
+### Styles, widths and dates (0.29.0)
+
+| API | Behavior |
+|---|---|
+| `Sheet.effectiveStyleId(ref)` | Returns the cell record's style or, at a missing cell, its row style then its column style. `Sheet.put` applies that inheritance to a new cell. |
+| `ColumnProperties.withWidth(w)` | Marks `ColumnProperties.customWidth` true. Use this for intentional widths. `Sheet.baseColumnWidth` retains the source `baseColWidth`. |
+| `SheetView.zoomScalePageLayoutView` | The remembered Page Layout zoom as an optional percentage. |
+| `sheet.withSparklineGroups(groups)` | Replaces `sheet.sparklineGroups` and returns `XLResult[Sheet]`. Each `SparklineGroup` needs at least one sparkline, such as `Sparkline(ref"D4", Some("Data!A2:A6"))`. Destinations must be unique. |
+| `RichText.plain("日本").withPhonetics(PhoneticText.ruby(0, 2, "ニホン"))` | Attaches a reading to the base text. Offsets count UTF-16 code units. `toPlainText` returns the base text. |
+| `font.withScript(FontScript.Superscript)` and `font.withStrike()` | Set a text run's font script or strikethrough. `FontScript.Subscript` lowers the text. |
+| `border.withDiagonal(DiagonalBorder.both(side))` | Add crossed lines with one `BorderSide`. Use `up` or `down` for a single line and `border.withoutDiagonal` to clear. |
+| `NumFmt.excelBuiltInCodes` and `NumFmt.isBuiltInCode(id, code)` | Inspect Excel's built-in format strings and match a code to a built-in ID. |
+| `NumFmtFormatter.formatGeneralWithin(n, width)` | Format a General number within a character budget. For a canonical numeric spelling use `com.tjclp.xl.cells.NumberText.canonical(n)`. |
+
+Numeric formula results outside Excel's double range now become `#NUM!` on overflow
+and zero below the smallest normal magnitude. Literal cell values keep their precision
+in the model.
+
+For a 1904 workbook, evaluate in workbook context and display with
+`EvaluatingFormulaDisplay.forWorkbook(wb)`. Standalone sheet evaluation and typed codec
+reads assume 1900. For a date serial, use `com.tjclp.xl.cells.DateSystem.of(wb.metadata.date1904)`
+and its `dateTime(serial)` or `serialNumber(dt)`. `NumFmtFormatter.formatValue` accepts a
+date system after the General rule. The `com.tjclp.xl.render` overloads of
+`RenderUtils.renderedContent`, `ResolvedCell.apply`, `HtmlRenderer.toHtml` and `SvgRenderer.toSvg`
+also accept a date system.
+
+For typed formulas, pass a `TExpr` decoder such as `TExpr.decodeNumeric` to `TExpr.ref`
+to use the workbook's date system. Calling the decoder directly uses 1900.
+Use `com.tjclp.xl.formula.ast.DateAwareDecoder.in(decode, system)` to select the
+date system explicitly for a date-aware decoder. Other decoders pass through unchanged.
+`ArrayArithmetic` and `CriteriaMatcher.matches` in `com.tjclp.xl.formula.eval` accept
+a contextual `DateSystem`, also defaulting to 1900.
+
 ## Sheet View & Print Setup
 
 The four settings types live one import deeper than the prelude:
@@ -359,6 +424,22 @@ Header/footer strings support Excel codes — `&P` page, `&N` total pages, `&D` 
 
 **Formula syntax notes (0.13.0)**: percent postfix `=A1*10%` / `=10%` / `=(1+5%)^2` parses, evaluates (`10%` → exact `0.1`), broadcasts over ranges, and prints byte-identically (never rewritten to `/100`). Leading unary plus is preserved through print (`=+A1`, `=++A1`, `=2^+2` round-trip; evaluation is pure identity). Defined names resolve — `=IF(case=2,…)`, `=entry_mult*ltm_ebitda`, `=SUM(rev_range)` evaluate against workbook- and sheet-scoped names (sheet-scoped shadows global) and contribute dependency edges; unresolvable names are clean per-cell errors.
 
+In 0.29.0, `wb.audit` includes five additional `WorkbookAudit` notes.
+`inconsistentFormulas`, `formulasOmittingCells`, `numbersAsText`, `sumproductTails`
+and `staleArrayMembers` each return a `Vector[(QualifiedRef, String)]`. They leave
+`audit.isClean` unchanged. Inspect the relevant vectors separately if these notes should
+block delivery.
+
+For XML workbooks, `Excel.lint` and `Excel.lintStream` now report `dv-formula-rejected`
+([#1175](https://github.com/TJC-LP/xl/issues/1175)) for reference operators or array constants
+Excel rejects in a validation criterion. Put the range in a defined name and use that name
+in the validation. The three-argument forms of `WorkbookLint.lint`, `lintBytes`, `lintStream`
+and `lintStreamBytes` accept a `WorkbookLint.ValidationFormulaCheck` as the last argument.
+The existing overloads leave that check off. For example, with
+`com.tjclp.xl.ooxml.lint.WorkbookLint` and `com.tjclp.xl.formula.parser.{UnparseableFormula, ValidationFormula}`
+imported, call `WorkbookLint.lint(path, UnparseableFormula.check, ValidationFormula.check)`.
+XLSB uses the binary package lint rules.
+
 ### Functions
 
 The authoritative list, with arity and argument slots, is generated from the registry: `xl functions --json` or [functions.md](https://github.com/TJC-LP/xl/blob/main/docs/reference/generated/functions.md). The names below are a quick reference and may lag it.
@@ -372,21 +453,72 @@ SUM, SUMIF, SUMIFS, SUMPRODUCT, COUNT, COUNTA, COUNTBLANK, COUNTIF, COUNTIFS, AV
 | Method | Notes |
 |--------|-------|
 | `Excel.read(path: String): Workbook` | throws `XLException`/IO errors at this edge |
-| `Excel.readSheet(path, name: String): XLResult[Sheet]` | 0.22.0: one sheet by exact name — `Excel.read` plus the lookup, so the whole workbook is loaded (stream one sheet of a large file with `ExcelIO.readSheetStream`); a missing name is `Left(SheetNotFound(name, available))` — the message lists the available sheets, `.candidates` the nearest ("did you mean") — and a missing/corrupt/over-limit file `Left` of the reader's `IOError`/`ParseError`/`SecurityError`; unwrap with `orExit(...)` or `.unsafe`. 0.21.0 returned `Sheet` and threw `XLException` |
+| `Excel.readSheet(path, name: String): XLResult[Sheet]` | 0.22.0: one sheet by exact name or a unique case-insensitive match — `Excel.read` plus the lookup, so the whole workbook is loaded (stream one sheet of a large file with `ExcelIO.readSheetStream`); a missing name is `Left(SheetNotFound(name, available))` — the message lists the available sheets, `.candidates` the nearest ("did you mean") — and a missing/corrupt/over-limit file `Left` of the reader's `IOError`/`ParseError`/`SecurityError`; unwrap with `orExit(...)` or `.unsafe`. 0.21.0 returned `Sheet` and threw `XLException` |
 | `Excel.readMetadata(path): LightMetadata` | 0.21.0: `sheets` (`SheetInfo`: name, sheetId, state, dimension), `definedNames`, `date1904` — no cells loaded, instant on any file size, the inflated parts held to `Excel.read`'s ZIP-bomb limits; `XLException` on an unreadable or over-limit package. 0.26.0 ([#788](https://github.com/TJC-LP/xl/issues/788)): `preservedSheets` (`PreservedSheetInfo`: name, `kind` — `PreservedSheetKind.Macro`/`InternationalMacro`/`Chart`/`Dialog` — state, 1-based `sourceIndex`) lists the read-only macro, chart and dialog sheets the model leaves out, in tab order; `sheets` stays worksheets only |
 | `Excel.write(wb, path: String): Unit` | also accepts `XLResult[Workbook]`; writes formulas with whatever cache they carry — never for a freshly built model |
 | `Excel.writeChecked(wb, path: String): RecalcResult` | 0.21.0: compute ONLY the uncached formulas (`recalculateUncached`), write, return the result — every existing cache is written byte for byte; overloads take `RecalcOptions` or accept `XLResult[Workbook]` |
-| `Excel.writeRecalculated(wb, path: String): RecalcResult` | 0.13.0: recalc EVERY formula + write (even on partial failure) + return the result; overloads add `Clock`, `Clock`+`Rng`, `RecalcOptions` (0.21.0), or accept `XLResult[Workbook]` |
+| `Excel.writeRecalculated(wb, path: String): RecalcResult` | 0.13.0: run a full pass + write (even on partial failure) + return the result; overloads add `Clock`, `Clock`+`Rng`, `RecalcOptions` (0.21.0), or accept `XLResult[Workbook]` |
 | `Excel.modify(path)(f: Workbook => Workbook): Unit` | atomic in-place replacement |
 | `Excel.modifyR(path)(f: Workbook => XLResult[Workbook]): Unit` | 0.21.0: the same replacement for a fallible transform; `Left` throws `XLException` BEFORE any write (file byte-identical, no scratch file) |
-| `Excel.lint(path): XLResult[Vector[Finding]]` / `Excel.lintStream(path)` | 0.24.0 ([#674](https://github.com/TJC-LP/xl/issues/674)): the `xl lint` rule set as a library call, `formula-unparseable` included; `lintStream` SAX-scans sheet and table parts (O(1) in the row count) with identical findings. `Finding(part, category: LintCategory, locator, message, severity: LintSeverity)` — `findings.filter(_.severity == LintSeverity.Repair)` for what Excel would repair |
+| `Excel.lint(path): XLResult[Vector[Finding]]` / `Excel.lintStream(path)` | 0.24.0 ([#674](https://github.com/TJC-LP/xl/issues/674)): the `xl lint` rule set as a library call, `formula-unparseable` included; `lintStream` SAX-scans XML sheet and table parts with identical findings. `Finding(part, category: LintCategory, locator, message, severity: LintSeverity)` — `findings.filter(_.severity == LintSeverity.Repair)` for what Excel would repair |
 
-### Streaming (`ExcelIO`) — 100k+ rows, O(1) memory
+### XLSB and format conversion (0.29.0)
+
+`Excel.read("model.xlsb")` opens the binary workbook for editing. Keep the source available
+and unchanged until the save completes. The destination suffix selects the format. Writing
+an edited workbook to a different format uses strict conversion.
+
+| Operation | Use |
+|---|---|
+| `Excel.readXlsb(path)` and `Excel.writeXlsb(wb, path)` | Explicit binary I/O with string paths. Return `XLResult[Workbook]` and `XLResult[Unit]`. Use `orExit` at the script boundary. |
+| `Excel.readXlsbValues(path)` | Experimental extraction into a fresh workbook. Formulas become stored results, rich text becomes plain text, and dates stay numeric. Formatting and source parts are discarded. |
+| `WorkbookConversion.convert[IO](source, target)` | Import `com.tjclp.xl.io.WorkbookConversion` and `cats.effect.IO`. Takes two `Path` values and returns `IO[XLResult[WorkbookConversion.Report]]`. Strict mode refuses known losses before replacing the destination. |
+| `WorkbookConversion.write[IO](wb, target, WorkbookConversion.Policy.AllowLoss)` | Requires a source-backed workbook. Use only for approved omissions. Inspect `report.copiedParts` and each loss's `part` and `feature` in `report.losses`. |
+
+For effectful I/O use `ExcelIO.instance[IO]`. Its `readXlsb`, `readXlsbValues` and
+`writeXlsb` methods use `Path` and wrap the same result types in `IO`.
+
+XLSB formulas always store a result. For an uncached formula XL writes a provisional empty
+string and requests recalculation. Use `Excel.writeChecked` for a newly authored model.
+A numeric literal that cannot round-trip through binary64 is rejected. Numeric formula caches round
+to the nearest representable value.
+
+### PivotTables and connections
+
+Import `com.tjclp.xl.io.WorkbookDataSourceIO` and `com.tjclp.xl.workbooks.DataSourceCatalog`.
+`WorkbookDataSourceIO.inspect[IO](path)` returns `IO[XLResult[DataSourceCatalog]]` with
+`pivotTables`, `pivotCaches` and `connections`. To change settings without refreshing data,
+use `WorkbookDataSourceIO.edit[IO](source, target, edits)` with same-format paths and a
+`Vector[DataSourceCatalog.Edit]`. The cases are `CacheRefreshOnOpen(id, enabled)`,
+`ConnectionRefreshOnOpen(id, enabled)` and `PivotFieldList(sheet, name, enabled)`.
+
+### Passwords and editing permissions (0.29.0)
+
+The aggregate `xl` includes `xl-office-crypto`, which brings in Apache POI 6.0.0 for the Office
+encryption container. XL handles workbook encoding and decoding. The prelude exports
+`OfficeCrypto`. Its `readXlsb[IO](path, password)` and `writeXlsb[IO](wb, path, password)`
+take a `java.nio.file.Path` and an `Array[Char]` supplied at run time. Both return an
+`IO` containing an `XLResult`. Use the encrypted writer to keep the output password-protected.
+For a streaming read, consume the plaintext path within
+`OfficeCrypto.decryptedPackage[IO](path, password).use`. It is temporary and the resource
+can yield a `Left`. `OfficeCrypto.encryptPackage[IO](plain, target, password)` encrypts
+an existing package. The default is `OfficeCrypto.Protection.AgileAes256`. Keep passwords
+out of scripts, command lines and logs.
+
+Editing restrictions are separate from encryption. Use `wb.withProtection(WorkbookProtection(lockStructure = true))`,
+`sheet.withProtection(SheetProtection().allow(SheetAction.Sort))` and
+`CellStyle.default.withProtection(CellProtection(locked = false))`. Inspect the effective
+cell setting with `sheet.cellProtectionAt(ref"B2")`. A read-only recommendation uses
+`wb.withFileSharing(FileSharing(readOnlyRecommended = true))`.
+
+### Streaming (`ExcelIO`)
 
 ```scala
 import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 import java.nio.file.Paths
+import com.tjclp.xl.io.StyledRowData
+import com.tjclp.xl.ooxml.XlsxReader
 
 val excel = ExcelIO.instance[IO]
 excel.readStream(path)                        // Stream[IO, RowData] — first sheet
@@ -397,12 +529,26 @@ excel.writeStreamStyledWithAutoDetect(path, "Sheet1", styles) // 0.24.0 (#675): 
 excel.withStreamLimits(XlsxReader.ReaderConfig.default)      // 0.24.0 (#714): the ZIP limits streaming reads apply to workbook rels + cell metadata
 excel.writeWith(wb, path, com.tjclp.xl.ooxml.WriterConfig(compactSharedStrings = true)) // 0.25.0 (#768): drop every unreferenced shared string
 
-case class RowData(rowIndex: Int /* 1-based */, cells: Map[Int /* 0-based col */, CellValue])
+RowData(1, Map(0 -> CellValue.Text("Header"))) // row 1, column A
 ```
 
 Run effects at the script edge with `.unsafeRunSync()`.
 
-Shared strings on write (0.25.0, [#768](https://github.com/TJC-LP/xl/issues/768)): every write drops
+**Memory and scratch files (0.29.0).** For a fixed workbook structure, row size and input
+chunk size, the row APIs bound heap as the row count grows. XL spills large shared-string,
+formula and dynamic-array indexes to disk. Writers also stage the uncompressed sheet bodies.
+Use `ExcelIO.withSpillDir[IO](dir)` or `excel.withSpillDir(dir)` with an existing private,
+writable directory on a disk-backed volume. Scratch files can contain plaintext. XL releases
+them on completion, error or cancellation. A process kill can leave files behind.
+
+Use `.compile.fold` or `.compile.drain` to keep the consumer bounded. A call to
+`.compile.toVector` retains all emitted rows, and `excel.loadSharedStrings` explicitly
+loads the table. For XLSX and XLSB, `RowData` contains a 1-based `rowIndex`, a `cells` map
+keyed by 0-based columns and optional source style IDs in `cellStyles`. Ordinary
+`writeStream` ignores those IDs. Use the full workbook APIs to preserve drawings,
+validations and other features beyond the row data.
+
+An in-memory XML workbook write (0.25.0, [#768](https://github.com/TJC-LP/xl/issues/768)) drops
 the strings its own edit left unreferenced, so the table of an edited book can shrink and change
 positions. `WriterConfig.compactSharedStrings = true` (through `excel.writeWith`; the CLI's
 `--compact-strings`) also drops the unreferenced entries the source already carried; untouched

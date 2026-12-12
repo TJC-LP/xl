@@ -275,7 +275,8 @@ database.stream()  // fs2.Stream[IO, Row]
   .unsafeRunSync()
 ```
 
-**Impact**: Constant memory regardless of source size
+This keeps only bounded batches in heap for a fixed row size, chunk size and schema.
+Temporary disk usage grows with the staged worksheet and spilled indexes.
 
 ---
 
@@ -547,14 +548,15 @@ for _ <- 1 to 4 do
 
 ### Pitfall 3: Using the Wrong Mode for Feature Needs
 ```scala
-// ✅ Good: Streaming read for sequential ETL (constant memory)
+// ✅ Good: Streaming read for sequential ETL (bounded row batches)
 excel.readStream(largeFile)
 
 // ✅ Good: In-memory read when you need styles/metadata
 excel.read(largeFile)
 ```
 
-**Status**: Streaming read is fixed (P6.6); choose based on feature needs, not memory concerns.
+Use the workbook API when you need random access or full sheet metadata. Allow enough
+heap for the workbook, including the cells you retain.
 
 ---
 

@@ -1194,10 +1194,14 @@ object Evaluator:
       Some(EvalError.CycleKind.Reentry)
     )
 
+  /** Carry the original cycle classification through diagnostic wrappers (#1180). */
+  private[eval] def cycleKind(error: EvalError): Option[EvalError.CycleKind] = error match
+    case EvalError.EvalFailed(_, _, cycle) => cycle
+    case _ => None
+
   /** Whether `error` is the re-entry failure of [[dynamicCycle]]. */
-  private[formula] def isDynamicCycle(error: EvalError): Boolean = error match
-    case EvalError.EvalFailed(_, _, cycle) => cycle.contains(EvalError.CycleKind.Reentry)
-    case _ => false
+  private[formula] def isDynamicCycle(error: EvalError): Boolean =
+    cycleKind(error).contains(EvalError.CycleKind.Reentry)
 
   /**
    * GH-715: whether `error` is how a cycle surfaces outside a positioned evaluation: a re-entry
@@ -1209,9 +1213,7 @@ object Evaluator:
    * the message, so rewording or wrapping a message cannot move a failure between "cell error" and
    * "hard failure". LookupUncachedKeysSpec pins each raise site.
    */
-  private[formula] def isCycleFailure(error: EvalError): Boolean = error match
-    case EvalError.EvalFailed(_, _, cycle) => cycle.isDefined
-    case _ => false
+  private[formula] def isCycleFailure(error: EvalError): Boolean = cycleKind(error).isDefined
 
   /** Resolve range cells with the same cache, recursion and context rules as scalar references. */
   private[formula] def cellValueReader(
@@ -3185,7 +3187,7 @@ private class EvaluatorImpl(
                     Left(
                       EvalError.EvalFailed(
                         s"LET binding '$name': ${EvalError.toXLError(err).message}",
-                        None
+                        cycle = Evaluator.cycleKind(err)
                       )
                     )
     }

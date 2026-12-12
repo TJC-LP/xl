@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-**XL** is a purely functional, mathematically rigorous Excel (OOXML) library for Scala 3 (3.9 LTS). The design prioritizes **purity, totality, determinism, and law-governed semantics** with zero-overhead opaque types and compile-time DSLs.
+**XL** is a purely functional, mathematically rigorous Excel (OOXML and XLSB) library for Scala 3 (3.9 LTS). The design prioritizes **purity, totality, determinism, and law-governed semantics** with zero-overhead opaque types and compile-time DSLs.
 
 > **Guiding Principle**: You are working on **the best Excel library in the world**. Before making any decision, ask yourself: **"What would the best Excel library in the world do?"**
 
@@ -16,14 +16,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 2. **Strong Typing**: Opaque types for Column, Row, ARef, SheetName; enums with `derives CanEqual`
 3. **Deterministic Output**: Canonical ordering for XML/styles; byte-identical output on re-serialization
 4. **Law-Governed**: Monoid laws for Patch/StylePatch; round-trip laws for parsers/printers
-5. **Effect Isolation**: Core (`xl-core`, `xl-ooxml`) is 100% pure; only `xl-cats-effect` has IO
+5. **Effect Isolation**: Core (`xl-core`, `xl-ooxml`) is 100% pure; `xl-cats-effect` and `xl-office-crypto` provide effectful I/O
 
 ## Performance
 
-- **Streaming**: O(1) memory for reads and writes via SAX parser
+- **Streaming**: Bounded heap as row count grows with fixed row size, chunk size and workbook structure. Large shared-string and formula indexes can spill to disk.
 - **Benchmarks**: JMH suite in `xl-benchmarks/` (work in progress)
 
-*Use `ExcelIO.readStream()` for large files (constant memory), `ExcelIO.read()` for random access + modification.*
+*Use `ExcelIO.readStream()` for large files (bounded batches), `ExcelIO.read()` for random access + modification.*
 
 ## Module Architecture
 
@@ -32,6 +32,7 @@ xl/              → Aggregate module + scripting prelude (com.tjclp.xl.scriptin
 xl-core/         → Pure domain model (Cell, Sheet, Workbook, Patch, Style), macros, DSL
 xl-ooxml/        → Pure OOXML mapping (XlsxReader, XlsxWriter, SharedStrings, Styles)
 xl-cats-effect/  → IO interpreters and streaming (Excel[F], ExcelIO, SAX-based streaming)
+xl-office-crypto/ → Password-protected Office packages (Apache POI)
 xl-evaluator/    → Formula parser/evaluator (TExpr GADT, function registry, dependency graphs)
 xl-cli/          → Stateless `xl` CLI (internal, native-image capable)
 xl-agent/        → AI agent benchmark runner (Anthropic API, skill comparison)
@@ -39,7 +40,7 @@ xl-benchmarks/   → JMH performance benchmarks
 xl-testkit/      → Test laws, generators, helpers [placeholder — no sources yet]
 ```
 
-Published to Maven Central: `xl` (aggregate), `xl-core`, `xl-ooxml`, `xl-cats-effect`, `xl-evaluator`. Internal: `xl-cli`, `xl-agent`, `xl-benchmarks`, `xl-testkit`.
+Published to Maven Central: `xl` (aggregate), `xl-core`, `xl-ooxml`, `xl-cats-effect`, `xl-office-crypto`, `xl-evaluator`. Internal: `xl-cli`, `xl-agent`, `xl-benchmarks`, `xl-testkit`.
 
 ## Import Patterns
 
@@ -100,7 +101,7 @@ excel.read(path).flatMap(wb => excel.write(wb, outPath))
 
 ```bash
 ./mill __.compile          # Compile all (main + test sources)
-./mill __.test             # Run all tests (10,988)
+./mill __.test             # Run all tests (12,430)
 ./mill xl-core.test        # Test one module
 ./mill xl-core.test.testOnly com.tjclp.xl.addressing.ColumnSpec -- '*parse*'   # One suite, glob-filtered
 ./mill mill.scalalib.scalafmt.ScalafmtModule/reformatAll __.sources     # Format (what CI checks; __.reformat skips test sources)
@@ -184,7 +185,7 @@ The `xl` CLI is stateless by design. Key patterns:
 -s, --sheet <name>    # Sheet to operate on
 -o, --output <path>   # Output file for mutations
 --max-size <MB>       # Override 100MB security limit (0 = unlimited; the heap still bounds what fits)
---stream              # O(1) memory streaming mode for large files
+--stream              # Row streaming mode for large files
 
 # ONE sheet rule, for every verb, batch op and --stream path:
 #   a qualified ref names the sheet > -s > the only sheet of a single-sheet book > SHEET_REQUIRED (exit 3)
@@ -228,14 +229,14 @@ xl -f data.xlsx -s Sheet1 evala "=A1:B2*10"                   # Array arithmetic
 --rasterizer <name>   # Force a specific backend: batik, cairosvg, rsvg-convert, resvg, imagemagick
 
 # Large file handling (100k+ rows)
---stream              # O(1) memory streaming: search, stats, bounds, view, cell, filter, describe, sheets, names, lint; put, putf, style, batch
+--stream              # Row streaming: search, stats, bounds, view, cell, filter, describe, sheets, names, lint; put, putf, style, batch
 --max-size 0          # Disable security limits for in-memory load (lifts the limit, not the heap)
 --max-size 500        # Set custom limit in MB
 ```
 
 **Large File Operations** (~10s vs ~80s for 1M rows):
 ```bash
-# Streaming mode - O(1) memory, 7-8x faster (ONE sheet rule: sheet-scoped verbs need -s or a
+# Streaming mode (ONE sheet rule: sheet-scoped verbs need -s or a
 # qualified ref on a multi-sheet book, else SHEET_REQUIRED exit 3; search/sheets read the whole book)
 xl -f huge.xlsx --stream search "pattern" --limit 10
 xl -f huge.xlsx -s Sheet1 --stream stats A1:E100000
@@ -322,7 +323,7 @@ See `docs/reference/cli.md` for full command reference.
 - `.claude/` - Dev-only commands (release-prep, docs-cleanup-xl)
 - `plugin/` - User-facing skill distributed via plugin marketplace
 
-The CLI skill (`plugin/skills/xl-cli/SKILL.md`) currently pins v0.28.1; its installer (`reference/INSTALL.md`) verifies the binary against that release's `SHA256SUMS` and keeps the inline v0.25.0 digests only as the legacy fallback for the release that predates manifests (keep that version and its digests together). The scripting skill (`plugin/skills/xl-scripting/SKILL.md`) pins the library version instead (bumped by release-prep; release workflow gates on it) and its snippets are compile-verified by `scripts/verify-skill-snippets.sh`.
+The CLI skill (`plugin/skills/xl-cli/SKILL.md`) currently pins v0.29.0; its installer (`reference/INSTALL.md`) verifies the binary against that release's `SHA256SUMS` and keeps the inline v0.25.0 digests only as the legacy fallback for the release that predates manifests (keep that version and its digests together). The scripting skill (`plugin/skills/xl-scripting/SKILL.md`) pins the library version instead (bumped by release-prep; release workflow gates on it) and its snippets are compile-verified by `scripts/verify-skill-snippets.sh`.
 
 ## Code Style
 
@@ -426,12 +427,12 @@ Styles deduplicated by `CellStyle.canonicalKey`. Build style index before emitti
 
 **Framework**: MUnit + ScalaCheck | **Generators**: `xl-core/test/src/com/tjclp/xl/Generators.scala`
 
-**10,988 test cases** (the 0.28.1 release branch, 2026-11-28; 10,987 passed, one platform-specific ACL test skipped) by module: xl-evaluator (4726), xl-core (2020), xl-ooxml (1528), xl-cli (2261), xl-cats-effect (224), xl-agent (153), xl prelude probes (76). See `docs/reference/testing-guide.md` for suite structure and patterns.
+**12,430 test cases** (the 0.29.0 release branch, 2026-12-12; 12,429 passed, one platform-specific ACL test skipped) by module: xl-evaluator (5345), xl-core (2090), xl-ooxml (1795), xl-cli (2435), xl-cats-effect (484), xl-office-crypto (7), xl-agent (153), xl prelude probes (121). See `docs/reference/testing-guide.md` for suite structure and patterns.
 
 ## Documentation
 
 - **Roadmap**: `docs/plan/roadmap.md` (single source of truth for work scheduling)
-- **Status**: `docs/STATUS.md` (current capabilities, 10,988 tests)
+- **Status**: `docs/STATUS.md` (current capabilities, 12,430 tests)
 - **Design**: `docs/design/*.md` (architecture, purity charter, domain model)
 - **Reference**: `docs/reference/*.md` (examples, scaffolds, performance guide)
 - **Remote sessions**: `docs/reference/remote-sessions.md` (cloud sandbox, SessionStart hook, GitHub Actions, Docker rehearsal)

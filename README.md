@@ -8,7 +8,7 @@
 
 ```scala 3 raw
 //> using scala 3.9.0
-//> using dep com.tjclp::xl:0.28.1
+//> using dep com.tjclp::xl:0.29.0
 
 import com.tjclp.xl.{*, given}
 
@@ -31,7 +31,7 @@ import com.tjclp.xl.{*, given}
   println(s"Created /tmp/q1-report.xlsx with ${report.cellCount} cells")
 ```
 
-On the development branch, XL also reads, edits, streams and writes Excel binary workbooks (`.xlsb`). The conversion API reports workbook features it cannot carry across formats. [XLSB support](docs/reference/xlsb.md) · [Conversion and fidelity](docs/reference/xlsb-conversion.md)
+XL also reads, edits, streams and writes Excel binary workbooks (`.xlsb`). The conversion API reports workbook features it cannot carry across formats. [XLSB support](docs/reference/xlsb.md) · [Conversion and fidelity](docs/reference/xlsb-conversion.md)
 
 ## Table of Contents
 
@@ -56,15 +56,19 @@ On the development branch, XL also reads, edits, streams and writes Excel binary
 
 ### Installation
 
+The aggregate `xl` includes the other five modules, including `xl-office-crypto` and its
+Apache POI dependency. Use individual modules if you want to leave out Office encryption.
+
 ```scala 3 ignore
 // build.mill — single dependency for everything
-def ivyDeps = Agg(ivy"com.tjclp::xl:0.28.1")
+def ivyDeps = Agg(ivy"com.tjclp::xl:0.29.0")
 
-// Or individual modules for minimal footprint:
-// ivy"com.tjclp::xl-core:0.28.1"        — Pure domain model only
-// ivy"com.tjclp::xl-ooxml:0.28.1"       — Add OOXML read/write
-// ivy"com.tjclp::xl-cats-effect:0.28.1" — Add IO streaming
-// ivy"com.tjclp::xl-evaluator:0.28.1"   — Add formula evaluation
+// Or choose individual modules:
+// ivy"com.tjclp::xl-core:0.29.0"        — Pure domain model only
+// ivy"com.tjclp::xl-ooxml:0.29.0"       — Add OOXML read/write
+// ivy"com.tjclp::xl-cats-effect:0.29.0" — Add IO streaming
+// ivy"com.tjclp::xl-evaluator:0.29.0"   — Add formula evaluation
+// ivy"com.tjclp::xl-office-crypto:0.29.0" — Open password-encrypted workbooks
 ```
 
 ### Basic Usage
@@ -141,7 +145,7 @@ result.errors                // Vector[CellEvalError] — cycle members read "Ci
 
 ### Streaming (Large Files)
 
-On the development branch, **row streaming uses bounded heap as the row count grows** for
+**Row streaming uses bounded heap as the row count grows** for
 a fixed workbook structure, row size and input chunk size. Large shared-string tables,
 formula groups and dynamic-array indexes spill to temporary files. A million distinct
 customer IDs can still take much more disk space than a few repeating names.

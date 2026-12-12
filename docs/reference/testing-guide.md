@@ -1,6 +1,6 @@
 # Testing & Laws — Property Suites, Round-Trips, and Coverage
 
-**Current Status**: the 0.28.1 release branch, 2026-11-28 recorded **10,988 cases**: 10,987 passed, 0 failed, one platform-specific ACL test skipped.
+**Current Status**: the 0.29.0 release branch, 2026-12-12 recorded **12,430 cases**: 12,429 passed, 0 failed, one platform-specific ACL test skipped.
 
 
 ## Test Infrastructure
@@ -108,7 +108,7 @@ xl/test/src/xlprelude/          (external-consumer probes for the scripting prel
 #### Streaming I/O
 - **writeStream / writeStreamsSeq**: Event-based ZIP write via fs2-data-xml
 - **readStream / readSheetStream / readStreamByIndex**: Event-based worksheet reads with fs2-data-xml + fs2.io.readInputStream
-- **Constant memory**: O(1) memory usage verified (100k rows @ ~50MB)
+- **Streaming memory** tests cover bounded row batches, disk-backed indexes and temporary-file cleanup.
 - **Large files**: 100k+ row tests pass
 - **Multi-sheet streaming**: Multiple worksheets in one file (true streaming sequence)
 - **Shared strings**: SST parsing integrates with streaming readers
@@ -282,18 +282,19 @@ applies the timeout to synchronous tests too; the body keeps running, but the su
 
 ## Test Counts by Module
 
-As of the 0.28.1 release branch, 2026-11-28 (10,987 passed, 0 failed, one skipped). Counts include skipped cases.
+As of the 0.29.0 release branch, 2026-12-12 (12,429 passed, 0 failed, one skipped). Counts include skipped cases.
 
 | Module | Tests |
 |--------|-------|
-| xl-evaluator | 4726 |
-| xl-core | 2020 |
-| xl-ooxml | 1528 |
-| xl-cli | 2261 |
-| xl-cats-effect | 224 |
+| xl-evaluator | 5345 |
+| xl-core | 2090 |
+| xl-ooxml | 1795 |
+| xl-cli | 2435 |
+| xl-cats-effect | 484 |
+| xl-office-crypto | 7 |
 | xl-agent | 153 |
-| xl (prelude probes, `xlprelude.ScriptingPreludeTest`) | 76 |
-| **Total** | **10,988** |
+| xl (prelude probes, `xlprelude.ScriptingPreludeTest`) | 121 |
+| **Total** | **12,430** |
 
 
 ## Test Quality Metrics

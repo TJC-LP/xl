@@ -194,6 +194,53 @@ class InstallDocsTest(unittest.TestCase):
             install=root/'plugin/skills/xl-cli/reference/INSTALL.md';install.write_text(set_installer_version(install.read_text(),version))
             self.assertEqual([],checker.violations(root))
 
+    def test_release_preflight_rejects_stale_missing_and_mixed_pins(self):
+        spec = importlib.util.spec_from_file_location("install_version", ROOT / "scripts/check-install-version.py")
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        pins = {
+            "build.mill": 'sys.env.getOrElse("PUBLISH_VERSION", "1.2.3")',
+            "plugin/.claude-plugin/plugin.json": '{"version": "1.2.3"}',
+            "plugin/skills/xl-cli/SKILL.md": "**Requires xl >= 1.2.3.**",
+            "plugin/skills/xl-cli/reference/INSTALL.md": "VERSION=1.2.3",
+            "plugin/skills/xl-scripting/SKILL.md": "//> using dep com.tjclp::xl:1.2.3",
+            "examples/project.scala": "//> using dep com.tjclp::xl:1.2.3",
+            "xl-core/src/com/tjclp/xl/workbooks/WorkbookMetadata.scala":
+                'appVersion: Option[String] = Some("1.2.3"),',
+        }
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for name, text in pins.items():
+                file = root / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(text)
+            self.assertEqual([], checker.violations(root, "1.2.3"))
+            self.assertTrue(checker.violations(root, "1.2.4"))
+            for name, text in pins.items():
+                with self.subTest(pin=name):
+                    (root / name).write_text(text.replace("1.2.3", "1.0.0"))
+                    self.assertTrue(checker.violations(root, "1.2.3"))
+                    (root / name).write_text(text)
+            skill = root / "plugin/skills/xl-cli/SKILL.md"
+            skill.write_text(skill.read_text() + "\n<!-- unreleased-contract -->")
+            self.assertEqual([], checker.violations(root))
+            self.assertTrue(checker.violations(root, "1.2.3"))
+            skill.write_text(pins["plugin/skills/xl-cli/SKILL.md"])
+            scripting = root / "plugin/skills/xl-scripting/SKILL.md"
+            scripting.write_text("")
+            self.assertTrue(checker.violations(root, "1.2.3"))
+            scripting.write_text(pins["plugin/skills/xl-scripting/SKILL.md"])
+            (scripting.parent / "other.md").write_text("com.tjclp::xl:1.2.30")
+            self.assertTrue(checker.violations(root, "1.2.3"))
+
+    def test_release_checks_and_packages_assets_before_maven(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        publish = workflow.index("run: ./mill -i mill.javalib.SonatypeCentralPublishModule/")
+        for command in ('scripts/check-install-version.py --release "$VERSION"',
+                        'scripts/smoke-cli-contract.sh "$PUBLISH_VERSION" java -jar',
+                        'sha256sum xl-* > SHA256SUMS'):
+            self.assertLess(workflow.index(command), publish)
+
     def test_entire_fixture_matrix_survives_release_bumps(self):
         version=json.loads((ROOT/'plugin/.claude-plugin/plugin.json').read_text())['version']
         # Exercise two releases, rather than only the first transition away from

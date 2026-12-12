@@ -1927,7 +1927,12 @@ own `hint`.
   op's `sheet` or a qualified ref may name the streamed worksheet; any other op, or one whose
   resolved sheet differs from the streamed worksheet, is refused **by index before any byte is
   written** (`UNSUPPORTED_IN_STREAM`, exit 2), and one that fails to apply is `BATCH_OP_FAILED`
-  with its 1-based index, as in memory. Streaming never recalculates and never degrades an op.
+  with its 1-based index, as in memory. Streaming never recalculates.
+- **Streamed merges** fail with `BATCH_OP_FAILED` (exit 3) if clearing a value could leave
+  a stale formula cache. The check follows references across sheets, through uncached formulas
+  and through formulas written by the batch. Large dependency indexes use temporary disk.
+  Drop `--stream` to refresh the affected caches. Use `--no-recalc` only to keep the saved
+  results even when they may be stale.
 
 **Native JSON Types** (recommended):
 

@@ -7,15 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Retain each worksheet’s Page Layout zoom when rebuilding or converting workbooks. Fresh XML output now includes the original `zoomScalePageLayoutView` percentage. XLSB reads retain a valid active zoom when an Excel export contains an out-of-range cached view percentage.
+## [0.29.0] - 2026-12-12
 
-- Preserve the source built-in number-format slot when writing or converting locale-sensitive cell styles. Detached workbooks keep native accounting formats and separately allocate genuine custom codes. The named-style fixture now emits its original built-in accounting ID 43 in both XML backends.
+XL now reads, edits, streams and writes Excel binary workbooks (`.xlsb`). Conversion between
+binary and XML formats checks what the destination can represent before replacing a file.
+Large XLSX and XLSB row streams can move growing indexes to temporary disk. Recalculation
+speeds up repeated lookups and improves compatibility with Excel for arrays, financial
+formulas and workbooks that use the 1904 date system. `xl audit` and `xl lint` catch more
+problems before a workbook reaches Excel.
 
-- Add `xl -f source.xlsx -o target.xlsb convert` for workbook format conversion. Strict conversion protects the destination on unsupported features. `--allow-loss` publishes the converted workbook and reports each omitted feature.
+### Upgrading from 0.28.x
 
+- **Breaking changes for Scala clients.** Recompile against 0.29.0. Match
+  `EvalError.EvalFailed(reason, context, cycle)` with three fields. Build graphs with
+  `QualifiedGraph.of(wb)` and use the graph's accessors. The public constructor, `copy`
+  and pattern extractor are gone.
+- Check exhaustive matches for `FormulaKind.OpaqueBinary` and `SourceContent.Xlsb`.
+  Prefer field access over positional patterns on records that gained fields, including
+  `Sheet`, `CellStyle`, `ColumnProperties`, `RichText`, `WorkbookMetadata`, `SourceContext`
+  and `WorkbookAudit`. Code that constructs financial expressions with `TExpr` builders
+  can keep those calls. The raw argument types changed as detailed under #964 below.
+- The aggregate `xl` now includes `xl-office-crypto`, which depends on Apache POI 6.0.0
+  for the Office encryption container. Applications that only need unencrypted workbook
+  I/O can depend on `xl-cats-effect` directly.
 
 ### Added
 
+- **Native XLSB support.** Use the same `Workbook` model and `ExcelIO` row streams for
+  binary and XML workbooks. A save of an unchanged, unencrypted XLSB preserves the
+  original archive. Edits can retain unsupported binary formulas with their tokens and
+  cached results. `Excel.readXlsbValues` takes a values-only snapshot. The binary
+  `xl lint` checks cover worksheet structure, cell coordinates, style and shared-string
+  references, row indexes and data tables.
+- **Workbook conversion.** Run `xl -f source.xlsx -o target.xlsb convert` or use
+  `WorkbookConversion.convert` in Scala. By default, a reported loss leaves the
+  destination untouched. Use `--allow-loss` to accept omissions and see their locations.
+  Conversion carries supported charts, drawings, PivotTables, filters, sparklines and
+  threaded comments. Use XLSM or XLSB as the destination to keep a VBA project.
+- **Password-protected XLSB.** Use `OfficeCrypto.readXlsb` and `OfficeCrypto.writeXlsb`
+  in Scala. The CLI accepts `XL_INPUT_PASSWORD` and `XL_OUTPUT_PASSWORD` through the
+  environment and keeps the input password by default when editing encrypted files.
 - **Data-validation lint** (#1175). `xl lint` and `Excel.lint` report `dv-formula-rejected` when
   a reference operator or array constant causes Excel to remove a validation on open. The new
   three-argument overloads of `WorkbookLint.lint`, `lintBytes`, `lintStream` and `lintStreamBytes`
@@ -25,8 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`ColumnProperties.customWidth`, `ColumnProperties.withWidth` and `Sheet.baseColumnWidth`**
   (#869): OOXML's `customWidth` flag (true when a width was set on purpose; `withWidth` sets a
-  width and marks it so) and `<sheetFormatPr baseColWidth>`. Both have defaults, so existing code
-  compiles unchanged; code that sets a width with `copy(width = …)` should use `withWidth`.
+  width and marks it so) and `<sheetFormatPr baseColWidth>`. Both fields have defaults.
+  Code that sets a width with `copy(width = …)` should use `withWidth`.
 - **`xl audit` notes three of Excel's background error-checking rules** (#865): `Formula
   inconsistent with other formulas in the region` (the formulas either side of a cell, in its row
   or column, are the same formula in R1C1 terms and the cell's differs), `Formula omits adjacent
@@ -35,28 +66,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Each is a note with the cell and what the rule saw, never a finding, so `--fail-on-findings` is
   unaffected; `--json` gains `inconsistentFormulas`, `formulasOmittingCells` and `numbersAsText`
   (`[{ref, message}]`), and `WorkbookAudit` the same three fields. A book's `<ignoredErrors>` are
-  not read yet, and the unlocked-formula rule is not checked (xl does not model cell protection).
+  not read yet, and the audit does not yet check for formulas in unlocked cells.
 
 - `xl audit` notes a `SUMPRODUCT` over whole columns that reads no blank tail (with the reason) or whose blank row's product is an error; JSON key `sumproductTails` (#740).
   **Behaviour change:** `xl audit --json` gains `sumproductTails`; no computed value changes.
 
 ### Changed
 
-- **Streaming XLSX and XLSB** (#1182–#1186). Row reads, writes and `xl --stream stats` use
-  bounded batches. Large string, formula and cell metadata indexes can use temporary disk.
-  Set `XL_SPILL_DIR` for the CLI or `ExcelIO.withSpillDir` in Scala to choose the scratch
-  directory. When a sheet has no declared dimensions, `xl sheets` uses that directory and
-  shares one XLSX string lookup across the sheets it scans.
+- **Streaming XLSX and XLSB** (#1182–#1186). Row reads and writes use bounded heap as row
+  counts grow for a fixed workbook structure, row size and input chunk size. Large string,
+  formula and cell metadata indexes can use temporary disk. Allow space for these indexes
+  and for uncompressed worksheet data during writes. Set `XL_SPILL_DIR` for the CLI or
+  `ExcelIO.withSpillDir` in Scala to choose the scratch directory. `xl --stream stats`
+  processes bounded batches. When a sheet has no declared dimensions, `xl sheets` uses
+  that directory and shares one XLSX string lookup across the sheets it scans.
 - **A cycle failure carries a structured marker** (#751). `EvalError.EvalFailed` has a third field, `cycle: Option[EvalError.CycleKind]` (`Reentry`, `CellDepth`, `SpillDepth`, `DefinedName`), set where a cycle surfaces; xl classifies cycles by it, never by message text. **Breaking:** patterns on `EvalFailed` must name three fields, and equality compares the marker; construction with one or two arguments is unchanged. Messages are unchanged.
 - Criteria functions (COUNTIF, SUMIF(S), AVERAGEIF(S), MINIFS, MAXIFS) and exact lookups (MATCH, XMATCH, XLOOKUP, VLOOKUP) over a range that a defined name, OFFSET or LET computes now use the recalculation's column index, as written ranges already did: 2,000 `SUM(COUNTIF(dyn,{1,2,3,4,5}))` over a 20,000-row `OFFSET(…,COUNTA(…))` name took 11.7 s and now take 1.7 s (#744). No results change. **Behaviour change:** none.
 - A structural edit on a book with many `INDEX`/`XLOOKUP` formulas parses each of them once instead of twice (#864). **Behaviour change:** none.
 - INDEX over a whole axis of a large declared range (`INDEX($A$2:$A$100000,0)`, `INDEX(B1:M50000,0,k)`) no longer costs time in proportion to the declared size: 2,000 such formulas over 200 rows of data took 3.2–4.6 s with ranges declared to row 100,000 against 1.3–2.3 s declared to row 300, and now take the same time at both sizes (#736). No results change. **Behaviour change:** none.
-- Exact MATCH, XMATCH, XLOOKUP (match_mode 0 or 2) and VLOOKUP over a single column are answered from the pass's per-column equality index instead of a linear scan, so a book with one lookup per row recalculates in linear instead of quadratic time (#1148). Results are unchanged. New counter `RecalcCounters.Counter.LookupIndexed`. **Behaviour change:** none.
-- `docs/LIMITATIONS.md`: `CELL(info)` without a reference reports the formula's own cell; Excel reports the active sheet's stored active cell (A1 by default) (#1143).
+- Exact MATCH, XMATCH, XLOOKUP (match_mode 0 or 2) and VLOOKUP over a single column are answered from the pass's per-column equality index instead of a linear scan, so a book with one lookup per row recalculates in linear instead of quadratic time (#1148). Results are unchanged. Results are unchanged.
+- Documented how `CELL(info)` behaves without a reference (#1143). Position, width and
+  number-format queries use the formula's own cell. `filename` uses the current sheet.
+  `contents` and `type` require an explicit reference. Excel uses the stored active cell.
 - Applying a `Patch.Batch` that holds runs of `Put`s is 2 to 3 times faster on 1,000 to 100,000 puts (#907). **Behaviour change:** none.
 
 ### Fixed
 
+- **A failed LET binding retains the original cycle marker** (#1180). A lookup that reads
+  a cyclic LET result now returns `#VALUE!`, including through nested bindings. An unrelated
+  evaluation failure still fails the lookup.
+- **Worksheet zoom and number formats survive conversion.** XML output retains each
+  sheet's Page Layout zoom (`zoomScalePageLayoutView`). XLSB reads keep the active zoom
+  even if an inactive view has an invalid cached percentage. Locale-sensitive built-in
+  number formats keep their original IDs, including accounting formats in detached
+  workbooks. Genuine custom codes receive separate IDs.
 - XLSB saves accept calculated numeric caches such as `=1/3`. Added worksheets, styles and drawings use relative package relationships. Binary lint follows cell metadata prefixes and honors `--max-size`.
 - XLSB conversion preserves PivotTable value-sort scopes, Office task panes, classification labels and named styles containing XML-forbidden characters. Named styles retain independent editable formats, including when two styles look identical.
 - Source-backed XLSB edits add, update and remove defined names. Sheet copies rebind their local names and table formulas. Conversion carries Office 2010 validations, page breaks, worksheet custom properties and supported sort conditions. Same-format file conversion verifies archive checksums and copies the original bytes.
@@ -85,7 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A union-bodied name in a value position (`=nmU`, `=nmU+1`) and `COUNTBLANK(nmU)` give `#VALUE!`, as Excel does (#942). **Behaviour change:** these were errors reporting an unparseable definition; they are now `#VALUE!` with a message that a multi-area reference is not a value here.
 - A reference that would denote more than 65,536 areas (names reusing one another, each doubling the union) is `#VALUE!` instead of exhausting time or memory, and a union name whose computed area reads the name again is `#REF!`, the name-cycle error (#942).
 - Recalculation orders the precedents of a union-bodied name before the cells that read it, and the dependency graph knows exactly which cells such a name reads (#942). **Behaviour change:** `=SUM(nmR)` over `=3+4` and `=B1-2` is 12 on the first recalc; an edit outside a union name's areas no longer withdraws its readers' caches as an unknown (blind) name.
-- **`ADDRESS` and `CHOOSE`'s index lift over arrays in array formulas; `OFFSET` over an array of offsets is `#VALUE!` (#732).** In a dynamic-array formula or `evala`, `ROW(A1:A3)` and `COLUMN(A1:C1)` arrays now flow through `ADDRESS` (every argument) and `CHOOSE`'s index, element by element, as in Excel 365: `=ADDRESS(ROW(A1:A3),1)` is `{"$A$1";"$A$2";"$A$3"}`, `=CHOOSE(ROW(A1:A3),"a","b","c")` is `{"a";"b";"c"}`, and `=CHOOSE({1,2},A1:A3,B1:B3)` spills 3x2. An index past the values or below 1 is `#VALUE!` at that position. Plain cells are unchanged. **Behaviour change:** in an array formula, `ADDRESS` over an array argument returns an array (was its first element).
+- **`ADDRESS` and `CHOOSE`'s index lift over arrays in array formulas; `OFFSET` over an array of offsets is `#VALUE!` (#732).** In a dynamic-array formula or `evala`, `ROW(A1:A3)` and `COLUMN(A1:C1)` arrays now flow through `ADDRESS` (every argument) and `CHOOSE`'s index, element by element, as in Excel 365: `=ADDRESS(ROW(A1:A3),1)` is `{"$A$1";"$A$2";"$A$3"}`, `=CHOOSE(ROW(A1:A3),"a","b","c")` is `{"a";"b";"c"}`, and `=CHOOSE({1,2},A1:A3,B1:B3)` spills 3x2. An index past the values or below 1 is `#VALUE!` at that position. See #1111 for `CHOOSE` inside an aggregate in a plain cell. **Behaviour change:** in an array formula, `ADDRESS` over an array argument returns an array (was its first element).
 - **Behaviour change:** in an array formula, `CHOOSE` over an array index returns an array (was the first element or one column); `SUM(CHOOSE({1,2},A1:A3,B1:B3))` is 66 (was 6).
 - **Behaviour change:** in an array formula, `OFFSET(A1,ROW(A1:A3),0)` is `#VALUE!` in each of its three cells (was the value at the first offset).
 - `COUNTA` and `COUNTBLANK` over a range computed at run time (`INDIRECT`) that holds the formula's own cell now report the circular reference instead of counting the cell (#916).
@@ -210,9 +253,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   formula mixing a stored serial with any of them was 1,462 days off (`=B2-B1` gave 1,827 for a
   365-day span; XIRR a far smaller rate). Every serial conversion the evaluator makes now uses the
   workbook's date system, as Excel does: a stored serial, a date cell's serial, a date a function
-  returns, date text (`DATEVALUE`, `VALUE`, the XIRR/XNPV dates range, which no longer refuses date
-  text in a 1904 book) and a date's text form in a criterion. The system comes from the workbook
-  the evaluator is given; a sheet evaluated alone keeps the 1900 system. New `DateSystem` in
+  returns, date text (`DATEVALUE`, `VALUE` and the `XIRR` dates range) and a date's text form in
+  a criterion. `XNPV` rejects nonempty date text in either system (#985). The evaluator uses
+  the workbook's system. A sheet evaluated alone keeps the 1900 system. New `DateSystem` in
   xl-core names the two systems. `TEXT` prints a 1904 serial as its 1904 date, `DATE` before
   1904-01-01 and a date serial past 9999-12-31 are `#NUM!` there, and a date cell on 1904-01-01 is
   FALSE as a condition. API: `ArrayArithmetic`, `CriteriaMatcher.matches` and `DateText.serial`
@@ -256,8 +299,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   width comes from the sheet's `defaultColWidth`, else its `baseColWidth` (Excel for Mac writes
   10), else Excel's 64 px, and the overflow is judged in Excel's digit units whatever font xl
   measures with, so a short date that Excel shows in full is not widened. The write's summary
-  names each widened column. `--stream` writes are unchanged. A `CELL("width")` reading a widened
-  column keeps its cached old width until recalculated (#1001). **Behaviour change:** a
+  names each widened column. `--stream` writes are unchanged. In-memory writes refresh
+  `CELL("width")` caches after widening a column (#1001). **Behaviour change:** a
   put/putf/batch write of an overflowing formatted number now also writes a `<col width>` for its
   column (without `customWidth`, as it was not set by hand), and the summary gains a
   `Widened column(s) …` line.
@@ -295,10 +338,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`ROWS(INDEX(A:A,A1))`), a value read beside it (`ROW(A1)+A1`) and `CELL("contents",A1)` still
   read the cell and stay circular. A defined name bound to a range or a cell counts as that
   reference (`=ROW(here)` with `here` = the cell itself); one that computes its reference
-  (`OFFSET(…)`) still reads its selectors. A LET binding counted this way
-  (`=ROWS(LET(x,A1:A3,x))` in A1) is still reported circular (#1006), and so is
-  `CELL("format"/"width"/"color"/"parentheses")` of its own cell: an edit that restyles a cell or
-  widens its column changes those, so their reference stays an edge that refreshes them. `xl deps` still lists such a reference as a precedent, as
+  (`OFFSET(…)`) still reads its selectors. A LET binding used only for its address follows
+  the same rule (#1006). An explicit reference to the formula's own cell through
+  `CELL("format"/"width"/"color"/"parentheses")` stays circular. Recalculation keeps that
+  dependency so that changes to style or column width can refresh the result.
+  `xl deps` still lists such a reference as a precedent, as
   Excel's Trace Precedents does. **Behaviour change:** `=ROW(A1)` in A1 recalculates to 1 instead
   of a circular-reference error, and a running count such as `=ROWS($A$2:A2)` filled down column A
   caches 1, 2, 3, ….
@@ -329,17 +373,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unused rows hold 0 on a 0 or placeholder date before the first (desktop Excel agrees; `XIRR`
   over the same rows is unchanged). Dates on or after 1900-03-01 in order are unchanged.
 
-- **Streaming batch merge refuses a change that can leave a stale formula cache** (#948).
-  If a merge clears a value and a formula already in the file reads it, or its reads cannot be
-  determined from the streamed input, the batch reports `BATCH_OP_FAILED` before writing the output.
-  The in-memory batch recalculates the formula. Formulas the batch writes (which carry no cache),
-  defined names that resolve to fixed cells or constants, and caches recalculation keeps anyway
-  (data tables, cached add-in calls, closed external workbooks) do not cause a refusal. Neither
-  do a formula with no cached value, a stored `=#REF!` formula, an `OFFSET` whose base is on
-  another sheet (in a value or a criteria range slot), a spill read (`x#`), or a structured
-  reference to a table the merge cannot reach (tables resolve from their parts); `INDIRECT` and an
-  `OFFSET` with a computed base still refuse. Under `--no-recalc` / `--preserve-caches` the check
-  is skipped, since the in-memory batch keeps every cache too.
+- **Streaming batch merges guard against stale formula results** (#948, #1069).
+  If a merge clears a value that a cached formula may read, `xl --stream batch` reports
+  `BATCH_OP_FAILED` before writing the output. The check follows chains of uncached
+  formulas across sheets, including formulas written by the batch itself. An uncached
+  formula alone does not cause a refusal. When a chain could reach a cached result, XL
+  makes one more pass and can store the dependency index on temporary disk. Caches that
+  recalculation preserves, such as data tables and cached add-in calls, are exempt.
+  Drop `--stream` to recalculate in memory. Use `--no-recalc` or `--preserve-caches`
+  only to keep existing results deliberately. Thanks to @Beehtrix for the same-sheet
+  examples and analysis in #1070.
 
 - **`eval` and `evala` read a formula with whitespace before its `=` as `putf` does** (#929):
   `xl eval " =A1*2"`, `xl eval " A1*2"` and `xl eval "=A1*2 "` evaluate as `=A1*2`, as Excel reads
@@ -385,19 +428,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   change:** it was `""` unless the embedder did, so at the CLI it was always `""`. The CLI
   records the input's absolute path, so a relative `-f` gives the full path too. A value written
   to `-o` names the input file; CELL is volatile, so Excel recomputes it when it opens the
-  output. A book never saved still gives `""`. `format`, `color`, `parentheses`, `prefix` and
-  `protect` stay `#VALUE!`.
+  output. A book never saved still gives `""`. `format`, `color` and `parentheses` are
+  supported (#982). `prefix` and `protect` stay `#VALUE!`.
 - **`IRR`, `NPV`, `XIRR` and `XNPV` take array constants** (#964): `=IRR({-100,50})` is -0.5 and
   `=NPV(0.1,{50,60})` about 95.04, as in Excel; XIRR and XNPV take one for the values, the dates
-  or both (`=XIRR({-100,60,60},{45292,45474,45658})`). An array constant reads like the same
-  flows in cells, either orientation: text and logical elements are skipped, an error element is
-  skipped by NPV and returned by IRR, a missing sign change or a count mismatch is `#NUM!`. Other array-valued expressions in these slots
-  (`=IRR(A1:A3*1)`) are still a parse error (#940). **Behaviour change:** these formulas were a
-  `FORMULA_ERROR` ("expected range") and now compute; a LET name bound to an array value
-  (`=LET(x,{-100,50},IRR(x))`) reads like that array (it was `#VALUE!`). **API:** the
-  `FunctionSpecs.NpvArgs`, `IrrArgs`, `XnpvArgs` and `XirrArgs` slots for cash flows and dates
-  are now `ArgSpec.ValuesArg` (`Range(location)` or `Constant(expr)`), not `TExpr.RangeLocation`;
-  the `TExpr.npv`/`irr`/`xnpv`/`xirr` builders keep their signatures.
+  or both (`=XIRR({-100,60,60},{45292,45474,45658})`). `NPV` and `IRR` skip text and
+  logical elements in ranges and array constants, and both propagate error elements (#1102).
+  `IRR(A1:A3*1)` is still a parse error (#940). **Behaviour change:** the array constants
+  above produced `FORMULA_ERROR` ("expected range"). A LET name bound to an array value
+  (`=LET(x,{-100,50},IRR(x))`) reads like that array (it was `#VALUE!`).
+  **API:** `FunctionSpecs.IrrArgs`, `XnpvArgs` and `XirrArgs` use `ArgSpec.ValuesArg`
+  (`Range(location)` or `Constant(expr)`) for cash flows and dates. `FunctionSpecs.NpvArgs`
+  carries the rate, one `ArgSpec.NpvValue` and a list of additional values (#972). Each is
+  `Flows(values)` or `Direct(expr)`. The `TExpr.npv`, `irr`, `xnpv` and `xirr` builders
+  retain their signatures.
+
 ## [0.28.1] - 2026-11-28
 
 Excel parity in the evaluator and package-manager-only rasterizer hints. `DATEVALUE` is new, and

@@ -50,8 +50,11 @@ jobs:
 
       - name: Extract version from tag
         id: version
-        run: echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
         shell: bash
+        run: |
+          VERSION="${GITHUB_REF#refs/tags/v}"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?$ ]] || exit 1
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Set up GraalVM
         uses: coursier/setup-action@039f736548afa5411c1382f40a5bd9c2d30e0383 # v1.3.9
@@ -197,7 +200,7 @@ jobs:
             echo "Error: Tag must be a valid semver version (e.g., v0.1.0, v1.0.0-RC1)"
             exit 1
           fi
-          echo "version=$TAG_VERSION" >> $GITHUB_OUTPUT
+          echo "version=$TAG_VERSION" >> "$GITHUB_OUTPUT"
 
           # Extract annotated tag message (if any) for release notes
           TAG_MESSAGE=$(git tag -l --format='%(contents)' "v$TAG_VERSION" 2>/dev/null || echo "")
@@ -207,11 +210,16 @@ jobs:
               echo 'body<<EOF'
               echo "$TAG_MESSAGE"
               echo 'EOF'
-            } >> $GITHUB_OUTPUT
-            echo "has_notes=true" >> $GITHUB_OUTPUT
+            } >> "$GITHUB_OUTPUT"
+            echo "has_notes=true" >> "$GITHUB_OUTPUT"
           else
-            echo "has_notes=false" >> $GITHUB_OUTPUT
+            echo "has_notes=false" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Verify release version pins
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python3 scripts/check-install-version.py --release "$VERSION"
 
       - name: Run Tests
         run: ./mill -i __.test
@@ -220,22 +228,16 @@ jobs:
         run: |
           echo "Version: $PUBLISH_VERSION"
           ./mill show xl-core.publishVersion
-          ./mill show __.publishArtifacts 2>&1 | grep -E '"xl-[^"]+\.publishArtifacts"' || true
+          ./mill __.publishArtifacts
         env:
           PUBLISH_VERSION: ${{ steps.version.outputs.version }}
-
-      - name: Publish to Maven Central
-        run: ./mill -i mill.javalib.SonatypeCentralPublishModule/
-        env:
-          PUBLISH_VERSION: ${{ steps.version.outputs.version }}
-          MILL_SONATYPE_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
-          MILL_SONATYPE_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
-          MILL_PGP_SECRET_BASE64: ${{ secrets.PGP_SECRET }}
-          MILL_PGP_PASSPHRASE: ${{ secrets.PGP_PASSPHRASE }}
 
       - name: Build CLI JAR distribution
+        env:
+          PUBLISH_VERSION: ${{ steps.version.outputs.version }}
         run: |
           ./mill xl-cli.assembly
+          scripts/smoke-cli-contract.sh "$PUBLISH_VERSION" java -jar out/xl-cli/assembly.dest/out.jar
           mkdir -p dist
           cp out/xl-cli/assembly.dest/out.jar dist/xl.jar
           # Create tarball with jar and install script
@@ -287,18 +289,6 @@ jobs:
         run: |
           VERSION="${{ steps.version.outputs.version }}"
 
-          # Version gate: the skill's pinned dependency must match the release tag.
-          # The pin is bumped by release-prep; a mismatch means the docs teach a stale API.
-          if ! grep -rq "com.tjclp::xl:$VERSION" plugin/skills/xl-scripting/SKILL.md plugin/skills/xl-scripting/reference/; then
-            echo "::error::xl-scripting skill does not pin com.tjclp::xl:$VERSION — run release-prep version bump"
-            exit 1
-          fi
-          STALE=$(grep -rEoh "com\.tjclp::xl:[0-9A-Za-z.+-]+" plugin/skills/xl-scripting/ | sort -u | grep -v ":$VERSION$" || true)
-          if [ -n "$STALE" ]; then
-            echo "::error::xl-scripting skill contains stale version pins: $STALE"
-            exit 1
-          fi
-
           mkdir -p scripting-skill-dist/reference
           cp plugin/skills/xl-scripting/SKILL.md scripting-skill-dist/
           cp plugin/skills/xl-scripting/reference/*.md scripting-skill-dist/reference/
@@ -334,6 +324,16 @@ jobs:
           chmod +x release-assets/xl-$VERSION-linux-amd64 release-assets/xl-$VERSION-linux-arm64 release-assets/xl-$VERSION-darwin-amd64 release-assets/xl-$VERSION-darwin-arm64
           (cd release-assets && sha256sum xl-* > SHA256SUMS)
           ls -la release-assets/
+
+      # Central versions are immutable. Finish all local checks and assemble every asset first.
+      - name: Publish to Maven Central
+        run: ./mill -i mill.javalib.SonatypeCentralPublishModule/
+        env:
+          PUBLISH_VERSION: ${{ steps.version.outputs.version }}
+          MILL_SONATYPE_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
+          MILL_SONATYPE_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
+          MILL_PGP_SECRET_BASE64: ${{ secrets.PGP_SECRET }}
+          MILL_PGP_PASSPHRASE: ${{ secrets.PGP_PASSPHRASE }}
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v0.1.15
