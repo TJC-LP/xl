@@ -64,8 +64,13 @@ temporary input file and checks the full and range cell counts before timing sta
 
 The `numeric` case writes eight numbers. The `mixed` case writes six numbers, a boolean and
 one of 64 labels. The `unique` case changes the label on every row. Both formats use the
-default writer settings. For XLSX, the shared string table grows with distinct labels.
-For XLSB, string lookup uses temporary files.
+default writer settings. Both formats use bounded caches and temporary files for large
+shared-string tables. A low-heap run of the unique-label case exercises the spill path.
+
+```bash
+./mill xl-benchmarks.runJmh -p format=xlsx,xlsb -p data=unique -p rows=1000000 \
+  -jvmArgs "-Xms64m -Xmx64m" -wi 1 -i 1 -f 1 ".*StreamingBenchmark.*"
+```
 
 To compare revisions, use the same JDK, heap, temporary volume and parameters. Run each
 revision separately with other builds stopped. JMH reports milliseconds per workbook.
@@ -218,7 +223,7 @@ SaxStax is the default backend since v0.5.0. ScalaXml results shown for comparis
 - ✨ **XL is fastest for reads** (< 5k rows): 35% faster streaming, 26% faster in-memory
 - ✨ **XL is fastest for writes** (all sizes): 36-39% faster than POI with SaxStax backend
 - ✅ **XL competitive on large files**: Within 8% of POI on 10k row streaming reads
-- 💾 **Row buffering** stays bounded. [Total memory](../README.md#streaming-large-files) also depends on shared strings, row width, metadata, and active formula groups.
+- 💾 **Row buffering** stays bounded. [Total memory](../README.md#streaming-large-files) also depends on row width, input chunks, workbook metadata and retained results.
 - ⚡ **SAX parser**: 3.8x speedup vs previous fs2-data-xml implementation
 
 Use `ExcelIO.readStream()` to process rows incrementally and `ExcelIO.read()` for random access and modification.

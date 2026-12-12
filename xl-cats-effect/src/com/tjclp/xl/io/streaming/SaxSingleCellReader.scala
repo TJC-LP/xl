@@ -7,6 +7,7 @@ import com.tjclp.xl.addressing.{ARef, CellRange}
 import com.tjclp.xl.cells.{CellError, CellValue, FormulaKind}
 import com.tjclp.xl.ooxml.{
   CellMetadataIndex,
+  CellMetadataLookup,
   FormulaKindCodec,
   FormulaStorage,
   SharedFormula,
@@ -83,11 +84,21 @@ object SaxSingleCellReader:
     sst: Option[SharedStrings],
     cellMetadata: CellMetadataIndex = CellMetadataIndex.empty
   ): Option[CellResult] =
+    extractIndexed(stream, targetRef, StringLookup.loaded(sst), cellMetadata, None)
+
+  private[io] def extractIndexed(
+    stream: InputStream,
+    targetRef: ARef,
+    sst: StringLookup,
+    cellMetadata: CellMetadataLookup,
+    spillDir: Option[java.nio.file.Path]
+  ): Option[CellResult] =
     try
-      // GH-350: shared XXE hardening + benign-doctype strip, matching the in-memory parseSafe path
-      val parser = XmlSecurity.secureSaxParserFactory().newSAXParser()
-      val handler = new SingleCellHandler(targetRef, sst, cellMetadata)
-      parser.parse(InputSource(XmlSecurity.stripLeadingDoctypeStream(stream)), handler)
+      scala.util.Using.resource(new SharedFormulaIndex(spillDir)) { masters =>
+        val parser = XmlSecurity.secureSaxParserFactory().newSAXParser()
+        val handler = new SingleCellHandler(targetRef, sst, cellMetadata, masters)
+        parser.parse(InputSource(XmlSecurity.stripLeadingDoctypeStream(stream)), handler)
+      }
       // Reached end of document without finding cell
       None
     catch
@@ -103,8 +114,9 @@ object SaxSingleCellReader:
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private class SingleCellHandler(
     targetRef: ARef,
-    sst: Option[SharedStrings],
-    cellMetadata: CellMetadataIndex
+    sst: StringLookup,
+    cellMetadata: CellMetadataLookup,
+    masters: SharedFormulaIndex
   ) extends DefaultHandler:
     // Target cell reference in A1 notation for matching
     private val targetRefA1 = targetRef.toA1
@@ -134,9 +146,6 @@ object SaxSingleCellReader:
     var currentCellMetadata: Option[String] = None
     var pendingTarget: Option[PendingSharedTarget] = None
     val valueText = new StringBuilder
-    val sharedFormulaMasters
-      : scala.collection.mutable.Map[SharedFormula.Index, SharedFormula.Master] =
-      scala.collection.mutable.Map.empty
 
     override def startElement(
       uri: String,
@@ -233,10 +242,8 @@ object SaxSingleCellReader:
                 .foreach { pending =>
                   throw new CellFound(resultForPending(pending, master))
                 }
-              // Retain only target-relevant masters, keeping memory independent of unrelated
-              // shared-formula groups elsewhere in the sheet.
-              if range.contains(targetRef) && !sharedFormulaMasters.contains(index) then
-                sharedFormulaMasters(index) = master
+              // Retain only target-relevant masters. Malformed overlapping groups can spill.
+              if range.contains(targetRef) then masters.remember(index, ref, trimmed, range)
 
           inFormula = false
           valueText.clear()
@@ -264,7 +271,7 @@ object SaxSingleCellReader:
                 case None => Some(formulaText.getOrElse("#REF!"))
                 case Some(index) =>
                   for
-                    master <- sharedFormulaMasters.get(index)
+                    master <- masters.get(index)
                     ref <- currentCellRef
                     if master.range.exists(_.contains(ref))
                   yield SharedFormula.translate(master, ref)
@@ -384,16 +391,11 @@ object SaxSingleCellReader:
     private def interpretCellValue(
       value: String,
       cellType: Option[String],
-      sst: Option[SharedStrings]
+      sst: StringLookup
     ): CellValue =
       cellType match
         case Some("s") =>
-          (for {
-            sharedStrings <- sst
-            idx <- SharedStringIndex.parse(value)
-            entry <- sharedStrings.apply(idx)
-          } yield sharedStrings.toCellValue(entry))
-            .getOrElse(CellValue.Empty)
+          SharedStringIndex.parse(value).fold(CellValue.Empty: CellValue)(sst.apply)
 
         case Some("inlineStr") =>
           CellValue.Text(XmlUtil.decodeXstring(value))

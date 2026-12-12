@@ -1,6 +1,7 @@
 package com.tjclp.xl.io.streaming
 
 import java.io.{BufferedInputStream, InputStream}
+import java.nio.file.Path
 import scala.annotation.tailrec
 import scala.collection.mutable
 import scala.util.boundary
@@ -15,13 +16,15 @@ import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
 import com.tjclp.xl.cells.{ArrayMode, Cell, CellValue, FormulaKind}
 import com.tjclp.xl.error.{XLError, XLException, XLResult}
 import com.tjclp.xl.io.RowData
+import com.tjclp.xl.ooxml.{CellMetadataIndex, CellMetadataLookup}
 import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
 import com.tjclp.xl.ooxml.xlsb.{Biff12, XlsbFormula, XlsbParts, XlsbRichString, XlsbSheetFormulas}
 import com.tjclp.xl.styles.font.Font
 
 /**
  * Pull-driven BIFF12 worksheet rows. The caller owns the catalog, shared strings and ZIP entry
- * guard. Retains a bounded batch of rows, one record and groups intersecting later rows.
+ * guard. Retains a bounded batch of rows, one record and a cache of active formula groups.
+ * Overlapping groups beyond the cache budget spill to disk.
  */
 private[xl] object XlsbRowReader:
   def rows[F[_]: Sync](
@@ -34,11 +37,14 @@ private[xl] object XlsbRowReader:
     config: ReaderConfig,
     range: Option[CellRange] = None,
     dynamicMetadata: Map[Int, ArrayMode.Dynamic] = Map.empty,
-    runProperties: Vector[Option[String]] = Vector.empty
+    runProperties: Vector[Option[String]] = Vector.empty,
+    spillDir: Option[Path] = None,
+    metadataLookup: Option[CellMetadataLookup] = None
   ): Stream[F, RowData] =
+    val groups = Resource.fromAutoCloseable(Sync[F].delay(new XlsbFormulaIndex(spillDir)))
     Stream
-      .resource(input)
-      .flatMap { in =>
+      .resource(input.product(groups))
+      .flatMap { (in, active) =>
         val source = new XlsbRecordInput(path, new BufferedInputStream(in), config)
         val scanner =
           new Scanner(
@@ -49,8 +55,9 @@ private[xl] object XlsbRowReader:
             styleCount,
             config,
             range,
-            dynamicMetadata,
-            runProperties
+            metadataLookup.getOrElse(CellMetadataIndex(dynamicMetadata)),
+            runProperties,
+            active
           )
         // Start with one row for first-row probes, then amortize the blocking-pool handoff.
         // A failure belongs after any completed rows, even if the consumer takes only a prefix.
@@ -118,8 +125,9 @@ private[xl] object XlsbRowReader:
     styleCount: Int,
     config: ReaderConfig,
     range: Option[CellRange],
-    dynamicMetadata: Map[Int, ArrayMode.Dynamic],
-    runProperties: Vector[Option[String]]
+    dynamicMetadata: CellMetadataLookup,
+    runProperties: Vector[Option[String]],
+    active: XlsbFormulaIndex
   ):
     import XlsbSheetFormulas.Group
     private val firstRow = range.fold(0)(_.rowStart.index0)
@@ -129,9 +137,6 @@ private[xl] object XlsbRowReader:
     private val cells = mutable.Map.empty[Int, CellValue]
     private val styles = mutable.Map.empty[Int, Int]
     private val pending = mutable.ArrayBuffer.empty[(Cell, ARef, Boolean, Vector[Byte])]
-    private val active = mutable.Map.empty[ARef, Group]
-    private val expiry =
-      mutable.PriorityQueue.empty[(Int, ARef)](using Ordering.by[(Int, ARef), Int](_._1).reverse)
     private var row = -1
     private var lastColumn = -1
     private var precedingFormula: Option[ARef] = None
@@ -166,6 +171,8 @@ private[xl] object XlsbRowReader:
 
     private def account(value: CellValue): Unit = value match
       case CellValue.Text(text) => expandedBytes += 2L * text.length
+      case CellValue.Formula(text, _, FormulaKind.OpaqueBinary(reason, tokens, _)) =>
+        expandedBytes += 2L * (text.length + reason.length) + tokens.length
       case CellValue.Formula(text, _, _) => expandedBytes += 2L * text.length
       case CellValue.RichText(_) => expandedBytes = batchBytes // runs can carry arbitrary metadata
       case _ => ()
@@ -175,7 +182,14 @@ private[xl] object XlsbRowReader:
       val result = Option.when(savedRow) {
         pending.foreach { (cell, anchor, ca, raw) =>
           val value = requireRight(
-            XlsbSheetFormulas.member(cell, anchor, ca, raw, active.get(anchor), context)
+            XlsbSheetFormulas.member(
+              cell,
+              anchor,
+              ca,
+              raw,
+              requireRight(active.get(anchor)),
+              context
+            )
           )
           account(value.value)
           cells.update(value.ref.col.index0, value.value)
@@ -195,8 +209,7 @@ private[xl] object XlsbRowReader:
       else
         if r.rowEnd.index0 >= firstRow && r.colStart.index0 <= lastCol && r.colEnd.index0 >= firstCol
         then
-          active.update(master, g)
-          expiry.enqueue((r.rowEnd.index0, master))
+          active.insert(master, g, record)
           g match
             case Group.Table(_, dt) if savedRow =>
               val col = r.start.col.index0
@@ -219,7 +232,11 @@ private[xl] object XlsbRowReader:
 
     private def cell(h: XlsbRecordInput.Header): XLResult[Unit] = boundary:
       if row < 0 then break(Left(input.invalid(h.offset, "cell without a current row")))
-      cellArrayMode = dynamicMetadata.getOrElse(metadataIndex, ArrayMode.Legacy)
+      // Zero means no metadata. Probing page zero between high-index anchors would evict
+      // the useful page of the spilled directory for every ordinary cell in a row.
+      cellArrayMode =
+        if metadataIndex <= 0 then ArrayMode.Legacy
+        else dynamicMetadata.get(metadataIndex).getOrElse(ArrayMode.Legacy)
       metadataIndex = 0
       count += 1
       if config.maxCellCount > 0 && count > config.maxCellCount then
@@ -300,7 +317,7 @@ private[xl] object XlsbRowReader:
                 val prev = requireRight(flush())
                 metadataIndex = 0
                 row = index; lastColumn = -1; precedingFormula = None
-                while expiry.headOption.exists(_._1 < row) do active.remove(expiry.dequeue()._2)
+                active.advance(row)
                 if row > lastRow then done = true
                 if prev.nonEmpty then break(Right(prev))
               case k if inside && Biff12.cell(k) => requireRight(cell(h))

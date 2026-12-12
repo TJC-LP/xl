@@ -1,6 +1,6 @@
 package com.tjclp.xl.io.streaming
 
-import java.io.InputStream
+import java.io.{InputStream, IOException, UncheckedIOException}
 
 import org.xml.sax.{Attributes, InputSource}
 import org.xml.sax.helpers.DefaultHandler
@@ -39,13 +39,28 @@ object SaxSharedStringsReader:
       SharedStrings(strings, indexMap, totalCount)
 
   private[io] def parseEntries(stream: InputStream): Either[String, Entries] =
+    val entries = Vector.newBuilder[SSTEntry]
+    foreachEntry(stream)(e => entries += e).map { count =>
+      val strings = entries.result()
+      Entries(strings, count.getOrElse(strings.size))
+    }
+
+  /** Decode exactly one entry at a time. The declared count is informational, never a size hint. */
+  private[io] def foreachEntry(stream: InputStream)(
+    emit: SSTEntry => Unit
+  ): Either[String, Option[Int]] =
     try
       // GH-350: shared hardening + benign-doctype strip, matching the in-memory parseSafe path
       val parser = XmlSecurity.secureSaxParserFactory().newSAXParser()
-      val handler = new SharedStringsHandler()
+      val handler = new SharedStringsHandler(entry =>
+        try emit(entry)
+        catch case e: IOException => throw new UncheckedIOException(e)
+      )
       parser.parse(InputSource(XmlSecurity.stripLeadingDoctypeStream(stream)), handler)
       Right(handler.result())
     catch
+      // A failed scratch write must retain its path and original I/O exception.
+      case e: UncheckedIOException => throw e.getCause
       case err: ParseFailure => Left(err.getMessage)
       // GH-640: a stream that refused to be read further (a ZIP-bomb limit) is not a malformed
       // table — the refusal is the caller's to classify, so it passes through as raised
@@ -54,8 +69,7 @@ object SaxSharedStringsReader:
         Left(Option(err.getMessage).getOrElse(err.getClass.getSimpleName))
 
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
-  private class SharedStringsHandler extends DefaultHandler:
-    private val entries = Vector.newBuilder[SSTEntry]
+  private class SharedStringsHandler(emit: SSTEntry => Unit) extends DefaultHandler:
     private var totalCount: Option[Int] = None
 
     private var inSi = false
@@ -75,11 +89,9 @@ object SaxSharedStringsReader:
     private val currentRunRPrXml = new StringBuilder
     private var currentRunRawRPr: Option[String] = None
 
-    def result(): Entries =
+    def result(): Option[Int] =
       if inSi then fail("Unexpected end of xl/sharedStrings.xml while parsing <si>")
-
-      val entryVec = entries.result()
-      Entries(entryVec, totalCount.getOrElse(entryVec.size))
+      totalCount
 
     override def startElement(
       uri: String,
@@ -164,8 +176,8 @@ object SaxSharedStringsReader:
             import com.tjclp.xl.cells.CellValue
             val value = buildEntry().fold(CellValue.Text.apply, CellValue.RichText.apply)
             ruby.annotate(value) match
-              case CellValue.RichText(t) => entries += Right(t)
-              case CellValue.Text(t) => entries += Left(t)
+              case CellValue.RichText(t) => emit(Right(t))
+              case CellValue.Text(t) => emit(Left(t))
               case _ => fail("invalid shared-string value")
             inSi = false
 

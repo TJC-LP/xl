@@ -151,8 +151,10 @@ private[xl] object XlsbRunFonts:
     import com.tjclp.xl.richtext.TextRun
     private val native = mutable.HashMap.empty[Vector[Byte], Int]
     private val extra = mutable.ArrayBuffer.empty[Vector[Byte]]
-    private var typed = base.zipWithIndex.reverseIterator.toMap
+    private val baseIds = base.zipWithIndex.reverseIterator.toMap
+    private var typed = baseIds
     private var raw = Map.empty[String, Int]
+    private var rawChars = 0L
     private lazy val initialized = base.zipWithIndex.traverse_ { (font, id) =>
       XlsbStyleWriter.fontRecord(font).map { bytes =>
         native.getOrElseUpdate(fontKey(bytes.toVector), id); ()
@@ -171,6 +173,12 @@ private[xl] object XlsbRunFonts:
         case None =>
           val id = count; extra += bytes; native.update(key, id); Right(id)
     def register(rich: com.tjclp.xl.richtext.RichText): XLResult[Unit] =
+      // Equivalent BrtFonts can have arbitrarily many source spellings. Only native IDs
+      // must survive between cells. Keep common aliases hot, but never clear mid-string.
+      if typed.size - baseIds.size + raw.size >= 1024 || rawChars >= 256 * 1024 then
+        typed = baseIds
+        raw = Map.empty
+        rawChars = 0L
       initialized.flatMap(_ =>
         rich.fontSources.toVector.traverse_ { (font, props) =>
           props match
@@ -181,7 +189,11 @@ private[xl] object XlsbRunFonts:
                     Left(
                       XLError.UnsupportedCapability("encode XLSB rich text", "streamed cell", why)
                     )
-                  case None => intern(bytes).map(id => raw = raw.updated(xml, id))
+                  case None =>
+                    intern(bytes).map { id =>
+                      raw = raw.updated(xml, id)
+                      rawChars += xml.length
+                    }
               }
             case Some(_) => Right(())
             case None =>

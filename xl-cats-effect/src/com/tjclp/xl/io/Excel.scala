@@ -117,8 +117,9 @@ trait Excel[F[_]]:
   /**
    * Stream rows from first sheet.
    *
-   * Good for: Large files (>10k rows), sequential processing, aggregations. Memory is independent
-   * of emitted row count, apart from shared strings and active shared-formula groups.
+   * Suitable for sequential processing and aggregations. For fixed row sizes and workbook
+   * structure, XL bounds row buffers and uses temporary disk for large string, formula and cell
+   * metadata indexes. Collecting the output retains the rows in the caller's heap.
    *
    * Shared formulas are expanded in one pass when the master appears before its dependents. A
    * dependent with no active master remains formula-shaped as `#REF!` with its cached value
@@ -129,9 +130,7 @@ trait Excel[F[_]]:
    * {{{
    * excel.readStream(path)
    *   .filter(_.rowIndex > 1)  // Skip header
-   *   .map(transformRow)
-   *   .compile
-   *   .toList
+   *   .compile.count
    * }}}
    */
   def readStream(path: Path): Stream[F, RowData]
@@ -381,7 +380,7 @@ object Excel:
   /**
    * Read one sheet by name (Easy Mode, GH-589): `Excel.read(path)` followed by the lookup a script
    * would otherwise spell as `wb(name)` — the WHOLE workbook is loaded, then one sheet is selected
-   * (for a large file, `ExcelIO.readSheetStream` reads one sheet in constant memory). Returns the
+   * (for a large file, `ExcelIO.readSheetStream` streams one sheet at a time). Returns the
    * `XLResult` the rest of the sync surface returns (GH-615), so `orExit(Excel.readSheet(path,
    * name))` is the script shape: a `Left(SheetNotFound(sheet, available))` carries every available
    * sheet — its message lists them and its `candidates` ("did you mean") name the nearest, which
