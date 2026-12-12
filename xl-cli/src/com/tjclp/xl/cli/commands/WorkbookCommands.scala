@@ -6,7 +6,9 @@ import cats.effect.IO
 import cats.syntax.all.*
 import com.tjclp.xl.{*, given}
 import com.tjclp.xl.cli.output.Markdown
-import com.tjclp.xl.io.{ExcelIO, RowData}
+import com.tjclp.xl.cli.MemoryGuard
+import com.tjclp.xl.cli.read.StreamingSource
+import com.tjclp.xl.io.{ExcelIO, RowData, WorkbookFile}
 import com.tjclp.xl.ooxml.metadata.{LightMetadata, SheetInfo}
 
 /**
@@ -16,7 +18,7 @@ import com.tjclp.xl.ooxml.metadata.{LightMetadata, SheetInfo}
  */
 object WorkbookCommands:
 
-  private val excel = ExcelIO.instance[IO]
+  private val excel = MemoryGuard.writer
 
   /**
    * List all sheets with statistics (full mode - loads cell data).
@@ -55,9 +57,9 @@ object WorkbookCommands:
    * Uses lightweight metadata reader for instant response on large files. Shows: name, dimension
    * (from worksheet metadata or streaming scan if missing), visibility state.
    */
-  def sheetsQuick(filePath: Path): IO[String] =
-    excel.readMetadata(filePath).flatMap { meta =>
-      sheetInfos(filePath, meta)
+  def sheetsQuick(filePath: Path, reader: ExcelIO[IO] = excel): IO[String] =
+    reader.readSheetMetadata(filePath).flatMap { meta =>
+      sheetInfos(filePath, meta, reader)
         .map(infos => Markdown.renderSheetListQuick(infos) + preservedText(meta))
     }
 
@@ -66,9 +68,9 @@ object WorkbookCommands:
    * `{sheets: [{name, index, state, dimension}]}` — every element [[InspectCommands.sheetHeader]],
    * so it equals `describe --json`'s `data.sheets` for the same file (GH-618).
    */
-  def sheetsQuickData(filePath: Path): IO[ujson.Value] =
-    excel.readMetadata(filePath).flatMap { meta =>
-      sheetInfos(filePath, meta).map { infos =>
+  def sheetsQuickData(filePath: Path, reader: ExcelIO[IO] = excel): IO[ujson.Value] =
+    reader.readSheetMetadata(filePath).flatMap { meta =>
+      sheetInfos(filePath, meta, reader).map { infos =>
         val data = ujson.Obj("sheets" -> ujson.Arr.from(infos.zipWithIndex.map { (info, idx) =>
           InspectCommands.sheetHeader(info.name.value, idx + 1, info.state, info.dimension)
         }))
@@ -107,45 +109,32 @@ object WorkbookCommands:
    * worksheet XML, falls back to a streaming scan to compute accurate bounds (O(rows) time, O(1)
    * memory per sheet); a sheet the scan finds empty keeps `dimension = None`.
    */
-  private def sheetInfos(filePath: Path, meta: LightMetadata): IO[Vector[SheetInfo]] =
-    // Find sheets with missing dimensions
-    val missingIndices = meta.sheets.zipWithIndex.collect {
-      case (info, idx) if info.dimension.isEmpty => idx
-    }
+  private def sheetInfos(
+    filePath: Path,
+    meta: LightMetadata,
+    reader: ExcelIO[IO]
+  ): IO[Vector[SheetInfo]] =
+    // Keep ordinal selection and visit only missing dimensions. Share one spillable
+    // XML lookup across the fallback scans, then release it before returning the list.
+    def fill(rows: Int => fs2.Stream[IO, RowData]): IO[Vector[SheetInfo]] =
+      meta.sheets.zipWithIndex.traverse { (info, idx) =>
+        if info.dimension.isDefined then IO.pure(info)
+        else scanSheetBounds(rows(idx + 1)).map(bounds => info.copy(dimension = bounds))
+      }
 
-    if missingIndices.isEmpty then
-      // All sheets have dimensions from metadata - fast path
-      IO.pure(meta.sheets)
+    if meta.sheets.forall(_.dimension.isDefined) then IO.pure(meta.sheets)
     else
-      // Scan missing dimensions sequentially (to avoid multiple zip file handles)
-      missingIndices
-        .traverse { idx =>
-          scanSheetBounds(filePath, idx + 1).map(bounds => (idx, bounds)) // 1-based index
-        }
-        .map { scannedBounds =>
-          // Build map of index -> scanned dimension
-          val boundsMap = scannedBounds.toMap
-          // Update sheets with scanned dimensions
-          meta.sheets.zipWithIndex.map { case (info, idx) =>
-            if info.dimension.isEmpty then
-              boundsMap.get(idx).flatten match
-                case Some(range) => info.copy(dimension = Some(range))
-                case None => info // Empty sheet, keep as unknown
-            else info
+      IO.blocking(WorkbookFile.binary(filePath, reader.streamLimits)).flatMap {
+        case true => fill(i => reader.readStreamByIndex(filePath, i))
+        case false =>
+          StreamingSource.sharedStrings(filePath, reader, reader.streamLimits).use { table =>
+            fill(i => reader.readXmlRowsByIndex(filePath, i, table))
           }
-        }
+      }
 
-  /**
-   * Scan a sheet to compute its bounds using streaming.
-   *
-   * Returns the bounding range of all non-empty cells, or None if sheet is empty. Uses O(1) memory
-   * via streaming, O(rows) time.
-   */
   @SuppressWarnings(Array("org.wartremover.warts.IterableOps"))
-  private def scanSheetBounds(filePath: Path, sheetIndex: Int): IO[Option[CellRange]] =
-    excel
-      .readStreamByIndex(filePath, sheetIndex)
-      .compile
+  private def scanSheetBounds(rows: fs2.Stream[IO, RowData]): IO[Option[CellRange]] =
+    rows.compile
       .fold((Int.MaxValue, Int.MaxValue, Int.MinValue, Int.MinValue)) {
         case ((minR, minC, maxR, maxC), row) =>
           if row.cells.isEmpty then (minR, minC, maxR, maxC)

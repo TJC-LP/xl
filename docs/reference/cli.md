@@ -58,7 +58,7 @@ For library use, `ExcelIO.read` and `ExcelIO.write` handle unencrypted binary wo
 -s, --sheet <name>    # Sheet to operate on (a qualified ref wins; a single-sheet book needs neither)
 -o, --output <path>   # Output file for mutations
 -i, --in-place        # Edit file in place (same as -o matching -f)
---stream              # O(1) memory streaming for large files (search/stats/bounds/filter/view/cell/describe/sheets/names/lint, writes; `xl schema --json` publishes each verb's `stream`: o1, backend, refused)
+--stream              # Process worksheet rows incrementally (search/stats/bounds/filter/view/cell/describe/sheets/names/lint, writes; `xl schema --json` publishes each verb's `stream`: o1, backend, refused)
 --max-size <MB>       # Max uncompressed size for in-memory load (default 100, 0 = unlimited; the heap still bounds what fits — see below)
 --backend <name>      # XML backend: scalaxml (default) or saxstax (faster)
 --no-recalc           # Write verbs: apply the edit, recalculate nothing (alias --preserve-caches)
@@ -155,25 +155,19 @@ xl batch --schema                                  # JSON Schema of the batch do
 > non-heap `OutOfMemoryError` (Metaspace, "unable to create native thread") is reported with the
 > heap wording.
 
-> **Where a streamed write spills.** The two-pass streaming writer (the CSV import into a new
-> workbook: `import --stream --new-sheet`) buys its up-front `<dimension>` by spilling the worksheet
-> body to a scratch file, deleted when the write ends. It lands in `java.io.tmpdir` unless
-> `XL_SPILL_DIR` names another directory — trimmed, blank is the default, and it must already exist
-> and be writable; a container's small tmpfs is the reason to move it. The variable is read once per
-> process and consulted by that write and by one render backend — `--rasterizer resvg` takes file
-> paths only, so its scratch SVG lands in the same directory (`java.io.tmpdir` unless `XL_SPILL_DIR`
-> is set; the other backends pipe the SVG and write nothing); every other write goes to its
-> destination's directory and never spills. The library stays deterministic — `ExcelIO.instance`
-> never reads the environment (see the performance guide for `withSpillDir`). A value that is not a
-> path is a usage error naming `XL_SPILL_DIR` (exit 2) before the CSV is opened; a scratch file that
-> cannot be created or filled fails the write as `IO_WRITE` (exit 3) — `cannot write <output>: …`
-> naming the configured directory, `error.location.file` the output — and a resvg render whose
-> scratch SVG cannot be created fails the same way (`cannot write the resvg scratch SVG: …`, the
-> hint naming the directory and the lever). Note that `import` requires `-f` today and
-> the reader refuses a book with no sheets, so the O(1) CSV import — and with it this setting — is
-> reached from the command line once `import --new-sheet` accepts no input file (the registry-driven
-> CLI, #584), which also brings the `--spill-dir` flag; the native binary and the JAR wrapper read
-> the variable alike.
+> **Temporary storage.** `XL_SPILL_DIR` selects the CLI scratch directory. An unset or blank
+> value uses `java.io.tmpdir`. Choose an existing private, writable directory on a disk-backed
+> volume. Temporary files can contain plaintext workbook data. A forced process exit can leave
+> files behind.
+>
+> Under `--stream`, large string tables, active formula groups and dynamic-array indexes can
+> use disk even for a small range. A single command reuses its XLSX string lookup across sheet
+> scans and rendering passes, then releases it. A new process rebuilds it. `--max-size`
+> continues to apply to guarded parts, including the shared-string table.
+>
+> Streaming CSV imports into new workbooks stage worksheet bodies before ZIP assembly.
+> The resvg rasterizer also uses this directory. To select a directory from Scala, use
+> `ExcelIO.instance[IO].withSpillDir(path)`. The library never reads the CLI environment.
 
 > **ONE sheet rule**, for every verb, batch op and `--stream` path: a sheet-qualified ref
 > (`'Q1 Report'!A1:D9`) names the sheet; otherwise `-s`/`--sheet` (for a batch op, its `sheet` key
@@ -766,7 +760,7 @@ per-sheet counts an agent needs before reading a cell, plus the calcPr settings.
 
 ```bash
 xl -f model.xlsx describe
-xl -f model.xlsx --stream describe                    # same card, O(1) memory
+xl -f model.xlsx --stream describe                    # same card, including the defined names
 xl -f model.xlsx describe --full
 xl -f model.xlsx --json describe --full | jq '.data.sheets[] | {name, formulas, uncachedFormulas}'
 ```
@@ -1198,7 +1192,7 @@ xl -f data.xlsx -s Sheet1 filter --where "B BETWEEN 10 AND 99" --format json
 
 **Output**: matching rows keep their original row numbers, present whatever `--columns` selects. Markdown adds a `Row` column and a footer — `N row(s) matched.`, or `Matched N row(s); showing first M (--limit).` when clipped; CSV starts with a `row,<labels>` header line and, when clipped, raises a `TRUNCATED` warning on stderr (`warnings[]` under `--json`) so stdout stays parseable; JSON (0.22.0) is one document, `{"matched": N, "shown": M, "truncated": bool, "limit": n|null, "rows": [{"row": n, "cells": {<label>: <typed value>}}]}` — `limit` is `null` under `--limit 0` — where labels are header names with `--header`, letters otherwise (two selected columns under one header name share the key, which keeps the first's position and the last's value). Before 0.22.0 the JSON form was the bare `rows` array.
 
-**Streaming**: `--stream` scans the used range in O(1) memory, keeping only the matching rows
+**Streaming**: `--stream` scans the used range incrementally, keeping only the matching rows
 (since 0.21.0). The rows and cells are those the in-memory run renders over the same window; the
 window is each source's own used range, which can differ for a file another producer wrote — see
 **One projection, two sources** above. No date literals in predicates yet.

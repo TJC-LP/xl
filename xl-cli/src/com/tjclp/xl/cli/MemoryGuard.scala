@@ -486,10 +486,8 @@ object MemoryGuard:
 
   /**
    * `XL_SPILL_DIR`, read once per process — the application layer's one ambient read, so the
-   * library stays deterministic (`ExcelIO.instance` never consults the environment). Consulted by
-   * the spilling writes (the two-pass CSV import into a new workbook,
-   * `ImportCommands.importToNewSheetStreaming`) and by the one render backend that needs a scratch
-   * file (`Resvg.scratchSvg`: resvg takes file paths only); every other write never spills.
+   * library stays deterministic (`ExcelIO.instance` never consults the environment). Shared by row
+   * readers and writers, streaming spill preflight and `Resvg.scratchSvg`.
    */
   val spill: Either[CliError, Option[Path]] = spillDirFrom(sys.env.get)
 

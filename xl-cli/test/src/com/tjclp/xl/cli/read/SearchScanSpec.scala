@@ -11,7 +11,7 @@ import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
 import com.tjclp.xl.cells.CellValue
 import com.tjclp.xl.cli.contract.{Outcome, OutputMode, Warning}
 import com.tjclp.xl.io.{ExcelIO, RowData}
-import com.tjclp.xl.ooxml.SharedStrings
+import com.tjclp.xl.io.streaming.StringLookup
 import com.tjclp.xl.ooxml.style.WorkbookStyles
 
 /**
@@ -98,12 +98,14 @@ class SearchScanSpec extends CatsEffectSuite:
     override def readSheetStream(path: Path, sheetName: String): Stream[IO, RowData] =
       Stream.exec(streamed.update(_ :+ sheetName)) ++ super.readSheetStream(path, sheetName)
     // The streaming source streams with the table it loaded once (GH-640)
-    override def readSheetStream(
+    override private[xl] def readXmlRows(
       path: Path,
       sheetName: String,
-      sst: Option[SharedStrings]
+      range: Option[CellRange],
+      lookup: StringLookup
     ): Stream[IO, RowData] =
-      Stream.exec(streamed.update(_ :+ sheetName)) ++ super.readSheetStream(path, sheetName, sst)
+      Stream
+        .exec(streamed.update(_ :+ sheetName)) ++ super.readXmlRows(path, sheetName, range, lookup)
     override def loadStyles(path: Path): IO[WorkbookStyles] =
       stylesLoads.update(_ + 1) *> super.loadStyles(path)
 
