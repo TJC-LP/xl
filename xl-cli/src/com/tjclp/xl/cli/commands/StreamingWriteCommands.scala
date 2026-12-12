@@ -15,7 +15,7 @@ import com.tjclp.xl.formula.eval.SheetEvaluator
 import com.tjclp.xl.formula.functions.ArgValue
 import com.tjclp.xl.formula.graph.{DependencyGraph, ValueDependencies}
 import com.tjclp.xl.formula.printer.FormulaOps
-import com.tjclp.xl.io.{ExcelIO, WorkbookFile, XlsbStreamEdits}
+import com.tjclp.xl.io.{WorkbookFile, XlsbStreamEdits}
 import com.tjclp.xl.io.streaming.{StreamingTransform, StylePatcher, ZipTransformer}
 import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
 import com.tjclp.xl.ooxml.style.WorkbookStyles
@@ -871,7 +871,7 @@ object StreamingWriteCommands:
     )
   ] =
     val fileStyles = IO.blocking(WorkbookFile.binary(sourcePath, config)).flatMap {
-      case true => ExcelIO.instance[IO].withStreamLimits(config).loadStyles(sourcePath).map(Some(_))
+      case true => MemoryGuard.writer.withStreamLimits(config).loadStyles(sourcePath).map(Some(_))
       case false => IO.pure(None)
     }
     fileStyles.flatMap { binaryStyles =>
@@ -1645,7 +1645,7 @@ object StreamingWriteCommands:
                 )
               }
 
-            val excel = ExcelIO.instance[IO].withStreamLimits(config)
+            val excel = MemoryGuard.writer.withStreamLimits(config)
             val editedReader =
               ValueDependencies.Reader(None, Some(editedSheet), names = Some(names))
             fs2.Stream
@@ -2233,7 +2233,7 @@ object StreamingWriteCommands:
    * `workbook.xml` (and each sheet's `<dimension>`) as [[LightMetadata]]; unreadable is `IO_READ`.
    */
   private def readMeta(sourcePath: Path, config: ReaderConfig): IO[LightMetadata] =
-    ExcelIO.instance[IO].withStreamLimits(config).readMetadata(sourcePath).adaptError {
+    MemoryGuard.writer.withStreamLimits(config).readMetadata(sourcePath).adaptError {
       case e: com.tjclp.xl.error.XLException => readFailure(sourcePath, e.error)
     }
 

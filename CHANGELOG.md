@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Streaming XLSX and XLSB** (#1182–#1186). Row reads, writes and `xl --stream stats` use
+  bounded batches. Large string, formula and cell metadata indexes can use temporary disk.
+  Set `XL_SPILL_DIR` for the CLI or `ExcelIO.withSpillDir` in Scala to choose the scratch
+  directory. When a sheet has no declared dimensions, `xl sheets` uses that directory and
+  shares one XLSX string lookup across the sheets it scans.
 - **A cycle failure carries a structured marker** (#751). `EvalError.EvalFailed` has a third field, `cycle: Option[EvalError.CycleKind]` (`Reentry`, `CellDepth`, `SpillDepth`, `DefinedName`), set where a cycle surfaces; xl classifies cycles by it, never by message text. **Breaking:** patterns on `EvalFailed` must name three fields, and equality compares the marker; construction with one or two arguments is unchanged. Messages are unchanged.
 - Criteria functions (COUNTIF, SUMIF(S), AVERAGEIF(S), MINIFS, MAXIFS) and exact lookups (MATCH, XMATCH, XLOOKUP, VLOOKUP) over a range that a defined name, OFFSET or LET computes now use the recalculation's column index, as written ranges already did: 2,000 `SUM(COUNTIF(dyn,{1,2,3,4,5}))` over a 20,000-row `OFFSET(…,COUNTA(…))` name took 11.7 s and now take 1.7 s (#744). No results change. **Behaviour change:** none.
 - A structural edit on a book with many `INDEX`/`XLOOKUP` formulas parses each of them once instead of twice (#864). **Behaviour change:** none.

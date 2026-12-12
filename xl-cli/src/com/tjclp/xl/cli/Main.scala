@@ -3087,9 +3087,10 @@ EXAMPLES:
               .flatMap(WorkbookCommands.withPreservedSheetsData(filePath, _))
               .map(Payload.Json(_))
           case (false, OutputMode.Text) =>
-            classifyRead(filePath)(WorkbookCommands.sheetsQuick(filePath)).map(Payload.text)
+            classifyRead(filePath)(WorkbookCommands.sheetsQuick(filePath, excel)).map(Payload.text)
           case (false, OutputMode.Json) =>
-            classifyRead(filePath)(WorkbookCommands.sheetsQuickData(filePath)).map(Payload.Json(_))
+            classifyRead(filePath)(WorkbookCommands.sheetsQuickData(filePath, excel))
+              .map(Payload.Json(_))
       case CliCommand.Sheets(SheetsAction.Hide(name, veryHide)) =>
         // Hide requires loading workbook and writing output
         requireOutputAction(outputOpt, "sheets hide") { outputPath =>

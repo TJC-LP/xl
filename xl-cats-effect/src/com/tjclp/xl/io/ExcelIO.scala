@@ -699,13 +699,25 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     Stream.eval(binaryEntry(zipFile, streamLimits)).flatMap {
       case true =>
         XlsbReads.rows(zipFile, Left(sheetIndex), range, streamLimits, spillDir = spillDir)
-      case false => readXmlStreamByIndex(zipFile, sheetIndex, range)
+      case false =>
+        readXmlStreamByIndex(zipFile, sheetIndex, range, loadSharedStringsForStream(zipFile))
     }
+
+  /** Listing a workbook can require scanning several sheets without declared dimensions. */
+  private[xl] def readXmlRowsByIndex(
+    path: Path,
+    sheetIndex: Int,
+    lookup: StringLookup
+  ): Stream[F, RowData] =
+    Stream
+      .resource(Resource.fromAutoCloseable(Sync[F].blocking(new ZipFile(path.toFile))))
+      .flatMap(zip => readXmlStreamByIndex(zip, sheetIndex, None, Resource.pure(lookup)))
 
   private def readXmlStreamByIndex(
     zipFile: ZipFile,
     sheetIndex: Int,
-    range: Option[CellRange]
+    range: Option[CellRange],
+    sst: Resource[F, StringLookup]
   ): Stream[F, RowData] =
     Stream
       .resource(metadataForStream(zipFile))
@@ -723,7 +735,7 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
               zipFile,
               worksheetPath,
               range,
-              loadSharedStringsForStream(zipFile),
+              sst,
               metadata
             )
           }

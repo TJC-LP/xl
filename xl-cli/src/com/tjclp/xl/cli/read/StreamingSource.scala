@@ -262,7 +262,7 @@ object StreamingSource:
    * `SecurityError`, coded `SECURITY_ERROR`, with [[tableLimitHint]] — the library's hint names
    * `--stream` as the way out, which this already is.
    */
-  private def sharedStrings(
+  private[cli] def sharedStrings(
     path: Path,
     excel: ExcelIO[IO],
     config: ReaderConfig
