@@ -315,7 +315,10 @@ object StructuralEditor:
     val preserveUntouchedCaches = policy == StructuralCachePolicy.PreserveUntouched
     // One PRE-edit graph build per edit at most, shared by whichever closure the policy needs and
     // forced lazily, only when a formula would otherwise keep its cache.
-    lazy val dependencyIndex = DependencyGraph.fromWorkbookDependencyIndex(wb)
+    // #864: the index build parses every formula; hand its parses of the dynamic-looking ones to
+    // dynamicCells, which would otherwise parse each of them again
+    lazy val indexBuild = DependencyGraph.fromWorkbookDependencyIndexWithParses(wb)
+    lazy val dependencyIndex = indexBuild._1
     // GH-455 follow-up: the non-participation fast path below keeps formula TEXT byte-identical,
     // but a cached VALUE can be stale even when the text never names the edited sheet —
     // Sheet2!Y ==X*2 over Sheet2!X =='Sheet1'!A1 reads Sheet1 two hops away. Invalidate the cache
@@ -355,7 +358,7 @@ object StructuralEditor:
       // A dynamic reference can reach the edited sheet without contributing a static graph edge.
       // Conservatively invalidate every dynamic cell and its static dependent closure: the edit
       // may have changed what its unchanged reference text resolves to.
-      val dynamic = DependencyGraph.dynamicCells(wb)
+      val dynamic = DependencyGraph.dynamicCells(wb, indexBuild._2)
       // Every unresolved reader stays stale here, unlike the value-edit cone (GH-606): a structural
       // edit rewrites reference TEXT, which a reader the parser rejects cannot receive.
       val roots =

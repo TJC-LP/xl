@@ -3097,6 +3097,9 @@ object XlsxWriter:
 
           // For SaxStax backend with no preserved metadata, use direct SAX emission
           // (bypasses intermediate OOXML types for 5-7x performance improvement).
+          val writableSheet = sheet.copy(autoFilter =
+            com.tjclp.xl.ooxml.worksheet.AutoFilterCodec.remap(sheet.autoFilter, cfPlan.dxfIds)
+          )
           // GH-221: sheets with drawings force the OoxmlWorksheet path — DirectSaxEmitter has no
           // <drawing> support yet (deferred). GH-136: same for conditional formats.
           // GH-375: same for data validations.
@@ -3107,7 +3110,7 @@ object XlsxWriter:
               writeWorksheetDirect(
                 zip,
                 sheetOutputPaths(idx),
-                sheet,
+                writableSheet,
                 sstForSheets,
                 remapping,
                 tablePartsXml,
@@ -3123,10 +3126,7 @@ object XlsxWriter:
                 case _ => keptHyperlinks.orElse(modeled)
               val ooxmlSheet =
                 OoxmlWorksheet.fromDomainWithPlannedHyperlinks(
-                  sheet.copy(autoFilter =
-                    com.tjclp.xl.ooxml.worksheet.AutoFilterCodec
-                      .remap(sheet.autoFilter, cfPlan.dxfIds)
-                  ),
+                  writableSheet,
                   sstForSheets,
                   remapping,
                   preservedMetadata,

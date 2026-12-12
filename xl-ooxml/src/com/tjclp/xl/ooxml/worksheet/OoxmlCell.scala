@@ -68,11 +68,13 @@ case class OoxmlCell(
           // GH-430: record attrs (t/ref/dt2D/dtr/r1/r2/...) render via the shared codec; a
           // dataTable record carries no formula text (self-closing <f/>).
           kind match
+            case _: FormulaKind.OpaqueBinary =>
+              () // Only the stored result has an XML representation.
             case _: FormulaKind.DataTable =>
-              writer.emptyElement("f", com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind))
+              writer.emptyElement("f", com.tjclp.xl.ooxml.FormulaKindCodec.toAttrs(kind))
             case _ =>
               writer.startElement("f")
-              com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind).foreach { case (name, v) =>
+              com.tjclp.xl.ooxml.FormulaKindCodec.toAttrs(kind).foreach { case (name, v) =>
                 writer.writeAttribute(name, v)
               }
               // GH-456: <f> carries the expression, never the display form's leading '=';
@@ -310,12 +312,13 @@ case class OoxmlCell(
       case CellValue.Formula(expr, cachedValue, kind) =>
         // Write formula element. GH-430: record attrs via the shared codec in schema order
         // (elemOrdered keeps the given order); dataTable records carry no text.
-        val recordAttrs = com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind)
+        val recordAttrs = com.tjclp.xl.ooxml.FormulaKindCodec.toAttrs(kind)
         // GH-456: <f> carries the expression, never the display form's leading '=';
         // GH-556: post-2007 functions carry Excel's _xlfn. storage prefix
         val formulaElem = kind match
-          case _: FormulaKind.DataTable => elemOrdered("f", recordAttrs*)()
-          case _ => elemOrdered("f", recordAttrs*)(Text(FormulaStorage.toStored(expr)))
+          case _: FormulaKind.OpaqueBinary => None
+          case _: FormulaKind.DataTable => Some(elemOrdered("f", recordAttrs*)())
+          case _ => Some(elemOrdered("f", recordAttrs*)(Text(FormulaStorage.toStored(expr))))
         // Write cached value if present
         val cachedElem = cachedValue.flatMap {
           case CellValue.Number(num) => Some(elem("v")(Text(XmlUtil.plainNumber(num))))
@@ -329,7 +332,7 @@ case class OoxmlCell(
             Some(elem("v")(Text(XmlUtil.plainNumber(CellValue.dateTimeToExcelSerial(dt)))))
           case _ => None // Empty, RichText, Formula - don't write
         }
-        Seq(formulaElem) ++ cachedElem.toList
+        formulaElem.toList ++ cachedElem.toList
       case CellValue.Error(err) =>
         import com.tjclp.xl.cells.CellError.toExcel
         Seq(elem("v")(Text(err.toExcel)))

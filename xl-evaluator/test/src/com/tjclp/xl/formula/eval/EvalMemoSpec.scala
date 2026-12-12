@@ -67,7 +67,8 @@ class EvalMemoSpec extends FunSuite:
       Evaluator.dynamicCycle(SheetName.unsafe("My Sheet"), ref"A1"),
       EvalError.EvalFailed(
         "Circular reference through 'My Sheet'!A1: the cell is read again while its own evaluation is in progress",
-        None
+        None,
+        Some(EvalError.CycleKind.Reentry)
       )
     )
   }

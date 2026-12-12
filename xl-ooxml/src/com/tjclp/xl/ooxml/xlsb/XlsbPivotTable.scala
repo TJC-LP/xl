@@ -52,6 +52,7 @@ private[xl] object XlsbPivotTable:
   )
   private val styleFlags =
     Vector("showLastColumn", "showRowStripes", "showColStripes", "showRowHeaders", "showColHeaders")
+  private val fieldUri14 = "{2946ED86-A175-432A-8AC1-64E0C546D7DE}"
   private val uri14 = "{962EF5D1-5CA2-4c93-8EF4-DBF5C05439D2}"
   private val uri16 = "{747A6164-185A-40DC-8AA5-F01512510D54}"
   private val ns14 = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"
@@ -110,10 +111,44 @@ private[xl] object XlsbPivotTable:
           "s" -> ((b >>> 8) & 1).toString
         ) ++ Option.when(x >= 0)("x" -> x.toString) ++ caption
       )
+    // Consume nested extension frames directly from the pivot stream without buffering their payloads.
+    @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
     def field(): Elem =
       val e = props.readField(s.read(285));
-      val children = Option.when(s.nextKind == 283)(items("items", 283, 284)(fieldItem()))
-      s.empty(286); e.copy(child = children.toList)
+      val members = Vector.newBuilder[Elem]
+      if s.nextKind == 283 then members += items("items", 283, 284)(fieldItem())
+      if s.nextKind == 459 then
+        s.empty(459)
+        members += xml("autoSortScope", child = Vector(PivotAreas.read(p)(s)))
+        s.empty(460)
+      val extensions = Vector.newBuilder[Elem]
+      while s.nextKind == 35 do
+        val selector = get(Biff12.readExtension(s.read(35).record))
+        if selector.includesExcel && s.nextKind == 1061 then
+          val c = s.read(1061)
+          if c.int() != 0 then fail("unsupported pivot field extension header")
+          val fill = c.int()
+          val ignore = c.int()
+          c.end()
+          if (fill & ~1) != 0 || (ignore & ~1) != 0 then fail("invalid pivot field extension flags")
+          val node = xml(
+            "pivotField",
+            Vector("fillDownLabels" -> fill.toString, "ignore" -> ignore.toString)
+          )
+            .copy(prefix = "x14", scope = NamespaceBinding("x14", ns14, TopScope))
+          extensions += xml("ext", Vector("uri" -> fieldUri14), Vector(node))
+        else
+          notes += s"untranslated pivot field extension record ${s.nextKind}"
+          var depth = 0
+          while s.nextKind != 36 || depth > 0 do
+            val k = s.nextKind
+            if k < 0 then fail("unterminated pivot field extension")
+            if k == 35 then depth += 1 else if k == 36 then depth -= 1
+            s.read(k)
+        s.empty(36)
+      val ext = extensions.result()
+      if ext.nonEmpty then members += xml("extLst", child = ext)
+      s.empty(286); e.copy(child = members.result())
     def axis(tag: String, id: Int): Elem =
       val c = s.read(id); val n = c.int()
       if n < 0 || n > 16384 then fail("invalid pivot axis field count")
@@ -289,15 +324,15 @@ private[xl] object XlsbPivotTable:
         emit(k)(_.int(values.size)); values.foreach(f); out.record(end)
       out.bytes(get(XlsbStyleUids.prefix(root))); emit(280)(props.writeView(root, _))
       def field(e: Elem): Unit =
-        check(e, props.fieldAttrs, Set("items")); emit(285)(props.writeField(e, _))
-        children(e).foreach { list =>
+        check(e, props.fieldAttrs, Set("items", "autoSortScope", "extLst"));
+        emit(285)(props.writeField(e, _))
+        children(e).filter(_.label == "items").foreach { list =>
           block(list, "item", 283, 284) { v =>
             check(v, Set("t", "h", "sd", "f", "m", "n", "d", "e", "c", "s", "x"))
             val mask = (if bool(v, "h") then 1
-                        else
-                          0
-            ) | (if bool(v, "sd", true) then 0
-                 else 2) | (if bool(v, "f") then 4 else 0) | (if bool(v, "m") then 8 else 0) | (bit(
+                        else 0) | (if bool(v, "sd", true) then 0
+                                   else 2) | (if bool(v, "f") then 4
+                                              else 0) | (if bool(v, "m") then 8 else 0) | (bit(
               v,
               "n"
             ) << 4) | (if bool(v, "d") then 32
@@ -311,6 +346,32 @@ private[xl] object XlsbPivotTable:
             out.record(281)
           }
         };
+        children(e).filter(_.label == "autoSortScope").foreach { scope =>
+          check(scope, Set.empty, Set("pivotArea"))
+          children(scope) match
+            case Vector(area) =>
+              out.record(459); PivotAreas.write(p)(out, area); out.record(460)
+            case _ => fail("expected one pivot area in autoSortScope")
+        }
+        children(e).filter(_.label == "extLst").foreach { list =>
+          check(list, Set.empty, Set("ext"))
+          children(list).foreach { ext =>
+            val uri = required(ext, "uri")
+            children(ext) match
+              case Vector(v)
+                  if uri.equalsIgnoreCase(
+                    fieldUri14
+                  ) && v.namespace == ns14 && v.label == "pivotField" =>
+                check(v, Set("fillDownLabels", "ignore"))
+                emit(35)(_.int(0xe02))
+                emit(1061)(p => {
+                  p.int(0); p.int(if bool(v, "fillDownLabels") then 1 else 0);
+                  p.int(if bool(v, "ignore") then 1 else 0)
+                })
+                out.record(36)
+              case _ => notes += s"untranslated pivot field extension $uri"
+          }
+        }
         out.record(286)
       def axis(e: Elem, id: Int): Unit =
         check(e, Set("count"), Set("field")); val vs = children(e); count(e, vs.size)

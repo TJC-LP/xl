@@ -941,10 +941,15 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
 
   /**
    * #767: the reader for the walked criteria range `range` on `sheet`, and whether the call wanted
-   * a slice and was refused one (a `ScanFallbacks`). A slice serves a single-column range that its
-   * slot resolved statically (`static`), read by a formula evaluated at its own pass slot outside a
-   * positioned evaluation (the pass's own re-entry guard, #829, is not one), when the pass's
-   * [[PassCache]] has or can build one.
+   * a slice and was refused one (a `ScanFallbacks`). A slice serves a single-column range read by a
+   * formula evaluated at its own pass slot outside a positioned evaluation (the pass's own re-entry
+   * guard, #829, is not one), when the pass's [[PassCache]] has or can build one.
+   *
+   * #744: a range a name or LET computes (`OFFSET($A$1,0,0,COUNTA($A:$A),1)`) is served as a
+   * written one is. `static` no longer decides it: the slice is built only when [[Readiness]] finds
+   * every cell it holds final for this pass, and falls back to the scan otherwise, so it reads what
+   * the scan reads however the range was found. Refusing it scanned the whole range on every call,
+   * once per element of a lifted `COUNTIF(dyn,{1,2,3})`.
    */
   private def criteriaColumn(
     ctx: EvalContext,
@@ -954,8 +959,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
   ): (CriteriaColumn, Boolean) =
     val positioned = ctx.placementGuard.exists(_.positioned)
     val answer =
-      if !static || range.width != 1 || range.height <= 0 || positioned then
-        PassCache.SliceAnswer.Ineligible
+      if range.width != 1 || range.height <= 0 || positioned then PassCache.SliceAnswer.Ineligible
       else
         ctx.aggregateMemo
           .flatMap(_.passCache)
@@ -1056,7 +1060,7 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
     ]](Right(List.empty)) {
       case (Left(err), _) => Left(err)
       case (Right(acc), (loc, criterion)) =>
-        // #767: the flag says whether the slot resolved statically (criteriaColumn)
+        // #767: the flag says whether the slot resolved statically (no longer read, #744)
         ctx.resolveRangeTraced(loc).map { case (sheet, range, static) =>
           acc :+ (sheet, range, criterion, static)
         }

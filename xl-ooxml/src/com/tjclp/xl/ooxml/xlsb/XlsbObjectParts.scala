@@ -3,6 +3,7 @@ package com.tjclp.xl.ooxml.xlsb
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 
+import com.tjclp.xl.ooxml.OpcPartName
 import scala.annotation.tailrec
 import scala.xml.Elem
 
@@ -26,7 +27,8 @@ private[xl] object XlsbObjectParts:
     tableIds: Map[String, Long],
     pivotCacheDefinitions: Vector[String] = Vector.empty,
     axisSteps: Map[String, Vector[com.tjclp.xl.context.XlsbAxisStep]] = Map.empty,
-    connectionParts: Vector[String] = Vector.empty
+    connectionParts: Vector[String] = Vector.empty,
+    drawingDonors: Map[String, (String, Sheet)] = Map.empty
   ):
     def exclusive(part: String, owner: String): Boolean = incoming.get(part).contains(Set(owner))
     def reserve(plan: Plan): Catalog = copy(paths = paths ++ plan.parts.keySet -- plan.removed)
@@ -168,6 +170,13 @@ private[xl] object XlsbObjectParts:
   private[xlsb] def xmlBytes(e: Elem): Array[Byte] =
     XmlUtil.compact(e).getBytes(StandardCharsets.UTF_8)
   private def key(t: TableSpec) = t.name.toLowerCase(Locale.ROOT)
+
+  /** New table IDs use the workbook-wide order used to emit the corresponding ListObjects. */
+  def newTableId(maxSourceId: Long, orderedNames: Vector[String], table: TableSpec): Long =
+    maxSourceId + 1 + orderedNames.indexOf(key(table))
+
+  def tableNames(wb: Workbook): Vector[String] = wb.sheets.flatMap(_.allTables.map(key)).sorted
+
   private final case class OldTable(
     spec: TableSpec,
     rel: Relationship,
@@ -210,7 +219,7 @@ private[xl] object XlsbObjectParts:
     val src = initial.sheet
     val oldModel = before.tables.values.map(t => key(t) -> t).toMap
     val current = after.tables.values.toVector.sortBy(key)
-    val allNames = wb.sheets.flatMap(_.tables.values).map(key)
+    val allNames = tableNames(wb)
     for
       _ <- Either.cond(
         allNames.distinct.size == allNames.size,
@@ -315,10 +324,13 @@ private[xl] object XlsbObjectParts:
                 .toList
             yield plan.copy(parts = parts) -> (ids :+ o.rel.id)
           case None =>
-            val ordinal = allNames.sorted.indexOf(key(t))
-            val tid = catalog.tableIds.values.maxOption.getOrElse(0L) + 1 + ordinal
+            val tid = newTableId(catalog.tableIds.values.maxOption.getOrElse(0L), allNames, t)
             val part = uniquePath("xl/tables/table", ".bin", catalog.paths ++ plan.parts.keySet)
-            val rel = Relationship(relId(plan.relationships), XmlUtil.relTypeTable, "/" + part)
+            val rel = Relationship(
+              relId(plan.relationships),
+              XmlUtil.relTypeTable,
+              OpcPartName.relative(path, part)
+            )
             XlsbTables.write(t, tid, context).map { b =>
               plan.copy(
                 relationships = Relationships(plan.relationships.relationships :+ rel),

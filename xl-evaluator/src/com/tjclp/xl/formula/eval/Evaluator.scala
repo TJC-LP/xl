@@ -325,7 +325,7 @@ object Evaluator:
    * (`LET binding 'x': …`) carries the message inside its own.
    */
   private[formula] def isExternalRefUnsupported(error: EvalError): Boolean = error match
-    case EvalError.EvalFailed(reason, _) =>
+    case EvalError.EvalFailed(reason, _, _) =>
       reason.contains("External workbook reference ") && reason.contains(externalRefUnresolved)
     case _ => false
 
@@ -845,7 +845,13 @@ object Evaluator:
     def refusal(name: String, node: NameWalk.Node): Option[EvalError] =
       val refused =
         if path.contains(node) then
-          Some(EvalError.EvalFailed(s"$NameCycleDetected while resolving '$name'.", None))
+          Some(
+            EvalError.EvalFailed(
+              s"$NameCycleDetected while resolving '$name'.",
+              None,
+              Some(EvalError.CycleKind.DefinedName)
+            )
+          )
         else if path.sizeIs >= NameWalk.MaxDepth then
           Some(
             EvalError.EvalFailed(
@@ -1164,7 +1170,8 @@ object Evaluator:
   /** Maximum recursion depth for cross-sheet formula evaluation (GH-161 cycle protection). */
   private val MaxCrossSheetRecursionDepth = 100
 
-  // The failures a cycle with no placement guard surfaces as, shared with [[isCycleFailure]]
+  // The messages of the failures a cycle with no placement guard surfaces as: diagnostics only,
+  // the failure is classified by its structured marker (#751, [[EvalError.CycleKind]])
   private val CrossSheetDepthExceeded = "Cross-sheet formula recursion depth exceeded"
   private val SpillDepthExceeded = "Spill reference recursion depth exceeded"
   private val NameCycleDetected = "Defined name cycle detected"
@@ -1176,19 +1183,20 @@ object Evaluator:
    * computed at run time: INDIRECT, OFFSET, INDEX at ROW(), a range reaching an uncached cell,
    * `x#`) is caught at its first re-entry ([[EvalMemo]], [[PlacementGuard.evaluating]]), before any
    * recursion, so its result depends on neither the JIT's frame sizes nor the thread's stack: the
-   * depth guards below are backstops for acyclic chains deeper than their limit. Prefix-matched by
-   * [[isCycleFailure]] (TODO #751).
+   * depth guards below are backstops for acyclic chains deeper than their limit. Marked
+   * [[EvalError.CycleKind.Reentry]].
    */
   private[formula] def dynamicCycle(sheet: SheetName, at: ARef, spill: Boolean = false): EvalError =
     val cell = s"${SheetName.quoteForFormula(sheet.value)}!${at.toA1}${if spill then "#" else ""}"
     EvalError.EvalFailed(
       s"$DynamicCycle$cell: the cell is read again while its own evaluation is in progress",
-      None
+      None,
+      Some(EvalError.CycleKind.Reentry)
     )
 
   /** Whether `error` is the re-entry failure of [[dynamicCycle]]. */
   private[formula] def isDynamicCycle(error: EvalError): Boolean = error match
-    case EvalError.EvalFailed(message, _) => message.startsWith(DynamicCycle)
+    case EvalError.EvalFailed(_, _, cycle) => cycle.contains(EvalError.CycleKind.Reentry)
     case _ => false
 
   /**
@@ -1197,16 +1205,12 @@ object Evaluator:
    * reference, reading each other) or a defined-name cycle. Each is an `EvalFailed` the cycle's
    * readers see; it is not an internal failure.
    *
-   * Matched by message prefix, the four raise sites sharing the constants above: a dedicated marker
-   * would be a new case or field on the published `EvalError`, a binary break.
-   * LookupUncachedKeysSpec pins each raise site, so a rewording that loses the match fails there.
-   * TODO(#751): a structured cycle marker on `EvalError` replaces the prefixes at the next
-   * binary-breaking release.
+   * #751: matched by the structured marker each raise site sets ([[EvalError.CycleKind]]), never by
+   * the message, so rewording or wrapping a message cannot move a failure between "cell error" and
+   * "hard failure". LookupUncachedKeysSpec pins each raise site.
    */
   private[formula] def isCycleFailure(error: EvalError): Boolean = error match
-    case EvalError.EvalFailed(message, _) =>
-      message.startsWith(DynamicCycle) || message.startsWith(CrossSheetDepthExceeded) ||
-      message.startsWith(SpillDepthExceeded) || message.startsWith(NameCycleDetected)
+    case EvalError.EvalFailed(_, _, cycle) => cycle.isDefined
     case _ => false
 
   /** Resolve range cells with the same cache, recursion and context rules as scalar references. */
@@ -1290,7 +1294,8 @@ object Evaluator:
           Left(
             EvalError.EvalFailed(
               s"$CrossSheetDepthExceeded (max: $MaxCrossSheetRecursionDepth). Possible circular reference.",
-              None
+              None,
+              Some(EvalError.CycleKind.CellDepth)
             )
           )
         )
@@ -1374,7 +1379,8 @@ object Evaluator:
         EvalError.EvalFailed(
           s"$SpillDepthExceeded (max: $MaxCrossSheetRecursionDepth). " +
             s"Possible circular reference through ${anchor.toA1}#.",
-          None
+          None,
+          Some(EvalError.CycleKind.SpillDepth)
         )
       )
     else

@@ -8,6 +8,8 @@ import hashlib
 import io
 import json
 import os
+import posixpath
+import xml.etree.ElementTree as ET
 import subprocess
 import tempfile
 from pathlib import Path
@@ -115,6 +117,35 @@ def compare(left, right):
     return differences
 
 
+def verify_copied_picture(cli, source, target):
+    # These producers use a preserved DrawingML anchor. Its r:embed belongs to the
+    # source drawing's relationship table even when the new worksheet reuses an rId.
+    first = run(cli, source, None, "sheets")["data"]["sheets"][0]["name"]
+    result = run(cli, source, None, "copy-sheet", target, [first, "Copy"])
+    if not result["ok"]:
+        raise ValueError(f"copy-sheet failed: {result['error']}")
+    reopened = run(cli, target, None, "sheets")
+    if not reopened["ok"] or reopened["data"]["sheets"][-1]["name"] != "Copy":
+        raise ValueError("copied sheet did not reopen")
+    def images(zipfile, drawing):
+        folder, leaf = posixpath.split(drawing)
+        rels = ET.fromstring(zipfile.read(f"{folder}/_rels/{leaf}.rels"))
+        targets = {r.attrib["Id"]: r.attrib["Target"] for r in rels
+                   if r.attrib["Type"].endswith("/image")}
+        embed = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
+        return [hashlib.sha256(zipfile.read(posixpath.normpath(
+                    posixpath.join(folder, targets[n.attrib[embed]])).lstrip("/"))).digest()
+                for n in ET.fromstring(zipfile.read(drawing)).iter() if embed in n.attrib]
+    with ZipFile(source) as original, ZipFile(target) as copied:
+        drawings = [p for p in set(copied.namelist()) - set(original.namelist())
+                    if p.startswith("xl/drawings/") and p.endswith(".xml")]
+        if len(drawings) != 1:
+            raise ValueError("expected one new drawing in copied worksheet")
+        expected = images(original, "xl/drawings/drawing1.xml")
+        if not expected or images(copied, drawings[0]) != expected:
+            raise ValueError("copied drawing has a missing or changed image")
+
+
 def inspect(cli, oracle, path, case):
     with tempfile.TemporaryDirectory(prefix="xl-public-corpus-") as tmp:
         tmp = Path(tmp)
@@ -125,6 +156,8 @@ def inspect(cli, oracle, path, case):
             if result["ok"] or target.exists() or case["refusal"].lower() not in message.lower():
                 raise ValueError(f"unexpected response to refusal fixture: {result}")
             return {"refusal": message}
+        if path.name in {"OldIssue11573_BlankValues.xlsb", "picture.xlsb"}:
+            verify_copied_picture(cli, path, tmp / "copy.xlsb")
         password = TEST_PASSWORD if case.get("encrypted") else None
         # XLSM can retain VBA when encrypted inputs conceal their OPC part names.
         if password:

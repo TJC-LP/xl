@@ -176,41 +176,8 @@ private[xl] final class XlsbCalculation(
     }
 
   private def nameRecord(n: DefinedName): XLResult[Array[Byte]] =
-    val future = n.name.regionMatches(true, 0, "_xlfn.", 0, 6)
-    val parameter = n.name.regionMatches(true, 0, "_xlpm.", 0, 6)
-    if (future || parameter) && n == DefinedName(n.name, "#NAME?", hidden = true) then
-      Right(XlsbCalculation.symbolRecord(n.name))
-    else if future && FormulaStorage.FutureFunctions.contains(
-        FormulaStorage.bareFunctionName(n.name).toUpperCase(Locale.ROOT)
-      )
-    then
-      Left(
-        XLError.UnsupportedCapability(
-          "write XLSB",
-          s"reserved future-function name '${n.name}'",
-          "The BIFF12 declaration requires a hidden workbook-scoped #NAME? placeholder."
-        )
-      )
-    else ordinaryNameRecord(n)
-
-  private def ordinaryNameRecord(n: DefinedName): XLResult[Array[Byte]] =
-    val builtin = n.name.startsWith("_xlnm.")
-    val spelling = if builtin then n.name.drop(6) else n.name
-    val invalid = n.localSheetId.exists(i =>
-      !sheets.contains(i)
-    ) || spelling.isEmpty || spelling.length > 255 ||
-      n.comment.exists(_.length > 255)
-    if invalid then Left(XLError.InvalidWorkbook(s"invalid XLSB defined name '${n.name}'"))
-    else if n.otherAttributes.nonEmpty || n.xlm || n.vbProcedure || n.function || n.shortcutKey.nonEmpty ||
-      n.customMenu.nonEmpty || n.description.nonEmpty || n.help.nonEmpty || n.statusBar.nonEmpty || n.functionGroupId.nonEmpty
-    then
-      Left(
-        XLError.UnsupportedCapability(
-          "write XLSB",
-          s"macro or extension attributes on defined name '${n.name}'",
-          "Use an ordinary defined name."
-        )
-      )
+    if n.localSheetId.exists(i => !sheets.contains(i)) then
+      Left(XLError.InvalidWorkbook(s"invalid scope for XLSB defined name '${n.name}'"))
     else
       // BIFF12 encodes a whole-row print title as a 3-D area across the full column grid.
       val formula = (for
@@ -220,21 +187,7 @@ private[xl] final class XlsbCalculation(
         if n.formula == DefinedName.printTitlesFormula(sheet.name, rows)
       yield s"${com.tjclp.xl.addressing.SheetName.quoteForFormula(sheet.name.value)}!$$A$$${rows._1}:$$XFD$$${rows._2}")
         .getOrElse(n.formula)
-      val encoded =
-        if formula.isEmpty then Right(new Array[Byte](8))
-        else XlsbFormula.encode(formula, ARef.from0(0, 0), context(n.localSheetId))
-      encoded.map { expression =>
-        Biff12Out.encode { out =>
-          val flags = (if n.hidden then 1 else 0) | (if builtin then 32 else 0) |
-            (if n.publishToServer then 0x8000 else 0) | (if n.workbookParameter then 0x10000 else 0)
-          out.int(flags)
-          out.byte(0)
-          out.int(n.localSheetId.getOrElse(-1))
-          out.wideString(spelling)
-          out.bytes(expression)
-          n.comment.fold(out.int(-1))(out.wideString)
-        }
-      }
+      XlsbCalculation.nameRecord(n.copy(formula = formula), context(n.localSheetId))
 
   private def calcProperties: XLResult[Option[Array[Byte]]] =
     wb.metadata.calcPr.orElse(Option.when(hasFormulas)(CalcPr())).traverse { c =>
@@ -263,6 +216,59 @@ private[xl] object XlsbCalculation:
   private[xlsb] val futureFlags = 0x2000b // fHidden, fFunc, fProc and fFutureFunction
   private[xlsb] val futureError: Vector[Byte] = Vector[Byte](2, 0, 0, 0, 0x1c, 0x1d, 0, 0, 0, 0)
   def isAddin(name: String): Boolean = name.regionMatches(true, 0, "_xll.", 0, 5)
+
+  def nameRecord(n: DefinedName, ctx: XlsbFormula.Context): XLResult[Array[Byte]] =
+    val future = n.name.regionMatches(true, 0, "_xlfn.", 0, 6)
+    val parameter = n.name.regionMatches(true, 0, "_xlpm.", 0, 6)
+    if (future || parameter) && n == DefinedName(n.name, "#NAME?", hidden = true) then
+      Right(XlsbCalculation.symbolRecord(n.name))
+    else if future && FormulaStorage.FutureFunctions.contains(
+        FormulaStorage.bareFunctionName(n.name).toUpperCase(Locale.ROOT)
+      )
+    then
+      Left(
+        XLError.UnsupportedCapability(
+          "write XLSB",
+          s"reserved future-function name '${n.name}'",
+          "The BIFF12 declaration requires a hidden workbook-scoped #NAME? placeholder."
+        )
+      )
+    else ordinaryNameRecord(n, ctx)
+
+  private def ordinaryNameRecord(n: DefinedName, ctx: XlsbFormula.Context): XLResult[Array[Byte]] =
+    val builtin = n.name.startsWith("_xlnm.")
+    val spelling = if builtin then n.name.drop(6) else n.name
+    val invalid = n.localSheetId.exists(_ < 0) || spelling.isEmpty || spelling.length > 255 ||
+      n.comment.exists(_.length > 255)
+    if invalid then Left(XLError.InvalidWorkbook(s"invalid XLSB defined name '${n.name}'"))
+    else if n.otherAttributes.nonEmpty || n.xlm || n.vbProcedure || n.function || n.shortcutKey.nonEmpty ||
+      n.customMenu.nonEmpty || n.description.nonEmpty || n.help.nonEmpty || n.statusBar.nonEmpty || n.functionGroupId.nonEmpty
+    then
+      Left(
+        XLError.UnsupportedCapability(
+          "write XLSB",
+          s"macro or extension attributes on defined name '${n.name}'",
+          "Use an ordinary defined name."
+        )
+      )
+    else
+      val encoded =
+        if n.formula.isEmpty then Right(new Array[Byte](8))
+        else XlsbFormula.encode(n.formula, ARef.from0(0, 0), ctx)
+      encoded.map { expression =>
+        Biff12Out.encode { out =>
+          val flags = (if n.hidden then 1 else 0) | (if builtin then 32 else 0) |
+            (if n.publishToServer then 0x8000 else 0) | (if n.workbookParameter then 0x10000 else 0)
+          out.int(flags)
+          out.byte(0)
+          out.int(n.localSheetId.getOrElse(-1))
+          out.wideString(spelling)
+          out.bytes(expression)
+          n.comment.fold(out.int(-1))(out.wideString)
+        }
+      }
+
+  private[xlsb] def addinName(name: String): String = if isAddin(name) then name else "_xll." + name
 
   def visitFeatureFormulas(sheet: com.tjclp.xl.sheets.Sheet)(scan: String => Unit): Unit =
     sheet.tables.toVector.sortBy(_._1).foreach { (_, table) =>
@@ -374,7 +380,7 @@ private[xl] object XlsbCalculation:
       case CellValue.Empty => record(8)(_.wideString(""))
       case CellValue.Text(s) if s.length < 32768 => record(8)(_.wideString(s))
       case CellValue.Number(n) =>
-        XlsbNumber.exact(n, "formula cache").flatMap(d => record(9)(_.double(d)))
+        XlsbNumber.nearest(n, "formula cache").flatMap(d => record(9)(_.double(d.value)))
       case CellValue.DateTime(t) =>
         record(9)(_.double(CellValue.dateTimeToExcelSerial(t, date1904)))
       case CellValue.Bool(b) => record(10)(_.byte(if b then 1 else 0))

@@ -147,7 +147,9 @@ private[xlsb] object XlsbAxisGeometry:
               // continue to move on the source grid; ordinary vertical breaks keep the XFD limit.
               val extended = !horizontal && axis > Column.MaxIndex0
               val targetMax = if horizontal || extended then Row.MaxIndex0 else Column.MaxIndex0
-              val crossMax = if horizontal then Column.MaxIndex0 else Row.MaxIndex0
+              // Older Excel producers use the wider Rw_Col wire range for a horizontal
+              // break's extent. A row edit preserves both endpoints verbatim.
+              val crossMax = Row.MaxIndex0
               if axis < 0 || axis > targetMax || lo < 0 || hi < lo || hi > crossMax then
                 bad("page break outside sheet grid")
               val n =
@@ -156,6 +158,10 @@ private[xlsb] object XlsbAxisGeometry:
                   if extended && edit.delta > 0 && shifted.isEmpty then
                     bad("vertical page break would exceed its stored coordinate range")
                   shifted.map(p => (p, lo, hi))
+                else if horizontal && hi > Column.MaxIndex0 then
+                  GridAxisShift
+                    .interval(lo, hi, edit.first, edit.delta, crossMax)
+                    .map((s, e) => (axis, s, e))
                 else interval(lo, hi).map((s, e) => (axis, s, e))
               n match
                 case None => change(br, Array.emptyByteArray)

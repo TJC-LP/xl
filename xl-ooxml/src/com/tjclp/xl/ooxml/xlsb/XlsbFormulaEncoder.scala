@@ -2,7 +2,6 @@ package com.tjclp.xl.ooxml.xlsb
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder.LITTLE_ENDIAN
-import java.nio.charset.StandardCharsets
 import java.util.Locale
 import scala.util.boundary
 import scala.util.boundary.break
@@ -19,7 +18,7 @@ private[xlsb] object XlsbFormulaEncoder:
   private def f64(n: Double): Vector[Byte] =
     ByteBuffer.allocate(8).order(LITTLE_ENDIAN).putDouble(n).array().toVector
   private def wide(text: String): Vector[Byte] =
-    le16(text.length) ++ text.getBytes(StandardCharsets.UTF_16LE).toVector
+    le16(text.length) ++ Biff12Out.encode(p => text.foreach(c => p.short(c.toInt))).toVector
 
   private final case class Wire(tokens: Vector[Byte], extra: Vector[Byte] = Vector.empty):
     def ++(other: Wire): Wire = Wire(tokens ++ other.tokens, extra ++ other.extra)
@@ -76,7 +75,13 @@ private[xlsb] object XlsbFormulaEncoder:
   private val operator = binary.map { case (id, (symbol, p)) => symbol -> (id, p) }
 
   @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-  def encode(input: String, at: ARef, context: Context, shared: Boolean): XLResult[Array[Byte]] =
+  def encode(
+    input: String,
+    at: ARef,
+    context: Context,
+    shared: Boolean,
+    extendedValidationList: Option[Boolean] = None
+  ): XLResult[Array[Byte]] =
     boundary:
       val text = com.tjclp.xl.ooxml.FormulaStorage.toStored(input.trim)
       var i = 0
@@ -162,7 +167,8 @@ private[xlsb] object XlsbFormulaEncoder:
         val (base, prefix) = r.sheet match
           case None => ((if shared then 0x4c else 0x44), Vector.empty[Byte])
           case Some(s) =>
-            if shared then unsupported("3-D reference in shared formula definition")
+            if shared && extendedValidationList.isEmpty then
+              unsupported("3-D reference in shared formula definition")
             val idx = indexOf(context.sheets, s)
               .filter(n => n >= 0 && n <= 65535)
               .getOrElse(unsupported(s"unknown sheet qualifier '$s'"))
@@ -504,7 +510,8 @@ private[xlsb] object XlsbFormulaEncoder:
                 if intersection then i = beforeSpaces
                 done = true
         left
-      val wire = expr(1, 0, allowUnion = true).wire
+      val result = expr(1, 0, allowUnion = true)
+      val wire = if extendedValidationList.contains(true) then result.as('R') else result.wire
       ws()
       if i != text.length then unsupported(s"formula syntax at character $i")
       if wire.tokens.length > maxTokens then fail("formula exceeds token byte limit")

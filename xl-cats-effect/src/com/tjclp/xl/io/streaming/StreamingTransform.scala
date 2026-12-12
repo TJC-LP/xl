@@ -179,12 +179,20 @@ object StreamingTransform:
         // GH-430: record attrs via the shared codec; dataTable records carry no formula text.
         kind match
           case _: FormulaKind.DataTable =>
-            writer.emptyElement("f", com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind))
+            writer.emptyElement(
+              "f",
+              com.tjclp.xl.ooxml.XmlFormulaOutput
+                .checkedAttributes(kind)
+                .fold(e => throw com.tjclp.xl.error.XLException(e), identity)
+            )
           case _ =>
             writer.startElement("f")
-            com.tjclp.xl.ooxml.XmlFormulaOutput.attributes(kind).foreach { case (name, v) =>
-              writer.writeAttribute(name, v)
-            }
+            com.tjclp.xl.ooxml.XmlFormulaOutput
+              .checkedAttributes(kind)
+              .fold(e => throw com.tjclp.xl.error.XLException(e), identity)
+              .foreach { case (name, v) =>
+                writer.writeAttribute(name, v)
+              }
             // GH-456: <f> carries the expression, never the display form's leading '=';
             // GH-556: post-2007 functions carry Excel's _xlfn. storage prefix
             writer.writeCharacters(FormulaStorage.toStored(expr))

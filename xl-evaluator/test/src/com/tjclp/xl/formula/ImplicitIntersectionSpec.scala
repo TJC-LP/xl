@@ -71,7 +71,7 @@ class ImplicitIntersectionSpec extends FunSuite:
   test("a multi-cell range needs the formula's position") {
     val expr = FormulaParser.parse("=@A1:A3").fold(e => fail(e.toString), identity)
     Evaluator.eval(expr, sheet) match
-      case Left(EvalError.EvalFailed(msg, _)) => assert(msg.contains("cell position"), msg)
+      case Left(EvalError.EvalFailed(msg, _, _)) => assert(msg.contains("cell position"), msg)
       case other => fail(s"expected EvalFailed, got $other")
   }
 
@@ -99,7 +99,7 @@ class ImplicitIntersectionSpec extends FunSuite:
   test("an ad-hoc lifted intersection without a position is the loud @ error") {
     val expr = FormulaParser.parse("=ABS(A1:A3)").fold(e => fail(e.toString), identity)
     Evaluator.eval(expr, sheet) match
-      case Left(EvalError.EvalFailed(msg, _)) => assert(msg.contains("cell position"), msg)
+      case Left(EvalError.EvalFailed(msg, _, _)) => assert(msg.contains("cell position"), msg)
       case other => fail(s"expected EvalFailed, got $other")
   }
 

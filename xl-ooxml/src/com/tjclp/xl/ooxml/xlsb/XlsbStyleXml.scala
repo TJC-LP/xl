@@ -223,11 +223,14 @@ private[xlsb] object XlsbStyleXml:
         xf <- r.int(0); flags <- r.u16(4); builtin <- r.byte(6); level <- r.byte(7);
         length <- r.int(8)
         name <-
-          if length == -1 then Right(builtinNames.lift(builtin).getOrElse(s"Style$builtin"))
+          if length == -1 then Right(builtinName(builtin, level))
           else r.string(8, 255)
       yield elem(
         "cellStyle",
-        (Vector("name" -> name, "xfId" -> xf.toString) ++ Option
+        (Vector(
+          "name" -> com.tjclp.xl.ooxml.XmlUtil.escapeXstringAttr(name),
+          "xfId" -> xf.toString
+        ) ++ Option
           .when((flags & 1) != 0)("builtinId" -> builtin.toString)
           .toList ++
           Option.when((flags & 2) != 0)("hidden" -> "1").toList ++ Option
@@ -256,32 +259,38 @@ private[xlsb] object XlsbStyleXml:
     "mediumDashDotDot",
     "slantDashDot"
   )
-  private val builtinNames = Vector(
-    "Normal",
-    "RowLevel",
-    "ColLevel",
-    "Comma",
-    "Currency",
-    "Percent",
-    "Comma [0]",
-    "Currency [0]",
-    "Hyperlink",
-    "Followed Hyperlink",
-    "Note",
-    "Warning Text",
-    "Title",
-    "Heading 1",
-    "Heading 2",
-    "Heading 3",
-    "Heading 4",
-    "Input",
-    "Output",
-    "Calculation",
-    "Check Cell",
-    "Linked Cell",
-    "Total",
-    "Good",
-    "Bad",
-    "Neutral",
-    "Accent1"
+  private def builtinName(id: Int, level: Int): String = id match
+    case 1 | 2 => s"${if id == 1 then "Row" else "Col"}Level_${level + 1}"
+    case n if n >= 29 && n <= 52 =>
+      val accent = s"Accent${(n - 29) / 4 + 1}"
+      val tint = (n - 29) % 4 * 20
+      if tint == 0 then accent else s"$tint% - $accent"
+    case _ => builtinNames.getOrElse(id, s"Style$id")
+
+  private val builtinNames = Map(
+    0 -> "Normal",
+    3 -> "Comma",
+    4 -> "Currency",
+    5 -> "Percent",
+    6 -> "Comma [0]",
+    7 -> "Currency [0]",
+    8 -> "Hyperlink",
+    9 -> "Followed Hyperlink",
+    10 -> "Note",
+    11 -> "Warning Text",
+    15 -> "Title",
+    16 -> "Heading 1",
+    17 -> "Heading 2",
+    18 -> "Heading 3",
+    19 -> "Heading 4",
+    20 -> "Input",
+    21 -> "Output",
+    22 -> "Calculation",
+    23 -> "Check Cell",
+    24 -> "Linked Cell",
+    25 -> "Total",
+    26 -> "Good",
+    27 -> "Bad",
+    28 -> "Neutral",
+    53 -> "Explanatory Text"
   )

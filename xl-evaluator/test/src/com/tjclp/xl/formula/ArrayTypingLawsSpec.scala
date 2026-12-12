@@ -78,7 +78,7 @@ class ArrayTypingLawsSpec extends FunSuite:
     message.contains("internal evaluator defect") || message.contains("exhausted the stack")
 
   private def isDefect(e: EvalError): Boolean = e match
-    case EvalError.EvalFailed(reason, _) => isDefect(reason)
+    case EvalError.EvalFailed(reason, _, _) => isDefect(reason)
     case _ => false
 
   private def column(values: CellValue*): ArrayResult = ArrayResult(values.toVector.map(Vector(_)))

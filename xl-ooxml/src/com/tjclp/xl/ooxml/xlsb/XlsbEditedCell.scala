@@ -34,7 +34,7 @@ private[xl] object XlsbEditedCell:
     date1904: Boolean
   ): XLResult[Array[Byte]] =
     if r.kind < 8 || r.kind > 11 then
-      XlsbWriter.literalRecord(cell.cachedValue.getOrElse(CellValue.Empty), header, date1904)
+      XlsbWriter.cachedScalarRecord(cell.cachedValue.getOrElse(CellValue.Empty), header, date1904)
     else
       val flagsAt = r.kind match
         case 8 =>

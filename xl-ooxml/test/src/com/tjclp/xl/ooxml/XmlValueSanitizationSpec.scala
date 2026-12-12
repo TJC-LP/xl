@@ -173,7 +173,14 @@ class XmlValueSanitizationSpec extends FunSuite:
     assertEquals(XmlUtil.sanitizeXmlText(emoji), emoji)
   }
 
-  test("OoxmlCell text cell strips control chars from <t>") {
+  test("OoxmlCell text cell round-trips control characters through ST_Xstring") {
     val cell = OoxmlCell(ref"A1", CellValue.Text("a" + 1.toChar + "b"), None, "inlineStr")
-    assertEquals((cell.toXml \\ "t").text, "ab")
+    assertEquals((cell.toXml \\ "t").text, "a_x0001_b")
+  }
+
+  test("ST_Xstring encodes forbidden XML code units and protects literal escape sequences") {
+    val mixed =
+      "a" + 0.toChar + 0xffff.toChar + 0xfffe.toChar + 0xd834.toChar + "🙂_xFFFF_" + 0xdc01.toChar
+    for encoded <- Vector(XmlUtil.escapeXstring(mixed), XmlUtil.escapeXstringAttr(mixed)) do
+      assertEquals(XmlUtil.decodeXstring(scala.xml.XML.loadString(s"<t>$encoded</t>").text), mixed)
   }

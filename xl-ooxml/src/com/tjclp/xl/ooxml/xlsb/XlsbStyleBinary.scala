@@ -246,7 +246,7 @@ private[xlsb] object XlsbStyleBinary:
               .toSet
             allowed(e, Set("name", "xfId", "builtinId", "iLevel", "hidden", "customBuiltin") ++ uid)
             val builtin = attr(e, "builtinId").isDefined
-            val name = string(e, "name");
+            val name = com.tjclp.xl.ooxml.XmlUtil.decodeXstring(string(e, "name"));
             if name.isEmpty || name.length > 255 then bad("invalid named style")
             p.int(integer(e, "xfId"));
             p.short(

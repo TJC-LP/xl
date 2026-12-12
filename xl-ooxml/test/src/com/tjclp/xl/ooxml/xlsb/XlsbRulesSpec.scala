@@ -166,3 +166,15 @@ class XlsbRulesSpec extends FunSuite:
     assert(read.blocks.isEmpty)
     assertEquals(read.opaque.map(_.toVector), Vector(bytes.toVector))
   }
+
+  test("adding the first differential style inserts a counted section ahead of table styles") {
+    val source = Biff12Out.encode { o =>
+      o.record(278); o.record(508); o.record(509); o.record(279)
+    }
+    val (bytes, ids) = expect(XlsbRuleOverlay.extendDxfs("styles", source, Vector(paint, paint)))
+    assertEquals(ids, Map(paint -> 0))
+    val kinds =
+      expect(Biff12.foldFrames("styles", bytes, Vector.empty[Int])((v, r) => Right(v :+ r.kind)))
+    assertEquals(kinds, Vector(278, 505, 507, 506, 508, 509, 279))
+    assertEquals(expect(XlsbDxfs.read("styles", bytes)), Vector(Some(paint)))
+  }

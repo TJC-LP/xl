@@ -724,9 +724,10 @@ trait FunctionSpecsBase:
 
   /**
    * #1148: the column slice and its equality index that serve an exact lookup over `range`, when
-   * the pass can supply them: a single-column range its slot resolved statically (`static`), read
-   * by a formula evaluated at its own pass slot outside a positioned evaluation, as a criteria
-   * call's ([[FunctionSpecsAggregate]]).
+   * the pass can supply them: a single-column range read by a formula evaluated at its own pass
+   * slot outside a positioned evaluation, as a criteria call's ([[FunctionSpecsAggregate]]). #744:
+   * a computed range (a dynamic name, a LET reference) qualifies as a written one does; `static` no
+   * longer decides it, since the slice's own readiness check keeps its values the scan's.
    */
   private def exactColumn(
     range: CellRange,
@@ -735,7 +736,7 @@ trait FunctionSpecsBase:
     static: Boolean
   ): Option[(ColumnSlice, EqIndex)] =
     import ctx.given
-    if !static || range.width != 1 || range.height <= 0 || ctx.placementGuard.exists(_.positioned)
+    if range.width != 1 || range.height <= 0 || ctx.placementGuard.exists(_.positioned)
     then None
     else
       ctx.aggregateMemo.flatMap(_.passCache).flatMap { cache =>

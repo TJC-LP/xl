@@ -188,7 +188,7 @@ private[xl] object XlsbSourceGroups:
                       0
                     )
                   )
-                  get(XlsbWriter.literalRecord(saved, fields.take(8), date1904 = false))
+                  get(XlsbWriter.cachedScalarRecord(saved, fields.take(8), date1904 = false))
                 changes += Replacement(r.frameOffset, r.endOffset, newFrame)
                 if g.kind == 426 && ref == anchor then
                   metadata.foreach(m =>
@@ -253,7 +253,7 @@ private[xl] object XlsbSourceGroups:
           group.calculate || cache.isEmpty,
           date1904
         )
-      else XlsbWriter.literalRecord(cache.getOrElse(CellValue.Empty), h, date1904)
+      else XlsbWriter.cachedScalarRecord(cache.getOrElse(CellValue.Empty), h, date1904)
     encoded.map(b =>
       Biff12Out.encode { out =>
         if master && group.dynamic then out.record(49, Biff12Out.encode(_.int(dynamicIndex)))

@@ -211,17 +211,23 @@ object Cli:
     // The file arrives via -f or positionally (GH-422); exactly one form must be used. --stream
     // SAX-scans the sheet parts instead of parsing them (the same findings, GH-638). --strict is
     // the global flag (Argv hoists it in front of the verb): hygiene findings fail the gate too.
-    // --max-size is accepted and changes nothing: lint reads the zip parts with no size limit,
-    // and callers that pass `--max-size 0` on every call must not have lint refuse the line
-    // (GH-766)
+    // XLSB streams BIFF12 records under the selected reader limits.
     val lintOpts =
       (fileOpt.orNone, maxSizeOpt, streamOpt, strictGlobalOpt, jsonOpt, lintCmd).mapN {
-        case (flagFile, _, stream, strict, mode, (cmd, positional)) =>
+        case (flagFile, maxSize, stream, strict, mode, (cmd, positional)) =>
           cmd match
             case CliCommand.Lint(format) =>
               resolveLintFile(flagFile, positional) match
                 case Right(file) =>
-                  runLint(file, CliCommand.lintFormat(format, mode), io, mode, stream, strict)
+                  runLint(
+                    file,
+                    CliCommand.lintFormat(format, mode),
+                    io,
+                    mode,
+                    stream,
+                    strict,
+                    buildReaderConfig(maxSize)
+                  )
                 case Left(msg) =>
                   emit(Outcome.failed("lint", CliError.usage(msg, None)), mode, io)
             case other => internal("lint", s"Unexpected lint command: $other", io, mode)

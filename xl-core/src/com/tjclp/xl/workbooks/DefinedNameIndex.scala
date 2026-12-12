@@ -66,7 +66,7 @@ private[xl] object DefinedNameIndex:
    * replacement string; for conventionally capitalized names `allMatch` short-circuits at the first
    * upper-case code point and only the `map` pass runs.
    */
-  private def caseKey(name: String): String =
+  def caseKey(name: String): String =
     if name.codePoints().allMatch(c => caseFold(c) == c) then name
     else
       val folded = name.codePoints().map(c => caseFold(c)).toArray

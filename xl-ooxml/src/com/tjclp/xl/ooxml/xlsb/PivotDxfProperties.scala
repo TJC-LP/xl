@@ -59,12 +59,7 @@ private[xlsb] object PivotDxfProperties:
     def text(): String = {
       val length = c.word(); val end = c.offset.toLong + length * 2L
       if end > r.payloadSize then fail("truncated DXF string")
-      val v = new String(
-        r.payloadBytes,
-        c.offset,
-        length * 2,
-        java.nio.charset.StandardCharsets.UTF_16LE
-      );
+      val v = Biff12.codeUnits(java.nio.ByteBuffer.wrap(r.payloadBytes), c.offset, length)
       c.offset = end.toInt; v
     }
     def choice(xs: Vector[String], i: Int) =

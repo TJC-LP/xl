@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Data-validation lint** (#1175). `xl lint` and `Excel.lint` report `dv-formula-rejected` when
+  a reference operator or array constant causes Excel to remove a validation on open. The new
+  three-argument overloads of `WorkbookLint.lint`, `lintBytes`, `lintStream` and `lintStreamBytes`
+  accept a `ValidationFormulaCheck` to enable this rule. Existing overloads keep it off.
 - Workbook and worksheet editing protection, cell locks and write reservations now round-trip in XLSB and XLSX. Saving a detached workbook retains its worksheet permissions and password verifier.
   Protection attributes the model cannot represent (an empty `password`, a non-boolean flag, an incomplete ISO verifier) read as their defaults and ride through saves verbatim instead of failing the read.
 
@@ -38,6 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A cycle failure carries a structured marker** (#751). `EvalError.EvalFailed` has a third field, `cycle: Option[EvalError.CycleKind]` (`Reentry`, `CellDepth`, `SpillDepth`, `DefinedName`), set where a cycle surfaces; xl classifies cycles by it, never by message text. **Breaking:** patterns on `EvalFailed` must name three fields, and equality compares the marker; construction with one or two arguments is unchanged. Messages are unchanged.
+- Criteria functions (COUNTIF, SUMIF(S), AVERAGEIF(S), MINIFS, MAXIFS) and exact lookups (MATCH, XMATCH, XLOOKUP, VLOOKUP) over a range that a defined name, OFFSET or LET computes now use the recalculation's column index, as written ranges already did: 2,000 `SUM(COUNTIF(dyn,{1,2,3,4,5}))` over a 20,000-row `OFFSET(…,COUNTA(…))` name took 11.7 s and now take 1.7 s (#744). No results change. **Behaviour change:** none.
+- A structural edit on a book with many `INDEX`/`XLOOKUP` formulas parses each of them once instead of twice (#864). **Behaviour change:** none.
 - INDEX over a whole axis of a large declared range (`INDEX($A$2:$A$100000,0)`, `INDEX(B1:M50000,0,k)`) no longer costs time in proportion to the declared size: 2,000 such formulas over 200 rows of data took 3.2–4.6 s with ranges declared to row 100,000 against 1.3–2.3 s declared to row 300, and now take the same time at both sizes (#736). No results change. **Behaviour change:** none.
 - Exact MATCH, XMATCH, XLOOKUP (match_mode 0 or 2) and VLOOKUP over a single column are answered from the pass's per-column equality index instead of a linear scan, so a book with one lookup per row recalculates in linear instead of quadratic time (#1148). Results are unchanged. New counter `RecalcCounters.Counter.LookupIndexed`. **Behaviour change:** none.
 - `docs/LIMITATIONS.md`: `CELL(info)` without a reference reports the formula's own cell; Excel reports the active sheet's stored active cell (A1 by default) (#1143).
@@ -45,6 +52,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- XLSB saves accept calculated numeric caches such as `=1/3`. Added worksheets, styles and drawings use relative package relationships. Binary lint follows cell metadata prefixes and honors `--max-size`.
+- XLSB conversion preserves PivotTable value-sort scopes, Office task panes, classification labels and named styles containing XML-forbidden characters. Named styles retain independent editable formats, including when two styles look identical.
+- Source-backed XLSB edits add, update and remove defined names. Sheet copies rebind their local names and table formulas. Conversion carries Office 2010 validations, page breaks, worksheet custom properties and supported sort conditions. Same-format file conversion verifies archive checksums and copies the original bytes.
+- Fresh SpreadsheetML sheet-format records emit `baseColWidth` in attribute-name order. The worksheet XML bytes change when a base column width is present.
 - SWITCH over an array constant (or, in an array formula, any array) picks element by element, as in Excel: `=SUM(SWITCH({1,2},1,5,2,6))` is 11 and `=SWITCH({1,2},1,5,2,6)` spills `{5,6}` (#1161). **Behaviour change:** these were 5 (the first element) before.
 - INDEX, VLOOKUP, HLOOKUP and XLOOKUP in a plain cell keep the first element of an array constant held in a defined name, as for an inline constant; `=SUM(INDEX(B1:B3,Ks))` with `Ks` = `{1,3}` is 10 instead of an error (#1166). **Behaviour change:** the error result is gone.
 - In a plain cell, INDEX, VLOOKUP, HLOOKUP and XLOOKUP keep the first element of an array constant, as Excel's legacy evaluation does (#1154). **Behaviour change:** `=SUM(INDEX(B1:B3,{1,3}))` is 10 (was 40) and `=SUM(VLOOKUP({1,2},A1:B3,2,0))` is 10 (was 30); array formulas are unchanged.

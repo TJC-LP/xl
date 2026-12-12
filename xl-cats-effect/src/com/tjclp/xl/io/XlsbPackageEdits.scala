@@ -291,27 +291,25 @@ private[io] object XlsbPackageEdits:
             result <-
               if !known then Right(None -> styles)
               else
-                c.tabs
-                  .find(t => t.path.isDefined && (t.kind.isEmpty || t.kind.exists(_.isMacro)))
-                  .flatMap(_.path) match
-                  case Some(sheet) =>
+                val candidates = c.tabs.collect {
+                  case tab if tab.kind.isEmpty || tab.kind.exists(_.isMacro) => tab.path
+                }.flatten
+                def measured(parts: List[String]): XLResult[Option[Int]] = parts match
+                  case Nil => Right(None)
+                  case sheet :: rest =>
                     pkg
                       .part(sheet)
                       .flatMap(XlsbFontMetrics.prefixes(sheet, _))
-                      .flatMap(metrics =>
-                        metrics.default
-                          .toRight(
-                            XLError.ParseError(
-                              sheet,
-                              "known fonts are missing their default worksheet descent"
-                            )
-                          )
-                          .map(i => Some(i) -> styles)
-                      )
+                      .flatMap(_.default match
+                        case Some(value) => Right(Some(value))
+                        case None => measured(rest))
+                measured(candidates.toList).flatMap {
+                  case Some(value) => Right(Some(value) -> styles)
                   case None =>
                     XlsbFontMetrics
                       .clearKnown(path, b)
                       .map(clean => None -> styles.copy(parts = styles.parts.updated(path, clean)))
+                }
           yield result
         }
         .map(_.getOrElse(None -> styles))
@@ -464,14 +462,22 @@ private[io] object XlsbPackageEdits:
       ) != workbook.metadata
     then Left(unsupported("workbook properties"))
     else
-      val planned = XlsbImport.withPackage(
-        temp,
-        ReaderConfig(
-          maxCompressionRatio = binary.maxCompressionRatio,
-          maxUncompressedSize = binary.maxUncompressedSize,
-          maxEntryCount = binary.maxEntryCount
-        )
-      ) { pkg =>
+      val config = ReaderConfig(
+        maxCompressionRatio = binary.maxCompressionRatio,
+        maxUncompressedSize = binary.maxUncompressedSize,
+        maxEntryCount = binary.maxEntryCount
+      )
+      val mayRemoveNames = original.sheets.map(_.name) != workbook.sheets.map(_.name) ||
+        original.metadata.definedNames != workbook.metadata.definedNames
+      val compact =
+        if !mayRemoveNames then Right(())
+        else
+          XlsbImport
+            .withPackage(temp, config)(pkg => XlsbRemovalParts.plan(pkg, ctx, original, workbook))
+            .map { changes =>
+              if changes.nonEmpty then writeParts(temp, changes, Set.empty)
+            }
+      def plan() = XlsbImport.withPackage(temp, config) { pkg =>
         for
           root <- pkg.relationships("_rels/.rels")
           _ <- Either.cond(
@@ -490,7 +496,7 @@ private[io] object XlsbPackageEdits:
               maxEntryCount = binary.maxEntryCount
             )
           )
-          external <- pkg.modelData(catalog).map(_.externalTabs)
+          external <- pkg.externalTabs(catalog)
           sourceTabs = catalog.tabs.map(t =>
             XlsbDirectory.SourceTab(
               SheetRef(t.tab.name, t.tab.sheetId, t.tab.relId, t.tab.visibility),
@@ -533,16 +539,15 @@ private[io] object XlsbPackageEdits:
                   .flatMap(s => modelPos.get(s.name))
                   .map(j => n.copy(localSheetId = Some(j)))
           }
-          _ <- Either.cond(
-            expectedNames == workbook.metadata.definedNames || (axis.nonEmpty && XlsbAxisProjection
-              .sameNames(
-                expectedNames,
-                workbook.metadata.definedNames,
-                catalog.tabs.map(_.tab.name.value)
-              )),
-            (),
-            unsupported("editing source defined names")
-          )
+          requestedNames = workbook.metadata.definedNames
+          namesChanged = expectedNames != requestedNames && !(axis.nonEmpty &&
+            XlsbAxisProjection.sameNames(
+              expectedNames,
+              requestedNames,
+              catalog.tabs.map(_.tab.name.value)
+            ))
+          changedNames =
+            if namesChanged then requestedNames.filterNot(expectedNames.toSet) else Vector.empty
           chartParts <- XlsbTabParts.charts(
             pkg,
             renamedNames,
@@ -560,14 +565,14 @@ private[io] object XlsbPackageEdits:
           }
           book <- axis.fold(pkg.part(binary.workbookPart))(a => Right(a.book))
           linked <-
-            if topology || deltas.exists(_.formulaChanged) then
+            if topology || namesChanged || deltas.exists(_.formulaChanged) then
               XlsbTabs.rewrite(
                 catalog.main,
                 book,
                 catalog.book,
                 directory.slots,
                 directory.active,
-                ensureSelf = deltas.exists(_.formulaChanged)
+                ensureSelf = namesChanged || deltas.exists(_.formulaChanged)
               )
             else Right(book)
           scopes = directory.slots.zipWithIndex
@@ -576,6 +581,16 @@ private[io] object XlsbPackageEdits:
           scopeByPath = directory.worksheets
             .map(slot => slot.path -> scopes(slot.ref.relationshipId))
             .toMap
+          _ <- Either.cond(
+            changedNames.forall(_.localSheetId.forall(i => directory.worksheets.isDefinedAt(i))),
+            (),
+            XLError.InvalidWorkbook("invalid sheet scope for edited defined name")
+          )
+          physicalNames = changedNames.map(n =>
+            n.copy(localSheetId =
+              n.localSheetId.map(i => scopes(directory.worksheets(i).ref.relationshipId))
+            )
+          )
           symbols = deltas.iterator.flatMap { d =>
             val extra = Vector.newBuilder[String]
             com.tjclp.xl.ooxml.xlsb.XlsbCalculation.visitFeatureFormulas(d.after)(s => {
@@ -587,8 +602,94 @@ private[io] object XlsbPackageEdits:
             (formulaCells ++ extra.result()).map(scopeByPath(d.path) -> _)
           }
           allocation <- com.tjclp.xl.ooxml.xlsb.XlsbFutureSymbols
-            .appendScoped(catalog.main, linked, symbols, catalog.book.tables.linked)
-          (renamed, outputBook) = allocation
+            .appendScoped(
+              catalog.main,
+              linked,
+              symbols ++ physicalNames.iterator.map(n => n.localSheetId.getOrElse(-1) -> n.formula),
+              catalog.book.tables.linked
+            )
+          drawingDonors = directory.worksheets
+            .zip(workbook.sheets)
+            .flatMap { (slot, sheet) =>
+              if slot.source.nonEmpty || sheet.drawings.isEmpty then None
+              else
+                for
+                  trace <- sheet.cells.gridTrace.filter(_.fingerprint == ctx.fingerprint)
+                  tab <- catalog.tabs.find(_.path.contains(trace.part))
+                  donor <- originalByName.get(tab.tab.name)
+                yield slot.path -> (trace.part -> donor)
+            }
+            .toMap
+          objectCatalog <-
+            if deltas.exists(d =>
+                d.before.tables != d.after.tables || d.before.drawings != d.after.drawings
+              )
+            then
+              com.tjclp.xl.ooxml.xlsb.XlsbObjectParts
+                .catalog(pkg.manifest.entries.keySet, XlsbFeatureEdits.access(pkg))
+                .map(c =>
+                  Some(
+                    XlsbFeatureEdits.Objects(
+                      c.copy(
+                        axisSteps = binary.axisSteps.groupBy(_.part),
+                        drawingDonors = drawingDonors
+                      ),
+                      catalog.book.tables.names.map(_.formula)
+                    )
+                  )
+                )
+            else Right(None)
+          oldTableSymbols <-
+            if !workbook.sheets.exists(_.tables.nonEmpty) then
+              Right(Map.empty[Int, XlsbFormula.Table])
+            else pkg.tableCatalog(catalog)
+          tableNames = com.tjclp.xl.ooxml.xlsb.XlsbObjectParts.tableNames(workbook)
+          maxTableId = objectCatalog.flatMap(_.catalog.tableIds.values.maxOption).getOrElse(0L)
+          sourceIds = oldTableSymbols.map((id, t) =>
+            (
+              t.sheet.toLowerCase(java.util.Locale.ROOT),
+              t.name.toLowerCase(java.util.Locale.ROOT)
+            ) -> id
+          )
+          tableSymbols = directory.worksheets
+            .zip(workbook.sheets)
+            .flatMap { (slot, sheet) =>
+              val originalSheet = slot.source
+                .flatMap(sourceTabs.lift)
+                .flatMap(tab => originalByName.get(tab.ref.name))
+              sheet.allTables.map { t =>
+                val old = originalSheet.flatMap { was =>
+                  was.tables
+                    .get(t.name)
+                    .orElse(
+                      was.allTables.find(o =>
+                        !sheet.tables.contains(o.name) && o.range == t.range && o.columns
+                          .map(_.id) == t.columns.map(_.id)
+                      )
+                    )
+                    .flatMap(o =>
+                      sourceIds.get((was.name.folded, o.name.toLowerCase(java.util.Locale.ROOT)))
+                    )
+                }
+                val id = old.getOrElse(
+                  com.tjclp.xl.ooxml.xlsb.XlsbObjectParts
+                    .newTableId(maxTableId, tableNames, t)
+                    .toInt
+                )
+                id -> XlsbFormula
+                  .Table(sheet.name.value, t.name, t.displayName, t.range, t.columns.map(_.name))
+              }
+            }
+            .toMap
+          named <- com.tjclp.xl.ooxml.xlsb.XlsbNameEdits.write(
+            catalog.main,
+            allocation._1,
+            allocation._2,
+            physicalNames,
+            external,
+            tableSymbols
+          )
+          (renamed, outputBook) = named
           byPath = directory.worksheets
             .map(s => s.path -> outputBook.tabs.find(_.relId == s.ref.relationshipId))
             .collect { case (p, Some(t)) => p -> t }
@@ -622,22 +723,6 @@ private[io] object XlsbPackageEdits:
                   part
                     .toRight(XLError.InvalidWorkbook("no available metadata part"))
                     .map(p => (1, Map(p -> XlsbDynamicMetadata.part), Some(p)))
-          objectCatalog <-
-            if deltas.exists(d =>
-                d.before.tables != d.after.tables || d.before.drawings != d.after.drawings
-              )
-            then
-              com.tjclp.xl.ooxml.xlsb.XlsbObjectParts
-                .catalog(pkg.manifest.entries.keySet, XlsbFeatureEdits.access(pkg))
-                .map(c =>
-                  Some(
-                    XlsbFeatureEdits.Objects(
-                      c.copy(axisSteps = binary.axisSteps.groupBy(_.part)),
-                      catalog.book.tables.names.map(_.formula)
-                    )
-                  )
-                )
-            else Right(None)
           patched <- deltas.foldM(
             Vector.empty[(Map[String, Array[Byte]], Int, XlsbAnnotationParts.Plan)]
           ) { (done, d) =>
@@ -647,7 +732,9 @@ private[io] object XlsbPackageEdits:
                   pkg,
                   d,
                   styles,
-                  outputBook.context(tab, external),
+                  outputBook
+                    .context(tab, external)
+                    .copy(tables = tableSymbols, currentSheet = Some(tab.name.value)),
                   workbook.metadata.date1904,
                   directory.worksheets.indexWhere(_.path == d.path),
                   done.iterator.flatMap(_._1.keysIterator).toSet,
@@ -660,7 +747,7 @@ private[io] object XlsbPackageEdits:
             }
           }
           recalc <-
-            if axis.nonEmpty || topology || deltas
+            if axis.nonEmpty || topology || namesChanged || deltas
                 .exists(d => d.edits.nonEmpty || d.before.tables != d.after.tables)
             then XlsbRecordEdits.recalculate(binary.workbookPart, renamed)
             else Right(renamed)
@@ -686,7 +773,9 @@ private[io] object XlsbPackageEdits:
             )
           )
           removed = patched.map(_._2).sum + removedRefs.sum
-          stagedSheets = axis.fold(Map.empty[String, Array[Byte]])(_.extraParts) ++ patched.iterator
+          stagedSheets = axis.fold(Map.empty[String, Array[Byte]])(
+            _.extraParts
+          ) ++ patched.iterator
             .flatMap(_._1)
             .toMap
           sheetBytes <- axis.fold[XLResult[Map[String, Array[Byte]]]](Right(stagedSheets))(
@@ -704,7 +793,8 @@ private[io] object XlsbPackageEdits:
                     .flatMap(catalog.tabs.lift)
                     .getOrElse(
                       XlsbImport.TabPart(
-                        XlsbParts.Tab(s.ref.name, s.ref.relationshipId, s.ref.state, s.ref.sheetId),
+                        XlsbParts
+                          .Tab(s.ref.name, s.ref.relationshipId, s.ref.state, s.ref.sheetId),
                         directory.worksheets.find(_.ref == s.ref).map(_.path),
                         None
                       )
@@ -725,7 +815,7 @@ private[io] object XlsbPackageEdits:
             pkg,
             catalog,
             directory,
-            axis.nonEmpty || topology || deltas.exists(_.formulaChanged),
+            axis.nonEmpty || topology || namesChanged || deltas.exists(_.formulaChanged),
             styles.newStylePath
           )
           annotated = patched
@@ -772,7 +862,7 @@ private[io] object XlsbPackageEdits:
               metadataRel = com.tjclp.xl.ooxml.Relationship(
                 s"rId${com.tjclp.xl.ooxml.Relationships.maxNumericId(rs.relationships) + 1}",
                 XmlUtil.relTypeSheetMetadata,
-                "/" + p
+                com.tjclp.xl.ooxml.OpcPartName.relative(catalog.main, p)
               )
               newRels = com.tjclp.xl.ooxml.Relationships(rs.relationships :+ metadataRel)
               newTypes = ct.copy(overrides =
@@ -801,7 +891,8 @@ private[io] object XlsbPackageEdits:
               .flatMap(parts =>
                 XlsbAxisFutureParts(pkg, catalog, plan.tableParts, parts, removedParts).flatMap(
                   updated =>
-                    ThreadedCommentParts.shift(pkg, catalog, plan.tableParts, updated, removedParts)
+                    ThreadedCommentParts
+                      .shift(pkg, catalog, plan.tableParts, updated, removedParts)
                 )
               )
               .flatMap(parts =>
@@ -821,25 +912,41 @@ private[io] object XlsbPackageEdits:
           removedParts.map(pkg.physicalName)
         )
       }
-      planned.map { (replacements, removed) =>
-        val renameHeaders = XlsbZipHeaderNames.reconcile(temp)
-        Using.resource(FileSystems.newFileSystem(temp)) { fs =>
-          renameHeaders.filterNot(n => removed(n) || replacements.contains(n)).foreach { name =>
-            val entry = fs.getPath("/" + name)
-            Files.setLastModifiedTime(entry, Files.getLastModifiedTime(entry))
-          }
-          removed.toVector.sorted.foreach(name => Files.deleteIfExists(fs.getPath("/" + name)))
-          replacements.toVector.sortBy(_._1).foreach { (name, bytes) =>
-            val path = fs.getPath("/" + name)
-            val view = Files.getFileAttributeView(path, classOf[BasicFileAttributeView])
-            val previous = Option.when(Files.exists(path))(view.readAttributes())
-            Option(path.getParent).foreach(Files.createDirectories(_))
-            Files.write(path, bytes)
-            previous match
-              case Some(a) => view.setTimes(a.lastModifiedTime, a.lastAccessTime, a.creationTime)
-              case None =>
-                val time = java.nio.file.attribute.FileTime.fromMillis(315532800000L);
-                view.setTimes(time, time, time)
-          }
-        }
+      compact
+        .flatMap(_ => plan())
+        .map((replacements, removed) => writeParts(temp, replacements, removed))
+
+  /**
+   * Edit only the fingerprint-verified staging archive, before publishing its completed contents.
+   */
+  private def writeParts(
+    temp: Path,
+    replacements: Map[String, Array[Byte]],
+    removed: Set[String]
+  ): Unit =
+    val headers = XlsbZipHeaderNames.reconcile(temp)
+    Using.resource(FileSystems.newFileSystem(temp)) { fs =>
+      // ZipFS writes both DOS local time and a UTC extra field for modified entries.
+      // A pre-DOS instant clamps to the same DOS epoch in every time zone.
+      val stamp = java.nio.file.attribute.FileTime.fromMillis(0L)
+      def stampEntry(path: Path): Unit =
+        Files
+          .getFileAttributeView(path, classOf[BasicFileAttributeView])
+          .setTimes(stamp, stamp, stamp)
+      def ensureDirectory(dir: Path): Unit =
+        if !Files.exists(dir) then
+          Option(dir.getParent).foreach(ensureDirectory)
+          Files.createDirectory(dir)
+          stampEntry(dir)
+      headers.regenerate.filterNot(n => removed(n) || replacements.contains(n)).foreach { name =>
+        stampEntry(fs.getPath("/" + name))
       }
+      removed.toVector.sorted.foreach(name => Files.deleteIfExists(fs.getPath("/" + name)))
+      replacements.toVector.sortBy(_._1).foreach { (name, bytes) =>
+        val path = fs.getPath("/" + name)
+        Option(path.getParent).foreach(ensureDirectory)
+        Files.write(path, bytes)
+        stampEntry(path)
+      }
+    }
+    headers.restoreTimes(temp, replacements.keySet ++ headers.regenerate)

@@ -30,6 +30,10 @@ val converted = WorkbookConversion.convert[IO](
 
 Each reported loss includes its source part or cell and the affected feature. The report also lists compatible source assets copied to the destination. Where an expression cannot be represented, the explicit lossy path can retain its stored value. Some invalid workbook structures cannot be converted.
 
+An XLSB-to-XLSB file conversion verifies the workbook directory and ZIP entry checksums, then publishes the original bytes without loading the cells. Conversion across formats also carries worksheet custom properties and their binary values, manual page breaks, classic sort conditions and Office 2010 data validation. Extended validation retains its formula ranges, prompt settings and revision identifiers. A locale-specific binary sort method that does not identify the collation is reported as a loss.
+
+XL reads up to 1,026 page breaks per axis from XLSB. Binary output supports 1,023 per axis. If a page-break collection or worksheet custom property cannot be converted, `--allow-loss` reports the affected item and preserves the other readable settings. [Excel worksheet limits](https://support.microsoft.com/en-us/excel/excel-specifications-and-limits) · [BIFF12 row-break header](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xlsb/df559790-8be2-4187-95c7-ce4641bfc36a) · [BIFF12 column-break header](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xlsb/78da24c7-9011-42bf-b60a-f435b237ea2b)
+
 ## Rich text
 
 Rich text in cells, shared strings and notes uses the workbook’s indexed font table. Conversion retains run boundaries and native formatting, including theme colors and tints, underline styles, superscript and subscript, font family, charset and scheme. Source-backed cell and note edits and streamed rows use the same font indexing rules.

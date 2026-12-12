@@ -630,9 +630,10 @@ object OoxmlWorkbook extends XmlReadable[OoxmlWorkbook]:
       val children = names.map { dn =>
         // GH-696: every CT_DefinedName attribute, in the schema's order (the order Excel writes)
         val attrs = Seq.newBuilder[(String, String)]
-        def text(key: String, value: Option[String]): Unit = value.foreach(v => attrs += (key -> v))
+        def text(key: String, value: Option[String]): Unit =
+          value.foreach(v => attrs += (key -> XmlUtil.escapeXstringAttr(v)))
         def flag(key: String, on: Boolean): Unit = if on then attrs += (key -> "1")
-        attrs += ("name" -> dn.name)
+        attrs += ("name" -> XmlUtil.escapeXstringAttr(dn.name))
         text("comment", dn.comment)
         text("customMenu", dn.customMenu)
         text("description", dn.description)
@@ -691,12 +692,13 @@ object OoxmlWorkbook extends XmlReadable[OoxmlWorkbook]:
    * declaration to bind their prefix to.
    */
   def parseDefinedName(e: Elem): DefinedName =
-    def text(key: String): Option[String] = Option(e \@ key).filter(_.nonEmpty)
+    def text(key: String): Option[String] =
+      Option(e \@ key).filter(_.nonEmpty).map(XmlUtil.decodeXstring)
     // xsd:boolean and xsd:unsignedInt collapse whitespace (` true ` is true); xsd:string keeps it
     def token(key: String): Option[String] = text(key).map(_.trim).filter(_.nonEmpty)
     def flag(key: String): Boolean = token(key).exists(v => v == "1" || v == "true")
     DefinedName(
-      name = e \@ "name",
+      name = XmlUtil.decodeXstring(e \@ "name"),
       formula = FormulaStorage.fromStored(e.text.trim),
       localSheetId = token("localSheetId").flatMap(_.toIntOption),
       hidden = flag("hidden"),

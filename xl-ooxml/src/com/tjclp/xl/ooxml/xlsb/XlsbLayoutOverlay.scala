@@ -22,7 +22,7 @@ private[xl] object XlsbLayoutOverlay:
     styleIds: Map[Int, Int]
   ): XLResult[Array[Byte]] =
     val defaults =
-      before.defaultColumnWidth != after.defaultColumnWidth || before.defaultRowHeight != after.defaultRowHeight
+      before.baseColumnWidth != after.baseColumnWidth || before.defaultColumnWidth != after.defaultColumnWidth || before.defaultRowHeight != after.defaultRowHeight
     val columns = before.columnProperties != after.columnProperties
     val changedRows = (before.rowProperties.keySet ++ after.rowProperties.keySet).filter(k =>
       before.rowProperties.get(k) != after.rowProperties.get(k)
@@ -60,7 +60,8 @@ private[xl] object XlsbLayoutOverlay:
           }
         _ = if defaults || before.rowProperties != after.rowProperties || columns then
           single(parts, fresh, 485, updates) { (old, n) =>
-            if before.defaultColumnWidth != after.defaultColumnWidth then copy(n, 0, old, 0, 6)
+            if before.defaultColumnWidth != after.defaultColumnWidth then copy(n, 0, old, 0, 4)
+            if before.baseColumnWidth != after.baseColumnWidth then copy(n, 4, old, 4, 2)
             if before.defaultRowHeight != after.defaultRowHeight then {
               copy(n, 6, old, 6, 2); bits(old, n, 8, 1)
             }
@@ -302,7 +303,7 @@ private[xl] object XlsbLayoutOverlay:
             if !same && o.nonEmpty then
               val a = before.columnProperties.getOrElse(Column.from0(first), ColumnProperties())
               val b = after.columnProperties.getOrElse(Column.from0(first), ColumnProperties())
-              if a.width != b.width then {
+              if a.width != b.width || a.customWidth != b.customWidth then {
                 copy(canonical, 8, raw, 8, 4); bits(raw, canonical, 16, 2)
               }
               if a.styleId != b.styleId then copy(canonical, 12, raw, 12, 4)

@@ -183,8 +183,7 @@ private[xlsb] object XlsbStyleWriter:
     yield Biff12Out.encode { p =>
       p.short(twips.toInt)
       p.short(
-        (if font.bold then 1 else 0) | (if font.italic then 2 else 0) | (if font.strike then 8
-                                                                         else 0)
+        (if font.italic then 2 else 0) | (if font.strike then 8 else 0)
       )
       p.short(if font.bold then 700 else 400)
       p.short(scripts.indexOf(font.script)) // BrtFont.sss
@@ -251,9 +250,9 @@ private[xlsb] object XlsbStyleWriter:
 
   private[xlsb] def xfRecord(style: CellStyle, components: Components): XLResult[Array[Byte]] =
     for
-      font <- components.fontIds
-        .get(style.font)
-        .orElse(Option.when(style.font == Font.default)(0))
+      font <- Option
+        .when(style.font == Font.default)(0)
+        .orElse(components.fontIds.get(style.font))
         .toRight(XLError.StyleError("font missing from style table"))
       fill <- components.fillIds
         .get(style.fill)

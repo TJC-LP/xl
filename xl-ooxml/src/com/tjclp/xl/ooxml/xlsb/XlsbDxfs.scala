@@ -1,7 +1,5 @@
 package com.tjclp.xl.ooxml.xlsb
 
-import java.nio.charset.StandardCharsets
-
 import cats.syntax.all.*
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.styles.{Dxf, DxfFont}
@@ -142,7 +140,7 @@ private[xl] object XlsbDxfs:
           n <- r.u16(at)
           _ <- exact(2 + n * 2)
         yield s.copy(code =
-          Some(new String(r.payloadBytes, at + 2, n * 2, StandardCharsets.UTF_16LE))
+          Some(Biff12.codeUnits(java.nio.ByteBuffer.wrap(r.payloadBytes), at + 2, n))
         )
       case 41 => exact(2).flatMap(_ => r.u16(at).map(v => s.copy(formatId = Some(v))))
       case _ => Right(s.copy(opaque = true))

@@ -77,6 +77,26 @@ object XlsbPackageLint:
           Right(withPart(p)(in => XlsbSheetAudit.strings(p, in, config)))
         )
       )
+      val nameEntries = get(
+        com.tjclp.xl.ooxml.xlsb.Biff12.fold(
+          catalog.main,
+          get(pkg.part(catalog.main)),
+          131,
+          132,
+          Vector.empty[(String, Option[String])]
+        ) { (names, r) =>
+          if r.kind != 39 then Right(names)
+          else
+            for
+              raw <- r.string(9, 255)
+              flags <- r.int(0)
+              scope <- r.int(5)
+              name = if (flags & 32) != 0 && !raw.startsWith("_xlnm.") then "_xlnm." + raw else raw
+            yield names :+ (name -> Option.when(scope >= 0)(scope.toString))
+        }
+      )
+      findings ++= com.tjclp.xl.ooxml.lint.WorkbookLint
+        .definedNameValidityFindings(catalog.main, nameEntries)
       val count = sst.fold(0)(_._1)
       sst.foreach(x => findings ++= x._2)
       val styles = get(pkg.styles(catalog))

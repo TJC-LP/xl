@@ -993,7 +993,14 @@ private[ooxml] def mergeSheetFormatPrElem(
       if existing.isEmpty && (withColOutline \@ "defaultRowHeight").isEmpty then
         setOrRemoveAttr(withColOutline, "defaultRowHeight", Some("15"))
       else withColOutline
-    Some(withRequiredHeight)
+    Some(
+      if existing.isEmpty && baseColumnWidth.isDefined then
+        XmlUtil.elemOrdered(
+          "sheetFormatPr",
+          withRequiredHeight.attributes.asAttrMap.toVector.sortBy(_._1)*
+        )()
+      else withRequiredHeight
+    )
 
 /** Max row/col outline levels of a sheet's domain properties (0 = no outlining) — GH-448. */
 private[ooxml] def sheetOutlineMaxes(sheet: Sheet): (Int, Int) =

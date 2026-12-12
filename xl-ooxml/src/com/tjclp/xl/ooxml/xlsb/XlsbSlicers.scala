@@ -60,14 +60,7 @@ private[xl] object XlsbSlicers:
     uid: Option[String]
   )
 
-  private def text(s: String): String =
-    val escaped = XmlUtil.escapeXstringAttr(s); val out = new StringBuilder()
-    escaped.codePoints().forEachOrdered { cp =>
-      if cp < 32 && cp != 9 && cp != 10 && cp != 13 || cp >= 0xd800 && cp <= 0xdfff || cp >= 0xfffe && cp <= 0xffff
-      then out.append(f"_x${cp}%04X_")
-      else out.appendAll(Character.toChars(cp))
-    }
-    out.result()
+  private def text(s: String): String = XmlUtil.escapeXstringAttr(s)
   private def flag(b: Boolean) = if b then "1" else "0"
   private def key(s: String) = s.toLowerCase(Locale.ROOT)
   private def withUid(e: Elem, uid: Option[String]): Elem = uid.fold(e)(v =>

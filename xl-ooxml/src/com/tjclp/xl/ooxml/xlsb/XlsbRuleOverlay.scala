@@ -295,38 +295,5 @@ private[xl] object XlsbRuleOverlay:
       extras <- add.traverse(XlsbDxfs.write)
       bytes <-
         if extras.isEmpty then Right(source)
-        else
-          for
-            ends <- Biff12.fold(
-              path,
-              source,
-              278,
-              279,
-              (Option.empty[Biff12.Record], Option.empty[Biff12.Record])
-            ) { case ((begin, end), r) =>
-              Right(
-                (if r.kind == 505 then Some(r) else begin, if r.kind == 506 then Some(r) else end)
-              )
-            }
-            start <- ends._1.toRight(XLError.ParseError(path, "missing DXF section"))
-            end <- ends._2.toRight(XLError.ParseError(path, "missing DXF end"))
-            oldCount <- start.int(0)
-            _ <- Either.cond(oldCount == old.size, (), start.invalid("incorrect DXF count"))
-            merged <- render(
-              path,
-              source,
-              Vector(
-                Patch(
-                  start.payloadOffset,
-                  start.payloadOffset + 4,
-                  Biff12Out.encode(_.int(oldCount + extras.size))
-                ),
-                Patch(
-                  end.frameOffset,
-                  end.frameOffset,
-                  Biff12Out.encode(p => extras.foreach(p.record(507, _)))
-                )
-              )
-            )
-          yield merged
+        else PivotDxfTable.append(path, source, extras)
     yield bytes -> (existing ++ add.zipWithIndex.map((d, i) => d -> (old.size + i)))

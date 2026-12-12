@@ -1,5 +1,6 @@
 package com.tjclp.xl.ooxml.xlsb
 
+import com.tjclp.xl.ooxml.OpcPartName
 import scala.annotation.tailrec
 
 import cats.syntax.all.*
@@ -98,12 +99,12 @@ private[xl] object XlsbAnnotationParts:
       keepVml = if oldRefs == newRefs then oldVml.isDefined else vml.contains(vmlPath)
       nextComments =
         if data.isDefined then
-          Some(commentRel.getOrElse(freshRel(rels, XmlUtil.relTypeComments, commentsPath)))
+          Some(commentRel.getOrElse(freshRel(rels, path, XmlUtil.relTypeComments, commentsPath)))
         else None
       withNotes = reconcile(rels, commentRel, nextComments)
       nextVml =
         if keepVml then
-          Some(vmlRel.getOrElse(freshRel(withNotes, XmlUtil.relTypeVmlDrawing, vmlPath)))
+          Some(vmlRel.getOrElse(freshRel(withNotes, path, XmlUtil.relTypeVmlDrawing, vmlPath)))
         else None
       replacements = (marker, nextVml) match
         case (None, Some(rel)) =>
@@ -131,11 +132,16 @@ private[xl] object XlsbAnnotationParts:
       defaults = Option.when(keepVml)("vml" -> XmlUtil.ctVmlDrawing).toList.toMap
     )
 
-  private def freshRel(rels: Relationships, kind: String, path: String): Relationship =
+  private def freshRel(
+    rels: Relationships,
+    owner: String,
+    kind: String,
+    path: String
+  ): Relationship =
     @tailrec def next(i: Int): String =
       val id = s"rIdXlAnnotation$i"
       if rels.findById(id).isDefined then next(i + 1) else id
-    Relationship(next(1), kind, "/" + path)
+    Relationship(next(1), kind, OpcPartName.relative(owner, path))
 
   private def reconcile(
     rels: Relationships,

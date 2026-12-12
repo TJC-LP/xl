@@ -1,6 +1,7 @@
 package com.tjclp.xl.ooxml.xlsb
 
 import java.io.ByteArrayInputStream
+import com.tjclp.xl.ooxml.OpcPartName
 import scala.util.Try
 import scala.xml.{Elem, Node, PrefixedAttribute, UnprefixedAttribute, XML}
 import cats.syntax.all.*
@@ -72,17 +73,33 @@ private[xlsb] object XlsbDrawingOverlay:
           .filter(_.`type` == XmlUtil.relTypeDrawing)
           .toRight(XLError.ParseError(owner, s"missing drawing relationship $id"))
       )
-      oldPath <- sheetRel.traverse(access.resolve(owner, _))
+      donor = cat.drawingDonors.get(owner)
+      oldPath <- donor match
+        case None => sheetRel.traverse(access.resolve(owner, _))
+        case Some((source, _)) =>
+          for
+            original <- access.bytes(source).flatMap(XlsbWorksheetSpans.collect(source, _))
+            id <- original.first(550).traverse(_.string(0, 255))
+            rels <- access.relationships(source)
+            target <- id.traverse(rid =>
+              rels
+                .findById(rid)
+                .filter(_.`type` == XmlUtil.relTypeDrawing)
+                .toRight(XLError.ParseError(source, s"missing drawing relationship $rid"))
+                .flatMap(access.resolve(source, _))
+            )
+          yield target
+      sourceDrawings = donor.fold(before.drawings)(_._2.drawings)
       original <- oldPath.traverse(p => access.bytes(p).flatMap(parse(p, _)))
       sourceRels <- oldPath.traverse(access.relationships).map(_.getOrElse(Relationships.empty))
       srcNodes = original.toList.flatMap(_.child.collect { case e: Elem => e }).toVector
       _ <- Either.cond(
-        srcNodes.size == before.drawings.size,
+        srcNodes.size == sourceDrawings.size,
         (),
         XLError.ParseError(owner, "source drawing anchors differ from original sheet")
       )
-      src = before.drawings.zip(srcNodes).map(source)
-      preliminary = XlsbObjectMatching.assign(before.drawings, after.drawings) {
+      src = sourceDrawings.zip(srcNodes).map(source)
+      preliminary = XlsbObjectMatching.assign(sourceDrawings, after.drawings) {
         case (a: Drawing.Picture, b: Drawing.Picture) =>
           a.anchor == b.anchor || a.image == b.image || a.name.nonEmpty && a.name == b.name
         case (a: Drawing.ChartFrame, b: Drawing.ChartFrame) =>
@@ -93,9 +110,8 @@ private[xlsb] object XlsbDrawingOverlay:
       matches = preliminary.zipWithIndex.map { (found, i) =>
         found.orElse(
           Option.when(
-            before.drawings.size == after.drawings.size && !usedEarlier(i) &&
-              before.drawings(i).ordinal == after.drawings(i).ordinal && !before
-                .drawings(i)
+            sourceDrawings.size == after.drawings.size && !usedEarlier(i) &&
+              sourceDrawings(i).ordinal == after.drawings(i).ordinal && !sourceDrawings(i)
                 .isInstanceOf[Drawing.Preserved]
           )(i)
         )
@@ -109,7 +125,10 @@ private[xlsb] object XlsbDrawingOverlay:
           sourceRels.relationships.toVector
             .traverse { r =>
               if r.targetMode.contains("External") then Right(r)
-              else access.resolve(oldPath.getOrElse(drawPath), r).map(p => r.copy(target = "/" + p))
+              else
+                access
+                  .resolve(oldPath.getOrElse(drawPath), r)
+                  .map(p => r.copy(target = OpcPartName.relative(drawPath, p)))
             }
             .map(Relationships.apply)
         else Right(sourceRels)
@@ -198,9 +217,9 @@ private[xlsb] object XlsbDrawingOverlay:
       case Drawing.Preserved(xml) =>
         XmlSecurity.parseSafe(xml, drawPath).flatMap { n =>
           Either.cond(
-            refs(n).forall(k => s.rels.findById(k).nonEmpty),
+            refs(n).isEmpty,
             s.copy(nodes = s.nodes :+ n),
-            XLError.InvalidWorkbook("new drawing contains an unresolved relationship")
+            XLError.InvalidWorkbook("a new preserved drawing anchor needs its source relationships")
           )
         }
       case pic: Drawing.Picture =>
@@ -209,7 +228,11 @@ private[xlsb] object XlsbDrawingOverlay:
           case Some(existing) => (s, existing)
           case None =>
             val part = uniquePath("xl/media/image", "." + pic.image.format.extension, allocated)
-            val r = Relationship(relId(s.rels), XmlUtil.relTypeImage, "/" + part)
+            val r = Relationship(
+              relId(s.rels),
+              XmlUtil.relTypeImage,
+              OpcPartName.relative(drawPath, part)
+            )
             (
               s.copy(
                 parts = s.parts.updated(part, pic.image.bytes.toArray),
@@ -247,11 +270,35 @@ private[xlsb] object XlsbDrawingOverlay:
           relation =
             previousRel
               .filter(_ => direct || unchanged)
-              .getOrElse(Relationship(relId(s.rels), XmlUtil.relTypeChart, "/" + part))
+              .getOrElse(
+                Relationship(
+                  relId(s.rels),
+                  XmlUtil.relTypeChart,
+                  OpcPartName.relative(drawPath, part)
+                )
+              )
+          forkedRels <- srcPath.filter(_ != part).filter(access.hasRelationships).traverse {
+            previous =>
+              access
+                .relationships(previous)
+                .flatMap(rs =>
+                  rs.relationships.toVector.traverse { r =>
+                    if r.targetMode.contains("External") || r.target.startsWith("#") then Right(r)
+                    else
+                      val (path, fragment) = r.target.span(_ != '#')
+                      access
+                        .resolve(previous, r.copy(target = path))
+                        .map(target =>
+                          r.copy(target = OpcPartName.relative(part, target) + fragment)
+                        )
+                  }
+                )
+                .map(rs => relsPath(part) -> xmlBytes(Relationships(rs).toXml))
+          }
           n <- anchor(ch, old, relation.id, id)
         yield s.copy(
           nodes = s.nodes :+ n,
-          parts = s.parts ++ chart.map(x => part -> xmlBytes(x)).toList,
+          parts = s.parts ++ chart.map(x => part -> xmlBytes(x)).toList ++ forkedRels.toList,
           rels =
             if previousRel.contains(relation) then s.rels
             else Relationships(s.rels.relationships :+ relation),
@@ -358,9 +405,15 @@ private[xlsb] object XlsbDrawingOverlay:
   ): XLResult[Plan] =
     val exists = s.nodes.nonEmpty
     val relation = Option.when(exists)(
-      sheetRel.fold(Relationship(relId(in.relationships), XmlUtil.relTypeDrawing, "/" + outPath)) {
-        r =>
-          if oldPath.contains(outPath) then r else r.copy(target = "/" + outPath)
+      sheetRel.fold(
+        Relationship(
+          relId(in.relationships),
+          XmlUtil.relTypeDrawing,
+          OpcPartName.relative(owner, outPath)
+        )
+      ) { r =>
+        if oldPath.contains(outPath) then r
+        else r.copy(target = OpcPartName.relative(owner, outPath))
       }
     )
     val marker = sheet.first(550)

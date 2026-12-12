@@ -31,6 +31,8 @@ import com.tjclp.xl.{*, given}
   println(s"Created /tmp/q1-report.xlsx with ${report.cellCount} cells")
 ```
 
+On the development branch, XL also reads, edits, streams and writes Excel binary workbooks (`.xlsb`). The conversion API reports workbook features it cannot carry across formats. [XLSB support](docs/reference/xlsb.md) · [Conversion and fidelity](docs/reference/xlsb-conversion.md)
+
 ## Table of Contents
 
 - [Why XL?](#why-xl)

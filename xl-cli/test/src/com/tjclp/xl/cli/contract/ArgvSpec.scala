@@ -1028,3 +1028,33 @@ class ArgvSpec extends CatsEffectSuite with ScalaCheckSuite:
       assertEquals(envelope("error")("code"), ujson.Str("USAGE"))
       assertEquals(envelope("error")("message"), ujson.Str("schema does not take --max-size"))
   }
+
+  test("XLSB lint applies the selected input limit in both CLI modes") {
+    import com.tjclp.xl.ooxml.TestFixtures
+    import com.tjclp.xl.ooxml.xlsb.{Biff12, Biff12Out}
+    val input = TestFixtures.copyToTemp("poi-sample.xlsb")
+    for
+      _ <- IO.blocking {
+        scala.util.Using.resource(java.nio.file.FileSystems.newFileSystem(input)) { fs =>
+          val path = fs.getPath("/xl/worksheets/sheet1.bin")
+          val orig = Files.readAllBytes(path)
+          val end = Biff12
+            .fold("sheet", orig, 129, 130, 0)((i, r) =>
+              Right(if r.kind == 130 then r.frameOffset else i)
+            )
+            .fold(e => fail(e.message), identity)
+          val padding = Biff12Out.encode { w =>
+            w.record(35, Biff12Out.encode(_.int(14)))
+            w.record(12000, new Array[Byte](1100000)); w.record(36)
+          }
+          Files.write(path, orig.take(end) ++ padding ++ orig.drop(end))
+        }
+      }
+      limited <- CliHarness.run("--max-size", "1", "-f", input.toString, "lint")
+      unlimited <- CliHarness.run("--max-size", "0", "-f", input.toString, "lint")
+      stream <- CliHarness.run("--max-size", "0", "--stream", "-f", input.toString, "lint")
+    yield
+      assert(limited.exit != 0)
+      assertEquals(unlimited.exit, 0, unlimited.stderr)
+      assertEquals(stream.exit, 0, stream.stderr)
+  }

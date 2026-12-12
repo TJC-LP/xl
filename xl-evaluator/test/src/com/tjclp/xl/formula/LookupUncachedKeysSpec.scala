@@ -220,8 +220,8 @@ class LookupUncachedKeysSpec extends FunSuite:
   }
 
   test("each way a cycle fails without a placement is recognised as a cycle failure") {
-    // Evaluator.isCycleFailure matches the messages of four raise sites; a rewording that loses
-    // the match would turn a cyclic result cell's #VALUE! into a hard failure, so pin each site
+    // Evaluator.isCycleFailure reads the marker each raise site sets (#751); a site that lost it
+    // would turn a cyclic result cell's #VALUE! into a hard failure, so pin each site
     def failure(result: Either[EvalError, Any], site: String): EvalError =
       result.fold(identity, value => fail(s"$site: expected a failure, got $value"))
     // cells reading each other: the re-entry guard (#829), the depth guard behind it
@@ -245,6 +245,29 @@ class LookupUncachedKeysSpec extends FunSuite:
     val broken = column.put(ref"A9", CellValue.Formula("=NOSUCHFN(1)"))
     val unknown = failure(evalRaw(broken, "=A9"), "unknown function")
     assert(!Evaluator.isCycleFailure(unknown), unknown.toString)
+  }
+
+  test("a cycle failure is classified by its marker, never by its message (#751)") {
+    // the message of each raise site, carried with no marker, is not a cycle failure
+    val messages = List(
+      "Circular reference through T!A1: the cell is read again while its own evaluation is in progress",
+      "Cross-sheet formula recursion depth exceeded (max: 100). Possible circular reference.",
+      "Spill reference recursion depth exceeded (max: 100). Possible circular reference through A1#.",
+      "Defined name cycle detected while resolving 'ping'."
+    )
+    messages.foreach { message =>
+      assert(!Evaluator.isCycleFailure(EvalError.EvalFailed(message, None)), message)
+      assert(!Evaluator.isDynamicCycle(EvalError.EvalFailed(message, None)), message)
+    }
+    // and a marked failure is one whatever its wording
+    EvalError.CycleKind.values.foreach { kind =>
+      val reworded = EvalError.EvalFailed("reworded", Some("wrapped"), Some(kind))
+      assert(Evaluator.isCycleFailure(reworded), kind.toString)
+      assertEquals(Evaluator.isDynamicCycle(reworded), kind == EvalError.CycleKind.Reentry)
+    }
+    // each raise site sets its own kind
+    val cells = evalRaw(cyclic, "=A1").left.toOption
+    assert(cells.exists(Evaluator.isDynamicCycle), cells.toString)
   }
 
   test("XLOOKUP evaluates an uncached formula in its return cell, as VLOOKUP does (#742)") {

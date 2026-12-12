@@ -47,6 +47,27 @@ private[xl] object PivotDxfTable:
               )
           case None => Right(s)
       }
+  def append(
+    path: String,
+    target: Array[Byte],
+    extras: Vector[Array[Byte]]
+  ): XLResult[Array[Byte]] =
+    binary(path, target).map(append(target, _, extras))
+
+  private def append(target: Array[Byte], s: Bin, extras: Vector[Array[Byte]]): Array[Byte] =
+    val added =
+      Biff12Out.encode(o => extras.foreach(o.record(507, _)))
+    val begin = Biff12Out.encode(_.record(505, Biff12Out.encode(_.int(s.rows.size + extras.size))))
+    (s.begin, s.end) match
+      case (Some(start), Some(end)) =>
+        target.take(start.frameOffset) ++ begin ++ target.slice(
+          start.endOffset,
+          end.frameOffset
+        ) ++ added ++ target.drop(end.frameOffset)
+      case _ =>
+        target.take(s.insert) ++ begin ++ added ++ Biff12Out.encode(_.record(506)) ++ target
+          .drop(s.insert)
+
   private def xml(path: String, data: Array[Byte]) =
     XmlSecurity.parseSafe(new String(data, UTF_8), path)
   private def kids(e: Elem) = e.child.collect { case x: Elem => x }.toVector
@@ -149,18 +170,7 @@ private[xl] object PivotDxfTable:
       val n = base + imported.size
       stream match
         case Some(s) =>
-          val added =
-            Biff12Out.encode(o => imported.valuesIterator.foreach(v => o.record(507, v._3)))
-          val begin = Biff12Out.encode(_.record(505, Biff12Out.encode(_.int(n))))
-          (s.begin, s.end) match
-            case (Some(start), Some(end)) =>
-              target.take(start.frameOffset) ++ begin ++ target.slice(
-                start.endOffset,
-                end.frameOffset
-              ) ++ added ++ target.drop(end.frameOffset)
-            case _ =>
-              target.take(s.insert) ++ begin ++ added ++ Biff12Out.encode(_.record(506)) ++ target
-                .drop(s.insert)
+          append(target, s, imported.valuesIterator.map(_._3).toVector)
         case None =>
           val root = book.toList(0)
           val existing = kids(root).find(_.label == "dxfs")

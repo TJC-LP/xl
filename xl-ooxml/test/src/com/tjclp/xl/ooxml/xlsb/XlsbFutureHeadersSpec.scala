@@ -274,3 +274,21 @@ class XlsbFutureHeadersSpec extends FunSuite:
     assertEquals(fields.formulas(0).parsed, expected.toVector)
     assertEquals(result.payloadBytes.drop(fields.dataOffset).toVector, tail.toVector)
   }
+
+  test("Excel revision UIDs inside a future block keep their opaque GUID bytes") {
+    val in = wrap(0, 3072, Array.tabulate[Byte](16)(i => (2 * i + 1).toByte))
+    val retained = ok(XlsbFutureHeaders.retained("sheet", in, in))
+    val out = ok(
+      XlsbFutureHeaders(
+        "sheet",
+        in,
+        Some("Data"),
+        edit,
+        ctx,
+        Set.empty,
+        worksheet = true,
+        retained = Some(retained)
+      )
+    )
+    assertEquals(out.toVector, in.toVector)
+  }
