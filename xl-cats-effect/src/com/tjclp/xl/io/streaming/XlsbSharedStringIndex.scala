@@ -27,7 +27,7 @@ import com.tjclp.xl.styles.font.Font
 /**
  * A random-access BrtSSTItem table backed by two managed spill files. Acquiring its resource
  * validates every item once. A lookup reads one 64-bit offset pair and the corresponding RichStr.
- * The cache retains at most 64 small entries across all rows and worksheets.
+ * The cache retains at most 256 small entries and two fixed-size read buffers.
  */
 private[xl] final class XlsbSharedStringIndex private (
   path: String,
@@ -39,7 +39,9 @@ private[xl] final class XlsbSharedStringIndex private (
   runProperties: Vector[Option[String]]
 ):
   private final case class Cached(key: Int, value: CellValue)
-  private val cache = new AtomicReferenceArray[Cached](64)
+  private val cache = new AtomicReferenceArray[Cached](256)
+  private val offsets = new XlsbSharedStringIndex.Window(index)
+  private val records = new XlsbSharedStringIndex.Window(payload)
 
   /**
    * Called in the streaming scanner's blocking region. An invalid SST index is reported by the cell
@@ -51,22 +53,18 @@ private[xl] final class XlsbSharedStringIndex private (
   def read(i: Int): XLResult[Option[CellValue]] =
     if i < 0 || i >= size then Right(None)
     else
-      Option(cache.get(i & 63)).filter(_.key == i) match
+      val slot = i & (cache.length() - 1)
+      Option(cache.get(slot)).filter(_.key == i) match
         case Some(hit) => Right(Some(hit.value))
         case None =>
           try
             val data = synchronized {
-              index.seek(8L * i)
-              val start = index.readLong()
-              val end = index.readLong()
+              val start = offsets.long(8L * i)
+              val end = offsets.long(8L * i + 8)
               val n = end - start
               if start < 0 || n < 0 || n >= (1L << 28) then
                 Left(XLError.IOError(s"invalid shared-string spill index $i in $path"))
-              else
-                val bytes = new Array[Byte](n.toInt)
-                payload.seek(start)
-                payload.readFully(bytes)
-                Right(bytes)
+              else Right(records.copy(start, n.toInt))
             }
             data.flatMap { bytes =>
               val name = s"$path string $i"
@@ -79,13 +77,47 @@ private[xl] final class XlsbSharedStringIndex private (
                 bytes.length
               )
               XlsbRichString.read(r, 0, fonts, limit, runProperties).map { decoded =>
-                if bytes.length <= 16384 then cache.set(i & 63, Cached(i, decoded.value))
+                if bytes.length <= 4096 then cache.set(slot, Cached(i, decoded.value))
                 Some(decoded.value)
               }
             }
           catch case NonFatal(e) => Left(XlsbSharedStringIndex.error(e))
 
 private[xl] object XlsbSharedStringIndex:
+  /**
+   * Read ahead on the immutable spill files, so sequential lookups share a single bulk read. All
+   * access is under the index lock and only private copies escape to concurrent decoders.
+   */
+  private final class Window(file: RandomAccessFile):
+    private val bytes = new Array[Byte](16384)
+    private val view = ByteBuffer.wrap(bytes)
+    private var start = 0L
+    private var length = 0
+
+    private def locate(at: Long, n: Int): Int =
+      if at < start || at - start > length - n then
+        // A distant random seek should not pay for a full buffer until the reads go sequential.
+        val request = if at >= start && at - start <= length then bytes.length else n.max(512)
+        file.seek(at)
+        length = 0
+        val got = file.read(bytes, 0, request).max(0)
+        if got < n then file.readFully(bytes, got, n - got)
+        start = at
+        length = got.max(n)
+      (at - start).toInt
+
+    def long(at: Long): Long = view.getLong(locate(at, 8))
+
+    def copy(at: Long, n: Int): Array[Byte] =
+      if n > bytes.length then
+        val result = new Array[Byte](n)
+        file.seek(at)
+        file.readFully(result)
+        result
+      else
+        val i = locate(at, n)
+        java.util.Arrays.copyOfRange(bytes, i, i + n)
+
   private def error(e: Throwable): XLError = e match
     case e: XLException => e.error
     case e: ZipEntryGuard.LimitExceeded => e.error
@@ -154,7 +186,7 @@ private[xl] object XlsbSharedStringIndex:
         case None => break(Left(XLError.ParseError(path, "incomplete binary shared-string table")))
         case Some(h) if h.kind == 159 =>
           if h.size != 8 then break(Left(in.invalid(h.offset, "invalid shared-string header size")))
-          val r = requireRight(in.read(h))
+          val r = requireRight(in.readTransient(h))
           val total = requireRight(r.int(0))
           expected = requireRight(r.int(4))
           if total < 0 || expected < 0 then break(Left(r.invalid("invalid shared-string count")))
@@ -167,7 +199,7 @@ private[xl] object XlsbSharedStringIndex:
           break(Right(count))
         case Some(h) if h.kind == 19 =>
           if count >= expected then break(Left(in.invalid(h.offset, "too many SST items")))
-          val r = requireRight(in.read(h))
+          val r = requireRight(in.readTransient(h))
           requireRight(XlsbRichString.read(r, 0, fonts, config.maxStringLength))
           index.writeLong(offset)
           out.write(r.payloadBytes)

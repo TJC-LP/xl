@@ -120,6 +120,76 @@ class StreamingSourceSpec extends CatsEffectSuite:
       }
   }
 
+  test("dense gaps stream in bounded chunks and resume at the next occupied row") {
+    val window = CellRange(ref"A1", ref"Z1000")
+    val last = RowData(1000, Map(25 -> CellValue.Number(42)))
+    StreamingSource
+      .dense(Stream.emit(last), sheet, window, WorkbookStyles.default)
+      .chunks
+      .map(chunk => (chunk.size, chunk.last.flatMap(_.lastOption)))
+      .compile
+      .toVector
+      .map { chunks =>
+        assertEquals(chunks.map(_._1).sum, 1000)
+        assert(chunks.forall(_._1 * window.width <= 4096))
+        assertEquals(chunks.lastOption.flatMap(_._2).map(_.value), Some(CellValue.Number(42)))
+      }
+  }
+
+  test("numeric folds visit stored numbers and caches in order across gaps and duplicate rows") {
+    val rows: Stream[IO, RowData] =
+      Stream.emits(
+        Vector(
+          RowData(1, Map(1 -> CellValue.Number(-1))),
+          RowData(
+            2,
+            Map(
+              4 -> CellValue.Number(5),
+              2 -> CellValue.Formula("1+2", Some(CellValue.Number(3))),
+              0 -> CellValue.Number(-2),
+              3 -> CellValue.Text("4"),
+              1 -> CellValue.Number(2)
+            )
+          ),
+          RowData(2, Map(1 -> CellValue.Number(-3))),
+          RowData(21, Map.empty),
+          RowData(21, Map(1 -> CellValue.Number(-4))),
+          RowData(20, Map(1 -> CellValue.Number(-5))),
+          RowData(
+            900000,
+            Map(
+              1 -> CellValue.Formula("6"),
+              2 -> CellValue.Formula("7", Some(CellValue.Text("7"))),
+              3 -> CellValue.Number(8)
+            )
+          ),
+          RowData(900001, Map(1 -> CellValue.Number(-6)))
+        )
+      ) ++ Stream.raiseError[IO](new IllegalStateException("pulled past the window"))
+    def numbers(window: CellRange) =
+      StreamingSource.foldNumbers(rows, window, Vector.empty[BigDecimal])(_ :+ _)
+    for
+      narrow <- numbers(CellRange(ref"B2", ref"D900000"))
+      wide <- numbers(CellRange(ref"B2", ref"XFD900000"))
+    yield
+      assertEquals(narrow, Vector[BigDecimal](2, 3, 8))
+      assertEquals(wide, Vector[BigDecimal](2, 3, 5, 8))
+  }
+
+  test("numeric scans report the same style failure as dense reads") {
+    val failure = new IllegalArgumentException("bad styles")
+    val excel = new ExcelIO[IO](_ => IO.unit):
+      override def loadStyles(path: Path): IO[WorkbookStyles] = IO.raiseError(failure)
+    val window = CellRange(ref"A1", ref"A5")
+    for
+      source <- StreamingSource(Paths.get("unused.xlsx"), excel, ReaderConfig())
+      dense <- source.rows(sheet, window).compile.drain.attempt
+      numeric <- source.foldNumbers(sheet, window, BigDecimal(0))(_ + _).attempt
+    yield
+      assertEquals(dense.left.toOption, Some(failure))
+      assertEquals(numeric.left.toOption, dense.left.toOption)
+  }
+
   test("binary CLI sources use the spill-backed lookup for rows, occupied and details") {
     val path = com.tjclp.xl.ooxml.TestFixtures.copyToTemp("poi-sample.xlsb")
     val excel = new ExcelIO[IO](_ => IO.unit):

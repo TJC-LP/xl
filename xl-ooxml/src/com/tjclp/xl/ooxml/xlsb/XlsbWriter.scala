@@ -1,6 +1,7 @@
 package com.tjclp.xl.ooxml.xlsb
 
 import java.io.ByteArrayOutputStream
+import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.charset.StandardCharsets
 import java.time.LocalDateTime
 import java.util.Locale
@@ -403,10 +404,7 @@ object XlsbWriter:
         val cells = Vector.newBuilder[Cell]
         while all.hasNext && all.head.row.index0 == row do cells += all.next()
         val batch = groupRows.cells(row, cells.result()).fold(e => break(Left(e)), identity)
-        val spans =
-          batch.groupBy(_._1.col.index0 / 1024).toVector.sortBy(_._1).map { (_, segment) =>
-            segment(0)._1.col.index0 -> segment(segment.size - 1)._1.col.index0
-          }
+        val spans = rowSpans(batch)
         val hdr =
           XlsbSheetLayout.rowHeader(sheet, row, spans, styleIds).fold(e => break(Left(e)), identity)
         out.record(0, hdr)
@@ -471,6 +469,29 @@ object XlsbWriter:
       out.record(130)
     })
 
+  /** Both writers supply column-ordered rows. BrtRowHdr needs one span per 1024-column block. */
+  private[xl] def rowSpans(
+    batch: Vector[(Cell, Option[XlsbFormulaGroups.Group])]
+  ): Vector[(Int, Int)] =
+    if batch.isEmpty then Vector.empty
+    else
+      val first = batch(0)._1.col.index0
+      val last = batch(batch.size - 1)._1.col.index0
+      if first / 1024 == last / 1024 then Vector(first -> last)
+      else
+        val spans = Vector.newBuilder[(Int, Int)]
+        @scala.annotation.tailrec
+        def scan(i: Int, low: Int, high: Int): Unit =
+          if i == batch.size then spans += low -> high
+          else
+            val col = batch(i)._1.col.index0
+            if col / 1024 == low / 1024 then scan(i + 1, low, col)
+            else
+              spans += low -> high
+              scan(i + 1, col, col)
+        scan(1, first, first)
+        spans.result()
+
   private[xlsb] val errorCodes = Map(
     CellError.Null -> 0,
     CellError.Div0 -> 7,
@@ -514,7 +535,7 @@ object XlsbWriter:
     date1904: Boolean
   ): XLResult[Unit] =
     styles.xf(c, sheet, ids).flatMap { xf =>
-      val header = Biff12Out.encode { p => p.int(c.col.index0); p.int(xf) }
+      def header = Biff12Out.encode { p => p.int(c.col.index0); p.int(xf) }
       group match
         case Some(g) =>
           val master = c.ref == g.range.start
@@ -542,7 +563,10 @@ object XlsbWriter:
               sst
                 .indexOf(c.value, styles.baseFont(xf))
                 .toRight(XLError.InvalidWorkbook(s"missing shared string at ${c.toA1}"))
-                .map(i => out.record(7, Biff12Out.encode { p => p.bytes(header); p.int(i) }))
+                .map { i =>
+                  out.cellHeader(7, c.col.index0, xf, 4)
+                  out.int(i)
+                }
             case CellValue.Formula(_, cache, d: com.tjclp.xl.cells.FormulaKind.DataTable)
                 if c.ref != d.ref.start =>
               cachedScalarRecord(cache.getOrElse(CellValue.Empty), header, date1904).map(out.bytes)
@@ -550,7 +574,7 @@ object XlsbWriter:
               XlsbCalculation
                 .formulaRecord(f, c.ref, header, formulaContext, date1904)
                 .map(out.bytes)
-            case _ => encodeLiteral(c.value, header, date1904, c.toA1).map(out.bytes)
+            case _ => writeLiteral(out, c.value, c.col.index0, xf, date1904, c.toA1)
     }
 
   private def encodeLiteral(
@@ -559,36 +583,45 @@ object XlsbWriter:
     date1904: Boolean,
     location: String,
     cached: Boolean = false
-  ): XLResult[Array[Byte]] =
-    def emit(kind: Int)(fields: Biff12Out => Unit): XLResult[Array[Byte]] =
-      Right(
-        Biff12Out.encode(
-          _.record(
-            kind,
-            Biff12Out.encode { p =>
-              p.bytes(header)
-              fields(p)
-            }
-          )
-        )
-      )
+  ): XLResult[Array[Byte]] = boundary:
     if header.length != 8 then
       Left(XLError.InvalidWorkbook("an XLSB Cell header must be eight bytes"))
     else
-      value match
-        case CellValue.Empty => emit(1)(_ => ())
-        case CellValue.Bool(b) => emit(4)(_.byte(if b then 1 else 0))
-        case CellValue.Error(e) =>
-          errorCodes.get(e).toRight(unsupported(e.toExcel)).flatMap(code => emit(3)(_.byte(code)))
-        case CellValue.Number(n) =>
-          val number =
-            if cached then XlsbNumber.nearest(n, location).map(_.value)
-            else XlsbNumber.exact(n, location)
-          number.flatMap(d => emit(5)(_.double(d)))
-        case CellValue.Text(s) if s.length > 32767 =>
-          Left(XLError.InvalidWorkbook(s"$location exceeds 32767 UTF-16 code units"))
-        case CellValue.Text(s) => emit(6)(_.wideString(s))
-        case CellValue.DateTime(dt) =>
-          emit(5)(_.double(CellValue.dateTimeToExcelSerial(dt, date1904)))
-        case _: CellValue.Formula => Left(unsupported(s"formula at $location"))
-        case _: CellValue.RichText => Left(unsupported(s"rich text at $location"))
+      // The second word includes all flags as well as the 24-bit style ID.
+      val h = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+      Right(Biff12Out.encode { out =>
+        writeLiteral(out, value, h.getInt(0), h.getInt(4), date1904, location, cached).left
+          .foreach(e => break(Left(e)))
+      })
+
+  /** Validate before writing directly into the caller's BIFF12 buffer. */
+  private[xl] def writeLiteral(
+    out: Biff12Out,
+    value: CellValue,
+    col: Int,
+    xf: Int,
+    date1904: Boolean,
+    location: String = "XLSB cell",
+    cached: Boolean = false
+  ): XLResult[Unit] =
+    def emit(kind: Int, size: Int)(fields: Biff12Out => Unit): XLResult[Unit] =
+      out.cellHeader(kind, col, xf, size)
+      fields(out)
+      Right(())
+    value match
+      case CellValue.Empty => emit(1, 0)(_ => ())
+      case CellValue.Bool(b) => emit(4, 1)(_.byte(if b then 1 else 0))
+      case CellValue.Error(e) =>
+        errorCodes.get(e).toRight(unsupported(e.toExcel)).flatMap(code => emit(3, 1)(_.byte(code)))
+      case CellValue.Number(n) =>
+        val number =
+          if cached then XlsbNumber.nearest(n, location).map(_.value)
+          else XlsbNumber.exact(n, location)
+        number.flatMap(d => emit(5, 8)(_.double(d)))
+      case CellValue.Text(s) if s.length > 32767 =>
+        Left(XLError.InvalidWorkbook(s"$location exceeds 32767 UTF-16 code units"))
+      case CellValue.Text(s) => emit(6, 4 + 2 * s.length)(_.wideString(s))
+      case CellValue.DateTime(dt) =>
+        emit(5, 8)(_.double(CellValue.dateTimeToExcelSerial(dt, date1904)))
+      case _: CellValue.Formula => Left(unsupported(s"formula at $location"))
+      case _: CellValue.RichText => Left(unsupported(s"rich text at $location"))

@@ -7,7 +7,6 @@ import cats.syntax.all.*
 import fs2.Stream
 
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, SheetName}
-import com.tjclp.xl.cells.CellValue
 import com.tjclp.xl.cli.{FilterFormat, ViewFormat}
 import com.tjclp.xl.cli.contract.{
   CliError,
@@ -586,15 +585,7 @@ object Reads:
       // the label is the span as asked (`B:B`); the scan covers its used rows only (GH-641)
       label = Resolve.rangeLabel(spelled)
       range <- clampSpan(source, sheet, spelled)
-      acc <- source
-        .rows(sheet, range)
-        .flatMap(Stream.emits)
-        .collect { record =>
-          record.value match
-            case CellValue.Number(n) => n
-        }
-        .compile
-        .fold(StatsAcc(0, BigDecimal(0), None, None))(_.add(_))
+      acc <- source.foldNumbers(sheet, range, StatsAcc(0, BigDecimal(0), None, None))(_.add(_))
       _ <- warn(Warning(WarningCode.NO_NUMERIC_VALUES, s"No numeric values in range $label"))
         .whenA(acc.count == 0)
     yield

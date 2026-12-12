@@ -13,6 +13,7 @@ import com.tjclp.xl.ooxml.{
   FormulaKindCodec,
   SharedStringIndex,
   SharedStrings,
+  SSTEntry,
   XmlSecurity,
   XmlUtil
 }
@@ -25,13 +26,15 @@ import com.tjclp.xl.ooxml.{FormulaStorage, SharedFormula}
  * SAX-based streaming XML reader for maximum performance.
  *
  * Uses javax.xml.parsers.SAXParser (native Java parser) instead of fs2-data-xml for 3-4x speedup.
- * Emits rows in chunks (default 1024) to minimize queue synchronization overhead.
+ * Emits the first row immediately and grows batches up to 1024 rows to amortize queue handoffs.
  */
 object SaxStreamingReader:
   // Chunk size for batching rows - reduces queue operations from N to N/chunkSize
   private val chunkSize = 1024
-  // Queue capacity in chunks (not rows)
-  private val queueCapacity = 16
+  // Bound read-ahead on wide sheets too. A single row is never split.
+  private val cellsPerChunk = 8192
+  private val charactersPerChunk = 256 * 1024
+  private val queueCapacity = 4
 
   private sealed trait ChunkEvent
   private object ChunkEvent:
@@ -69,11 +72,18 @@ object SaxStreamingReader:
     colBounds: Option[(Int, Int)],
     cellMetadata: CellMetadataIndex = CellMetadataIndex.empty
   ): Stream[F, RowData] =
-    parseWorksheetWithRuby(stream, sst, rowBounds, colBounds, cellMetadata, identity)
+    parseWorksheetWithRuby(
+      stream,
+      sst.fold(Vector.empty[SSTEntry])(_.strings),
+      rowBounds,
+      colBounds,
+      cellMetadata,
+      identity
+    )
 
   private[xl] def parseWorksheetWithRuby[F[_]: Sync](
     stream: InputStream,
-    sst: Option[SharedStrings],
+    sst: Vector[SSTEntry],
     rowBounds: Option[(Int, Int)],
     colBounds: Option[(Int, Int)],
     cellMetadata: CellMetadataIndex,
@@ -123,9 +133,10 @@ object SaxStreamingReader:
           .flatten
       }
 
+  @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private def runParser(
     stream: InputStream,
-    sst: Option[SharedStrings],
+    sst: Vector[SSTEntry],
     rowBounds: Option[(Int, Int)],
     colBounds: Option[(Int, Int)],
     cellMetadata: CellMetadataIndex,
@@ -133,7 +144,11 @@ object SaxStreamingReader:
     cancelled: AtomicBoolean,
     resolveRuby: com.tjclp.xl.richtext.RichText => com.tjclp.xl.richtext.RichText
   ): Unit =
-    val rowBuffer = mutable.ArrayBuffer[RowData]()
+    val rowBuffer = mutable.ArrayBuffer.empty[RowData]
+    var bufferedCells = 0
+    var bufferedCharacters = 0L
+    // Publish the first row promptly, then grow batches to amortize the blocking handoff.
+    var batchSize = 1
 
     def flushBuffer(): Unit =
       if rowBuffer.nonEmpty then
@@ -144,11 +159,17 @@ object SaxStreamingReader:
             Thread.currentThread().interrupt()
             throw new AbortParsing
         rowBuffer.clear()
+        bufferedCells = 0
+        bufferedCharacters = 0L
+        batchSize = (batchSize * 2).min(chunkSize)
 
-    def emitRow(row: RowData): Unit =
+    def emitRow(row: RowData, characters: Long): Unit =
       if cancelled.get then throw new AbortParsing
       rowBuffer += row
-      if rowBuffer.size >= chunkSize then flushBuffer()
+      bufferedCells += row.cells.size
+      bufferedCharacters += characters
+      if rowBuffer.size >= batchSize || bufferedCells >= cellsPerChunk || bufferedCharacters >= charactersPerChunk
+      then flushBuffer()
 
     try
       // GH-350: shared XXE hardening + benign-doctype strip, matching the in-memory parseSafe path
@@ -163,17 +184,14 @@ object SaxStreamingReader:
           cancelled,
           resolveRuby
         )
-      parser.parse(InputSource(XmlSecurity.stripLeadingDoctypeStream(stream)), handler)
-      // Flush any remaining rows
+      // Reaching the range end is normal completion. Keep the final flush inside
+      // the outer cancellation handler, since the consumer may stop while it blocks.
+      try parser.parse(InputSource(XmlSecurity.stripLeadingDoctypeStream(stream)), handler)
+      catch case _: AbortParsing if !cancelled.get => ()
       flushBuffer()
       queue.put(ChunkEvent.End)
     catch
-      case _: AbortParsing =>
-        if !cancelled.get then
-          try
-            flushBuffer()
-            queue.put(ChunkEvent.End)
-          catch case _: InterruptedException => Thread.currentThread().interrupt()
+      case _: AbortParsing => ()
       case _: InterruptedException =>
         Thread.currentThread().interrupt()
         ()
@@ -187,28 +205,31 @@ object SaxStreamingReader:
    * Maintains mutable state machine for current row/cell being parsed. Emits completed RowData when
    * </row> is encountered.
    */
-  @SuppressWarnings(Array("org.wartremover.warts.Var"))
+  @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
   private class WorksheetHandler(
-    sst: Option[SharedStrings],
+    sst: Vector[SSTEntry],
     rowBounds: Option[(Int, Int)],
     colBounds: Option[(Int, Int)],
     cellMetadata: CellMetadataIndex,
-    emitRow: RowData => Unit,
+    emitRow: (RowData, Long) => Unit,
     cancelled: AtomicBoolean,
     resolveRuby: com.tjclp.xl.richtext.RichText => com.tjclp.xl.richtext.RichText
   ) extends DefaultHandler:
     // Mutable state for current parsing context
     var currentRowIndex: Int = 0
-    var currentRowCells: mutable.Map[Int, CellValue] = mutable.Map.empty
-    var currentRowStyles: mutable.Map[Int, Int] = mutable.Map.empty
+    private var rowCharacters = 0L
+    private val currentRowCells = Map.newBuilder[Int, CellValue]
+    private val currentRowStyles = Map.newBuilder[Int, Int]
     var inRow = false
     var skipRow = false
 
     // Current cell state
-    var currentCellRef: Option[String] = None
+    private var currentCellRef = ""
     var currentCellARef: Option[ARef] = None
-    var currentCellType: Option[String] = None
-    var currentCellColIdx: Option[Int] = None
+    private var currentCellType = ""
+    private var currentCellColIdx = 0
+    private val firstCol = colBounds.fold(Int.MinValue)(_._1)
+    private val lastCol = colBounds.fold(Int.MaxValue)(_._2)
     var currentCellStyleId: Option[Int] = None
     // GH-714: the cell's raw `cm` (resolved through the metadata index)
     var currentCellMetadata: Option[String] = None
@@ -220,7 +241,7 @@ object SaxStreamingReader:
     var inInlineRun = false
     var sawInlineRun = false
     var inTextElement = false
-    var cachedValue: Option[String] = None
+    var cachedValue: CellValue = CellValue.Empty
     var formulaText: Option[String] = None
     var formulaType: Option[String] = None
     var sharedFormulaIndex: Option[SharedFormula.Index] = None
@@ -240,7 +261,13 @@ object SaxStreamingReader:
     val sharedFormulaMasters: mutable.Map[SharedFormula.Index, SharedFormula.Master] =
       mutable.Map.empty
 
-    // Check cancelled less frequently - every 10k elements
+    // Evict only groups whose row-major end has passed. Scanning all live masters for
+    // every cell makes a sheet full of shared formula columns quadratic in its width.
+    private val expirations = mutable.PriorityQueue.empty[(Long, SharedFormula.Index)](using
+      Ordering.by[(Long, SharedFormula.Index), Long](_._1).reverse
+    )
+
+    // Check cancelled periodically, including while scanning skipped rows.
     private var elementCount = 0
     private def maybeCheckCancelled(): Unit =
       elementCount += 1
@@ -264,40 +291,54 @@ object SaxStreamingReader:
             case Some((startRow, endRow)) if currentRowIndex < startRow => true
             case Some((_, endRow)) if currentRowIndex > endRow => throw new AbortParsing
             case _ => false
-          currentRowCells = mutable.Map.empty
-          currentRowStyles = mutable.Map.empty
+          rowCharacters = 0L
+          currentRowCells.clear()
+          currentRowStyles.clear()
           inRow = true
 
         case "c" =>
-          currentCellRef = Option(attributes.getValue("r"))
-          currentCellARef = currentCellRef.flatMap(ARef.parse(_).toOption)
-          currentCellARef.foreach(evictExpiredSharedMasters)
-          currentCellType = Option(attributes.getValue("t"))
-          currentCellStyleId = Option(attributes.getValue("s")).flatMap(_.toIntOption)
-          currentCellMetadata = Option(attributes.getValue("cm"))
-          currentCellColIdx = currentCellRef.flatMap(parseCellColumn)
-          skipCell = skipRow || colBounds.exists { case (startCol, endCol) =>
-            currentCellColIdx.forall(colIdx => colIdx < startCol || colIdx > endCol)
-          }
-          valueText.clear()
+          // SAX name lookups scan the attribute list. Visit it once, without asking
+          // the parser to materialize style or value-type strings on excluded rows.
+          var i = 0
+          while i < attributes.getLength do
+            attributes.getQName(i) match
+              case "r" => currentCellRef = attributes.getValue(i)
+              case "t" if !skipRow => currentCellType = attributes.getValue(i)
+              case "s" if !skipRow => currentCellStyleId = attributes.getValue(i).toIntOption
+              case "cm" if !skipRow => currentCellMetadata = Some(attributes.getValue(i))
+              case _ => ()
+            i += 1
 
-        case "v" =>
+          // Most cells only need the column. Parse a full address for shared formulas
+          // and while a master is live (even a skipped cell can cause expiry).
+          if sharedFormulaMasters.nonEmpty then
+            currentCellARef = ARef.parse(currentCellRef).toOption
+            currentCellARef.foreach(evictExpiredSharedMasters)
+          skipCell = skipRow || currentCellRef.isEmpty || !currentCellRef.charAt(0).isLetter
+          if !skipCell then
+            currentCellColIdx = parseCellColumn(currentCellRef)
+            skipCell = currentCellColIdx < firstCol || currentCellColIdx > lastCol
+
+        case "v" if !skipCell =>
           inValue = true
           valueText.clear()
 
         case "f" =>
           inFormula = true
           formulaType = Option(attributes.getValue("t"))
-          sharedFormulaIndex = Option(attributes.getValue("si")).flatMap(SharedFormula.parseIndex)
-          sharedFormulaRange = Option(attributes.getValue("ref"))
-            .flatMap(CellRange.parse(_).toOption)
-          formulaRecordKind = FormulaKindCodec.fromAttrs(
-            formulaType,
-            name => Option(attributes.getValue(name))
-          )
+          if formulaType.contains("shared") then
+            if currentCellARef.isEmpty then currentCellARef = ARef.parse(currentCellRef).toOption
+            sharedFormulaIndex = Option(attributes.getValue("si")).flatMap(SharedFormula.parseIndex)
+            sharedFormulaRange = Option(attributes.getValue("ref"))
+              .flatMap(CellRange.parse(_).toOption)
+          if !skipCell then
+            formulaRecordKind = FormulaKindCodec.fromAttrs(
+              formulaType,
+              name => Option(attributes.getValue(name))
+            )
           valueText.clear()
 
-        case "is" =>
+        case "is" if !skipCell =>
           ruby.reset()
           inInlineStr = true
           inlineRuns.clear()
@@ -327,7 +368,7 @@ object SaxStreamingReader:
       localName match
         case _ if ruby.end(localName) => ()
         case "v" if inValue =>
-          if !skipRow && !skipCell then cachedValue = Some(valueText.toString)
+          cachedValue = interpretCellValue(valueText, currentCellType)
           inValue = false
           valueText.clear()
 
@@ -342,7 +383,9 @@ object SaxStreamingReader:
               ref <- currentCellARef
               range <- sharedFormulaRange.filter(_.contains(ref))
               if !sharedFormulaMasters.contains(index) // malformed active duplicate: first wins
-            do sharedFormulaMasters(index) = SharedFormula.Master(ref, trimmed, Some(range))
+            do
+              sharedFormulaMasters(index) = SharedFormula.Master(ref, trimmed, Some(range))
+              expirations.enqueue((position(range.end), index))
           inFormula = false
           valueText.clear()
 
@@ -376,84 +419,37 @@ object SaxStreamingReader:
           bareInlineText.clear()
 
         case "c" =>
-          if !skipRow && !skipCell then
-            for colIdx <- currentCellColIdx do
-              // Mirror of the DOM reader's dispatch (WorksheetReader.parseCellValue):
-              // a nonEmpty formula wins; otherwise <is> wins for inline-string cell
-              // types; otherwise interpret <v>.
-              val inlineText = inlineValue.filter(_ => isInlineStringType)
-              val isSharedMaster =
-                formulaType.contains("shared") &&
-                  formulaText.nonEmpty &&
-                  sharedFormulaIndex.nonEmpty &&
-                  currentCellARef.exists(ref => sharedFormulaRange.exists(_.contains(ref)))
-              val expandedFormula =
-                if !formulaType.contains("shared") || isSharedMaster then formulaText
-                else
-                  sharedFormulaIndex match
-                    // A malformed/missing si cannot identify a group. Preserve a non-empty
-                    // expression when present, otherwise keep the cell visibly formula-shaped.
-                    case None => Some(formulaText.getOrElse("#REF!"))
-                    case Some(index) =>
-                      sharedFormulaMasters.get(index) match
-                        case Some(master) =>
-                          Some(
-                            currentCellARef
-                              .filter(ref => master.range.exists(_.contains(ref)))
-                              .map(ref => SharedFormula.translate(master, ref))
-                              .getOrElse("#REF!")
-                          )
-                        case None =>
-                          // The group may be malformed, expired, or physically later in the XML. A
-                          // one-pass row stream cannot distinguish those cases without retaining
-                          // lifetime history or buffering emitted rows. Use the same visible #REF!
-                          // representation that the DOM reader uses for an unresolved group; unlike
-                          // the DOM path, this one-pass reader cannot resolve a later master.
-                          Some("#REF!")
+          if !skipCell then
+            val cellValue =
+              if formulaText.isDefined || formulaType.contains(
+                  "shared"
+                ) || formulaRecordKind.isDefined
+              then formulaOrValue()
+              else plainValue()
+            if cellValue != CellValue.Empty then
+              // The shared table is already resident. Budget strings newly retained by
+              // the queue, including expansions of a large shared formula.
+              cellValue match
+                case CellValue.Text(s) if currentCellType != "s" => rowCharacters += s.length
+                case CellValue.Formula(expr, cache, _) =>
+                  rowCharacters += expr.length
+                  cache.foreach {
+                    case CellValue.Text(s) => rowCharacters += s.length
+                    case _ => ()
+                  }
+                case CellValue.RichText(_) if currentCellType != "s" =>
+                  rowCharacters += charactersPerChunk
+                case _ => ()
+              currentRowCells += ((currentCellColIdx, cellValue))
+              currentCellStyleId.foreach(sid => currentRowStyles += ((currentCellColIdx, sid)))
 
-              // GH-430: array kind attaches only when the record carried text (DOM parity);
-              // a dataTable record IS the formula — no text, display expression derived.
-              // GH-435: a plain formula keeps its own ca/aca flags.
-              val textKind = formulaRecordKind match
-                case Some(arr: FormulaKind.ArrayFormula) if formulaText.nonEmpty =>
-                  FormulaKindCodec
-                    .withCellMetadata(Some(arr), currentCellMetadata, cellMetadata)
-                    .getOrElse(arr)
-                case Some(plain: FormulaKind.Normal) => plain
-                case _ => FormulaKind.Normal()
-              val cellValue = formulaRecordKind match
-                case Some(dt: FormulaKind.DataTable) =>
-                  val cachedOpt = cachedValue
-                    .map(interpretCellValue(_, currentCellType, sst))
-                    .filter(_ != CellValue.Empty)
-                  CellValue.Formula(FormulaKind.displayExpression(dt), cachedOpt, dt)
-                case _ =>
-                  (expandedFormula, inlineText, cachedValue) match
-                    // GH-556: bare (formula-bar) spelling of post-2007 functions, DOM parity
-                    case (Some(formula), _, Some(cached)) =>
-                      val parsedCached = interpretCellValue(cached, currentCellType, sst)
-                      val cachedOpt =
-                        if parsedCached == CellValue.Empty then None else Some(parsedCached)
-                      CellValue.Formula(FormulaStorage.fromStored(formula), cachedOpt, textKind)
-                    case (Some(formula), _, None) =>
-                      CellValue.Formula(FormulaStorage.fromStored(formula), None, textKind)
-                    case (None, Some(text), _) =>
-                      ruby.annotate(CellValue.Text(text))
-                    case (None, None, Some(value)) =>
-                      interpretCellValue(value, currentCellType, sst)
-                    case (None, None, None) =>
-                      CellValue.Empty
-              if cellValue != CellValue.Empty then
-                currentRowCells(colIdx) = cellValue
-                currentCellStyleId.foreach(sid => currentRowStyles(colIdx) = sid)
-
-          currentCellRef = None
+          currentCellRef = ""
           currentCellARef = None
-          currentCellType = None
-          currentCellColIdx = None
+          currentCellType = ""
+          currentCellMetadata = None
           currentCellStyleId = None
           skipCell = false
-          cachedValue = None
+          cachedValue = CellValue.Empty
           formulaText = None
           formulaType = None
           sharedFormulaIndex = None
@@ -473,74 +469,126 @@ object SaxStreamingReader:
 
         case "row" if inRow =>
           if !skipRow then
-            emitRow(RowData(currentRowIndex, currentRowCells.toMap, currentRowStyles.toMap))
+            emitRow(
+              RowData(currentRowIndex, currentRowCells.result(), currentRowStyles.result()),
+              rowCharacters
+            )
           inRow = false
           skipRow = false
 
         case _ => ()
 
-    /**
-     * Masters with a valid `ref` range are live only through that range's row-major end. Eviction
-     * keeps memory proportional to overlapping shared groups, not total sheet groups. A dependent
-     * encountered after its master has expired remains visibly formula-shaped as `#REF!`.
-     */
+    // A nonempty formula wins, then inline strings, then <v>. Empty cached values
+    // are omitted from formula records, just as on the DOM path.
+    private def plainValue(): CellValue =
+      inlineValue match
+        case Some(text) if isInlineStringType => ruby.annotate(CellValue.Text(text))
+        case _ => cachedValue
+
+    private def formulaOrValue(): CellValue =
+      val isSharedMaster =
+        formulaType.contains("shared") &&
+          formulaText.nonEmpty &&
+          sharedFormulaIndex.nonEmpty &&
+          currentCellARef.exists(ref => sharedFormulaRange.exists(_.contains(ref)))
+      val expandedFormula =
+        if !formulaType.contains("shared") || isSharedMaster then formulaText
+        else
+          sharedFormulaIndex match
+            // A malformed/missing si cannot identify a group. Preserve a non-empty
+            // expression when present, otherwise keep the cell visibly formula-shaped.
+            case None => Some(formulaText.getOrElse("#REF!"))
+            case Some(index) =>
+              sharedFormulaMasters.get(index) match
+                case Some(master) =>
+                  Some(
+                    currentCellARef
+                      .filter(ref => master.range.exists(_.contains(ref)))
+                      .map(ref => SharedFormula.translate(master, ref))
+                      .getOrElse("#REF!")
+                  )
+                case None =>
+                  // The group may be malformed, expired, or physically later in the XML. A
+                  // one-pass row stream cannot distinguish those cases without retaining
+                  // lifetime history or buffering emitted rows. Use the same visible #REF!
+                  // representation that the DOM reader uses for an unresolved group; unlike
+                  // the DOM path, this one-pass reader cannot resolve a later master.
+                  Some("#REF!")
+
+      // GH-430: array kind attaches only when the record carried text (DOM parity);
+      // a dataTable record IS the formula — no text, display expression derived.
+      // GH-435: a plain formula keeps its own ca/aca flags.
+      val textKind = formulaRecordKind match
+        case Some(arr: FormulaKind.ArrayFormula) if formulaText.nonEmpty =>
+          FormulaKindCodec
+            .withCellMetadata(Some(arr), currentCellMetadata, cellMetadata)
+            .getOrElse(arr)
+        case Some(plain: FormulaKind.Normal) => plain
+        case _ => FormulaKind.Normal()
+      val cache = Option.when(cachedValue != CellValue.Empty)(cachedValue)
+      formulaRecordKind match
+        case Some(dt: FormulaKind.DataTable) =>
+          CellValue.Formula(FormulaKind.displayExpression(dt), cache, dt)
+        case _ =>
+          expandedFormula match
+            case Some(formula) =>
+              CellValue.Formula(FormulaStorage.fromStored(formula), cache, textKind)
+            case None => plainValue()
+
+    private def position(ref: ARef): Long =
+      (ref.row.index0.toLong << 32) | ref.col.index0.toLong
+
     private def evictExpiredSharedMasters(current: ARef): Unit =
-      sharedFormulaMasters.filterInPlace { case (_, master) =>
-        master.range.exists { range =>
-          val end = range.end
-          end.row.index0 > current.row.index0 ||
-          (end.row.index0 == current.row.index0 && end.col.index0 >= current.col.index0)
-        }
-      }
+      val here = position(current)
+      while expirations.headOption.exists(_._1 < here) do
+        sharedFormulaMasters.remove(expirations.dequeue()._2)
 
     /** Cell types whose value may come from an <is> inline string (DOM reader contract). */
     private def isInlineStringType: Boolean =
-      currentCellType.exists(t => t == "inlineStr" || t == "str")
+      currentCellType == "inlineStr" || currentCellType == "str"
 
-    private def parseCellColumn(cellRef: String): Option[Int] =
-      val col = cellRef.takeWhile(_.isLetter)
-      if col.isEmpty then None
-      else
-        Some(
-          col.foldLeft(0) { (acc, c) =>
-            acc * 26 + (c.toUpper - 'A' + 1)
-          } - 1
-        )
+    private def parseCellColumn(cellRef: String): Int =
+      // Preserve the reader's permissive column-prefix rule, including lowercase
+      // references. Avoid allocating the prefix and a folding closure for each cell.
+      var i = 0
+      var col = 0
+      while i < cellRef.length && cellRef.charAt(i).isLetter do
+        col = col * 26 + (cellRef.charAt(i).toUpper - 'A' + 1)
+        i += 1
+      col - 1
 
     private def interpretCellValue(
-      value: String,
-      cellType: Option[String],
-      sst: Option[SharedStrings]
+      value: StringBuilder,
+      cellType: String
     ): CellValue =
       cellType match
-        case Some("s") =>
-          (for {
-            sharedStrings <- sst
-            idx <- SharedStringIndex.parse(value)
-            entry <- sharedStrings.apply(idx)
-          } yield sharedStrings.toCellValue(entry))
-            .getOrElse(CellValue.Empty)
-
-        case Some("inlineStr") =>
-          CellValue.Text(XmlUtil.decodeXstring(value))
-
-        case Some("n") =>
-          try CellValue.Number(BigDecimal(value))
-          catch case _: NumberFormatException => CellValue.Empty
-
-        case Some("b") =>
-          CellValue.Bool(value == "1" || value.equalsIgnoreCase("true"))
-
-        case Some("e") =>
-          // GH-630: every error code the model knows (the classic seven and the modern
-          // #SPILL!/#CALC!/... family) — one table, in CellError, so a new code lands here too
-          CellError.parse(value).fold(_ => CellValue.Empty, CellValue.Error(_))
-
-        case Some("str") =>
-          CellValue.Text(XmlUtil.decodeXstring(value))
-
+        case "s" =>
+          SharedStringIndex.parse(value) match
+            case Some(idx) if idx < sst.size =>
+              sst(idx).fold(CellValue.Text.apply, CellValue.RichText.apply)
+            case _ => CellValue.Empty
+        case "inlineStr" | "str" => CellValue.Text(XmlUtil.decodeXstring(value.toString))
+        case "b" =>
+          CellValue.Bool(
+            (value.length == 1 && value.charAt(0) == '1') ||
+              (value.length == 4 && value.toString.equalsIgnoreCase("true"))
+          )
+        case "e" =>
+          CellError.parse(value.toString).fold(_ => CellValue.Empty, CellValue.Error(_))
         case _ =>
-          try CellValue.Number(BigDecimal(value))
-          catch
-            case _: NumberFormatException =>
-              if value.nonEmpty then CellValue.Text(value) else CellValue.Empty
+          // Up to 18 ASCII digits always fit in a Long. Preserve scale, exponent and
+          // arbitrary precision by using the standard decimal parser for every other form.
+          var i = 0
+          var n = 0L
+          if value.length <= 18 then
+            while i < value.length && value.charAt(i) >= '0' && value.charAt(i) <= '9' do
+              n = n * 10 + (value.charAt(i) - '0')
+              i += 1
+          if i > 0 && i == value.length then CellValue.Number(BigDecimal(n))
+          else
+            val raw = value.toString
+            try CellValue.Number(BigDecimal(raw))
+            catch
+              case _: NumberFormatException =>
+                if cellType != "n" && raw.nonEmpty then CellValue.Text(raw)
+                else CellValue.Empty

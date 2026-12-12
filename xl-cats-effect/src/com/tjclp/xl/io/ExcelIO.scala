@@ -4,7 +4,7 @@ import cats.effect.{Async, Sync, Resource}
 import cats.syntax.all.*
 import fs2.{Stream, Pipe}
 import java.nio.file.{Files as JFiles, Path}
-import java.io.{BufferedOutputStream, FileOutputStream}
+import java.io.{BufferedOutputStream, BufferedWriter, FileOutputStream, OutputStreamWriter, Writer}
 import java.util.zip.{ZipOutputStream, ZipEntry, CRC32, ZipFile}
 import java.nio.charset.StandardCharsets
 import com.tjclp.xl.addressing.CellRange
@@ -20,6 +20,7 @@ import com.tjclp.xl.ooxml.{
   Relationships,
   SheetKinds,
   SheetMetadataPart,
+  SSTEntry,
   SstPolicy,
   XlsxReader,
   XlsxWriter,
@@ -36,7 +37,7 @@ import com.tjclp.xl.io.streaming.{
   StreamingCellDetails,
   ZipEntryGuard
 }
-import fs2.data.xml
+import com.tjclp.xl.io.StreamingXmlWriter.RowEncoder
 
 /**
  * Cats Effect interpreter for Excel operations.
@@ -542,16 +543,26 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     zipFile: ZipFile,
     config: XlsxReader.ReaderConfig
   ): Either[Throwable, Option[SharedStrings]] =
+    loadStringEntries(zipFile, config).map(_.map { entries =>
+      if entries.strings.exists(_.toOption.exists(_.phonetics.isDefined)) then
+        SharedStrings.fromDedupedEntries(entries.strings, entries.totalCount)
+      else entries.indexed
+    })
+
+  private def loadStringEntries(
+    zipFile: ZipFile,
+    config: XlsxReader.ReaderConfig
+  ): Either[Throwable, Option[SaxSharedStringsReader.Entries]] =
     Option(zipFile.getEntry("xl/sharedStrings.xml")) match
       case None => Right(None)
       case Some(entry) =>
         val stream = ZipEntryGuard.open(zipFile, entry, config)
         try
-          SaxSharedStringsReader.parse(stream) match
+          SaxSharedStringsReader.parseEntries(stream) match
             case Right(sst) if sst.strings.exists(_.toOption.exists(_.phonetics.isDefined)) =>
               loadStylesSync(zipFile, config).left.map(new Exception(_)).map { styles =>
                 Some(
-                  SharedStrings.fromDedupedEntries(
+                  SaxSharedStringsReader.Entries(
                     sst.strings.map(_.map(t => com.tjclp.xl.ooxml.PhoneticXml.resolve(t, styles))),
                     sst.totalCount
                   )
@@ -741,14 +752,20 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
           .flatMap(t =>
             XlsbReads.rows(zipFile, Right(sheetName), range, streamLimits, Some(t), spillDir)
           )
-      case false => readXmlStreamByName(zipFile, sheetName, range, sst)
+      case false =>
+        readXmlStreamByName(
+          zipFile,
+          sheetName,
+          range,
+          sst.map(_.fold(Vector.empty[SSTEntry])(_.strings))
+        )
     }
 
   private def readXmlStreamByName(
     zipFile: ZipFile,
     sheetName: String,
     range: Option[CellRange],
-    sst: F[Option[SharedStrings]]
+    sst: F[Vector[SSTEntry]]
   ): Stream[F, RowData] =
     Stream
       .eval(Sync[F].blocking(loadCellMetadataIndexSync(zipFile, streamLimits)).rethrow)
@@ -770,7 +787,7 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     zipFile: ZipFile,
     worksheetPath: String,
     range: Option[CellRange],
-    sst: F[Option[SharedStrings]],
+    sst: F[Vector[SSTEntry]],
     cellMetadata: CellMetadataIndex
   ): Stream[F, RowData] =
     Stream
@@ -805,10 +822,11 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
       }
 
   /** The table for a row stream that loads its own: the SAX parse, no entry limit (as always). */
-  private def loadSharedStringsForStream(zipFile: ZipFile): F[Option[SharedStrings]] =
+  private def loadSharedStringsForStream(zipFile: ZipFile): F[Vector[SSTEntry]] =
     Sync[F]
-      .blocking(loadSharedStringsSaxSync(zipFile, XlsxReader.ReaderConfig.permissive))
+      .blocking(loadStringEntries(zipFile, XlsxReader.ReaderConfig.permissive))
       .rethrow
+      .map(_.fold(Vector.empty[SSTEntry])(_.strings))
 
   private final case class WorksheetRef(
     name: String,
@@ -987,10 +1005,7 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
           sheetIndex,
           config,
           OoxmlStyles.minimal,
-          identity,
-          (body, sst, metadata) =>
-            StreamingXmlWriter
-              .worksheetBody(body, config.formulaInjectionPolicy, sst, metadata.indexFor),
+          (encoder, row, out) => encoder.write(row, out),
           Some(dimension)
         )
 
@@ -1028,27 +1043,16 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     else
       rows =>
         val (ooxmlStyles, remap) = StreamingXmlWriter.buildStyleTable(styles)
-        val remapped = rows.map(remapStyles(remap))
         writeStreamImpl[StyledRowData](
-          remapped,
+          rows,
           path,
           sheetName,
           sheetIndex,
           config,
           ooxmlStyles,
-          _.toRowData,
-          (body, sst, metadata) =>
-            StreamingXmlWriter
-              .worksheetBodyStyled(body, config.formulaInjectionPolicy, sst, metadata.indexFor),
+          (encoder, row, out) => encoder.writeStyled(row, remap, out),
           Some(dimension)
         )
-
-  /**
-   * A row's caller-table style indices as emitted cellXf indices (GH-223): an index outside the
-   * table has no entry in `remap` and is dropped, so the cell falls back to the default style.
-   */
-  private def remapStyles(remap: Map[Int, Int])(row: StyledRowData): StyledRowData =
-    row.copy(cellStyles = row.cellStyles.flatMap((col, sid) => remap.get(sid).map(col -> _)))
 
   /** GH-223: SST accumulation policy for streaming writes — Auto/Always dedup, Never inline. */
   private def sstAccumulatorFor(config: com.tjclp.xl.ooxml.WriterConfig): Option[SstAccumulator] =
@@ -1062,7 +1066,35 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     sst: SstAccumulator,
     config: com.tjclp.xl.ooxml.WriterConfig
   ): Unit =
-    writePartSync(zip, "xl/sharedStrings.xml", sst.toSharedStrings.toXml, config)
+    // Stored entries need a size and CRC up front. Retain the generic renderer for them
+    // and for pretty-printing. In the usual case avoid copying the dictionary into a second
+    // index, a DOM, a document-sized String and then a UTF-8 array just to feed the ZIP.
+    val name = "xl/sharedStrings.xml"
+    if config.prettyPrint || config.compression == com.tjclp.xl.ooxml.Compression.Stored || sst.uniqueCount == 0
+    then writePartSync(zip, name, sst.toSharedStrings.toXml, config)
+    else
+      val entry = new ZipEntry(name)
+      entry.setTime(0L)
+      zip.putNextEntry(entry)
+      val out = new BufferedWriter(new OutputStreamWriter(zip, StandardCharsets.UTF_8), 65536)
+      out.write("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+      out.write("\n")
+      out.write(
+        s"""<sst xmlns="${XmlUtil.nsSpreadsheetML}" uniqueCount="${sst.uniqueCount}" count="${sst.referenceCount}">"""
+      )
+      val buffer = new StringBuilder
+      sst.strings.foreach { text =>
+        val escaped = XmlUtil.escapeXstring(text)
+        buffer.clear()
+        if XmlUtil.needsXmlSpacePreserve(escaped) then
+          buffer.append("""<si><t xml:space="preserve">""")
+        else buffer.append("<si><t>")
+        XmlUtil.escapeText(escaped, buffer).append("</t></si>")
+        out.write(buffer.toString)
+      }
+      out.write("</sst>")
+      out.flush()
+      zip.closeEntry()
 
   /**
    * Streaming write with automatic dimension detection.
@@ -1099,14 +1131,7 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
           sheetIndex,
           config,
           OoxmlStyles.minimal,
-          identity,
-          (body, sst, metadata) =>
-            StreamingXmlWriter.worksheetBody(
-              body,
-              config.formulaInjectionPolicy,
-              sst,
-              metadata.indexFor
-            )
+          (encoder, row, out) => encoder.write(row, out)
         )
 
   /**
@@ -1151,14 +1176,7 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
           sheetIndex,
           config,
           ooxmlStyles,
-          _.toRowData,
-          (body, sst, metadata) =>
-            StreamingXmlWriter.worksheetBodyStyled(
-              body.map(remapStyles(remap)),
-              config.formulaInjectionPolicy,
-              sst,
-              metadata.indexFor
-            )
+          (encoder, row, out) => encoder.writeStyled(row, remap, out)
         )
 
   /**
@@ -1175,11 +1193,7 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     sheetIndex: Int,
     config: com.tjclp.xl.ooxml.WriterConfig,
     styles: OoxmlStyles,
-    toBoundsRow: A => RowData,
-    body: (Stream[F, A], Option[SstAccumulator], StreamingCellMetadata) => Stream[
-      F,
-      fs2.data.xml.XmlEvent
-    ],
+    writeRow: (RowEncoder, A, Writer) => Unit,
     dimensionOverride: Option[Option[CellRange]] = None
   ): Stream[F, Unit] =
     if sheetIndex < 1 then
@@ -1204,8 +1218,15 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
           val metadata = new StreamingCellMetadata
 
           // Phase 1: Stream rows to temp file, track bounds
-          val tracked = rows.evalTap(row => Sync[F].delay(bounds.update(toBoundsRow(row))))
-          val writeTemp = rowsToTempXml(tempFile, body(tracked, sst, metadata))
+          val encoder = new RowEncoder(
+            config.formulaInjectionPolicy,
+            sst,
+            metadata,
+            Option.when(dimensionOverride.isEmpty)(bounds)
+          )
+          val writeTemp = rowsToTempXml(tempFile, rows) { (row, out) =>
+            writeRow(encoder, row, out)
+          }
 
           // Phase 2: Assemble final ZIP with dimension
           val assembleZip = Stream.eval(
@@ -1228,21 +1249,25 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
         }
         .drain
 
-  // Helper: Stream worksheet body events to temp XML file (body only, no header/footer)
-  private def rowsToTempXml(
+  // Keep the upstream chunks (including backpressure), but bound time between cancellation
+  // points for producers like Stream.emits. Encoding, SST indices and bounds stay on one fiber.
+  private def rowsToTempXml[A](
     tempFile: Path,
-    events: Stream[F, fs2.data.xml.XmlEvent]
-  ): Stream[F, Unit] =
+    rows: Stream[F, A]
+  )(writeRow: (A, Writer) => Unit): Stream[F, Unit] =
     Stream
       .bracket(
-        Sync[F].delay(new BufferedOutputStream(new FileOutputStream(tempFile.toFile)))
-      )(os => Sync[F].delay(os.close()))
-      .flatMap { os =>
-        events
-          .through(xml.render.raw())
-          .through(fs2.text.utf8.encode)
-          .chunks
-          .evalMap(chunk => Sync[F].delay(os.write(chunk.toArray)))
+        Sync[F].blocking {
+          new BufferedWriter(
+            new OutputStreamWriter(JFiles.newOutputStream(tempFile), StandardCharsets.UTF_8),
+            65536
+          )
+        }
+      )(out => Sync[F].blocking(out.close()))
+      .flatMap { out =>
+        rows.chunkLimit(256).evalMap { chunk =>
+          Sync[F].blocking(chunk.foreach(row => writeRow(row, out)))
+        }
       }
 
   // Helper: Assemble final ZIP with dimension element
@@ -1257,8 +1282,9 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     styles: OoxmlStyles,
     metadata: Option[String]
   ): F[Unit] =
-    Sync[F].delay {
-      val zip = new ZipOutputStream(new FileOutputStream(path.toFile))
+    Sync[F].blocking {
+      val zip =
+        new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(path.toFile), 65536))
       try
         // 1. Write static parts
         writeStaticPartsSync(
@@ -1545,12 +1571,15 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
             val writePhase = Stream
               .emits(sheetsWithIndices.zip(resources))
               .flatMap { case ((_, _, rows), (_, _, tempFile, bounds)) =>
-                val tracked = rows.evalTap(row => Sync[F].delay(bounds.update(row)))
-                rowsToTempXml(
-                  tempFile,
-                  StreamingXmlWriter
-                    .worksheetBody(tracked, config.formulaInjectionPolicy, sst, metadata.indexFor)
+                val encoder = new RowEncoder(
+                  config.formulaInjectionPolicy,
+                  sst,
+                  metadata,
+                  Option.when(dimensions.isEmpty)(bounds)
                 )
+                rowsToTempXml(tempFile, rows) { (row, out) =>
+                  encoder.write(row, out)
+                }
               }
 
             // Phase 2: Assemble final ZIP with all worksheets
@@ -1594,8 +1623,9 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     metadata: Option[String],
     dimensions: Option[Seq[Option[CellRange]]]
   ): F[Unit] =
-    Sync[F].delay {
-      val zip = new ZipOutputStream(new FileOutputStream(path.toFile))
+    Sync[F].blocking {
+      val zip =
+        new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(path.toFile), 65536))
       try
         // 1. Write static parts with all sheet metadata
         writeStaticPartsMultiSync(

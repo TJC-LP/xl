@@ -64,10 +64,10 @@ scala-cli run examples/<example-name>.sc
 
 | Example | Description |
 |---------|-------------|
-| `big_demo.sc` | Streams 1,000,000 rows with a 256MB heap — O(1) memory write + read |
+| `big_demo.sc` | Writes 1,000,000 rows with a 256 MB heap limit and checks the worksheet dimensions |
 | `verify_big.sc` | Verifies the million-row output via streaming reads (sample rows + total count) |
 | `streaming_benchmark.sc` | Streaming write benchmark: single-pass vs two-pass |
-| `streaming_pressure_test.sc` | O(1) memory pressure test for streaming reads over large datasets |
+| `streaming_pressure_test.sc` | Exercises streaming reads and writes with unique and repeated text values |
 | `calamine_comparison.sc` | Read-only streaming benchmark vs Rust's calamine (needs a local 1M-row NYC 311 sample) |
 | `nyc311_roundtrip.sc` | Round-trip benchmark: stream-read 1M rows, stream-write, verify (same NYC 311 sample) |
 

@@ -1,13 +1,15 @@
 package com.tjclp.xl.io.streaming
 
 import java.io.{BufferedInputStream, InputStream}
+import scala.annotation.tailrec
 import scala.collection.mutable
 import scala.util.boundary
 import scala.util.boundary.break
+import scala.util.control.NonFatal
 
 import cats.effect.{Resource, Sync}
 import cats.syntax.all.*
-import fs2.Stream
+import fs2.{Chunk, Pull, Stream}
 
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
 import com.tjclp.xl.cells.{ArrayMode, Cell, CellValue, FormulaKind}
@@ -19,7 +21,7 @@ import com.tjclp.xl.styles.font.Font
 
 /**
  * Pull-driven BIFF12 worksheet rows. The caller owns the catalog, shared strings and ZIP entry
- * guard. Only one row, one record and shared/array groups intersecting later rows are retained.
+ * guard. Retains a bounded batch of rows, one record and groups intersecting later rows.
  */
 private[xl] object XlsbRowReader:
   def rows[F[_]: Sync](
@@ -50,13 +52,16 @@ private[xl] object XlsbRowReader:
             dynamicMetadata,
             runProperties
           )
-        Stream
-          .repeatEval(
-            Sync[F]
-              .interruptibleMany(scanner.next())
-              .flatMap(r => Sync[F].fromEither(r.left.map(XLException(_))))
-          )
-          .unNoneTerminate
+        // Start with one row for first-row probes, then amortize the blocking-pool handoff.
+        // A failure belongs after any completed rows, even if the consumer takes only a prefix.
+        def loop(limit: Int): Pull[F, RowData, Unit] =
+          Pull.eval(Sync[F].interruptibleMany(scanner.batch(limit))).flatMap { (rows, failure) =>
+            Pull.output(rows) >> (failure match
+              case Some(e) => Pull.raiseError[F](XLException(e))
+              case None if rows.isEmpty => Pull.done
+              case None => loop((limit * 2).min(128)))
+          }
+        loop(1).stream
       }
       .handleErrorWith(e => Stream.raiseError[F](XLException(error(e))))
 
@@ -78,7 +83,7 @@ private[xl] object XlsbRowReader:
     config: ReaderConfig
   ): XLResult[Option[CellRange]] =
     try scanDimension(new XlsbRecordInput(path, in, config))
-    catch case scala.util.control.NonFatal(e) => Left(error(e))
+    catch case NonFatal(e) => Left(error(e))
 
   private def error(e: Throwable): XLError = e match
     case e: XLException => e.error
@@ -137,6 +142,34 @@ private[xl] object XlsbRowReader:
     private var closedData = false
     private var done = false
 
+    // Check between rows, so a single wide row can exceed the target. Shared strings and
+    // expanded formulas can be far larger than their on-disk references.
+    private val batchBytes = 64 * 1024
+    private var expandedBytes = 0L
+
+    def batch(limit: Int): (Chunk[RowData], Option[XLError]) =
+      val start = input.position
+      expandedBytes = 0L
+      val rows = Vector.newBuilder[RowData]
+      @tailrec
+      def fill(remaining: Int): Option[XLError] =
+        if remaining == 0 || done || input.position - start + expandedBytes >= batchBytes then None
+        else
+          next() match
+            case Right(Some(row)) => rows += row; fill(remaining - 1)
+            case Right(None) => None
+            case Left(e) => Some(e)
+      val failure =
+        try fill(limit)
+        catch case NonFatal(e) => Some(error(e))
+      (Chunk.from(rows.result()), failure)
+
+    private def account(value: CellValue): Unit = value match
+      case CellValue.Text(text) => expandedBytes += 2L * text.length
+      case CellValue.Formula(text, _, _) => expandedBytes += 2L * text.length
+      case CellValue.RichText(_) => expandedBytes = batchBytes // runs can carry arbitrary metadata
+      case _ => ()
+
     private def savedRow: Boolean = row >= firstRow && row <= lastRow
     private def flush(): XLResult[Option[RowData]] = boundary:
       val result = Option.when(savedRow) {
@@ -144,6 +177,7 @@ private[xl] object XlsbRowReader:
           val value = requireRight(
             XlsbSheetFormulas.member(cell, anchor, ca, raw, active.get(anchor), context)
           )
+          account(value.value)
           cells.update(value.ref.col.index0, value.value)
         }
         RowData(row + 1, cells.toMap, styles.toMap)
@@ -175,6 +209,14 @@ private[xl] object XlsbRowReader:
             case _ => ()
         Right(())
 
+    private def visitColumn(h: XlsbRecordInput.Header, col: Int): XLResult[Unit] =
+      if col <= lastColumn || col < 0 || col > Column.MaxIndex0 then
+        Left(input.invalid(h.offset, s"invalid or out-of-order column $col"))
+      else
+        lastColumn = col
+        precedingFormula = Option.when(h.kind >= 8 && h.kind <= 11)(ARef.from0(col, row))
+        Right(())
+
     private def cell(h: XlsbRecordInput.Header): XLResult[Unit] = boundary:
       if row < 0 then break(Left(input.invalid(h.offset, "cell without a current row")))
       cellArrayMode = dynamicMetadata.getOrElse(metadataIndex, ArrayMode.Legacy)
@@ -182,14 +224,23 @@ private[xl] object XlsbRowReader:
       count += 1
       if config.maxCellCount > 0 && count > config.maxCellCount then
         break(Left(XLError.SecurityError(s"cell count exceeds limit ${config.maxCellCount}")))
-      val col =
-        if Biff12.shortCell(h.kind) then lastColumn + 1 else requireRight(input.peekColumn(h))
-      if col <= lastColumn || col < 0 || col > Column.MaxIndex0 then
-        break(Left(input.invalid(h.offset, s"invalid or out-of-order column $col")))
-      lastColumn = col
-      precedingFormula = Option.when(h.kind >= 8 && h.kind <= 11)(ARef.from0(col, row))
-      if !savedRow || col < firstCol || col > lastCol then break(input.discard(h))
-      val r = requireRight(requireRight(input.read(h)).explicitCell(col))
+      val compact = Biff12.shortCell(h.kind)
+      if !compact && h.size < 8 then break(Left(input.invalid(h.offset, "truncated cell header")))
+      val r =
+        if !compact && input.fitsScratch(h) then
+          // Read small records in one pass even outside the window. Validate the column
+          // before allocating any larger payload, discarding unselected cells in bounded pieces.
+          val record = requireRight(input.readTransient(h))
+          val index = requireRight(record.int(0))
+          requireRight(visitColumn(h, index))
+          if !savedRow || index < firstCol || index > lastCol then break(Right(()))
+          record
+        else
+          val index = if compact then lastColumn + 1 else requireRight(input.peekColumn(h))
+          requireRight(visitColumn(h, index))
+          if !savedRow || index < firstCol || index > lastCol then break(input.discard(h))
+          requireRight(requireRight(input.readTransient(h)).explicitCell(index))
+      val col = lastColumn
       val style = requireRight(r.int(4)) & 0xffffff
       if style >= styleCount then break(Left(r.invalid(s"invalid cell style $style")))
       val value = requireRight(
@@ -214,11 +265,12 @@ private[xl] object XlsbRowReader:
             case other =>
               precedingFormula = None
               XlsbSheetFormulas.typed(c, other, FormulaKind.Normal(ca = ca), None).value
+      account(v)
       cells.update(col, v)
       if style != 0 then styles.update(col, style)
       Right(())
 
-    def next(): XLResult[Option[RowData]] = boundary:
+    private def next(): XLResult[Option[RowData]] = boundary:
       while !done do
         requireRight(input.next()) match
           case None => break(Left(input.invalid(0, "missing worksheet end record")))
@@ -241,7 +293,7 @@ private[xl] object XlsbRowReader:
                   break(Left(input.invalid(h.offset, "data after worksheet end")))
                 done = true
               case 0 if inside =>
-                val r = requireRight(input.prefix(h, 4))
+                val r = requireRight(input.readTransient(h, 4))
                 val index = requireRight(r.int(0))
                 if index <= row || index < 0 || index > Row.MaxIndex0 then
                   break(Left(r.invalid(s"invalid or out-of-order row $index")))
@@ -253,7 +305,7 @@ private[xl] object XlsbRowReader:
                 if prev.nonEmpty then break(Right(prev))
               case k if inside && Biff12.cell(k) => requireRight(cell(h))
               case 49 if inside =>
-                metadataIndex = requireRight(requireRight(input.prefix(h, 4)).int(0))
+                metadataIndex = requireRight(requireRight(input.readTransient(h, 4)).int(0))
               case 426 | 427 | 428 if inside =>
                 requireRight(remember(requireRight(input.read(h))))
               case _ => requireRight(input.discard(h))

@@ -89,6 +89,34 @@ class StreamingSstSpec extends CatsEffectSuite:
     }
   }
 
+  test("streamed shared strings match the compact renderer across UTF-8 buffers") {
+    val path = tempXlsx("compact")
+    val labels = Vector(
+      "",
+      "   ",
+      " leading",
+      "trailing ",
+      "a  b",
+      "A&B<\"x\">",
+      "_x0012_",
+      "a\rb",
+      "🙂" * 12000,
+      "A&B<\"x\">"
+    )
+    val expected = new com.tjclp.xl.io.SstAccumulator
+    labels.foreach(expected.indexFor)
+    val rows = labels.zipWithIndex.map((s, i) => RowData(i + 1, Map(0 -> CellValue.Text(s))))
+    for
+      _ <- fs2.Stream.emits(rows).covary[IO].through(excel.writeStream(path, "Data")).compile.drain
+      actual <- excel.readStream(path).compile.toVector
+    yield
+      assertEquals(
+        entryText(path, "xl/sharedStrings.xml"),
+        com.tjclp.xl.ooxml.XmlUtil.compact(expected.toSharedStrings.toXml)
+      )
+      assertEquals(actual, rows)
+  }
+
   test("writeStream with SstPolicy.Never keeps the inline-string dialect (no SST part)") {
     val path = tempXlsx("inline")
     dupRows

@@ -7,6 +7,7 @@ import cats.syntax.all.*
 import fs2.Stream
 
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
+import com.tjclp.xl.cells.CellValue
 import com.tjclp.xl.cli.ViewFormat
 import com.tjclp.xl.cli.contract.{CliError, CliException, ErrorCode, Warning}
 import com.tjclp.xl.io.ExcelIO
@@ -53,6 +54,18 @@ trait SheetSource:
 
   /** The window's records, one dense row per row of `window`, top to bottom. */
   def rows(sheet: SheetName, window: CellRange): Stream[IO, Vector[CellRecord]]
+
+  /** Fold numeric scalars, including formula caches, in the same row-major order as [[rows]]. */
+  private[read] def foldNumbers[A](sheet: SheetName, window: CellRange, initial: A)(
+    add: (A, BigDecimal) => A
+  ): IO[A] =
+    rows(sheet, window).compile.fold(initial) { (acc, row) =>
+      row.foldLeft(acc) { (state, record) =>
+        record.value match
+          case CellValue.Number(n) => add(state, n)
+          case _ => state
+      }
+    }
 
   /** The 0-based hidden row and column indices inside `window` (empty without `hidden`). */
   def hiddenLines(sheet: SheetName, window: CellRange): IO[(Set[Int], Set[Int])]
