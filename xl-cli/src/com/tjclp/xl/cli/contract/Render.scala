@@ -118,6 +118,7 @@ object Render:
    * for a table whose text is empty (as printing the empty text never printed).
    */
   private def textFragments(body: StreamedBody): Stream[IO, String] = body match
+    case multi: StreamedBody.Views => views(multi, None)
     case StreamedBody.Lines(before, rows, after) =>
       // StreamedBody.lines, a row at a time; the first fragment waits for the first row, and a text
       // that turns out empty (no lines, or one empty line) is no bytes
@@ -163,6 +164,7 @@ object Render:
     body: StreamedBody
   ): Stream[IO, String] =
     body match
+      case multi: StreamedBody.Views => views(multi, Some(shell(outcome, version)))
       case StreamedBody.Lines(before, rows, after) =>
         val (shellHead, shellTail) = textShell(outcome, version)
         rows.pull.uncons1.flatMap {
@@ -197,6 +199,86 @@ object Render:
                 .echo >>
               Pull.output1(shift("\n  ]" + dataTail) + shellTail + "\n")
         }.stream
+
+  /**
+   * Do not emit a prefix until the workbook and its indexes have opened successfully. Group writes
+   * inside one entry only. In particular a client can stop at a newline before the next scan.
+   */
+  private[contract] def views(
+    body: StreamedBody.Views,
+    envelope: Option[(String, String)]
+  ): Stream[IO, String] =
+    val (first, separator, last) = envelope match
+      case Some((before, after)) =>
+        (before + "{\n    \"views\": [\n      ", ",\n      ", "\n    ]\n  }" + after + "\n")
+      case None if body.ndjson => ("", "", "")
+      case None => ("""{"views":[""", ",", "]}\n")
+    val entries = body.entries.zipWithIndex.flatMap { (entry, index) =>
+      val start = if index == 0 then first else separator
+      val json = viewEntry(entry, envelope.isDefined)
+      val value = if envelope.isDefined then json.map(_.replace("\n", "\n      ")) else json
+      val end = if body.ndjson then Stream.emit("\n") else Stream.empty
+      viewWrites(Stream.emit(start) ++ value ++ end)
+    }
+    if body.ndjson then entries else entries ++ Stream.emit(last)
+
+  /** Use the single view's exact number lexemes, re-laying out just one row at a time. */
+  private def viewEntry(entry: ViewEntry, pretty: Boolean): Stream[IO, String] =
+    def write(value: ujson.Value) = ujson.write(value, indent = if pretty then 2 else -1)
+    entry match
+      case ViewEntry.Failed(request, sheet, range, error) =>
+        Stream.emit(
+          write(
+            ujson.Obj(
+              "request" -> request,
+              "sheet" -> sheet.fold[ujson.Value](ujson.Null)(ujson.Str(_)),
+              "range" -> range,
+              "error" -> errorJson(error)
+            )
+          )
+        )
+      case ViewEntry.Table(body, warnings) =>
+        val (head, tail) =
+          if pretty then
+            val (before, after) = emptyDocument(body.head + body.tail)
+            (before + "[", after)
+          else (body.head.replace("\n", ""), "}")
+        def field(name: String, value: ujson.Value): String =
+          if pretty then ",\n  \"" + name + "\": " + write(value).replace("\n", "\n  ")
+          else ",\"" + name + "\":" + write(value)
+        val notices =
+          if warnings.isEmpty then ""
+          else field("warnings", ujson.Arr.from(warnings.map(warningJson)))
+        val newline = if pretty then "\n  " else ""
+        val rows = body.rows.zipWithIndex.map { (row, i) =>
+          val element =
+            if pretty then "\n    " + ujson.reformat(row, indent = 2).replace("\n", "\n    ")
+            else row.trim
+          if i == 0 then element else "," + element
+        }
+        val contents = rows.pull.uncons1.flatMap {
+          case None => Pull.output1("]" + notices + tail)
+          case Some((first, rest)) =>
+            Pull.output1(first) >> rest.pull.echo >> Pull.output1(newline + "]" + notices + tail)
+        }.stream
+        // Even a parser failure after some rows went out must leave a valid, failed entry.
+        Stream.emit(head) ++ contents.handleErrorWith { e =>
+          val error = field("error", errorJson(CliError.fromThrowable(e)))
+          Stream.emit(newline + "]" + notices + error + tail)
+        }
+
+  /** Flush after 64 Ki characters. A single wide row may exceed that budget. */
+  private def viewWrites(parts: Stream[IO, String]): Stream[IO, String] =
+    def go(rest: Stream[IO, String], pending: Vector[String], size: Int): Pull[IO, String, Unit] =
+      rest.pull.uncons1.flatMap {
+        case None => if pending.isEmpty then Pull.done else Pull.output1(pending.mkString)
+        case Some((part, tail)) =>
+          val next = pending :+ part
+          if size + part.length >= 65536 then
+            Pull.output1(next.mkString) >> go(tail, Vector.empty, 0)
+          else go(tail, next, size + part.length)
+      }
+    go(parts, Vector.empty, 0).stream
 
   /** The seven keys, in order, around a given `data`. */
   private def envelope(outcome: Outcome, version: String, data: ujson.Value): ujson.Obj =

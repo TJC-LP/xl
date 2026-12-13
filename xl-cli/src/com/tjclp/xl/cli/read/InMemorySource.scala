@@ -219,7 +219,7 @@ final class InMemorySource(wb: Workbook) extends SheetSource:
                       }
                   }
               }
-        case ViewFormat.Markdown | ViewFormat.Json | ViewFormat.Csv =>
+        case ViewFormat.Markdown | ViewFormat.Json | ViewFormat.Ndjson | ViewFormat.Csv =>
           IO.raiseError(
             CliException(
               CliError(

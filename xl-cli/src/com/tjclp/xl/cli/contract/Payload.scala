@@ -59,7 +59,7 @@ enum Payload derives CanEqual:
   case Streamed(body: StreamedBody)
 
 /** How a [[Payload.Streamed]] composes: what is written before the rows, per row, and after. */
-enum StreamedBody:
+enum StreamedBody derives CanEqual:
   /**
    * Lines before the rows, one line per row, lines after: the payload is their `\n`-join (csv,
    * markdown). A row may carry its own line breaks (a quoted CSV field); it is still one line here.
@@ -72,6 +72,14 @@ enum StreamedBody:
    * element as JSON text on its own line, indented as the document lays it out.
    */
   case JsonArray(head: String, rows: Stream[IO, String], tail: String)
+
+  /** Keep request boundaries through emission so a completed NDJSON line never waits for a read. */
+  case Views(entries: Stream[IO, ViewEntry], ndjson: Boolean)
+
+/** One requested window, with its own row stream or a failure identifying the original argument. */
+enum ViewEntry derives CanEqual:
+  case Table(body: StreamedBody.JsonArray, warnings: Vector[Warning])
+  case Failed(request: String, sheet: Option[String], range: String, error: CliError)
 
 object StreamedBody:
 
@@ -103,6 +111,11 @@ object Payload:
       rows.compile.toVector.map(rs => Payload.text(StreamedBody.lines(before, rs, after)))
     case Streamed(StreamedBody.JsonArray(head, rows, tail)) =>
       rows.compile.toVector.map(rs => Payload.Raw(StreamedBody.jsonArray(head, rs, tail)))
+    case Streamed(views: StreamedBody.Views) =>
+      Render.views(views, None).compile.string.map { text =>
+        val data = text.stripSuffix("\n")
+        if views.ndjson then Payload.text(data) else Payload.Raw(data)
+      }
     case other => IO.pure(other)
 
   /**

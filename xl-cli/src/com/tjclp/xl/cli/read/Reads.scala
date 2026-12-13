@@ -6,7 +6,7 @@ import cats.effect.{IO, Ref}
 import cats.syntax.all.*
 import fs2.Stream
 
-import com.tjclp.xl.addressing.{ARef, CellRange, Column, SheetName}
+import com.tjclp.xl.addressing.{ARef, CellRange, Column, RefParser, SheetName}
 import com.tjclp.xl.cli.{FilterFormat, ViewFormat}
 import com.tjclp.xl.cli.contract.{
   CliError,
@@ -17,6 +17,7 @@ import com.tjclp.xl.cli.contract.{
   OutputMode,
   Payload,
   StreamedBody,
+  ViewEntry,
   Warning,
   WarningCode
 }
@@ -162,8 +163,29 @@ object Reads:
       _ <- IO.raiseError(usage(s"--limit must be 0 or more (got ${q.limit})")).whenA(q.limit < 0)
       _ <- IO.raiseError(usage("--offset must be 0 or more")).whenA(q.offset < 0)
       _ <- IO.raiseError(usage("--max-cols must be 0 or more")).whenA(q.maxCols < 0)
-      parsed <- q.range.traverse(r => lift(Resolve.ref(r)))
-      context = (q.range, parsed) match
+      payload <-
+        if q.format == ViewFormat.Ndjson && mode == OutputMode.Json then
+          IO.raiseError(usage("Use --format ndjson without --json to get one view per line"))
+        else if q.format == ViewFormat.Ndjson && q.ranges.isEmpty then
+          IO.raiseError(usage("--format ndjson requires at least one range"))
+        else if q.multipleViews then
+          if q.format != ViewFormat.Json && q.format != ViewFormat.Ndjson then
+            IO.raiseError(usage("Multiple ranges require --format json or --format ndjson"))
+          else IO.pure(views(q, source, sheetFlag))
+        else oneView(q, q.ranges.headOption, source, sheetFlag, mode, warn)
+    yield payload
+
+  private def oneView(
+    q: ReadQuery.View,
+    request: Option[String],
+    source: SheetSource,
+    sheetFlag: Option[String],
+    mode: OutputMode,
+    warn: Warning => IO[Unit]
+  ): IO[Payload] =
+    for
+      parsed <- request.traverse(r => lift(Resolve.ref(r)))
+      context = (request, parsed) match
         case (Some(refStr), Some((_, target))) => Resolve.unqualified("view", refStr, target)
         case _ => "view"
       sheet <- resolveSheet(source, sheetFlag, parsed.flatMap(_._1), context)
@@ -175,6 +197,50 @@ object Reads:
         case Some(range) => viewWindow(q, source, sheet, range, mode, warn)
         case None => viewEmptySheet(q, source, sheet, mode, warn)
     yield payload
+
+  /**
+   * The outer resource opens the workbook once, before any output or per-request recovery. Each
+   * inner stream runs the ordinary JSON view, including its own span, header and limits. Evaluation
+   * warnings belong to the window that raised them, even during a late pull.
+   */
+  private def views(
+    q: ReadQuery.View,
+    source: SheetSource,
+    sheetFlag: Option[String]
+  ): Payload =
+    val json = q.copy(format = ViewFormat.Json)
+    val entries = Stream.resource(source.forViews).flatMap { book =>
+      Stream.emits(q.ranges).evalMap { request =>
+        val read = for
+          warnings <- Ref.of[IO, Vector[Warning]](Vector.empty)
+          result <- oneView(
+            json,
+            Some(request),
+            book,
+            sheetFlag,
+            OutputMode.Json,
+            w => warnings.update(_ :+ w)
+          )
+          notices <- warnings.get
+        yield (result, notices)
+        read.attempt.flatMap {
+          case Left(error) => IO.pure(viewError(request, sheetFlag, CliError.fromThrowable(error)))
+          case Right((Payload.Streamed(body: StreamedBody.JsonArray), notices)) =>
+            IO.pure(ViewEntry.Table(body, notices))
+          case Right(_) =>
+            IO.raiseError(CliException(CliError(ErrorCode.INTERNAL, "Expected a JSON view")))
+        }
+      }
+    }
+    Payload.Streamed(StreamedBody.Views(entries, q.format == ViewFormat.Ndjson))
+
+  /** Keep the original spelling even when the range itself could not be parsed. */
+  private def viewError(request: String, sheetFlag: Option[String], error: CliError): ViewEntry =
+    val bang = RefParser.findUnquotedBang(request)
+    val sheet =
+      if bang < 0 then sheetFlag
+      else Resolve.ref(request.take(bang + 1) + "A1").toOption.flatMap(_._1).map(_.value)
+    ViewEntry.Failed(request, sheet, request.drop(bang + 1), error)
 
   /**
    * A whole-column (`B:B`) or whole-row (`3:3`) span clamped to the sheet's used range on the axis
@@ -273,7 +339,7 @@ object Reads:
       _ <- warn(Warning(WarningCode.FLAG_IGNORED, RendererCommon.streamingSkipHiddenNotice))
         .whenA(q.skipHidden && !source.capabilities.contains(Capability.Hidden))
       payload <- q.format match
-        case ViewFormat.Markdown | ViewFormat.Json | ViewFormat.Csv =>
+        case ViewFormat.Markdown | ViewFormat.Json | ViewFormat.Ndjson | ViewFormat.Csv =>
           table(
             q,
             source,
@@ -333,9 +399,9 @@ object Reads:
       )
       shape = RecordWindow(sheet, window, hidden._1, hidden._2)
       rows = evaluated.fold(source.rows(sheet, window))(g => Stream.emits(g.rows).covary[IO])
-      hiddenNote = RendererCommon.hiddenNotice(shape, q.skipHidden)
       payload <- q.format match
         case ViewFormat.Markdown =>
+          val hiddenNote = RendererCommon.hiddenNotice(shape, q.skipHidden)
           ColumnFacts
             .of(shape, rows, Markdown.cellText(q.showFormulas), q.skipEmpty, q.skipHidden)
             .compile
@@ -353,6 +419,7 @@ object Reads:
               )
             }
         case ViewFormat.Csv =>
+          val hiddenNote = RendererCommon.hiddenNotice(shape, q.skipHidden)
           val facts =
             if CsvRenderer.needsFacts(q.skipEmpty) then
               ColumnFacts

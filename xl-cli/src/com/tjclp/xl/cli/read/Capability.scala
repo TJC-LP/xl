@@ -60,8 +60,8 @@ enum Capability derives CanEqual:
     case Comments => "cell comments (cell)"
     case Hyperlinks => "cell hyperlinks (cell: hyperlink; null without it)"
     case Hidden =>
-      "hidden rows and columns: --skip-hidden, the hidden-line markers (view) and the record's " +
-        "hidden flag (null without it)"
+      "hidden rows and columns, --skip-hidden and the record's hidden flag. Streaming supports " +
+        "hidden lines only in multi-range JSON and NDJSON views. Streaming record flags are null."
     case Merges => "merged ranges (mergedInto; null without it)"
     case Graph =>
       "exact precedents and dependents across sheets (cell: dependencies and dependents; " +
@@ -79,9 +79,8 @@ object Capability:
 
   /**
    * What the streaming reader answers: values, styles (from `styles.xml`), formulas with their
-   * cached values and comments. It never parses row/column properties, merges, hyperlinks or the
-   * other sheets' formulas — the fields of those capabilities read `null` — and it cannot evaluate
-   * or render, so `--eval` and the styled formats are refused.
+   * cached values and comments. Multi-range views also read hidden lines in each window. Ordinary
+   * streaming records leave hidden flags, merges, hyperlinks and graph fields unknown.
    */
   val streaming: Set[Capability] = Set(Values, Styles, Formulas, Comments)
 

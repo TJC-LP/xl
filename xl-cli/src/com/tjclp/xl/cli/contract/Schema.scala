@@ -305,7 +305,7 @@ object Schema:
     ),
     read(
       "view",
-      "View a range as markdown, json, csv, html, svg, png, jpeg, webp or pdf (--eval, --formulas)",
+      "View a range as markdown, json, csv, html, svg, png, jpeg, webp or pdf (--eval, --formulas) or several ranges as json or ndjson",
       sheet = true,
       streaming = true,
       "0.1.0",

@@ -34,7 +34,7 @@ object ReadTestKit:
     rasterOutput: Option[Path] = None
   ): ReadQuery.View =
     ReadQuery.View(
-      range,
+      range.toList,
       showFormulas,
       evalFormulas,
       strict,

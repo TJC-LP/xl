@@ -462,7 +462,8 @@ class ArgvSpec extends CatsEffectSuite with ScalaCheckSuite:
     for
       text <- CliHarness.run("view", "input.xlsx", "A1:B4")
       json <- CliHarness.run("--json", "view", "input.xlsx", "A1:B4")
-      plain <- CliHarness.run("-f", file("simple.xlsx"), "view", "A1:B4", "extra")
+      // A second positional is now a window (#1190). Use an invalid option for plain usage.
+      plain <- CliHarness.run("-f", file("simple.xlsx"), "view", "A1:B4", "--limit", "extra")
       value <- CliHarness.run("put", "A1", "report.xlsx")
     yield
       // a workbook-looking value with the file merely missing keeps the plain hint
@@ -470,7 +471,7 @@ class ArgvSpec extends CatsEffectSuite with ScalaCheckSuite:
       assert(value.stderr.contains("  hint: run `xl put --help` for the usage"), value.stderr)
       assertEquals(text.exit, 2)
       assertEquals(text.stdout, "")
-      assert(text.stderr.startsWith("Error: Unexpected argument: A1:B4"), text.stderr)
+      assert(text.stderr.startsWith("Error: Missing expected flag --file!"), text.stderr)
       assert(
         text.stderr.contains(
           "  hint: did you mean -f input.xlsx? xl takes the file as -f/--file; " +

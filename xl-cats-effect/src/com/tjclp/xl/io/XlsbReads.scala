@@ -8,10 +8,15 @@ import cats.effect.{Async, Resource, Sync}
 import cats.syntax.all.*
 import fs2.Stream
 
-import com.tjclp.xl.addressing.{ARef, CellRange}
+import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
 import com.tjclp.xl.cells.CellValue
 import com.tjclp.xl.error.{XLError, XLException, XLResult}
-import com.tjclp.xl.io.streaming.{XlsbSharedStringIndex, XlsbStreamMetadata}
+import com.tjclp.xl.io.streaming.{
+  HiddenLines,
+  WorkbookRows,
+  XlsbSharedStringIndex,
+  XlsbStreamMetadata
+}
 import com.tjclp.xl.io.streaming.{StreamingCellDetails, XlsbRowReader, XlsbSheetRelationships}
 import com.tjclp.xl.ooxml.{SharedStrings, XmlUtil}
 import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
@@ -61,11 +66,12 @@ private[io] object XlsbReads:
       sheets <- c.worksheets.traverse { (tab, path) =>
         dimension(pkg, path, config).map(SheetInfo(tab.name, tab.sheetId, tab.visibility, _))
       }
-    yield
-      val kept = c.tabs.zipWithIndex.flatMap((t, i) =>
-        t.kind.map(PreservedSheetInfo(t.tab.name, _, t.tab.visibility.getOrElse("visible"), i + 1))
-      )
-      LightMetadata(sheets, c.positions.namesToModel(names), c.book.date1904, kept)
+    yield LightMetadata(sheets, c.positions.namesToModel(names), c.book.date1904, preserved(c))
+
+  private def preserved(c: XlsbImport.Catalog): Vector[PreservedSheetInfo] =
+    c.tabs.zipWithIndex.flatMap((t, i) =>
+      t.kind.map(PreservedSheetInfo(t.tab.name, _, t.tab.visibility.getOrElse("visible"), i + 1))
+    )
 
   def dimension(zip: ZipFile, index: Int, config: ReaderConfig): XLResult[Option[CellRange]] =
     for
@@ -83,60 +89,129 @@ private[io] object XlsbReads:
     cached: Option[Option[SharedStrings]] = None,
     spillDir: Option[Path] = None
   ): Stream[F, RowData] =
-    Stream
-      .eval(
-        Sync[F]
-          .blocking {
-            for
-              pkg <- XlsbImport.forStream(zip, config)
-              c <- pkg.catalog(model = true)
-              tab <- selected(c, selector)
-              // Each table has its own bounded resource below. Skip eager loading of both.
-              data <- pkg
-                .modelData(c, Some(None), dynamicCache = Some(Map.empty), spillDir = spillDir)
-              metadataPath <- c.rels
-                .findByType(XmlUtil.relTypeSheetMetadata)
-                .traverse(pkg.target(c.main, _))
-              sstPath <- c.rels
-                .findByType(XmlUtil.relTypeSharedStrings)
-                .traverse(pkg.target(c.main, _))
-            yield (pkg, tab._2, data.context(c, tab._1), data, metadataPath, sstPath)
-          }
-          .flatMap(v => Sync[F].fromEither(v.leftMap(XLException(_))))
+    val sheet = for
+      (pkg, c) <- catalog[F](zip, config)
+      // Preserve the single-sheet API's ordering. A bad selector never opens the SST.
+      (tab, path) <- Resource.eval(
+        Async[F].fromEither(selected(c, selector).leftMap(XLException(_)))
       )
-      .flatMap { (pkg, path, ctx, data, metadataPath, sstPath) =>
-        def input(p: String) = Resource.fromAutoCloseable(
-          Sync[F]
-            .blocking(pkg.openPart(p))
-            .flatMap(v => Sync[F].fromEither(v.leftMap(XLException(_))))
-        )
-        type Lookup = Int => Option[CellValue]
-        val lookup: Resource[F, Lookup] = (cached, sstPath) match
-          case (Some(table), _) => Resource.pure(i => table.flatMap(t => t(i).map(t.toCellValue)))
-          case (_, Some(p)) =>
-            XlsbSharedStringIndex
-              .load(p, input(p), data.styles.fonts, config, spillDir, data.styles.richRunProperties)
-              .map(t => i => t.get(i))
-          case _ => Resource.pure(_ => None)
-        val metadata = metadataPath.traverse { p =>
-          XlsbStreamMetadata.load(p, input(p), config, spillDir, pkg.entry(p).map(_.getSize))
-        }
-        Stream.resource(metadata.product(lookup)).flatMap { (dynamic, strings) =>
-          XlsbRowReader.rows(
-            path,
-            input(path),
-            strings,
-            ctx,
-            data.styles.fonts,
-            data.styles.cellStyles.size,
-            config,
-            range,
-            runProperties = data.styles.richRunProperties,
-            spillDir = spillDir,
-            metadataLookup = dynamic
+      reader <- prepare[F](pkg, c, cached, spillDir)
+    yield reader.read(tab, path, range)
+    Stream.resource(sheet).flatten
+
+  private def catalog[F[_]: Async](
+    zip: ZipFile,
+    config: ReaderConfig
+  ): Resource[F, (XlsbImport.Package, XlsbImport.Catalog)] =
+    Resource.eval(
+      Async[F]
+        .blocking(for
+          pkg <- XlsbImport.forStream(zip, config)
+          c <- pkg.catalog(model = true)
+        yield (pkg, c))
+        .flatMap(r => Async[F].fromEither(r.leftMap(XLException(_))))
+    )
+
+  def workbook[F[_]: Async](
+    zip: ZipFile,
+    config: ReaderConfig,
+    spillDir: Option[Path]
+  ): Resource[F, WorkbookRows[F]] =
+    for
+      (pkg, c) <- catalog[F](zip, config)
+      reader <- prepare[F](pkg, c, None, spillDir)
+    yield
+      val sheets = c.worksheets.map((t, _) => SheetInfo(t.name, t.sheetId, t.visibility, None))
+      val byName = c.worksheets.iterator.map(pair => pair._1.name -> pair).toMap
+      // The caller resolves each argument to its workbook spelling before scanning.
+      def resolve(name: SheetName) =
+        Async[F].fromOption(byName.get(name), XLException(XLError.SheetNotFound(name.value)))
+      WorkbookRows(
+        LightMetadata(sheets, Vector.empty, c.book.date1904, preserved(c)),
+        reader.styles,
+        name =>
+          resolve(name).flatMap { (_, path) =>
+            XlsbRowReader
+              .dimension(path, input[F](pkg, path), config)
+              .flatMap(r => Async[F].fromEither(r.leftMap(XLException(_))))
+          },
+        (name, range) =>
+          Stream.eval(resolve(name)).flatMap { (tab, path) =>
+            reader.read(tab, path, range)
+          },
+        (name, range) =>
+          resolve(name).flatMap { (_, path) =>
+            input[F](pkg, path).use(in =>
+              Async[F]
+                .interruptibleMany(HiddenLines.binary(path, in, range, config))
+                .flatMap(r => Async[F].fromEither(r.leftMap(XLException(_))))
+            )
+          }
+      )
+
+  private def input[F[_]: Async](pkg: XlsbImport.Package, path: String): Resource[F, InputStream] =
+    Resource.fromAutoCloseable(
+      Async[F]
+        .blocking(pkg.openPart(path))
+        .flatMap(r => Async[F].fromEither(r.leftMap(XLException(_))))
+    )
+
+  private final case class RowReader[F[_]](
+    styles: WorkbookStyles,
+    read: (XlsbParts.Tab, String, Option[CellRange]) => Stream[F, RowData]
+  )
+
+  /** Workbook resources stay live across sheets. Formula groups and input streams never do. */
+  private def prepare[F[_]: Async](
+    pkg: XlsbImport.Package,
+    c: XlsbImport.Catalog,
+    cached: Option[Option[SharedStrings]],
+    spillDir: Option[Path]
+  ): Resource[F, RowReader[F]] =
+    val config = pkg.config
+    def lift[A](value: XLResult[A]) = Async[F].fromEither(value.leftMap(XLException(_)))
+    def part(kind: String) = c.rels.findByType(kind).traverse(pkg.target(c.main, _))
+    type Lookup = Int => Option[CellValue]
+    def lookup(st: WorkbookStyles, path: Option[String]): Resource[F, Lookup] = (cached, path) match
+      case (Some(table), _) => Resource.pure(i => table.flatMap(t => t(i).map(t.toCellValue)))
+      case (_, Some(p)) =>
+        XlsbSharedStringIndex
+          .load(p, input[F](pkg, p), st.fonts, config, spillDir, st.richRunProperties)
+          .map(t => i => t.get(i))
+      case _ => Resource.pure(_ => None)
+
+    for
+      // Both growing indexes have bounded representations below. Skip their in-memory versions.
+      data <- Resource.eval(
+        Async[F]
+          .blocking(
+            pkg.modelData(c, Some(None), dynamicCache = Some(Map.empty), spillDir = spillDir)
           )
-        }
+          .flatMap(lift)
+      )
+      metadataPath <- Resource.eval(lift(part(XmlUtil.relTypeSheetMetadata)))
+      sstPath <- Resource.eval(lift(part(XmlUtil.relTypeSharedStrings)))
+      dynamic <- metadataPath.traverse { p =>
+        XlsbStreamMetadata.load(p, input[F](pkg, p), config, spillDir, pkg.entry(p).map(_.getSize))
       }
+      strings <- lookup(data.styles, sstPath)
+    yield RowReader(
+      data.styles,
+      (tab, path, range) =>
+        XlsbRowReader.rows(
+          path,
+          input[F](pkg, path),
+          strings,
+          data.context(c, tab),
+          data.styles.fonts,
+          data.styles.cellStyles.size,
+          config,
+          range,
+          runProperties = data.styles.richRunProperties,
+          spillDir = spillDir,
+          metadataLookup = dynamic
+        )
+    )
 
   def details[F[_]: Async](
     zip: ZipFile,

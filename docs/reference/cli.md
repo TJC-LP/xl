@@ -471,15 +471,46 @@ Non-empty: 892 cells
 
 ### `xl view [range]`
 
-View a rectangular range — markdown table by default, or JSON/CSV/HTML/SVG/PNG/JPEG/WebP/PDF.
-Without a range, the sheet's used range; `--offset` and `--limit` page through the rows and
-`--max-cols` caps the columns.
+View a rectangular range, or omit it to view the sheet's used range. A single view defaults
+to markdown. Use `--offset` and `--limit` to page through rows and `--max-cols` to cap columns.
+
+**Reading several ranges in one call** ([#1190](https://github.com/TJC-LP/xl/issues/1190))
+
+Pass each range as a separate argument. For large XLSX and XLSB workbooks, `--stream` builds
+one shared-string index and reuses it while reading each window in turn. Large indexes spill
+to disk. Use Excel quoting for sheet names with spaces, commas or `!`, and double embedded
+apostrophes. Hidden and very-hidden worksheets are addressable by name.
+
+The streaming reader checks row and column headers through each clipped window before
+emitting its cells. It can report hidden lines without retaining the window's rows. A
+whole-column or whole-row span may also need a scan to establish the used range.
+
+```bash
+xl -f book.xlsb --stream --json view "'P&L'!A1:AN16" "'NY, CT'!A1:AN16" 'Summary!A1:AN16' \
+  --skip-empty --limit 16 --max-cols 40
+xl -f book.xlsx --stream view "'O''Brien!'!B2:D9" 'Summary!A1' --format ndjson
+```
+
+- Two or more arguments default to JSON, with results in `views` (or `data.views` with
+  `--json`). Each success has the usual single-view fields, including `sheet` and `range`.
+  Order and duplicates are preserved. Unqualified ranges use `-s` or the only worksheet.
+- `--limit`, `--offset`, `--max-cols`, `--skip-empty`, `--skip-hidden` and `--header-row` apply
+  independently to each range. Clipping happens before empty or hidden lines are omitted.
+- Without `--stream`, `--eval` puts evaluation warnings in the affected entry's `warnings`.
+  With `--eval --strict`, an evaluation failure becomes that entry's `RECALC_GATE` error.
+- Check each entry for `error.code` and `error.message`. An unknown worksheet, a chart sheet
+  or a malformed reference gives an error for that argument. The other ranges still run
+  and the command exits 0 even if every request fails. If a worksheet fails mid-read, discard
+  any rows in that entry. An unreadable workbook or shared index fails the command.
+- `--format ndjson` accepts one or more ranges and writes one result per line without an
+  envelope. Omit `--json` in this mode. If the process is interrupted, keep the complete
+  newline-terminated lines. Other output formats are available only for single views.
 
 **Arguments**:
 | Arg | Type | Required | Default | Description |
 |-----|------|----------|---------|-------------|
 | `range` | string | No | used range | Cell range (e.g., "A1:D20"), or a whole-column/whole-row span (`B:B`, `A:C`, `3:3`; bare or sheet-qualified, 0.22.0) clamped to the sheet's used range on the open axis — `view B:B` renders column B over the used rows, `totalRows` counting those rows, never the 1,048,576-row axis; absent, the sheet's used range. From the loaded workbook that is the bounding box of every stored cell, styled-but-empty ones included (the `<dimension>` the library's writer records); `--stream` trusts the worksheet's `<dimension>` as written — a stale one, or openpyxl's merged-extent one, can differ from the stored-cell box — and when the file has no readable `<dimension>`, or it names a single cell (Excel's `A1` on an empty sheet), uses the bounding box of the non-empty cells. An empty sheet renders `(empty sheet)`, `""` for csv, `{"sheet", "range": null, "rows": []}` for json from both sources |
-| `--format` | string | No | markdown | Output format: markdown, json, csv, html, svg, png, jpeg, webp, pdf |
+| `--format` | string | No | markdown, or json with `--json` or several ranges | markdown, json, ndjson, csv, html, svg, png, jpeg, webp, pdf |
 | `--formulas` | flag | No | false | Show formulas instead of values |
 | `--eval` | flag | No | false | Evaluate formulas (compute live values), cell by cell: a formula that cannot evaluate keeps the file's value and is reported as one `EVAL_FAILED` warning (see [errors, warnings and exit codes](#errors-warnings-and-exit-codes)) |
 | `--strict` | flag | No | false | Fail on formula evaluation errors (with `--eval`): for markdown, json, csv, html and svg any failure is the `RECALC_GATE` gate, exit 1, nothing rendered. Raster formats (png, jpeg, webp, pdf) never gate: they still export and print the one `EVAL_FAILED` warning, exit 0 |
@@ -517,14 +548,12 @@ lines included — and every data format carries a marker:
 
 `--skip-hidden` restores the visible-only view, and the same marker then names what was dropped
 (`note: omitted hidden …`). `html`/`svg`/`png`/`jpeg`/`webp`/`pdf` are pictures of the sheet: they
-mirror Excel's display and always omit hidden lines. Streaming (`--stream`) never read row/column
-properties, so it has always rendered every addressed cell — and for the same reason it cannot
-honour `--skip-hidden` or emit the hidden-line marker: passing `--skip-hidden` with `--stream`
-prints `note: --skip-hidden is ignored with --stream …` on stderr and renders everything, and the
-absence of `hiddenRows`/`hiddenCols` (or of the note) under `--stream` means *unknown*, not
-*none*. The typed records of `cell --json` and `search --json` say so explicitly: their `hidden`
-field is `true`/`false` from the loaded workbook and `null` under `--stream`. Drop `--stream` when
-you need hidden lines elided or flagged.
+mirror Excel's display and always omit hidden lines. Multi-range JSON and NDJSON read hidden
+lines in each window even under `--stream`. Ordinary single-range streaming keeps its previous
+behavior. It renders every addressed line, reports `--skip-hidden` as ignored, and leaves hidden
+lines unknown. Drop `--stream` for a single JSON view that reports hidden lines. The `hidden`
+field of `cell --json` and `search --json` is `true`/`false` from the loaded workbook and
+`null` under `--stream`.
 
 **One projection, two sources** (since 0.21.0): `view`, `cell`, `search`, `stats` and `filter`
 render the same `CellRecord`s whether the cells come from the loaded workbook or from the
@@ -533,8 +562,9 @@ streaming reader, so `--stream` changes what a verb *can* answer, never how it p
 array of strings), streaming `search` reports the same total, `totalExact` and trailer as the
 in-memory one (both stop scanning at `--limit`; `--total` for the exact count), and `filter`
 streams. What each source can answer is the `capabilities` table of `xl schema --json`
-(`values`, `styles`, `formulas`, `comments` from both; `hidden`, `merges`, `hyperlinks`, `graph`,
-`eval`, `render` from the loaded workbook only). A query needing more than `--stream` has is
+(`values`, `styles`, `formulas`, `comments` from both, and `merges`, `hyperlinks`, `graph`,
+`eval`, `render` from the loaded workbook only). Streaming support for hidden lines depends
+on the view mode as described above. A query needing more than `--stream` has is
 refused before the file is opened: `UNSUPPORTED_IN_STREAM`, exit 2, with the in-memory
 alternative as the hint. A field that belongs to a missing capability is reported unknown rather
 than guessed: `hidden`, `dependencies` and `dependents` are `null` (text: `(not available in
@@ -2648,8 +2678,8 @@ its array by the noun — `sheets` → `{sheets: [...]}`, `names` → `{names: [
 see the CHANGELOG). `--json` selects a verb's JSON payload where it has one and wraps the text
 otherwise:
 
-- `--format json` keeps printing the bare payload without `--json` — the shapes of `view`
-  (`{sheet, range, rows}`), `filter`, `diff` and `lint` are unchanged. With `--json` and no
+- `--format json` prints the bare payload without `--json`. A single `view` returns
+  `{sheet, range, rows}` and [several ranges](#xl-view-range) return `{views: [...]}`. With `--json` and no
   explicit `--format`, that same payload is `data`: `xl --json view A1:C3` yields `data` equal to
   what `view --format json` prints bare (`--format json --json` spells the same thing out). An
   explicit text `--format` (markdown, csv, html, …) under `--json` rides inside as `data.text`.

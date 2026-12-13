@@ -282,9 +282,17 @@ Subcommands:
           xl -f file.xlsx -s Sheet1 view A1:D10
           xl -f file.xlsx view "Sheet1!A1:D10"    # Qualified ref (no -s needed)
           xl -f file.xlsx -s Sheet1 view          # No range: the sheet's used range
+          xl -f book.xlsb --stream --json view "'NY, CT'!A1:AN16" 'Summary!A1:AN16' --skip-empty
+
+        MULTIPLE RANGES:
+          Pass one argument per range. JSON is the default for several ranges. Each entry in
+          views (data.views with --json) is a view or an error, in request order. Limits and
+          filters apply separately. --stream shares one string index across all sheets.
+          A missing sheet or bad range leaves exit 0. Check each entry for error.code.
+          Use --format ndjson without --json to read one result per line as each range finishes.
 
         FORMATS:
-          markdown (default), json, csv, html, svg, png, jpeg, webp, pdf
+          markdown (single-range default), json, ndjson, csv, html, svg, png, jpeg, webp, pdf
 
         OUTPUT FLAGS:
           --format <fmt>      Output format
@@ -305,7 +313,8 @@ Subcommands:
                               markdown appends a "note: …" trailer, csv notes on stderr, json
                               carries "hiddenRows"/"hiddenCols". With --skip-hidden the same
                               marker names what was dropped. Data formats only — html/svg/raster
-                              mirror Excel's display and always omit hidden lines.
+                              mirror Excel's display and always omit hidden lines. Under --stream,
+                              hidden lines are available in multi-range JSON and NDJSON only.
           --show-labels       Include row/column headers (A, B, C / 1, 2, 3)
           --header-row <n>    Use row N as JSON keys (1-based)
 

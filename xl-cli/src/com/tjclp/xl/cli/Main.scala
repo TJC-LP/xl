@@ -302,8 +302,8 @@ object Main extends IOApp:
 
   private val rangeArg = Opts.argument[String]("range")
 
-  /** `view [range]`: absent, the sheet's used range (W2.4). */
-  private val viewRangeArg = Opts.argument[String]("range").orNone
+  /** Each range is a separate argument, so commas and spaces in sheet names are unambiguous. */
+  private val viewRangeArg = Opts.arguments[String]("range").orEmpty
   private val offsetOpt = Opts
     .option[Int]("offset", "Rows to skip from the top of the range (default: 0)")
     .withDefault(0)
@@ -326,12 +326,12 @@ object Main extends IOApp:
 
   /**
    * `view --format`, as given: no baked default, so the runner can pick JSON under `--json` when
-   * the user chose nothing ([[CliCommand.viewFormat]]); text mode defaults to markdown.
+   * the user chose nothing ([[CliCommand.viewFormat]]). Several windows default to JSON.
    */
   private val formatOpt: Opts[Option[ViewFormat]] = Opts
     .option[String](
       "format",
-      "Output format: markdown (default; json under --json), html, svg, json, csv, png, jpeg, webp, pdf"
+      "Output format: markdown (default), html, svg, json (default with --json or several ranges), ndjson, csv, png, jpeg, webp, pdf"
     )
     .mapValidated { s =>
       s.toLowerCase match
@@ -339,6 +339,7 @@ object Main extends IOApp:
         case "html" => cats.data.Validated.valid(ViewFormat.Html)
         case "svg" => cats.data.Validated.valid(ViewFormat.Svg)
         case "json" => cats.data.Validated.valid(ViewFormat.Json)
+        case "ndjson" => cats.data.Validated.valid(ViewFormat.Ndjson)
         case "csv" => cats.data.Validated.valid(ViewFormat.Csv)
         case "png" => cats.data.Validated.valid(ViewFormat.Png)
         case "jpeg" | "jpg" => cats.data.Validated.valid(ViewFormat.Jpeg)
@@ -346,7 +347,7 @@ object Main extends IOApp:
         case "pdf" => cats.data.Validated.valid(ViewFormat.Pdf)
         case other =>
           cats.data.Validated.invalidNel(
-            s"Unknown format: $other. Use markdown, html, svg, json, csv, png, jpeg, webp, or pdf"
+            s"Unknown format: $other. Use markdown, html, svg, json, ndjson, csv, png, jpeg, webp, or pdf"
           )
     }
     .orNone
@@ -405,9 +406,17 @@ USAGE:
   xl -f file.xlsx -s Sheet1 view A1:D10
   xl -f file.xlsx view "Sheet1!A1:D10"    # Qualified ref (no -s needed)
   xl -f file.xlsx -s Sheet1 view          # No range: the sheet's used range
+  xl -f book.xlsb --stream --json view "'NY, CT'!A1:AN16" 'Summary!A1:AN16' --skip-empty
+
+MULTIPLE RANGES:
+  Pass one argument per range. JSON is the default for several ranges. Each entry in
+  views (data.views with --json) is a view or an error, in request order. Limits and
+  filters apply separately. --stream shares one string index across all sheets.
+  A missing sheet or bad range leaves exit 0. Check each entry for error.code.
+  Use --format ndjson without --json to read one result per line as each range finishes.
 
 FORMATS:
-  markdown (default), json, csv, html, svg, png, jpeg, webp, pdf
+  markdown (single-range default), json, ndjson, csv, html, svg, png, jpeg, webp, pdf
 
 OUTPUT FLAGS:
   --format <fmt>      Output format
@@ -428,7 +437,8 @@ OUTPUT FLAGS:
                       markdown appends a "note: …" trailer, csv notes on stderr, json
                       carries "hiddenRows"/"hiddenCols". With --skip-hidden the same
                       marker names what was dropped. Data formats only — html/svg/raster
-                      mirror Excel's display and always omit hidden lines.
+                      mirror Excel's display and always omit hidden lines. Under --stream,
+                      hidden lines are available in multi-range JSON and NDJSON only.
   --show-labels       Include row/column headers (A, B, C / 1, 2, 3)
   --header-row <n>    Use row N as JSON keys (1-based)
 
@@ -2294,10 +2304,13 @@ EXAMPLES:
    */
   private def emitStreamed(outcome: Outcome, mode: OutputMode, io: CliIO): IO[ExitCode] =
     Ref.of[IO, Boolean](false).flatMap { written =>
-      val writes = Render
-        .stream(mode)(outcome, BuildInfo.version)
-        .chunkN(fragmentsPerWrite)
-        .evalMap(chunk => io.write(chunk.toVector.mkString) *> written.set(true))
+      val fragments = Render.stream(mode)(outcome, BuildInfo.version)
+      val chunks = outcome.payload match
+        // Views already group fragments inside each range. Never wait for the next sheet to flush.
+        case Some(Payload.Streamed(_: contract.StreamedBody.Views)) => fragments
+        case _ => fragments.chunkN(fragmentsPerWrite).map(_.toVector.mkString)
+      val writes = chunks
+        .evalMap(text => io.write(text) *> written.set(true))
         .compile
         .drain
       writes.attempt.flatMap {
@@ -3250,10 +3263,20 @@ EXAMPLES:
             for
               _ <- warn(backendOnly).whenA(stream)
               wb <- readWorkbook(excel, filePath, readerConfig)
-              sheet <- defaultSheet(wb, sheetNameOpt, cmd, mode, warn)
+              // An invalid -s fails only the windows that actually use it. Qualified references
+              // still resolve independently, just as they do against the streaming directory.
+              sheet <-
+                if sheetNameOpt.nonEmpty && readQuery.exists(_.multipleViews) then IO.pure(None)
+                else defaultSheet(wb, sheetNameOpt, cmd, mode, warn)
               payload <- readQuery match
                 case Some(query) =>
-                  Reads.run(query, SheetSource.inMemory(wb), sheet.map(_.name.value), mode, warn)
+                  Reads.run(
+                    query,
+                    SheetSource.inMemory(wb),
+                    sheet.map(_.name.value).orElse(sheetNameOpt),
+                    mode,
+                    warn
+                  )
                 case None =>
                   cmd match
                     case recalc: CliCommand.Recalc =>
