@@ -13,7 +13,7 @@ import com.tjclp.xl.cells.{CellValue, DateSystem}
 import com.tjclp.xl.cli.contract.{CliError, CliException, ErrorCode, Location, Warning}
 import com.tjclp.xl.error.{XLError, XLException}
 import com.tjclp.xl.io.{ExcelIO, RowData, WorkbookFile}
-import com.tjclp.xl.io.streaming.StringLookup
+import com.tjclp.xl.io.streaming.{StringLookup, WorkbookRows, ZipEntryGuard}
 import com.tjclp.xl.ooxml.XlsxReader.ReaderConfig
 import com.tjclp.xl.ooxml.metadata.LightMetadata
 import com.tjclp.xl.ooxml.style.WorkbookStyles
@@ -24,10 +24,9 @@ import com.tjclp.xl.ooxml.style.WorkbookStyles
  * table parsed ONCE for every read of the run (GH-640: the table spills to disk when it exceeds
  * either the entry or text budget). The three are memoised effects: the first read that needs one
  * pays for it, the next reads — a table's second pass, the header row of `--header-row`, `cell`
- * after `view` — share it. O(1) memory in the worksheet; [[Capability.streaming]] only — the reader
- * never parses row/column properties, merges, hyperlinks or other sheets' formulas, so `eval` and
- * `render` are refused in band and the fields of `hidden`, `merges`, `hyperlinks` and `graph` are
- * reported unknown (`null`), never guessed.
+ * after `view` — share it. Multi-range views acquire a [[WorkbookRows]] for either file format and
+ * additionally probe hidden lines in the requested window. Ordinary streaming reads retain
+ * [[Capability.streaming]] and report unavailable fields as unknown.
  *
  * The table is held to the reader's ZIP-bomb limits (`--max-size`, the same `ReaderConfig` the
  * in-memory load honours): a table past them is `SECURITY_ERROR` (exit 3) with the flag to raise as
@@ -39,10 +38,44 @@ final class StreamingSource private (
   metadata: IO[LightMetadata],
   sharedStrings: Resource[IO, StringLookup],
   styles: IO[WorkbookStyles],
-  binary: IO[Boolean]
+  binary: IO[Boolean],
+  prepared: Option[WorkbookRows[IO]] = None
 ) extends SheetSource:
 
-  val capabilities: Set[Capability] = Capability.streaming
+  val capabilities: Set[Capability] =
+    if prepared.isDefined then Capability.streaming + Capability.Hidden else Capability.streaming
+
+  /** Setup failures belong to the workbook, outside the per-range recovery boundary. */
+  override private[read] def forViews: Resource[IO, SheetSource] =
+    Resource
+      .eval(binary)
+      .flatMap {
+        case true => excel.binaryWorkbookRows(path)
+        case false =>
+          (Resource.eval(styles), sharedStrings).tupled.flatMap { (st, strings) =>
+            excel.xmlWorkbookRows(path, strings, st)
+          }
+      }
+      .adaptError {
+        case e: CliException => e
+        case e: XLException =>
+          e.error match
+            case _: XLError.SecurityError => e
+            case _ => StreamingSource.readFailure(path, e)
+        case e: ZipEntryGuard.LimitExceeded => XLException(e.error)
+        case e => StreamingSource.readFailure(path, e)
+      }
+      .map { book =>
+        new StreamingSource(
+          path,
+          excel,
+          IO.pure(book.directory),
+          sharedStrings,
+          IO.pure(book.styles),
+          binary,
+          Some(book)
+        )
+      }
 
   def sheets: IO[Vector[SheetName]] = metadata.map(_.sheets.map(_.name))
 
@@ -54,26 +87,31 @@ final class StreamingSource private (
    * and the right answer when it is not.
    */
   def usedRange(sheet: SheetName): IO[Option[CellRange]] =
-    metadata.flatMap { meta =>
-      meta.sheets.find(_.name == sheet).flatMap(_.dimension) match
-        case Some(range) if range.width > 1 || range.height > 1 => IO.pure(Some(range))
-        case _ => scanBounds(sheet)
+    val declared = prepared match
+      case Some(book) => book.dimension(sheet)
+      case None => metadata.map(_.sheets.find(_.name == sheet).flatMap(_.dimension))
+    declared.flatMap {
+      case Some(range) if range.width > 1 || range.height > 1 => IO.pure(Some(range))
+      case _ => scanBounds(sheet)
     }
 
   /** The book's date system, from `workbook.xml`: date-formatted serials display in it (#970). */
   private def dateSystem: IO[DateSystem] = metadata.map(meta => DateSystem.of(meta.date1904))
 
   private def recordsFor(sheet: SheetName, window: Option[CellRange]): Stream[IO, RowData] =
-    Stream.eval(binary).flatMap {
-      case true =>
-        window.fold(excel.readSheetStream(path, sheet.value))(r =>
-          excel.readSheetStreamRange(path, sheet.value, r)
-        )
-      case false =>
-        Stream
-          .resource(sharedStrings)
-          .flatMap(table => excel.readXmlRows(path, sheet.value, window, table))
-    }
+    prepared match
+      case Some(book) => book.rows(sheet, window)
+      case None =>
+        Stream.eval(binary).flatMap {
+          case true =>
+            window.fold(excel.readSheetStream(path, sheet.value))(r =>
+              excel.readSheetStreamRange(path, sheet.value, r)
+            )
+          case false =>
+            Stream
+              .resource(sharedStrings)
+              .flatMap(table => excel.readXmlRows(path, sheet.value, window, table))
+        }
 
   def rows(sheet: SheetName, window: CellRange): Stream[IO, Vector[CellRecord]] =
     Stream
@@ -92,7 +130,9 @@ final class StreamingSource private (
       .adaptError(located(sheet))
 
   def hiddenLines(sheet: SheetName, window: CellRange): IO[(Set[Int], Set[Int])] =
-    IO.pure((Set.empty, Set.empty))
+    prepared match
+      case Some(book) => book.hiddenLines(sheet, window).adaptError(located(sheet))
+      case None => IO.pure((Set.empty, Set.empty))
 
   def evaluated(
     sheet: SheetName,
@@ -163,6 +203,7 @@ final class StreamingSource private (
    * same part (GH-635). Every other failure passes as raised.
    */
   private def located(sheet: SheetName): PartialFunction[Throwable, Throwable] =
+    case e: ZipEntryGuard.LimitExceeded => XLException(e.error)
     case sax: SAXParseException =>
       CliException(
         CliError(
@@ -247,15 +288,17 @@ object StreamingSource:
   private def metadata(path: Path, excel: ExcelIO[IO]): IO[LightMetadata] =
     excel.readSheetMetadata(path).adaptError {
       case cli: CliException => cli
-      case other =>
-        CliException(
-          CliError(
-            ErrorCode.IO_READ,
-            CliError.messageOf(other),
-            location = Some(Location.file(path.toString))
-          )
-        )
+      case other => readFailure(path, other)
     }
+
+  private def readFailure(path: Path, error: Throwable): CliException =
+    CliException(
+      CliError(
+        ErrorCode.IO_READ,
+        CliError.messageOf(error),
+        location = Some(Location.file(path.toString))
+      )
+    )
 
   /**
    * The shared-string table under `config`'s ZIP-bomb limits (GH-640): a breach is the reader's own

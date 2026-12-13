@@ -37,7 +37,12 @@ final case class RecordWindow(
     if skipHidden then colIndices.filterNot(hiddenCols.contains) else colIndices
 
   /** 1-based numbers of the hidden rows, ascending — what the JSON `hiddenRows` field lists. */
-  def hiddenRowNumbers: Vector[Int] = rowIndices.filter(hiddenRows.contains).map(_ + 1)
+  def hiddenRowNumbers: Vector[Int] =
+    hiddenRows.iterator
+      .filter(i => i >= range.start.row.index0 && i <= range.end.row.index0)
+      .map(_ + 1)
+      .toVector
+      .sorted
 
   /** Letters of the hidden columns, left to right — what the JSON `hiddenCols` field lists. */
   def hiddenColLetters: Vector[String] =

@@ -65,14 +65,14 @@ enum CliCommand derives CanEqual:
   // Read-only (sheet-level)
   case Bounds(scan: Boolean) // scan=false: instant (dimension element), scan=true: full scan
   case View(
-    range: Option[String], // None: the sheet's used range (W2.4)
+    ranges: List[String], // Empty selects the used range. Preserve order and duplicate requests.
     showFormulas: Boolean,
     evalFormulas: Boolean,
     strict: Boolean,
     limit: Int,
     offset: Int, // rows skipped from the top of the range
     maxCols: Int, // columns kept from the left (0 = all)
-    format: Option[ViewFormat], // None: markdown, or JSON under --json
+    format: Option[ViewFormat], // Default to JSON with --json or several ranges, otherwise markdown
     printScale: Boolean,
     showGridlines: Boolean,
     showLabels: Boolean,
@@ -271,7 +271,7 @@ enum CliCommand derives CanEqual:
    * without `--at`).
    */
   def targetRefs: List[String] = this match
-    case v: View => v.range.toList
+    case v: View => v.ranges
     case Cell(ref, _) => List(ref)
     case Stats(ref) => List(ref)
     case Deps(ref, _, _, _) => List(ref)

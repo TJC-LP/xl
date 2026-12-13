@@ -6,8 +6,9 @@ Detailed specifications for `view --format` options.
 
 | Format | Output | Requires |
 |--------|--------|----------|
-| markdown | Text table (default) | - |
-| json | Structured JSON | - |
+| markdown | Text table (single-view default) | One view |
+| json | Structured JSON (default with several ranges or `--json`) | - |
+| ndjson | One JSON object per range, in argument order | One or more ranges, omit `--json` |
 | csv | CSV text | - |
 | html | HTML table | - |
 | svg | SVG vector | - |
@@ -17,6 +18,11 @@ Detailed specifications for `view --format` options.
 | pdf | PDF document | `--raster-output` (auto fallback chain) |
 
 ## JSON Schema
+
+With multiple ranges, `view` returns `{"views": [...]}` or `data.views` under `--json`.
+Each entry is a single view as shown below or carries an `error` with a `code` and `message`.
+Check each entry for an error before using its rows. Range errors leave the command exit code
+at 0. `--format ndjson` writes those same entries as separate lines as each range finishes.
 
 ```json
 {
@@ -28,7 +34,7 @@ Detailed specifications for `view --format` options.
       "cells": [
         {"ref": "A1", "type": "text", "value": "Header", "formatted": "Header"},
         {"ref": "B1", "type": "number", "value": 100, "formatted": "100"},
-        {"ref": "C1", "type": "formula", "value": "=A1*2", "formatted": "200"}
+        {"ref": "C1", "type": "formula", "formula": "=B1*2", "value": 200, "formatted": "200"}
       ]
     }
   ]

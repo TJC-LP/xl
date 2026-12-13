@@ -15,11 +15,11 @@ A1:B4
   "warnings": [],
   "error": {
     "code": "USAGE",
-    "message": "Unexpected argument: A1:B4",
+    "message": "Missing expected flag --file!",
     "hint": "did you mean -f input.xlsx? xl takes the file as -f/--file; the positional argument is the range or verb argument",
     "candidates": [],
     "location": null
   }
 }
 ## stderr
-Error: Unexpected argument: A1:B4
+Error: Missing expected flag --file!

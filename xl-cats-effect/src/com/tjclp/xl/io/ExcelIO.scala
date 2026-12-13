@@ -31,12 +31,14 @@ import com.tjclp.xl.ooxml.style.WorkbookStyles
 import com.tjclp.xl.io.streaming.XlsbRowWriter
 import com.tjclp.xl.io.streaming.{
   DynamicCellIndex,
+  HiddenLines,
   SaxCellComment,
   SaxCellMetadata,
   SaxSharedStringsReader,
   SaxSingleCellReader,
   StreamingCellDetails,
   StringLookup,
+  WorkbookRows,
   XlsxSharedStringIndex,
   ZipEntryGuard
 }
@@ -786,6 +788,54 @@ class ExcelIO[F[_]: Async](warningHandler: XlsxReader.Warning => F[Unit])
     Stream
       .resource(Resource.fromAutoCloseable(Sync[F].blocking(new ZipFile(path.toFile))))
       .flatMap(zip => readXmlStreamByName(zip, sheetName, range, Resource.pure(lookup)))
+
+  /** Share the BIFF12 catalog, styles and bounded indexes for a sequence of range reads. */
+  private[xl] def binaryWorkbookRows(path: Path): Resource[F, WorkbookRows[F]] =
+    Resource
+      .fromAutoCloseable(Async[F].blocking(new ZipFile(path.toFile)))
+      .flatMap(zip => XlsbReads.workbook(zip, streamLimits, spillDir))
+
+  /** Resolve the worksheet directory and cell metadata once, using the command's XML SST. */
+  private[xl] def xmlWorkbookRows(
+    path: Path,
+    strings: StringLookup,
+    styles: WorkbookStyles
+  ): Resource[F, WorkbookRows[F]] =
+    for
+      zip <- Resource.fromAutoCloseable(Async[F].blocking(new ZipFile(path.toFile)))
+      metadata <- metadataForStream(zip)
+      directory <- Resource.eval(
+        Async[F]
+          .blocking(WorkbookMetadataReader.directory(zip, streamLimits))
+          .flatMap(r => Async[F].fromEither(r.leftMap(XLException(_))))
+      )
+    yield
+      val (meta, parts) = directory
+      val paths = meta.sheets.iterator.map(_.name).zip(parts.iterator).toMap
+      def resolve(name: SheetName) =
+        Async[F].fromOption(paths.get(name), XLException(XLError.SheetNotFound(name.value)))
+      WorkbookRows(
+        meta,
+        styles,
+        name =>
+          resolve(name).flatMap(p =>
+            Async[F].blocking(WorkbookMetadataReader.readDimensionFromWorksheet(zip, p))
+          ),
+        (name, range) =>
+          Stream.eval(resolve(name)).flatMap { part =>
+            readWorksheetStream(zip, part, range, Resource.pure(strings), metadata)
+          },
+        (name, range) =>
+          resolve(name).flatMap { part =>
+            Async[F].interruptibleMany {
+              Option(zip.getEntry(part))
+                .toRight(XLException(XLError.IOError(s"Worksheet not found: $part")))
+                .map(entry =>
+                  scala.util.Using.resource(zip.getInputStream(entry))(HiddenLines.xml(_, range))
+                )
+            }.rethrow
+          }
+      )
 
   private def readXmlStreamByName(
     zipFile: ZipFile,

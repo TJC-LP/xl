@@ -84,6 +84,7 @@ usage: xl [-f FILE] [-s SHEET] [-o OUT | -i] [--json] <verb> …
 xl -f model.xlsx --json describe                   # what is in this file?
 xl -f model.xlsx --json audit --fail-on-findings   # anything already broken? (exit 1 if so)
 xl -f model.xlsx -s Data --json view A1:D20 | jq '.data.rows'   # --json alone selects the JSON payload
+xl -f model.xlsb --stream --json view 'Data!A1:AN16' "'P&L'!A1:AN16" --skip-empty | jq '.data.views'
 xl -f model.xlsx --json sheets | jq -r '.data.sheets[].name'     # list verbs key their array by the noun
 xl -f model.xlsx -s Data -o out.xlsx --json batch ops.json | jq -e '.ok' >/dev/null || echo "batch failed"
 ```
@@ -99,6 +100,7 @@ xl -f model.xlsx -s Data -o out.xlsx --json batch ops.json | jq -e '.ok' >/dev/n
 | Where a cell's value comes from / what reads it | `deps <ref>` | `--direction precedents\|dependents\|both`, `--depth n\|all`, `--expand`; a range precedent is ONE node (`Data!A:A  range, 9357 occupied cells (12 formulas)`), `--expand` lists its cells |
 | One cell: value, style, comment, direct deps | `cell <ref>` | `Dependencies` lists a range as one entry (`B1:B3`, `Data!A:A`) |
 | Read a block | `view <range>` | `--format markdown\|json\|csv\|html\|svg\|png\|jpeg\|webp\|pdf`, `--eval`, `--formulas`, `--limit`, `--show-labels` |
+| Sample several sheets | `--stream --json view <range> <range> …` | One shared string index per call. Check each `data.views[]` for `error` even on exit 0. Use `--format ndjson` without `--json` for one line per request. |
 | Find text or a number | `search <regex>` | all sheets unless `-s`; `--limit` stops the scan (`total` is then a lower bound, `totalExact: false`); `--total` for the exact count |
 | Rows matching a predicate | `filter --where "B > 100 AND D = TRUE"` | `--header` uses row 1 names; `--columns A,C:E` |
 | Used range, numeric summary | `bounds`, `stats <range>` | |
@@ -203,6 +205,11 @@ needs single quotes, double-quote the argument (`putf B4 "='Income Statement'!G8
 edit into a batch heredoc (`<<'EOF'`), where nothing needs escaping.
 
 ### Output formats and images
+
+Before requesting several ranges, check that `xl view --help` lists `ndjson`. Older builds
+including 0.29.0 accept only one range. On builds that support it, pass one argument per range
+in a single `--stream view` call so XL builds the shared-string index once. Keep quoted sheet
+names intact, even when they contain commas or `!`.
 
 `view --format json` gives typed cells (`{ref, type, value, formatted}`; formula cells add
 `formula`); `csv` with `--show-labels` keeps row numbers visible; `--format html` renders inline
@@ -313,7 +320,8 @@ warning when their recalculation leaves a cycle unconverged).
   `Found at least 11 matches` / `"total": 11, "totalExact": false` means the rest of the sheet was
   never read; pass `--total` when the count itself is the answer.
 - **Use `--show-labels` whenever row numbers matter** in CSV output: hidden rows shift positional
-  counting. `view` renders hidden rows and marks them (`--skip-hidden` to omit).
+  counting. `view` renders hidden rows and marks them (`--skip-hidden` to omit). Under `--stream`
+  this requires multi-range JSON or NDJSON.
 - **`putf` for formulas only.** `putf A1 "Total Revenue"` is a parse error; use `put`.
 - **A spilling or array formula needs `--array`.** A plain `putf A1 "=SORT(B1:B3)"` is a legacy
   formula: Excel 365 shows `=@SORT(B1:B3)` (one value, no spill), and `=SUM(A1:A10*B1:B10)` in row 5

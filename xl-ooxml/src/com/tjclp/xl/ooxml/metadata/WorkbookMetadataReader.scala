@@ -117,71 +117,76 @@ object WorkbookMetadataReader:
     dimensions: Boolean
   ): XLResult[LightMetadata] =
     openZipFile(path).flatMap { zipFile =>
-      try
-        for
-          // Parse workbook.xml
-          wbElem <-
-            if names then
-              readPart(zipFile, "xl/workbook.xml", config)
-                .flatMap(XmlSecurity.parseSafe(_, "xl/workbook.xml"))
-            else
-              Option(zipFile.getEntry("xl/workbook.xml"))
-                .toRight(
-                  XLError.ParseError("xl/workbook.xml", "Missing required part: xl/workbook.xml")
-                )
-                .flatMap(entry => withEntry(zipFile, entry, config)(WorkbookSheetHeader.read))
-
-          // Parse workbook.xml.rels to map rId -> sheet path
-          wbRels <- readPartOpt(zipFile, "xl/_rels/workbook.xml.rels", config)
-          rIdMap = parseRelationships(wbRels)
-
-          // Parse sheets from workbook.xml. GH-785: worksheets only, like the full reader —
-          // preserved entries are reported separately, and sheet-scoped names are renumbered
-          // to worksheet positions.
-          allRefs <- parseSheetRefs(wbElem)
-          sourceIndex = SourceSheetIndex(
-            allRefs.map(ref => SheetKinds.isWorksheet(rIdMap.get(ref.rId).map(_.relType)))
-          )
-          sheetRefs = allRefs.zip(sourceIndex.mask).collect { case (ref, true) => ref }
-
-          // For each sheet, read dimension from worksheet (stop at sheetData)
-          sheetsWithDimensions <- sheetRefs.traverse { ref =>
-            // The rels Target resolved the one way the reader and the writer agree on (GH-320): a
-            // leading `/` is package-absolute (openpyxl writes `/xl/worksheets/sheet1.xml`),
-            // anything else is relative to xl/. Prefixing `xl/` blindly turned the absolute form
-            // into `xl//xl/worksheets/sheet1.xml`, a part no zip has, so every openpyxl-authored
-            // sheet lost its <dimension> and the streaming used range fell back to a scan.
-            val fullPath = rIdMap
-              .get(ref.rId)
-              .fold(s"xl/worksheets/sheet${ref.sheetId}.xml")(rel =>
-                Relationships.resolveWorkbookTarget(rel.target)
-              )
-            val dimension =
-              if dimensions then readDimensionFromWorksheet(zipFile, fullPath) else None
-            Right(
-              SheetInfo(
-                name = ref.name,
-                sheetId = ref.sheetId,
-                state = ref.state,
-                dimension = dimension
-              )
-            )
-          }
-        yield
-          val definedNames = sourceIndex.namesToModel(parseDefinedNames(wbElem))
-          // GH-243: surface the 1904 date system flag so streaming consumers can interpret
-          // date serials with the correct epoch (shared parser with the full reader).
-          val date1904 = com.tjclp.xl.ooxml.OoxmlWorkbook.parseDate1904(
-            (wbElem \ "workbookPr").headOption.collect { case e: Elem => e }
-          )
-          val preserved = allRefs.zipWithIndex.flatMap { (ref, idx) =>
-            rIdMap.get(ref.rId).flatMap(rel => SheetKinds.preservedKind(rel.relType)).map { kind =>
-              PreservedSheetInfo(ref.name, kind, ref.state.getOrElse("visible"), idx + 1)
-            }
-          }
-          LightMetadata(sheetsWithDimensions, definedNames, date1904, preserved)
+      try directory(zipFile, config, names, dimensions).map(_._1)
       finally zipFile.close()
     }
+
+  /**
+   * Worksheet metadata paired with the corresponding ZIP paths in worksheet order. A caller reading
+   * explicit windows can resolve every sheet without opening any worksheet up front.
+   */
+  private[xl] def directory(
+    zipFile: ZipFile,
+    config: ReaderConfig,
+    names: Boolean = false,
+    dimensions: Boolean = false
+  ): XLResult[(LightMetadata, Vector[String])] =
+    for
+      // Parse workbook.xml
+      wbElem <-
+        if names then
+          readPart(zipFile, "xl/workbook.xml", config)
+            .flatMap(XmlSecurity.parseSafe(_, "xl/workbook.xml"))
+        else
+          Option(zipFile.getEntry("xl/workbook.xml"))
+            .toRight(
+              XLError.ParseError("xl/workbook.xml", "Missing required part: xl/workbook.xml")
+            )
+            .flatMap(entry => withEntry(zipFile, entry, config)(WorkbookSheetHeader.read))
+
+      // Parse workbook.xml.rels to map rId -> sheet path
+      wbRels <- readPartOpt(zipFile, "xl/_rels/workbook.xml.rels", config)
+      rIdMap = parseRelationships(wbRels)
+
+      // Parse sheets from workbook.xml. GH-785: worksheets only, like the full reader —
+      // preserved entries are reported separately, and sheet-scoped names are renumbered
+      // to worksheet positions.
+      allRefs <- parseSheetRefs(wbElem)
+      sourceIndex = SourceSheetIndex(
+        allRefs.map(ref => SheetKinds.isWorksheet(rIdMap.get(ref.rId).map(_.relType)))
+      )
+      sheetRefs = allRefs.zip(sourceIndex.mask).collect { case (ref, true) => ref }
+
+      // For each sheet, read dimension from worksheet (stop at sheetData)
+      located = sheetRefs.map { ref =>
+        // The rels Target resolved the one way the reader and the writer agree on (GH-320): a
+        // leading `/` is package-absolute (openpyxl writes `/xl/worksheets/sheet1.xml`),
+        // anything else is relative to xl/. Prefixing `xl/` blindly turned the absolute form
+        // into `xl//xl/worksheets/sheet1.xml`, a part no zip has, so every openpyxl-authored
+        // sheet lost its <dimension> and the streaming used range fell back to a scan.
+        val fullPath = rIdMap
+          .get(ref.rId)
+          .fold(s"xl/worksheets/sheet${ref.sheetId}.xml")(rel =>
+            Relationships.resolveWorkbookTarget(rel.target)
+          )
+        val dimension =
+          if dimensions then readDimensionFromWorksheet(zipFile, fullPath) else None
+        SheetInfo(ref.name, ref.sheetId, ref.state, dimension) -> fullPath
+      }
+    yield
+      val definedNames = sourceIndex.namesToModel(parseDefinedNames(wbElem))
+      // GH-243: surface the 1904 date system flag so streaming consumers can interpret
+      // date serials with the correct epoch (shared parser with the full reader).
+      val date1904 = com.tjclp.xl.ooxml.OoxmlWorkbook.parseDate1904(
+        (wbElem \ "workbookPr").headOption.collect { case e: Elem => e }
+      )
+      val preserved = allRefs.zipWithIndex.flatMap { (ref, idx) =>
+        rIdMap.get(ref.rId).flatMap(rel => SheetKinds.preservedKind(rel.relType)).map { kind =>
+          PreservedSheetInfo(ref.name, kind, ref.state.getOrElse("visible"), idx + 1)
+        }
+      }
+      val (sheets, paths) = located.unzip
+      LightMetadata(sheets, definedNames, date1904, preserved) -> paths
 
   /**
    * Read only the sheet list (no dimensions, no defined names).
@@ -359,7 +364,10 @@ object WorkbookMetadataReader:
    * Uses SAX parser to stop immediately after dimension element (or at sheetData). This is O(1)
    * memory and typically completes in <10ms regardless of worksheet size.
    */
-  private def readDimensionFromWorksheet(zipFile: ZipFile, entryName: String): Option[CellRange] =
+  private[xl] def readDimensionFromWorksheet(
+    zipFile: ZipFile,
+    entryName: String
+  ): Option[CellRange] =
     Option(zipFile.getEntry(entryName)) match
       case None => None
       case Some(entry) =>

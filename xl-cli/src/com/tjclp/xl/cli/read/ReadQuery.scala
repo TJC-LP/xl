@@ -13,12 +13,12 @@ import com.tjclp.xl.cli.contract.OutputMode
  */
 enum ReadQuery derives CanEqual:
   /**
-   * `view [range]`: the range, or the sheet's used range when none is given; `offset` skips rows
-   * from the top, `limit` caps the rows shown (0 = no limit), `maxCols` caps the columns (0 = no
-   * limit).
+   * `view [range]...`: the ranges, or the sheet's used range when none is given. `offset` skips
+   * rows from the top, `limit` caps the rows shown (0 = no limit), `maxCols` caps the columns (0 =
+   * no limit).
    */
   case View(
-    range: Option[String],
+    ranges: List[String],
     showFormulas: Boolean,
     evalFormulas: Boolean,
     strict: Boolean,
@@ -61,10 +61,16 @@ enum ReadQuery derives CanEqual:
     case _: Stats => "stats"
     case _: Filter => "filter"
 
+  /** NDJSON uses the same per-request error contract even for a one-item list. */
+  def multipleViews: Boolean = this match
+    case v: View => v.ranges.sizeIs > 1 || v.format == ViewFormat.Ndjson
+    case _ => false
+
   /**
    * What the query needs from its source beyond values: `eval` for `--eval`, `render` for the
    * styled formats. A source lacking one refuses the query in band ([[Reads.run]]). `--skip-hidden`
-   * is not a need: without `hidden` it is reported as ignored, as it always was under `--stream`.
+   * is optional. Single-range streaming reports it as ignored. Multi-range views acquire a source
+   * that can read hidden lines in the clipped window.
    */
   def needs: Set[Capability] = this match
     case v: View =>
@@ -77,7 +83,7 @@ object ReadQuery:
 
   /** The formats drawn from styles rather than from records: html, svg and the raster exports. */
   def isStyled(format: ViewFormat): Boolean = format match
-    case ViewFormat.Markdown | ViewFormat.Json | ViewFormat.Csv => false
+    case ViewFormat.Markdown | ViewFormat.Json | ViewFormat.Ndjson | ViewFormat.Csv => false
     case ViewFormat.Html | ViewFormat.Svg | ViewFormat.Png | ViewFormat.Jpeg | ViewFormat.WebP |
         ViewFormat.Pdf =>
       true
@@ -90,14 +96,15 @@ object ReadQuery:
     case v: CliCommand.View =>
       Some(
         View(
-          v.range,
+          v.ranges,
           v.showFormulas,
           v.evalFormulas,
           v.strict,
           v.limit,
           v.offset,
           v.maxCols,
-          CliCommand.viewFormat(v.format, mode),
+          if v.ranges.sizeIs > 1 then v.format.getOrElse(ViewFormat.Json)
+          else CliCommand.viewFormat(v.format, mode),
           v.printScale,
           v.showGridlines,
           v.showLabels,

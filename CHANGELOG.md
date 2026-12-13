@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `xl view` accepts several ranges in one call ([#1190](https://github.com/TJC-LP/xl/issues/1190)).
+  JSON returns one view or error per range in request order. Use `--format ndjson` for a line
+  as each range finishes. With `--stream`, XLSX and XLSB share one bounded shared-string index
+  across the reads. Multi-range views report hidden lines and honor `--skip-hidden` in both modes.
+  A misplaced workbook in `xl view book.xlsx A1:B4` now reports the missing `--file` flag and
+  keeps the `-f book.xlsx` hint.
+
 ## [0.29.0] - 2026-12-12
 
 XL now reads, edits, streams and writes Excel binary workbooks (`.xlsb`). Conversion between

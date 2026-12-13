@@ -2,7 +2,7 @@ package com.tjclp.xl.cli.read
 
 import java.nio.file.Path
 
-import cats.effect.IO
+import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import fs2.Stream
 
@@ -45,6 +45,9 @@ final case class RenderSpec(
 trait SheetSource:
 
   def capabilities: Set[Capability]
+
+  /** Acquire any workbook-wide inputs before resolving individual requests (GH-1190). */
+  private[read] def forViews: Resource[IO, SheetSource] = Resource.pure(this)
 
   /** The sheet names in workbook order. */
   def sheets: IO[Vector[SheetName]]
