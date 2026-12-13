@@ -8,7 +8,7 @@
 
 ```scala 3 raw
 //> using scala 3.9.0
-//> using dep com.tjclp::xl:0.29.0
+//> using dep com.tjclp::xl:0.29.1
 
 import com.tjclp.xl.{*, given}
 
@@ -61,14 +61,14 @@ Apache POI dependency. Use individual modules if you want to leave out Office en
 
 ```scala 3 ignore
 // build.mill — single dependency for everything
-def ivyDeps = Agg(ivy"com.tjclp::xl:0.29.0")
+def ivyDeps = Agg(ivy"com.tjclp::xl:0.29.1")
 
 // Or choose individual modules:
-// ivy"com.tjclp::xl-core:0.29.0"        — Pure domain model only
-// ivy"com.tjclp::xl-ooxml:0.29.0"       — Add OOXML read/write
-// ivy"com.tjclp::xl-cats-effect:0.29.0" — Add IO streaming
-// ivy"com.tjclp::xl-evaluator:0.29.0"   — Add formula evaluation
-// ivy"com.tjclp::xl-office-crypto:0.29.0" — Open password-encrypted workbooks
+// ivy"com.tjclp::xl-core:0.29.1"        — Pure domain model only
+// ivy"com.tjclp::xl-ooxml:0.29.1"       — Add OOXML read/write
+// ivy"com.tjclp::xl-cats-effect:0.29.1" — Add IO streaming
+// ivy"com.tjclp::xl-evaluator:0.29.1"   — Add formula evaluation
+// ivy"com.tjclp::xl-office-crypto:0.29.1" — Open password-encrypted workbooks
 ```
 
 ### Basic Usage

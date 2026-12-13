@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.1] - 2026-12-13
+
 ### Added
 
 - `xl view` accepts several ranges in one call ([#1190](https://github.com/TJC-LP/xl/issues/1190)).

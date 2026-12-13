@@ -5,8 +5,8 @@ description: "LLM-friendly Excel operations via the `xl` CLI. Read cells, view r
 
 # XL CLI - Excel Operations
 
-**Requires xl >= 0.29.0.** Check with `xl --version`. This version includes XLSB support and
-the streamed merge checks described below.
+**Requires xl >= 0.29.1.** Check with `xl --version`. This version includes XLSB support,
+the streamed merge checks described below and multi-range `view`.
 
 The binary documents itself and is the reference: `xl <verb> --help` for a verb's flags,
 `xl schema` for every verb, `xl batch --schema` for every batch op and field, `xl functions --json`
@@ -14,7 +14,7 @@ for every formula function. This skill is the map; those are the territory.
 
 ## Environment
 
-- `xl --version` must print `0.29.0` or later. Not installed, or older: follow
+- `xl --version` must print `0.29.1` or later. Not installed, or older: follow
   [reference/INSTALL.md](reference/INSTALL.md) (native binaries for macOS, Linux and Windows, the
   JAR fallback, the rasterizer for image export).
 - A deployment that vendors this skill may place a `reference/LOCAL.md` beside this file: where
@@ -206,9 +206,8 @@ edit into a batch heredoc (`<<'EOF'`), where nothing needs escaping.
 
 ### Output formats and images
 
-Before requesting several ranges, check that `xl view --help` lists `ndjson`. Older builds
-including 0.29.0 accept only one range. On builds that support it, pass one argument per range
-in a single `--stream view` call so XL builds the shared-string index once. Keep quoted sheet
+Since 0.29.1 `view` takes several ranges (0.29.0 and older accept only one). Pass one argument
+per range in a single `--stream view` call so XL builds the shared-string index once. Keep quoted sheet
 names intact, even when they contain commas or `!`.
 
 `view --format json` gives typed cells (`{ref, type, value, formatted}`; formula cells add
