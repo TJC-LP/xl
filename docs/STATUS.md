@@ -1,12 +1,16 @@
 # XL Project Status
 
-**Last Updated**: 2026-12-12 (0.29.0)
+**Last Updated**: 2026-12-13 (0.29.1)
 
 ## Current State
 
 > **For detailed phase completion status and roadmap, see [plan/roadmap.md](plan/roadmap.md)**
 
 ### What Works (Production-Ready)
+
+**New in 0.29.1** (2026-12-13)
+
+- `xl view` reads several ranges in one call, sharing one string index with `--stream` ([#1190](https://github.com/TJC-LP/xl/issues/1190)). JSON returns one view or error per range in request order; `--format ndjson` writes a line as each range finishes. Single-range output is unchanged.
 
 **New in 0.29.0** (2026-12-12)
 

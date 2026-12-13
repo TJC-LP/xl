@@ -10,7 +10,7 @@
 
 ## TL;DR
 
-**Current Version**: **0.29.0** (XLSB, Office encryption, bounded row streaming and formula compatibility)
+**Current Version**: **0.29.1** (multi-range `view`; 0.29.0: XLSB, Office encryption, bounded row streaming and formula compatibility)
 
 XL supports structural editing, formula recalculation, charts, tables, conditional formatting and
 a Scala scripting prelude. See [project status](../STATUS.md) for coverage and limitations.
