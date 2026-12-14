@@ -202,7 +202,7 @@ private[io] object XlsbReads:
           path,
           input[F](pkg, path),
           strings,
-          data.context(c, tab),
+          data.context(tab),
           data.styles.fonts,
           data.styles.cellStyles.size,
           config,

@@ -262,7 +262,7 @@ private[io] object XlsbAxisProjection:
               for
                 old <- pkg.part(path)
                 moved <- steps.foldM((old, 0)) { case ((bytes, n), step) =>
-                  val ctx = data.context(c, tab).copy(tables = step.tables)
+                  val ctx = data.context(tab).copy(tables = step.tables)
                   val other = step.direct && !tab.name.value.equalsIgnoreCase(step.edit.sheet)
                   val chartMoves = other && sourceSheets
                     .get(tab.name)
@@ -300,7 +300,7 @@ private[io] object XlsbAxisProjection:
                           tab.name,
                           data.strings,
                           config,
-                          data.context(c, tab).copy(tables = afterTables),
+                          data.context(tab).copy(tables = afterTables),
                           data.registry,
                           (r, off) => data.rich(r, off, config.maxStringLength),
                           data.dynamic
@@ -341,7 +341,7 @@ private[io] object XlsbAxisProjection:
                                       cell.ref,
                                       tab.name.value,
                                       steps,
-                                      data.context(c, tab),
+                                      data.context(tab),
                                       external
                                     )
                                   else f
@@ -390,7 +390,7 @@ private[io] object XlsbAxisProjection:
           XlsbAxisPivotParts(binary.baseline, steps.map(_.edit), data.tables),
           XlsbAxisTableParts(
             steps.map(s => com.tjclp.xl.ooxml.xlsb.XlsbAxisTableFormulas.Step(s.edit, s.tables)),
-            c.tabs.flatMap(slot => slot.path.map(_ -> data.context(c, slot.tab))).toMap,
+            c.tabs.flatMap(slot => slot.path.map(_ -> data.context(slot.tab))).toMap,
             external
           )
         )
