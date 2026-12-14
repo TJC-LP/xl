@@ -1,12 +1,16 @@
 # XL Project Status
 
-**Last Updated**: 2026-12-13 (0.29.1)
+**Last Updated**: 2026-12-14 (0.29.2)
 
 ## Current State
 
 > **For detailed phase completion status and roadmap, see [plan/roadmap.md](plan/roadmap.md)**
 
 ### What Works (Production-Ready)
+
+**New in 0.29.2** (2026-12-14)
+
+- `xl --stream view` with many ranges over an `.xlsb` builds the workbook's defined-name dictionaries once per read instead of once per range ([#1194](https://github.com/TJC-LP/xl/pull/1194)). A 50-window map of a 109-sheet workbook went from 28.3 s to 2.9 s. Output is unchanged.
 
 **New in 0.29.1** (2026-12-13)
 
