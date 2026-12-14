@@ -5,7 +5,7 @@ description: "LLM-friendly Excel operations via the `xl` CLI. Read cells, view r
 
 # XL CLI - Excel Operations
 
-**Requires xl >= 0.29.1.** Check with `xl --version`. This version includes XLSB support,
+**Requires xl >= 0.29.2.** Check with `xl --version`. This version includes XLSB support,
 the streamed merge checks described below and multi-range `view`.
 
 The binary documents itself and is the reference: `xl <verb> --help` for a verb's flags,
@@ -14,7 +14,7 @@ for every formula function. This skill is the map; those are the territory.
 
 ## Environment
 
-- `xl --version` must print `0.29.1` or later. Not installed, or older: follow
+- `xl --version` must print `0.29.2` or later. Not installed, or older: follow
   [reference/INSTALL.md](reference/INSTALL.md) (native binaries for macOS, Linux and Windows, the
   JAR fallback, the rasterizer for image export).
 - A deployment that vendors this skill may place a `reference/LOCAL.md` beside this file: where

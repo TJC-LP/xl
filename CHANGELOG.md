@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.2] - 2026-12-14
+
 ### Fixed
 
 - `xl --stream view` with many ranges over an `.xlsb` no longer rebuilds the workbook's
