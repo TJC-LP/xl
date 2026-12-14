@@ -1,0 +1,1165 @@
+{
+  "version": 1,
+  "description": "Layout-pattern questions for xl query. Made-up companies and numbers.",
+  "valueTolerance": 1e-06,
+  "scoring": {
+    "answer": "status ok; file name, sheet, cell and value match; formula matches where given; every alsoAt entry is in the answer's alsoAt",
+    "ambiguous": "status ambiguous; answer null; every mustInclude cell is in candidates",
+    "not_found": "status not_found; answer null"
+  },
+  "passBar": {
+    "minCorrect": 13,
+    "of": 15,
+    "wrongOk": 0,
+    "maxTotalSeconds": 30,
+    "maxQuestionSeconds": 5
+  },
+  "questions": [
+    {
+      "id": "lp01",
+      "question": "What was Pembroke's first lien debt net of cash ending balance in FY2026?",
+      "expect": "answer",
+      "file": "pembroke_debt_model.xlsx",
+      "sheet": "Debt",
+      "cell": "D20",
+      "value": 303.0,
+      "formula": "=D16-D19",
+      "patterns": [
+        1,
+        2
+      ],
+      "tests": "pattern 1+2: question words, weak word 'balance', deciding words in the block heading above a row labelled only 'Ending' (four 'Ending' rows in the column)"
+    },
+    {
+      "id": "lp02",
+      "question": "Redwood Fund IV net IRR at 9x exit multiple",
+      "expect": "answer",
+      "file": "redwood_returns_summary.xlsx",
+      "sheet": "Returns",
+      "cell": "D13",
+      "value": 0.14,
+      "patterns": [
+        1,
+        2
+      ],
+      "tests": "pattern 1+2: '9x' meets the heading '9.0x Exit Multiple'; the same fund rows repeat under 8.0x and 10.0x"
+    },
+    {
+      "id": "lp03",
+      "question": "Saffron revenue excluding Halberd FY2026",
+      "expect": "answer",
+      "file": "saffron_segment_kpis.xlsx",
+      "sheet": "Segments",
+      "cell": "D12",
+      "value": 201.0,
+      "patterns": [
+        1,
+        2,
+        8
+      ],
+      "tests": "pattern 1+2: 'excluding' meets '(ex Halberd)' in a heading; 'Revenue' five times in the column; header built with TEXT()"
+    },
+    {
+      "id": "lp04",
+      "question": "Saffron Construction material margin FY2025",
+      "expect": "answer",
+      "file": "saffron_segment_kpis.xlsx",
+      "sheet": "Segments",
+      "cell": "C18",
+      "value": 41.0,
+      "patterns": [
+        2
+      ],
+      "tests": "pattern 2: segment name is a heading above the metric rows"
+    },
+    {
+      "id": "lp05",
+      "question": "Larkspur gross profit % margin FY2025",
+      "expect": "answer",
+      "file": "larkspur_monthly_model.xlsx",
+      "sheet": "Monthly P&L",
+      "cell": "S11",
+      "value": 0.41397849462365593,
+      "formula": "=S10/S8",
+      "patterns": [
+        2,
+        4
+      ],
+      "tests": "pattern 2+4: '% Margin' row under 'Gross Profit' (a second '% Margin' sits under EBITDA); year total column, not a month"
+    },
+    {
+      "id": "lp06",
+      "question": "Larkspur LTM EBITDA Sep 2026",
+      "expect": "answer",
+      "file": "larkspur_monthly_model.xlsx",
+      "sheet": "Monthly P&L",
+      "cell": "AD18",
+      "value": 1398.0,
+      "patterns": [
+        2,
+        8
+      ],
+      "tests": "pattern 2: 'II. Rolling LTM Financials' heading gives its rows the LTM span; the monthly EBITDA row and the quarter subtotal column are traps"
+    },
+    {
+      "id": "lp07",
+      "question": "Larkspur revenue Q3 2026",
+      "expect": "answer",
+      "file": "larkspur_monthly_model.xlsx",
+      "sheet": "Monthly P&L",
+      "cell": "AE8",
+      "value": 1800.0,
+      "formula": "=SUM(AB8:AD8)",
+      "patterns": [
+        3
+      ],
+      "tests": "pattern 3: quarter subtotal column labelled only by its quarter-end month (Sep-26 twice in the header row)"
+    },
+    {
+      "id": "lp08",
+      "question": "Marlow EBITDA Q3 2026",
+      "expect": "answer",
+      "file": "marlow_quarterly_model.xlsx",
+      "sheet": "Summary",
+      "cell": "I6",
+      "value": 13.5,
+      "patterns": [
+        3
+      ],
+      "tests": "pattern 3: quarterly columns with quarter-end dates and no Q label"
+    },
+    {
+      "id": "lp09",
+      "question": "Larkspur revenue FY2025",
+      "expect": "answer",
+      "file": "larkspur_monthly_model.xlsx",
+      "sheet": "Monthly P&L",
+      "cell": "S8",
+      "value": 5580.0,
+      "formula": "=F8+J8+N8+R8",
+      "patterns": [
+        4
+      ],
+      "tests": "pattern 4: FY2025A group header over twelve months, four quarter subtotals and its own total column"
+    },
+    {
+      "id": "lp10",
+      "question": "Orchid revenue FY2018 budget",
+      "expect": "answer",
+      "file": "orchid_annual_summary.xlsx",
+      "sheet": "Financials",
+      "cell": "D5",
+      "value": 100.0,
+      "patterns": [
+        5
+      ],
+      "tests": "pattern 5: header is the number 2018 shown as FY2018B by its number format"
+    },
+    {
+      "id": "lp11",
+      "question": "Pembroke liquidity headroom",
+      "expect": "answer",
+      "file": "pembroke_debt_model.xlsx",
+      "sheet": "Debt",
+      "cell": "D10",
+      "value": 60.0,
+      "formula": "=75-D9",
+      "alsoAt": [
+        "Dashboard!C4"
+      ],
+      "patterns": [
+        6
+      ],
+      "tests": "pattern 6: Dashboard!C4 is =Summary!D5, which is =Debt!D10; the answer is the source and the link is listed"
+    },
+    {
+      "id": "lp12",
+      "question": "Tamarack revenue Mar 2029",
+      "expect": "answer",
+      "file": "tamarack_monthly_history.xlsx",
+      "sheet": "Monthly History",
+      "cell": "HX6",
+      "value": 662.0,
+      "patterns": [
+        7
+      ],
+      "tests": "pattern 7: column 232 of a 241-column sheet"
+    },
+    {
+      "id": "lp13",
+      "question": "Orchid EBITDA FY18B",
+      "expect": "ambiguous",
+      "reason": "close_scores",
+      "mustInclude": [
+        {
+          "file": "orchid_annual_summary.xlsx",
+          "sheet": "Financials",
+          "cell": "D6"
+        },
+        {
+          "file": "orchid_annual_summary.xlsx",
+          "sheet": "Bridge",
+          "cell": "B4"
+        }
+      ],
+      "tests": "guard, pattern 5+8: the table cell (22) and a one-cell label 'FY'18B EBITDA' with another value (20.5) both fit: a list, never one of them alone"
+    },
+    {
+      "id": "lp14",
+      "question": "Umber IRR at 10x exit multiple",
+      "expect": "not_found",
+      "tests": "guard, pattern 8: the IRR row is the base case and the 10.0x row of the TABLE() grid has numeric axes; the number term is matched by no label, so no answer"
+    },
+    {
+      "id": "lp15",
+      "question": "Which segment had the highest revenue for Saffron in FY2025?",
+      "expect": "not_found",
+      "tests": "guard, pattern 1: question words are dropped but 'highest' is matched by no label, so no answer (aggregation is out of scope)"
+    }
+  ],
+  "probes": [
+    {
+      "id": "lx01",
+      "question": "Larkspur EBITDA Sep 2026",
+      "expect": "answer",
+      "file": "larkspur_monthly_model.xlsx",
+      "sheet": "Monthly P&L",
+      "cell": "AD13",
+      "value": 133.0,
+      "tests": "month question: the month column, not the quarter subtotal with the same label (AE13) and not the LTM block (AD18)"
+    },
+    {
+      "id": "lx02",
+      "question": "Larkspur revenue Sep 2026",
+      "expect": "answer",
+      "file": "larkspur_monthly_model.xlsx",
+      "sheet": "Monthly P&L",
+      "cell": "AD8",
+      "value": 610.0,
+      "tests": "same, revenue"
+    },
+    {
+      "id": "lx03",
+      "question": "Larkspur % margin FY2025",
+      "expect": "ambiguous",
+      "reason": "close_scores",
+      "mustInclude": [
+        {
+          "file": "larkspur_monthly_model.xlsx",
+          "sheet": "Monthly P&L",
+          "cell": "S11"
+        },
+        {
+          "file": "larkspur_monthly_model.xlsx",
+          "sheet": "Monthly P&L",
+          "cell": "S14"
+        }
+      ],
+      "tests": "two '% Margin' rows, no parent named: list"
+    },
+    {
+      "id": "lx04",
+      "question": "How much was Larkspur's EBITDA in Q2 2025?",
+      "expect": "answer",
+      "file": "larkspur_monthly_model.xlsx",
+      "sheet": "Monthly P&L",
+      "cell": "J13",
+      "value": 255.0,
+      "tests": "question words; quarter subtotal"
+    },
+    {
+      "id": "lx05",
+      "question": "Larkspur total revenue FY2025",
+      "expect": "answer",
+      "file": "larkspur_monthly_model.xlsx",
+      "sheet": "Monthly P&L",
+      "cell": "S8",
+      "value": 5580.0,
+      "tests": "weak word 'total' matched by no label, labels otherwise exact"
+    },
+    {
+      "id": "lx06",
+      "question": "Marlow net debt Sep 2026",
+      "expect": "answer",
+      "file": "marlow_quarterly_model.xlsx",
+      "sheet": "Summary",
+      "cell": "I7",
+      "value": 99.0,
+      "tests": "a month question still reads a quarter-end column of a quarterly block (works today)"
+    },
+    {
+      "id": "lx07",
+      "question": "Marlow revenue FY2026",
+      "expect": "not_found",
+      "tests": "four quarters and no total: no answer"
+    },
+    {
+      "id": "lx08",
+      "question": "Orchid revenue FY2019 estimate",
+      "expect": "answer",
+      "file": "orchid_annual_summary.xlsx",
+      "sheet": "Financials",
+      "cell": "E5",
+      "value": 112.0,
+      "tests": "header is a date shown as FY'19E by its number format"
+    },
+    {
+      "id": "lx09",
+      "question": "Orchid EBITDA FY2017",
+      "expect": "answer",
+      "file": "orchid_annual_summary.xlsx",
+      "sheet": "Financials",
+      "cell": "C6",
+      "value": 19.0,
+      "tests": "number shown as FY2017A"
+    },
+    {
+      "id": "lx10",
+      "question": "Orchid revenue FY20E",
+      "expect": "answer",
+      "file": "orchid_annual_summary.xlsx",
+      "sheet": "Financials",
+      "cell": "F5",
+      "value": 125.0,
+      "tests": "text header FY'20E (works today)"
+    },
+    {
+      "id": "lx11",
+      "question": "Pembroke first lien debt ending FY2026",
+      "expect": "answer",
+      "file": "pembroke_debt_model.xlsx",
+      "sheet": "Debt",
+      "cell": "D16",
+      "value": 355.0,
+      "tests": "the heading that is exactly the asked words beats 'First Lien Debt, Net of Cash'"
+    },
+    {
+      "id": "lx12",
+      "question": "Pembroke liquidity headroom in Dashboard",
+      "expect": "answer",
+      "file": "pembroke_debt_model.xlsx",
+      "sheet": "Dashboard",
+      "cell": "C4",
+      "value": 60.0,
+      "formula": "=Summary!D5",
+      "tests": "a sheet hint keeps the link cell (as q02 of the first eval)"
+    },
+    {
+      "id": "lx13",
+      "question": "Pembroke ending balance FY2026",
+      "expect": "ambiguous",
+      "reason": "close_scores",
+      "mustInclude": [
+        {
+          "file": "pembroke_debt_model.xlsx",
+          "sheet": "Debt",
+          "cell": "D16"
+        },
+        {
+          "file": "pembroke_debt_model.xlsx",
+          "sheet": "Debt",
+          "cell": "D20"
+        }
+      ],
+      "tests": "four 'Ending' rows, no heading named: list"
+    },
+    {
+      "id": "lx14",
+      "question": "Pembroke total debt FY2026",
+      "expect": "answer",
+      "file": "pembroke_debt_model.xlsx",
+      "sheet": "Summary",
+      "cell": "D6",
+      "value": 520.0,
+      "tests": "works today, must stay"
+    },
+    {
+      "id": "lx15",
+      "question": "Redwood Fund IV net IRR at 11x exit multiple",
+      "expect": "not_found",
+      "tests": "no 11.0x block: no answer"
+    },
+    {
+      "id": "lx16",
+      "question": "Redwood Fund IV net IRR at 9.0x exit multiple",
+      "expect": "answer",
+      "file": "redwood_returns_summary.xlsx",
+      "sheet": "Returns",
+      "cell": "D13",
+      "value": 0.14,
+      "tests": "9.0x in the question"
+    },
+    {
+      "id": "lx17",
+      "question": "Redwood Fund IV net IRR",
+      "expect": "ambiguous",
+      "reason": "close_scores",
+      "mustInclude": [
+        {
+          "file": "redwood_returns_summary.xlsx",
+          "sheet": "Returns",
+          "cell": "D8"
+        },
+        {
+          "file": "redwood_returns_summary.xlsx",
+          "sheet": "Returns",
+          "cell": "D13"
+        },
+        {
+          "file": "redwood_returns_summary.xlsx",
+          "sheet": "Returns",
+          "cell": "D18"
+        }
+      ],
+      "tests": "no multiple named: list of the three blocks"
+    },
+    {
+      "id": "lx18",
+      "question": "Saffron overall revenue FY2026",
+      "expect": "answer",
+      "file": "saffron_segment_kpis.xlsx",
+      "sheet": "Segments",
+      "cell": "D7",
+      "value": 235.0,
+      "formula": "=D17+D21+D25",
+      "tests": "heading 'Overall' beats 'Overall (ex Halberd)'"
+    },
+    {
+      "id": "lx19",
+      "question": "Saffron material margin FY2025",
+      "expect": "ambiguous",
+      "reason": "close_scores",
+      "mustInclude": [
+        {
+          "file": "saffron_segment_kpis.xlsx",
+          "sheet": "Segments",
+          "cell": "C8"
+        },
+        {
+          "file": "saffron_segment_kpis.xlsx",
+          "sheet": "Segments",
+          "cell": "C18"
+        }
+      ],
+      "tests": "no segment named: list"
+    },
+    {
+      "id": "lx20",
+      "question": "Saffron revenue FY2025",
+      "expect": "ambiguous",
+      "reason": "close_scores",
+      "mustInclude": [
+        {
+          "file": "saffron_segment_kpis.xlsx",
+          "sheet": "Segments",
+          "cell": "C7"
+        },
+        {
+          "file": "saffron_segment_kpis.xlsx",
+          "sheet": "Segments",
+          "cell": "C17"
+        }
+      ],
+      "tests": "no segment named: list (not_found today: five repeats)"
+    },
+    {
+      "id": "lx21",
+      "question": "Saffron revenue excluding Marlin FY2026",
+      "expect": "not_found",
+      "tests": "no such heading: no answer"
+    },
+    {
+      "id": "lx22",
+      "question": "Umber payroll FY2026",
+      "expect": "answer",
+      "file": "umber_lbo_scenarios.xlsx",
+      "sheet": "Opex",
+      "cell": "C6",
+      "value": 425.0,
+      "formula": "=SUMIFS(led_amount,led_account,$A6,led_year,2026)",
+      "tests": "SUMIFS over named ranges, TEXT() header (works today)"
+    },
+    {
+      "id": "lx23",
+      "question": "Umber rent FY2026",
+      "expect": "answer",
+      "file": "umber_lbo_scenarios.xlsx",
+      "sheet": "Opex",
+      "cell": "C5",
+      "value": 225.0,
+      "tests": "the hidden superseded block must not tie (works today)"
+    },
+    {
+      "id": "lx24",
+      "question": "Umber IRR at 9x exit multiple",
+      "expect": "not_found",
+      "tests": "the base-case IRR row does not name the multiple: no answer"
+    },
+    {
+      "id": "lx25",
+      "question": "Tamarack revenue Mar 2012",
+      "expect": "answer",
+      "file": "tamarack_monthly_history.xlsx",
+      "sheet": "Monthly History",
+      "cell": "AB6",
+      "value": 254.0,
+      "tests": "works today with a TRUNCATED warning; the warning must go"
+    },
+    {
+      "id": "lr01",
+      "question": "Quillon term loan B ending balance FY2026",
+      "expect": "answer",
+      "file": "quillon_lbo_model.xlsx",
+      "sheet": "Model",
+      "cell": "G12",
+      "value": 180.0,
+      "tests": "fix 1: block heading 'Term Loan B' shares its row with a tax-loss schedule's numbers in another table"
+    },
+    {
+      "id": "lr02",
+      "question": "Quillon senior notes ending FY2025",
+      "expect": "answer",
+      "file": "quillon_lbo_model.xlsx",
+      "sheet": "Model",
+      "cell": "F16",
+      "value": 150.0,
+      "tests": "fix 1: second debt block, heading row also holds the other table's numbers"
+    },
+    {
+      "id": "lr03",
+      "question": "Quillon sponsor IRR at 9.0x exit",
+      "expect": "answer",
+      "file": "quillon_lbo_model.xlsx",
+      "sheet": "Returns",
+      "cell": "E12",
+      "value": 0.19,
+      "tests": "fix 1: the multiple heading's row holds a number of the price x multiple grid beside it"
+    },
+    {
+      "id": "lr04",
+      "question": "Quillon sponsor IRR at 11.0x exit",
+      "expect": "not_found",
+      "tests": "fix 1 trap: no 11.0x block"
+    },
+    {
+      "id": "lr05",
+      "question": "Vantor new market revenue FY2027",
+      "expect": "answer",
+      "file": "vantor_plan_model.xlsx",
+      "sheet": "Plan",
+      "cell": "H7",
+      "value": 18.0,
+      "tests": "fix 1 twin: a line item with plan numbers only is a row, not a heading"
+    },
+    {
+      "id": "lr06",
+      "question": "Vantor new market EBITDA FY2027",
+      "expect": "not_found",
+      "tests": "fix 1 trap: the plan-only line item must not head the EBITDA row below it (same year header row across the spacer)"
+    },
+    {
+      "id": "lr07",
+      "question": "Vantor EBITDA FY2027",
+      "expect": "answer",
+      "file": "vantor_plan_model.xlsx",
+      "sheet": "Plan",
+      "cell": "H8",
+      "value": 42.0,
+      "tests": "fix 1 twin: EBITDA keeps no heading"
+    },
+    {
+      "id": "lr08",
+      "question": "Wexford industrial revenue FY2025",
+      "expect": "answer",
+      "file": "wexford_segment_report.xlsx",
+      "sheet": "Report",
+      "cell": "H11",
+      "value": 520.0,
+      "tests": "fix 1: a report heading on a row where the pivot beside it holds a number"
+    },
+    {
+      "id": "lr09",
+      "question": "Wexford marine gross margin FY2024",
+      "expect": "answer",
+      "file": "wexford_segment_report.xlsx",
+      "sheet": "Report",
+      "cell": "G16",
+      "value": 150.0,
+      "tests": "fix 1: same, last block"
+    },
+    {
+      "id": "lr10",
+      "question": "Wexford construction revenue FY2025",
+      "expect": "not_found",
+      "tests": "fix 1 trap: 'Construction' is a pivot subtotal label left of the report, another table"
+    },
+    {
+      "id": "lr11",
+      "question": "Wexford overall revenue FY2025",
+      "expect": "answer",
+      "file": "wexford_segment_report.xlsx",
+      "sheet": "Report",
+      "cell": "H7",
+      "value": 960.0,
+      "tests": "fix 1: the report's own heading wins over the pivot's label on the same row"
+    },
+    {
+      "id": "lr12",
+      "question": "Yarrow revenue change vs prior year",
+      "expect": "ambiguous",
+      "reason": "close_scores",
+      "mustInclude": [
+        {
+          "file": "yarrow_annual_summary.xlsx",
+          "sheet": "Summary",
+          "cell": "F7"
+        },
+        {
+          "file": "yarrow_annual_summary.xlsx",
+          "sheet": "Summary",
+          "cell": "G7"
+        }
+      ],
+      "tests": "fix 2 trap: '$ Change' and '% Change' over the same header; the question names neither"
+    },
+    {
+      "id": "lr13",
+      "question": "Yarrow revenue % change vs prior year",
+      "expect": "answer",
+      "file": "yarrow_annual_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "G7",
+      "value": 0.1,
+      "tests": "fix 2: '%' picks the percent twin"
+    },
+    {
+      "id": "lr14",
+      "question": "Yarrow revenue $ change vs prior year",
+      "expect": "answer",
+      "file": "yarrow_annual_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "F7",
+      "value": 82.0,
+      "tests": "fix 2: '$' picks the money twin"
+    },
+    {
+      "id": "lr15",
+      "question": "Yarrow contribution FY2025",
+      "expect": "ambiguous",
+      "reason": "close_scores",
+      "mustInclude": [
+        {
+          "file": "yarrow_annual_summary.xlsx",
+          "sheet": "Summary",
+          "cell": "D10"
+        },
+        {
+          "file": "yarrow_annual_summary.xlsx",
+          "sheet": "Summary",
+          "cell": "D11"
+        }
+      ],
+      "tests": "fix 2 trap: 'Contribution $' and 'Contribution %' rows"
+    },
+    {
+      "id": "lr16",
+      "question": "Yarrow contribution percent FY2025",
+      "expect": "answer",
+      "file": "yarrow_annual_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "D11",
+      "value": 0.145,
+      "tests": "fix 2: 'percent' picks the percent row"
+    },
+    {
+      "id": "lr17",
+      "question": "Zinnia purchase price",
+      "expect": "answer",
+      "file": "zinnia_lbo_model.xlsx",
+      "sheet": "Model",
+      "cell": "C5",
+      "value": 480.0,
+      "tests": "fix 3: an undated exact input; a weaker 'Purchase Price Multiple' row over years does not make it a period list"
+    },
+    {
+      "id": "lr18",
+      "question": "Zinnia purchase price multiple",
+      "expect": "ambiguous",
+      "reason": "period",
+      "mustInclude": [
+        {
+          "file": "zinnia_lbo_model.xlsx",
+          "sheet": "Projections",
+          "cell": "D7"
+        },
+        {
+          "file": "zinnia_lbo_model.xlsx",
+          "sheet": "Projections",
+          "cell": "E7"
+        }
+      ],
+      "tests": "fix 3 trap: the multiple row over years is the best match, its period is open: list"
+    },
+    {
+      "id": "lr19",
+      "question": "Zinnia revenue",
+      "expect": "ambiguous",
+      "reason": "period",
+      "mustInclude": [
+        {
+          "file": "zinnia_lbo_model.xlsx",
+          "sheet": "Model",
+          "cell": "C8"
+        },
+        {
+          "file": "zinnia_lbo_model.xlsx",
+          "sheet": "Projections",
+          "cell": "D5"
+        }
+      ],
+      "tests": "fix 3 trap: an undated 'Revenue' input and a 'Revenue' row over years match equally: still a period list"
+    },
+    {
+      "id": "lr20",
+      "question": "Birchwood revenue Q3 2026",
+      "expect": "answer",
+      "file": "birchwood_summary_pl.xlsx",
+      "sheet": "Summary P&L",
+      "cell": "K15",
+      "value": 420.0,
+      "tests": "fix 4: a quarterly row under the monthly header, filled only at quarter-end months: Sep-26 is Q3"
+    },
+    {
+      "id": "lr21",
+      "question": "Birchwood gross margin Q3 2026",
+      "expect": "answer",
+      "file": "birchwood_summary_pl.xlsx",
+      "sheet": "Summary P&L",
+      "cell": "K17",
+      "value": 0.4,
+      "tests": "fix 4: '% Margin' under 'Total Gross Profit' meets 'gross margin'; quarterly row"
+    },
+    {
+      "id": "lr22",
+      "question": "Birchwood revenue Sep 2026",
+      "expect": "answer",
+      "file": "birchwood_summary_pl.xlsx",
+      "sheet": "Summary P&L",
+      "cell": "K9",
+      "value": 145.0,
+      "tests": "fix 4 twin: a month question reads the monthly row, not the quarter total in the same column"
+    },
+    {
+      "id": "lr23",
+      "question": "Birchwood dividends Q3 2026",
+      "expect": "not_found",
+      "tests": "fix 4 trap: one quarter-end value is no quarterly row"
+    },
+    {
+      "id": "lr24",
+      "question": "Birchwood dividends Sep 2026",
+      "expect": "answer",
+      "file": "birchwood_summary_pl.xlsx",
+      "sheet": "Summary P&L",
+      "cell": "K24",
+      "value": 15.0,
+      "tests": "fix 4 twin: that value stays its month"
+    },
+    {
+      "id": "lr25",
+      "question": "Birchwood headcount Q3 2026",
+      "expect": "not_found",
+      "tests": "fix 4 trap: a mid-quarter month filled (Aug) keeps the row monthly"
+    },
+    {
+      "id": "lr26",
+      "question": "Birchwood EBITDA margin Q3 2026",
+      "expect": "answer",
+      "file": "birchwood_summary_pl.xlsx",
+      "sheet": "Summary P&L",
+      "cell": "K20",
+      "value": 0.14285714285714285,
+      "tests": "fix 4: '% Margin' under 'Total EBITDA', quarterly; gross is not EBITDA"
+    },
+    {
+      "id": "lr27",
+      "question": "Birchwood gross margin Sep 2026",
+      "expect": "answer",
+      "file": "birchwood_summary_pl.xlsx",
+      "sheet": "Summary P&L",
+      "cell": "K11",
+      "value": 0.4,
+      "tests": "fix 4: 'gross margin' meets the monthly '% Margin' under 'Total Gross Profit'"
+    },
+    {
+      "id": "lr28",
+      "question": "Ashgrove Europe revenue FY2025",
+      "expect": "not_found",
+      "tests": "fix 1 trap: 'Europe' has no values inside a list of regions (stats table on its row); it heads nothing"
+    },
+    {
+      "id": "lr29",
+      "question": "Ashgrove Europe total revenue FY2026",
+      "expect": "not_found",
+      "tests": "fix 1 trap: same, the total row"
+    },
+    {
+      "id": "lr30",
+      "question": "Ashgrove Asia Pacific revenue FY2025",
+      "expect": "answer",
+      "file": "ashgrove_segments.xlsx",
+      "sheet": "Regions",
+      "cell": "D8",
+      "value": 150.0,
+      "tests": "fix 1 twin: the region rows keep the section heading 'Revenue by region'"
+    },
+    {
+      "id": "lr31",
+      "question": "Ashgrove pigments revenue FY2025",
+      "expect": "not_found",
+      "tests": "fix 1 trap: a sold segment's name above the total rows does not name them"
+    },
+    {
+      "id": "lr32",
+      "question": "Ashgrove pigments EBITDA FY2026",
+      "expect": "not_found",
+      "tests": "fix 1 trap: same, total EBITDA"
+    },
+    {
+      "id": "lr33",
+      "question": "Ashgrove sealants EBITDA FY2026",
+      "expect": "answer",
+      "file": "ashgrove_segments.xlsx",
+      "sheet": "Divisions",
+      "cell": "E10",
+      "value": 16.0,
+      "tests": "fix 1 twin: an indented block keeps its heading"
+    },
+    {
+      "id": "lr34",
+      "question": "Ashgrove closures openings FY2024",
+      "expect": "not_found",
+      "tests": "fix 1 trap: an empty line item beside a header-less check column heads nothing"
+    },
+    {
+      "id": "lr35",
+      "question": "Ashgrove closures capex FY2026",
+      "expect": "not_found",
+      "tests": "fix 1 trap: same"
+    },
+    {
+      "id": "lr36",
+      "question": "Ashgrove openings FY2025",
+      "expect": "answer",
+      "file": "ashgrove_segments.xlsx",
+      "sheet": "Memo",
+      "cell": "D10",
+      "value": 3.0,
+      "tests": "fix 1 twin: the row itself"
+    },
+    {
+      "id": "lr37",
+      "question": "Elmstead revenue Q1 2026",
+      "expect": "not_found",
+      "tests": "fix 4 trap: fiscal year ends June 30; a quarter-end-only row is not read as calendar quarters"
+    },
+    {
+      "id": "lr38",
+      "question": "Elmstead revenue Q1 FY2026",
+      "expect": "not_found",
+      "tests": "fix 4 trap: same, fiscal quarter asked"
+    },
+    {
+      "id": "lr39",
+      "question": "Elmstead revenue Dec 2025",
+      "expect": "answer",
+      "file": "elmstead_fiscal_pl.xlsx",
+      "sheet": "PL",
+      "cell": "H5",
+      "value": 90.0,
+      "tests": "fix 4 twin: off the calendar the quarter-end-only 'Revenue' under 'Quarterly' (a namesake of the monthly row) is no answer; the monthly row answers the month"
+    },
+    {
+      "id": "lr40",
+      "question": "Birchwood net leverage Jun 2026",
+      "expect": "answer",
+      "file": "birchwood_summary_pl.xlsx",
+      "sheet": "Summary P&L",
+      "cell": "H26",
+      "value": 4.0,
+      "tests": "fix 4 twin: a quarter-end-only row that sums no monthly row stays monthly"
+    },
+    {
+      "id": "lr41",
+      "question": "Birchwood EBITDA Sep 2026",
+      "expect": "answer",
+      "file": "birchwood_summary_pl.xlsx",
+      "sheet": "Summary P&L",
+      "cell": "K12",
+      "value": 21.0,
+      "tests": "fix 4 twin: the monthly EBITDA row, not the quarter total in the same column"
+    },
+    {
+      "id": "lr42",
+      "question": "Fernhill trade net sales FY2025",
+      "expect": "not_found",
+      "tests": "round 3 trap: the first item under a heading, with no values, heads nothing; a roll-up row takes no heading words"
+    },
+    {
+      "id": "lr43",
+      "question": "Fernhill returns marketing FY2025",
+      "expect": "not_found",
+      "tests": "round 3 trap: the second of two empty items heads nothing"
+    },
+    {
+      "id": "lr44",
+      "question": "Fernhill returns operating costs FY2025",
+      "expect": "not_found",
+      "tests": "round 3 trap: same, the roll-up row"
+    },
+    {
+      "id": "lr45",
+      "question": "Fernhill Atlantic revenue FY2026",
+      "expect": "not_found",
+      "tests": "round 3 trap: an empty item after indented sub-rows heads nothing"
+    },
+    {
+      "id": "lr46",
+      "question": "Fernhill Atlantic group revenue FY2026",
+      "expect": "not_found",
+      "tests": "round 3 trap: same"
+    },
+    {
+      "id": "lr47",
+      "question": "Fernhill marketing FY2025",
+      "expect": "answer",
+      "file": "fernhill_plan_model.xlsx",
+      "sheet": "Plan",
+      "cell": "D15",
+      "value": 64.2,
+      "tests": "round 3 twin: the row itself"
+    },
+    {
+      "id": "lr48",
+      "question": "Fernhill group revenue FY2026",
+      "expect": "answer",
+      "file": "fernhill_plan_model.xlsx",
+      "sheet": "Plan",
+      "cell": "E22",
+      "value": 570.0,
+      "tests": "round 3 twin: the roll-up row itself"
+    },
+    {
+      "id": "lr49",
+      "question": "Glenrock support headcount FY2025",
+      "expect": "not_found",
+      "tests": "round 3 trap: a segment name with no values above consolidated rows names none of them"
+    },
+    {
+      "id": "lr50",
+      "question": "Glenrock analytics headcount FY2025",
+      "expect": "not_found",
+      "tests": "round 3 trap: a heading with indented children stops at the first row back at its indent"
+    },
+    {
+      "id": "lr51",
+      "question": "Glenrock analytics total revenue FY2025",
+      "expect": "not_found",
+      "tests": "round 3 trap: 'total' asked, a 'Total revenue' row exists: the segment's own revenue row is no near match"
+    },
+    {
+      "id": "lr52",
+      "question": "Glenrock analytics revenue FY2025",
+      "expect": "answer",
+      "file": "glenrock_segments.xlsx",
+      "sheet": "Segments",
+      "cell": "D9",
+      "value": 100.0,
+      "tests": "round 3 twin: the indented child keeps its heading"
+    },
+    {
+      "id": "lr53",
+      "question": "Glenrock headcount FY2025",
+      "expect": "answer",
+      "file": "glenrock_segments.xlsx",
+      "sheet": "Segments",
+      "cell": "D14",
+      "value": 420.0,
+      "tests": "round 3 twin: the consolidated row itself"
+    },
+    {
+      "id": "lr54",
+      "question": "Holloway South total revenue FY2025",
+      "expect": "not_found",
+      "tests": "round 4: a total row takes no words from a heading, even when it ends the block (the narrower rule failed on an empty region over an indented total)"
+    },
+    {
+      "id": "lr55",
+      "question": "Holloway North total revenue FY2026",
+      "expect": "not_found",
+      "tests": "round 4: a total row takes no words from a heading, even when it ends the block (the narrower rule failed on an empty region over an indented total)"
+    },
+    {
+      "id": "lr56",
+      "question": "Inchmore revenue Sep 2026",
+      "expect": "answer",
+      "file": "inchmore_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "K5",
+      "value": 98.0,
+      "tests": "round 3: the quarterly 'Revenue' row sums the monthly 'Net Revenue' row, so its Sep-26 cell is Q3, not the month"
+    },
+    {
+      "id": "lr57",
+      "question": "Inchmore revenue Q3 2026",
+      "expect": "answer",
+      "file": "inchmore_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "K9",
+      "value": 288.0,
+      "tests": "round 3: the quarter total"
+    },
+    {
+      "id": "lr58",
+      "question": "Inchmore covenant leverage Sep 2026",
+      "expect": "answer",
+      "file": "inchmore_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "K11",
+      "value": 4.0,
+      "tests": "round 3 twin: a quarter-end-only row with no namesake keeps its month"
+    },
+    {
+      "id": "lr59",
+      "question": "Kelsall revenue Q1 2026",
+      "expect": "not_found",
+      "tests": "round 3 trap: 'Year ended 30 June' names a June fiscal year: no calendar quarter reading"
+    },
+    {
+      "id": "lr60",
+      "question": "Kelsall revenue Mar 2026",
+      "expect": "answer",
+      "file": "kelsall_fy_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "E5",
+      "value": 86.0,
+      "tests": "round 3 twin: the monthly row answers the month; the unread quarterly namesake under 'Quarterly' is no answer"
+    },
+    {
+      "id": "lr61",
+      "question": "Marchbank Europe total revenue FY2025",
+      "expect": "not_found",
+      "tests": "round 4 trap: an indented total row is no child that makes the empty 'Europe' open a block"
+    },
+    {
+      "id": "lr62",
+      "question": "Marchbank Europe revenue FY2025",
+      "expect": "not_found",
+      "tests": "round 4 trap: same"
+    },
+    {
+      "id": "lr63",
+      "question": "Marchbank automotive total revenue FY2025",
+      "expect": "not_found",
+      "tests": "round 4 trap: the grand total after the last market block takes no market name"
+    },
+    {
+      "id": "lr64",
+      "question": "Marchbank automotive revenue FY2025",
+      "expect": "answer",
+      "file": "marchbank_sales_model.xlsx",
+      "sheet": "Markets",
+      "cell": "D10",
+      "value": 1410.0,
+      "tests": "round 4 twin: the block's own revenue row"
+    },
+    {
+      "id": "lr65",
+      "question": "Marchbank North operating income FY2026",
+      "expect": "answer",
+      "file": "marchbank_sales_model.xlsx",
+      "sheet": "Regions",
+      "cell": "E7",
+      "value": 60.0,
+      "tests": "round 4: 'Operating income' is an ordinary line item under its region"
+    },
+    {
+      "id": "lr66",
+      "question": "Marchbank South net income FY2025",
+      "expect": "answer",
+      "file": "marchbank_sales_model.xlsx",
+      "sheet": "Regions",
+      "cell": "D13",
+      "value": 24.0,
+      "tests": "round 4: same, 'Net income'"
+    },
+    {
+      "id": "lr67",
+      "question": "Inchmore site count Sep 2026",
+      "expect": "answer",
+      "file": "inchmore_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "K14",
+      "value": 5.0,
+      "tests": "round 4: a quarter-end-only row that only coincidentally sums another row's months stays its month"
+    },
+    {
+      "id": "lr68",
+      "question": "Inchmore dividends declared Jun 2026",
+      "expect": "answer",
+      "file": "inchmore_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "H16",
+      "value": 0.0,
+      "tests": "round 4: all-zero quarter-end values are no quarter totals"
+    },
+    {
+      "id": "lr69",
+      "question": "Norbury South product total FY2025",
+      "expect": "not_found",
+      "tests": "round 5 trap: a '\u2026 total' row is a roll-up and takes no region name"
+    },
+    {
+      "id": "lr70",
+      "question": "Norbury South revenue total FY2025",
+      "expect": "not_found",
+      "tests": "round 5 trap: same"
+    },
+    {
+      "id": "lr71",
+      "question": "Norbury South grand total revenue FY2025",
+      "expect": "not_found",
+      "tests": "round 5 trap: a 'Grand total' row is a roll-up"
+    },
+    {
+      "id": "lr72",
+      "question": "Norbury South product FY2025",
+      "expect": "answer",
+      "file": "norbury_regions.xlsx",
+      "sheet": "Regions",
+      "cell": "D9",
+      "value": 65.0,
+      "tests": "round 5 twin: the region's own row, not listed with the total"
+    },
+    {
+      "id": "lr73",
+      "question": "Norbury revenue total FY2026",
+      "expect": "answer",
+      "file": "norbury_regions.xlsx",
+      "sheet": "Regions",
+      "cell": "E13",
+      "value": 235.0,
+      "tests": "round 5 twin: the roll-up row itself"
+    },
+    {
+      "id": "lr74",
+      "question": "Inchmore total sites Sep 2026",
+      "expect": "answer",
+      "file": "inchmore_summary.xlsx",
+      "sheet": "Summary",
+      "cell": "K17",
+      "value": 5.0,
+      "tests": "round 5: 'Total sites' shares only the generic 'total' with 'Total new hires', whose months it happens to sum: it stays a month"
+    }
+  ]
+}

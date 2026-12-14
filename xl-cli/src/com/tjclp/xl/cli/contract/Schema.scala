@@ -245,6 +245,15 @@ object Schema:
       gated
     ),
     VerbDoc(
+      Vector("query"),
+      "Find the one cell that answers a question across workbooks (--dir folders or -f; " +
+        "ambiguous: a ranked list, never a guess)",
+      Needs(file = false, sheet = false, output = false, streaming = false),
+      plain,
+      None,
+      "unreleased"
+    ),
+    VerbDoc(
       Vector("eval"),
       "Evaluate a formula without modifying the sheet (--at evaluates it as the plain cell there; " +
         "--with overrides; no -f for constants)",
@@ -824,7 +833,8 @@ object Schema:
     "eval" -> "formula evaluation needs the loaded workbook",
     "evala" -> "formula evaluation needs the loaded workbook",
     "audit" -> "the analysis needs the whole workbook",
-    "deps" -> "the graph needs the whole workbook"
+    "deps" -> "the graph needs the whole workbook",
+    "query" -> "it picks the reader per workbook"
   )
 
   /**

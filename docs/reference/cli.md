@@ -1051,6 +1051,125 @@ sheet. No `TRUNCATED` warning accompanies a clipped `search`: the clip is in the
 
 ---
 
+### `xl query "<question>" (--dir <folder>... | -f <workbook>)`
+
+Finds the ONE cell that answers a question across workbooks, like Ctrl+F that also knows where to
+look and what to return. Two steps: a locator picks candidate workbooks from the `--dir` folders
+(depth 3; by file-name and sheet-name words, no cells read), then each workbook is searched cell by
+cell. A row label and a column header that match the question cross at the answer; a label with its
+value to the right (`MOIC | 1.67`) answers on its own. Rules only, no model call.
+
+```bash
+xl query "Q3 EBITDA for Acme" --dir models/
+xl query "Acme revenue FY2025 in P&L" --dir models/   # "in <sheet>": only sheets of that name
+xl query "Dunmore MOIC" -f models/dunmore_lbo_model.xlsx
+xl query "Everline Q3 revenue" --dir models/ --json
+```
+
+```
+'P&L'!E42 = 47.1    acme_pnl_fy2025.xlsx
+formula: =SUM(E35:E38)
+row: EBITDA (B42)   column: Q3 / Fiscal Year 2025 (E4)   sheet unit: $ in millions   score 0.90
+also at: Summary!E18
+reads: 'P&L'!E35:E38
+```
+
+- **The question**: label words (synonyms such as `sales` = `revenue`, `operating income` = `EBIT`,
+  `var` = `variance` are understood; footnote marks, unit parentheticals, indents and a possessive
+  `'s` are ignored), at most one period (`FY2025`, `2025E`, `Q3 2025`, `3Q25`, `Q3 FY25`, `March
+  2025`, `Mar-25`, `LTM`, plus `actual`/`budget`/`forecast`), and the company or model as a word of
+  a file name (`Acme`, `LBO`; `for <X>` names it explicitly). A trailing `in <Sheet>` (or `in
+  <Sheet> for <X>`, `in <Sheet> of <X>` when a file name holds `X`) filters to that sheet when one
+  of the located workbooks has it; otherwise its words count as ordinary text (`revenue in Q3 2025
+  for Acme`). A column with no scenario counts as actuals: `budget` or `forecast` needs a column
+  that says so (or the workbook's name), and a variance column (`Q3 2026 / Var`) takes only the
+  scenarios its header row or workbook names. Question words (`which`, `how much`, `did`, `show me`)
+  are dropped. Every word must be matched by a label of the cell (its row label, column header,
+  section heading, parent row, sheet or file name), except that one or two weak words (`balance`,
+  `amount`, `value`, `total`, `ending`, `year`, `quarter`, `month`, `fiscal`, `period`, …) or free
+  words (`by`, `on`, `with` and a few more; not `per`, which names a ratio, and not with a word only
+  the sheet or file name covers; `by` and `across` only when the word after them is in a label of
+  the cell itself, so `revenue by store` with `store` only in the file name, or `revenue by month`
+  against a year column, is `not_found`) may go unmatched when no cell matches every word and the cell's
+  labels hold no word the question did not ask (each costs ×0.8; the cell lists them in
+  `unmatched`). Numbers are words that only an equal number meets (`9x` = `9.0x`, never `10.0x`);
+  comparison and aggregation words (`vs`, `change`, `highest`) are never dropped, so `which segment
+  had the highest revenue` is `not_found`. Synonyms also map `end`, `closing` to `ending`, `opening`
+  to `beginning`, `ex`, `excl` to `excluding` and `last year`, `PY` to one token.
+- **Layouts** it reads: a *section heading* (the leftmost text of a row with no number, above the
+  row label and at or left of its column, at most 60 rows up, outline marks such as `II.` ignored;
+  not in the first two rows; its block ends at the first blank row after its first row) covers words
+  the row label leaves open (`Ending` under `First Lien Debt`), at ×0.95, less when the heading
+  holds words not asked (`First Lien Debt, Net of Cash` loses to `First Lien Debt` for `first lien
+  debt ending`); a word a heading or parent row names only to exclude it (after `net of`,
+  `excluding`/`ex`, `before`, `without`) covers a question word only when the question holds the
+  excluding word too (`ending cash` is not `Senior Debt, Net of Cash` / `Ending`), and a row such a
+  heading excludes (`Less: Cash`) is no near match; a heading that names `LTM` or `YTD` gives that span to its rows, so an LTM question
+  reads only that block and a plain one skips it. A row of only `%`, `margin`, `growth`, `YoY` reads
+  the data row just above as its *parent* (`% Margin` under `Gross Profit`). A label repeated under
+  different headings is one label per heading, not a data column. Month columns are read by their
+  spacing: a quarter-end month repeated right after its three months is that quarter's *subtotal*
+  (it answers `Q3 2026`, not `Sep 2026`), quarter-end months three apart are *quarterly* columns
+  (they answer both), a further repeat right after the four quarter subtotals of its twelve months
+  is the year's total; calendar quarters only, only when no header names a quarter, only when every
+  quarter-end month of the row that follows its two months is repeated (twelve months then `Dec-25`
+  again is two Decembers, not a quarter), and only when the repeated column carries no scenario,
+  span or word its month lacks (`Mar-25 / Budget` after `Mar-25 / Actual`, or a `Mar-25 Budget`
+  cell, stays March). A year header merged over
+  months does not make them year columns: `FY2025` reads the column whose own label is the year.
+  Year headers shown by a number format count (`FY2018B` on the number 2018, `FY'19E` on a date;
+  suffix `F` is a forecast). Cells of a data table (`TABLE()`) are never answers. Not read: two
+  heading levels, headings that carry numbers, group labels in a column left of the row label,
+  fiscal quarters.
+- **Links**: an answer whose formula is only a reference to another sheet (`=Summary!D5`, also
+  `=+Summary!$D$5`) is reported at the cell the chain of links reads from (at most 8 links, the
+  same value required): its sheet, cell, value, formula and precedents, with `matchedAt` naming
+  the link whose labels matched and the links in `alsoAt`. With `in <Sheet>`, `-s` or `--range`
+  the link itself is the answer and `source` names that cell. A link to its own sheet (`Ending =
+  Beginning`) stays the answer.
+- **Statuses** (`data.status`): `ok` (`answer` is the cell), `ambiguous` (`reason` `period` when the
+  question leaves the year open and several periods match, `close_scores` when different cells match
+  about equally, `unsearched` when the best cell came from a capped set of workbooks; `candidates`
+  lists up to 5, the best cell of each workbook first, never a guess), `not_found` (`reason`
+  `no_workbook`, `no_label`, or `unsearched` when no searched workbook matches but some were left
+  out). All three exit 0. `unsearchedWorkbooks` counts workbooks that matched but were left out by
+  `--max-workbooks` (with a `TRUNCATED` warning); while it is above zero the status is never `ok`.
+  Without a company named, workbooks whose names hold a term or the scenario word (`budget`, `plan`)
+  are searched first, the word the question used before its synonym.
+- **The cell object**: `file`, `sheet`, `cell`, `ref`, `value`, `formatted`, `kind`, `formula`,
+  `rowLabel`, `columnLabel` (`text`, `cell`, `period`, `parents`), `period`, `unit` (the unit the
+  cell's own row label or column header states, e.g. `Revenue ($mm)`, else the first text cell right
+  of the value when it is a unit such as `x` in a column headed `Unit` or nothing; for a key-value
+  row only the cell next to the value), `sheetUnit` (the note of a title row, e.g. `$ in millions`,
+  or a cell that is nothing but the note in a row with no period label; never a column header; only
+  when the cell has no unit of its own), `score`, `unmatched` (weak words no label matched),
+  `matchedAt` and `source` (see Links), `hidden`,
+  `alsoAt` (other cells holding the same fact, e.g. a summary link folded into its origin; text mode
+  names five and counts the rest) and `precedents` (what the formula reads, one step back: each cell
+  with its value and formula, each range as one entry; `null` for a streamed workbook). A percent (a
+  `%` in the row label or the column header, or a percent format) or a date takes no unit from its
+  labels and no `sheetUnit`.
+- **Options**: `-s <sheet>` (only that sheet), `--range A1:H60` (answer and labels inside it),
+  `--header-row N` (only row N may hold column headers), `--return value,formula,labels,precedents`
+  (prune the cell object; `period`, `unit` and `sheetUnit` belong to `labels`), `--candidates N`
+  (list N, beside an answer too), `--max-workbooks N` (default 12), `--max-size`, `--json`. Not
+  `--stream`: a workbook whose worksheet XML exceeds 8 MB is streamed automatically (no merges,
+  hidden lines, precedents or link following); each sheet is searched in its first 5,000 rows and
+  as many columns as fit in 1,500,000 cells, never fewer than 200 (`TRUNCATED` names a clipped
+  sheet, which never gives a single answer).
+- **Exit codes**: 0 for every result; 2 for a wrong command line (no `--dir` or `-f`, both, a bad
+  option); 3 when the `-f` workbook cannot be read. A workbook under `--dir` that cannot be read is
+  skipped with a `READER_WARNING`; with `-f`, a company named in the question that matches neither
+  the file name nor a sheet name is answered with a `READER_WARNING`.
+- **Not covered**: finding an exact text or a number across workbooks (`xl search` does that in one
+  file) and reading a range (`xl view`) are not part of `query`.
+
+The library behind the verb is `com.tjclp.xl.cli.query.CellQuery` (internal to `xl-cli`):
+`CellQuery.run` locates and searches; `CellQuery.search` takes the workbooks directly, the seam a
+document index plugs into in place of the folder locator.
+
+---
+
 ### `xl eval <formula> [--at <ref>] [--with overrides]`
 
 Evaluate a formula without modifying the file (what-if analysis). `-f` is optional for constant formulas (`xl eval "=PI()*2"`).
