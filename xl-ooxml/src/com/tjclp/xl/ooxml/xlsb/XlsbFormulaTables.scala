@@ -64,106 +64,31 @@ private[xl] final case class XlsbFormulaTables(
     tabIndex: Int,
     externalTabs: Map[String, Vector[String]]
   ): XlsbFormula.Context =
-    def qualifier(sheetNames: Vector[String], first: Int, last: Int): Option[String] =
-      for
-        from <- sheetNames.lift(first)
-        to <- sheetNames.lift(last)
-      yield if first == last then from else from + ":" + to
+    contexts(tabs, externalTabs)(tabIndex)
 
-    val localNames = tabs.map(_.name.value)
-    val externalNumbers =
-      suppliers.collect { case Supplier.External(rid) => rid }.zipWithIndex.toMap
-    val sheetIndex = xtis.zipWithIndex.flatMap { (x, i) =>
-      suppliers
-        .lift(x.supplier)
-        .flatMap {
-          case Supplier.Self => qualifier(localNames, x.first, x.last)
-          case Supplier.CurrentSheet => localNames.lift(tabIndex)
-          case Supplier.External(rid) =>
-            for
-              external <- externalTabs.get(rid)
-              n <- externalNumbers.get(rid)
-              s <- qualifier(external, x.first, x.last)
-            yield s"[${n + 1}]$s"
-          case Supplier.Addin => None
-        }
-        .map(i -> _)
-    }.toMap
-    val shadowed = names.iterator
-      .filter(_.scope == tabIndex)
-      .filter(_.scope >= 0)
-      .map(_.name.toLowerCase(Locale.ROOT))
-      .toSet
-    val nameIndex = names.zipWithIndex.flatMap { (n, i) =>
-      if n.scope < 0 && shadowed(n.name.toLowerCase(Locale.ROOT)) then
-        Some((i + 1) -> ("[0]!" + n.name))
-      else if n.scope < 0 || n.scope == tabIndex then Some((i + 1) -> n.name)
-      else
-        localNames.lift(n.scope).map(s => (i + 1) -> (SheetName.quoteForFormula(s) + "!" + n.name))
-    }.toMap
-    val selfGlobal = xtis.zipWithIndex.collect {
-      case (x, i)
-          if suppliers.lift(x.supplier).contains(Supplier.Self) && x.first == -2 && x.last == -2 =>
-        i
-    }.toSet
-    // PtgNameX through the current workbook qualifies a local name by sheet and a global name
-    // by the OOXML workbook index [0]. Share the dictionary across equivalent self XTIs.
-    val selfNames =
-      if selfGlobal.isEmpty then globalSelfNames
-      else
-        globalSelfNames ++ names.iterator.zipWithIndex.flatMap { (n, j) =>
-          localNames
-            .lift(n.scope)
-            .map(s => (j + 1) -> (SheetName.quoteForFormula(s) + "!" + n.name))
-        }
-    val externalNames = xtis.zipWithIndex.flatMap { (x, i) =>
-      val addin = suppliers.lift(x.supplier).contains(Supplier.Addin)
-      placeholders.getOrElse(x.supplier, Vector.empty).zipWithIndex.map { (s, j) =>
-        (i, j + 1) -> (if addin then XlsbCalculation.addinName(s) else s)
-      }
-    }.toMap
-    val externalBooks = xtis.zipWithIndex.flatMap { (x, i) =>
-      suppliers.lift(x.supplier).flatMap {
-        case Supplier.External(rid) => externalNumbers.get(rid).map(n => i -> (n + 1))
-        case _ => None
-      }
-    }.toMap
-    val definitions = linked.flatMap((rid, n) => externalNumbers.get(rid).map(i => (i + 1) -> n))
-    val global = xtis.zipWithIndex.collect {
-      case (x, i) if externalBooks.contains(i) && x.first == -2 && x.last == -2 => i
-    }.toSet
-    // -1 is a missing sheet endpoint; -2 instead identifies workbook-level scope.
-    // An unrecognized supporting link remains distinct from an explicitly dead target.
-    val deleted = xtis.zipWithIndex.collect {
-      case (x, i)
-          if (x.first == -1 || x.last == -1) &&
-            suppliers.lift(x.supplier).exists {
-              case Supplier.Self | Supplier.External(_) => true; case _ => false
-            } =>
-        i
-    }.toSet
-    XlsbFormula.Context(
-      sheetIndex,
-      nameIndex,
-      externalNames,
-      externalBooks = externalBooks,
-      externalDefinitions = definitions,
-      externalBookScopes = global,
-      selfGlobalXtis = selfGlobal,
-      selfNames = selfNames,
-      deletedXtis = deleted
-    )
+  /**
+   * Every tab's [[XlsbFormula.Context]] over one tab list and external-link table. The name, XTI
+   * and external dictionaries are workbook-sized: build them once and derive each tab's context
+   * from them by its own local names, the globals those shadow and its current-sheet XTIs. A reader
+   * that decodes formulas on many sheets, or on one sheet many times, keeps one of these.
+   */
+  def contexts(
+    tabs: Vector[XlsbParts.Tab],
+    externalTabs: Map[String, Vector[String]]
+  ): Contexts =
+    Contexts(this, tabs, externalTabs)
 
   def definitions(
     tabs: Vector[XlsbParts.Tab],
     externalTabs: Map[String, Vector[String]],
     tables: Map[Int, XlsbFormula.Table] = Map.empty
   ): XLResult[Vector[DefinedName]] =
+    val shared = this.contexts(tabs, externalTabs)
     val contexts = names.iterator
       .map(_.scope)
       .toSet
       .map(scope =>
-        scope -> context(tabs, scope, externalTabs)
+        scope -> shared(scope)
           .copy(tables = tables, currentSheet = tabs.lift(scope).map(_.name.value))
       )
       .toMap
@@ -223,6 +148,133 @@ private[xl] object XlsbFormulaTables:
           _ <- Either.cond(result._1 == r.payloadSize, (), r.invalid("trailing sheet names"))
         yield result._2
     }
+
+  /**
+   * The workbook-level dictionaries of [[XlsbFormulaTables.context]], each built on first use and
+   * shared by every tab. A tab's dictionaries are these plus its own entries, so deriving one costs
+   * the tab's local names and current-sheet XTIs rather than every name in the workbook.
+   */
+  final class Contexts private[xlsb] (
+    tables: XlsbFormulaTables,
+    tabs: Vector[XlsbParts.Tab],
+    externalTabs: Map[String, Vector[String]]
+  ):
+    import tables.{linked, names, placeholders, suppliers, xtis}
+
+    private val localNames = tabs.map(_.name.value)
+
+    private def qualifier(sheetNames: Vector[String], first: Int, last: Int): Option[String] =
+      for
+        from <- sheetNames.lift(first)
+        to <- sheetNames.lift(last)
+      yield if first == last then from else from + ":" + to
+
+    private def qualified(n: Name): Option[String] =
+      localNames.lift(n.scope).map(s => SheetName.quoteForFormula(s) + "!" + n.name)
+
+    private lazy val externalNumbers =
+      suppliers.collect { case Supplier.External(rid) => rid }.zipWithIndex.toMap
+
+    // Every XTI but those through the current-sheet supplier, which name the context's own tab
+    private lazy val fixedSheets: Map[Int, String] = xtis.zipWithIndex.flatMap { (x, i) =>
+      suppliers
+        .lift(x.supplier)
+        .flatMap {
+          case Supplier.Self => qualifier(localNames, x.first, x.last)
+          case Supplier.External(rid) =>
+            for
+              external <- externalTabs.get(rid)
+              n <- externalNumbers.get(rid)
+              s <- qualifier(external, x.first, x.last)
+            yield s"[${n + 1}]$s"
+          case Supplier.CurrentSheet | Supplier.Addin => None
+        }
+        .map(i -> _)
+    }.toMap
+    private lazy val currentSheetXtis =
+      xtis.indices.filter(i => suppliers.lift(xtis(i).supplier).contains(Supplier.CurrentSheet))
+
+    // Names as seen from outside every sheet: a global bare, a local qualified by its sheet
+    private lazy val sharedNames: Map[Int, String] = names.zipWithIndex.flatMap { (n, i) =>
+      (if n.scope < 0 then Some(n.name) else qualified(n)).map((i + 1) -> _)
+    }.toMap
+    private lazy val localsByScope: Map[Int, Vector[Int]] =
+      names.indices.filter(names(_).scope >= 0).toVector.groupBy(names(_).scope)
+    private lazy val globalsByKey: Map[String, Vector[Int]] =
+      names.indices
+        .filter(names(_).scope < 0)
+        .toVector
+        .groupBy(names(_).name.toLowerCase(Locale.ROOT))
+
+    private lazy val selfGlobal = xtis.zipWithIndex.collect {
+      case (x, i)
+          if suppliers.lift(x.supplier).contains(Supplier.Self) && x.first == -2 && x.last == -2 =>
+        i
+    }.toSet
+    // PtgNameX through the current workbook qualifies a local name by sheet and a global name
+    // by the OOXML workbook index [0]. Share the dictionary across equivalent self XTIs.
+    private lazy val selfNames =
+      if selfGlobal.isEmpty then tables.globalSelfNames
+      else
+        tables.globalSelfNames ++ names.iterator.zipWithIndex.flatMap { (n, j) =>
+          qualified(n).map((j + 1) -> _)
+        }
+    private lazy val externalNames = xtis.zipWithIndex.flatMap { (x, i) =>
+      val addin = suppliers.lift(x.supplier).contains(Supplier.Addin)
+      placeholders.getOrElse(x.supplier, Vector.empty).zipWithIndex.map { (s, j) =>
+        (i, j + 1) -> (if addin then XlsbCalculation.addinName(s) else s)
+      }
+    }.toMap
+    private lazy val externalBooks = xtis.zipWithIndex.flatMap { (x, i) =>
+      suppliers.lift(x.supplier).flatMap {
+        case Supplier.External(rid) => externalNumbers.get(rid).map(n => i -> (n + 1))
+        case _ => None
+      }
+    }.toMap
+    private lazy val definitions =
+      linked.flatMap((rid, n) => externalNumbers.get(rid).map(i => (i + 1) -> n))
+    private lazy val global = xtis.zipWithIndex.collect {
+      case (x, i) if externalBooks.contains(i) && x.first == -2 && x.last == -2 => i
+    }.toSet
+    // -1 is a missing sheet endpoint; -2 instead identifies workbook-level scope.
+    // An unrecognized supporting link remains distinct from an explicitly dead target.
+    private lazy val deleted = xtis.zipWithIndex.collect {
+      case (x, i)
+          if (x.first == -1 || x.last == -1) &&
+            suppliers.lift(x.supplier).exists {
+              case Supplier.Self | Supplier.External(_) => true; case _ => false
+            } =>
+        i
+    }.toSet
+
+    /** The context of the tab at `tabIndex`; any other index is the workbook-level context. */
+    def apply(tabIndex: Int): XlsbFormula.Context =
+      val sheets = localNames
+        .lift(tabIndex)
+        .fold(fixedSheets)(s => currentSheetXtis.foldLeft(fixedSheets)(_.updated(_, s)))
+      // A tab's own names read bare. A global it shadows takes the workbook qualifier [0].
+      val locals = localsByScope.getOrElse(tabIndex, Vector.empty)
+      val nameIndex = locals.foldLeft(sharedNames) { (index, i) =>
+        val n = names(i)
+        globalsByKey
+          .getOrElse(n.name.toLowerCase(Locale.ROOT), Vector.empty)
+          .foldLeft(index)((acc, g) => acc.updated(g + 1, "[0]!" + names(g).name))
+          .updated(i + 1, n.name)
+      }
+      XlsbFormula.Context(
+        sheets,
+        nameIndex,
+        externalNames,
+        externalBooks = externalBooks,
+        externalDefinitions = definitions,
+        externalBookScopes = global,
+        selfGlobalXtis = selfGlobal,
+        selfNames = selfNames,
+        deletedXtis = deleted
+      )
+
+    /** The context of `tab`, by its position in the tab list. */
+    def of(tab: XlsbParts.Tab): XlsbFormula.Context = apply(tabs.indexOf(tab))
 
   enum Supplier:
     case Self, CurrentSheet, Addin

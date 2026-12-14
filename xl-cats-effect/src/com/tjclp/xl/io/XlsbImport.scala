@@ -74,10 +74,12 @@ private[io] object XlsbImport:
     sst: Option[SharedStrings],
     dynamic: Map[Int, ArrayMode.Dynamic],
     externalTabs: Map[String, Vector[String]],
-    tables: Map[Int, XlsbFormula.Table]
+    tables: Map[Int, XlsbFormula.Table],
+    contexts: XlsbFormulaTables.Contexts
   ):
-    def context(c: Catalog, tab: XlsbParts.Tab): XlsbFormula.Context =
-      c.book.context(tab, externalTabs).copy(tables = tables, currentSheet = Some(tab.name.value))
+    /** The workbook's name and XTI dictionaries are built once and shared by every tab and read. */
+    def context(tab: XlsbParts.Tab): XlsbFormula.Context =
+      contexts.of(tab).copy(tables = tables, currentSheet = Some(tab.name.value))
 
     lazy val strings = sst.fold(Vector.empty[CellValue])(t => t.strings.map(t.toCellValue))
     lazy val registry = XlsxReader.buildStyleRegistry(styles)._1
@@ -397,7 +399,14 @@ private[io] object XlsbImport:
         )(Right(_))
         externals <- externalTabs(c)
         catalog <- tableCatalog(c, spillDir)
-      yield ModelData(st, strings, dynamic, externals, catalog)
+      yield ModelData(
+        st,
+        strings,
+        dynamic,
+        externals,
+        catalog,
+        c.book.tables.contexts(c.book.tabs, externals)
+      )
 
     private val access = XlsbObjectReader.Access(
       part,
@@ -415,7 +424,7 @@ private[io] object XlsbImport:
           part(p).flatMap(XlsbDxfs.read(p, _))
         )
         sheets <- c.worksheets.traverse { (tab, p) =>
-          val context = data.context(c, tab)
+          val context = data.context(tab)
           def decode(shared: Boolean)(raw: Array[Byte], at: ARef) =
             XlsbFormula.decode(raw, at, context, shared).map {
               case XlsbFormula.Decoded.Expression(text, _) => Some(text)

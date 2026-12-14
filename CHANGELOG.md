@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `xl --stream view` with many ranges over an `.xlsb` no longer rebuilds the workbook's
+  defined-name and external-reference dictionaries for every range. Each window used to pay for
+  every defined name in the book (about 0.1 s per window on the JVM at 120k names, near-empty
+  sheets included); the dictionaries are now built once per read and each sheet adds only its own
+  local names. Loading, `names` and other XLSB reads that decode formulas on several sheets share
+  them too.
+
 ## [0.29.1] - 2026-12-13
 
 ### Added
