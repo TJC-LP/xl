@@ -343,6 +343,10 @@ object WorkbookAudit:
               calls.result().flatMap { call =>
                 val args = call.args.asInstanceOf[List[ArgSpec.SumProductArg]]
                 SumProductTail.diagnose(args) match
+                  case Left(Some(reason @ SumProductTail.NoTail.NonUniformSheet)) =>
+                    Some(
+                      q -> s"no blank tail: ${reason.describe}. Only the shared used area is summed"
+                    )
                   case Left(Some(reason)) =>
                     Some(
                       q -> s"no blank tail: ${reason.describe}; the sum stops at the last row with data, short of Excel's whole column"

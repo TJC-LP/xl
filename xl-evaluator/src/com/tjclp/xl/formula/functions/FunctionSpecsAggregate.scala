@@ -2217,7 +2217,8 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
                   RangeArray(_, _),
                   arr => (arr.rows, arr.cols),
                   sumOfProducts(_, _, _, ctx),
-                  edges
+                  edges,
+                  ctx.bindings
                 )
 
               resolvedResult.left.map((_, false)).flatMap { resolved =>
