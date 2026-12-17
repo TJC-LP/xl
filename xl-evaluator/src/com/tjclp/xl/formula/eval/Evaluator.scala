@@ -123,14 +123,16 @@ object Evaluator:
    *
    * Pure functional implementation with short-circuit evaluation for And/Or.
    */
-  def instance: Evaluator = TotalEvaluator(new EvaluatorImpl())
+  def instance: Evaluator = TotalEvaluator(new EvaluatorImpl(EvalSettings(placementGuard = None)))
 
   /**
    * Evaluator instance with an explicit randomness source (GH-115).
    *
    * Use `Evaluator.instance(Rng.seeded(seed))` for deterministic RAND/RANDBETWEEN.
    */
-  def instance(rng: Rng): Evaluator = TotalEvaluator(new EvaluatorImpl(rng = rng))
+  def instance(rng: Rng): Evaluator = TotalEvaluator(
+    new EvaluatorImpl(EvalSettings(placementGuard = None, rng = rng))
+  )
 
   /**
    * Evaluator instance that knows the workbook's saved location (GH-424).
@@ -139,7 +141,9 @@ object Evaluator:
    * empty string — Excel's behavior for a never-saved workbook.
    */
   def instance(workbookPath: Option[String]): Evaluator =
-    TotalEvaluator(new EvaluatorImpl(workbookPath = workbookPath))
+    TotalEvaluator(
+      new EvaluatorImpl(EvalSettings(placementGuard = None, workbookPath = workbookPath))
+    )
 
   /**
    * Internal evaluator for one workbook-recalculation generation.
@@ -160,13 +164,13 @@ object Evaluator:
     // can see a read of it; seeded here, a dynamic reference closing on the cell (INDIRECT("A1")
     // at A1) is the circular reference at the first re-entry, as a deeper re-entry is in the memo
     TotalEvaluator(
-      new EvaluatorWithDepth(
-        0,
-        rng = rng,
-        memo = None,
-        aggregateMemo = Some(aggregateMemo),
-        guard = evaluating.map((sheet, at) => PlacementGuard.evaluating(sheet, at)),
-        passPosition = position
+      new EvaluatorImpl(
+        EvalSettings(
+          placementGuard = evaluating.map((sheet, at) => PlacementGuard.evaluating(sheet, at)),
+          rng = rng,
+          aggregateMemo = Some(aggregateMemo),
+          passPosition = position
+        )
       )
     )
 
@@ -176,7 +180,15 @@ object Evaluator:
    * computed values like a recalculation but never had the aggregate memo.
    */
   private[formula] def spillTrackingInstance(rng: Rng, trackSpills: Boolean): Evaluator =
-    TotalEvaluator(new EvaluatorImpl(rng = rng, aggregateMemo = Some(spillTracking(trackSpills))))
+    TotalEvaluator(
+      new EvaluatorImpl(
+        EvalSettings(
+          placementGuard = None,
+          rng = rng,
+          aggregateMemo = Some(spillTracking(trackSpills))
+        )
+      )
+    )
 
   private def spillTracking(trackSpills: Boolean): AggregateMemo =
     val memo = new AggregateMemo(cachesAggregates = false)
@@ -205,12 +217,12 @@ object Evaluator:
     // CLI fold has already evaluated and cached the precedents the static check sees, so only
     // run-time reads (INDIRECT, OFFSET, names, other sheets) can pay it.
     val evaluator = TotalEvaluator(
-      new EvaluatorWithDepth(
-        0,
-        rng = rng,
-        memo = None,
-        aggregateMemo = Some(spillTracking(trackSpills)),
-        guard = Some(guard)
+      new EvaluatorImpl(
+        EvalSettings(
+          placementGuard = Some(guard),
+          rng = rng,
+          aggregateMemo = Some(spillTracking(trackSpills))
+        )
       )
     )
     (evaluator, guard)
@@ -238,11 +250,15 @@ object Evaluator:
    *
    * Used for array formula evaluation where arithmetic over ranges should spill arrays.
    */
-  def arrayInstance: Evaluator = TotalEvaluator(new EvaluatorImpl(allowArrayResults = true))
+  def arrayInstance: Evaluator = TotalEvaluator(
+    new EvaluatorImpl(EvalSettings(placementGuard = None), allowArrayResults = true)
+  )
 
   /** Array-result evaluator with an explicit randomness source (GH-115). */
   def arrayInstance(rng: Rng): Evaluator =
-    TotalEvaluator(new EvaluatorImpl(allowArrayResults = true, rng = rng))
+    TotalEvaluator(
+      new EvaluatorImpl(EvalSettings(placementGuard = None, rng = rng), allowArrayResults = true)
+    )
 
   /**
    * #750, for the sparse-equals-dense laws: [[arrayInstance]] whose ranges are all read one way
@@ -253,12 +269,9 @@ object Evaluator:
    */
   private[formula] def arrayInstanceReading(rng: Rng, read: ArrayArithmetic.RangeRead): Evaluator =
     TotalEvaluator(
-      new EvaluatorWithDepth(
-        0,
-        allowArrayResults = true,
-        rng = rng,
-        memo = Some(new EvalMemo(rangeRead = read)),
-        guard = None
+      new EvaluatorImpl(
+        EvalSettings(placementGuard = None, rng = rng, memo = Some(new EvalMemo(rangeRead = read))),
+        allowArrayResults = true
       )
     )
 
@@ -424,14 +437,14 @@ object Evaluator:
   /**
    * GH-394: resolve a defined name used in a RANGE-typed argument slot to its (sheet, range).
    *
-   * Mirrors [[EvaluatorWithDepth.evalNameRef]]'s lookup (missing workbook, unknown name, and
-   * unparseable refersTo produce the same message shapes) but restricts the TARGET to reference
-   * shapes: ranges, sheet-qualified ranges, single cells (1×1 ranges), and — GH-411, like
-   * expression position — further defined names, followed hop by hop under the `resolvingNames`
-   * cycle guard (each hop looks up as seen from its predecessor's defining sheet, the evalNameRef
-   * convention). Anything else — constants, formulas — is Excel's #VALUE! as a clean error value.
-   * The defining-sheet convention matches evalNameRef: sheet-scoped names resolve their unqualified
-   * refersTo against their scope sheet.
+   * Mirrors [[EvaluatorImpl.evalNameRef]]'s lookup (missing workbook, unknown name, and unparseable
+   * refersTo produce the same message shapes) but restricts the TARGET to reference shapes: ranges,
+   * sheet-qualified ranges, single cells (1×1 ranges), and — GH-411, like expression position —
+   * further defined names, followed hop by hop under the `resolvingNames` cycle guard (each hop
+   * looks up as seen from its predecessor's defining sheet, the evalNameRef convention). Anything
+   * else — constants, formulas — is Excel's #VALUE! as a clean error value. The defining-sheet
+   * convention matches evalNameRef: sheet-scoped names resolve their unqualified refersTo against
+   * their scope sheet.
    */
   private def resolveNameToRange(
     name: String,
@@ -1318,14 +1331,10 @@ object Evaluator:
           // bindings never leak across formula boundaries (fresh empty environment). The memo
           // threads too (GH-346): every cell in this recursion tree evaluates at most once, and
           // the workbook path (GH-424) so nested CELL("filename") calls see the same location.
-          new EvaluatorWithDepth(
-            depth + 1,
+          new EvaluatorImpl(
+            EvalSettings.precedent(rng, memo, workbookPath, aggregateMemo),
+            currentDepth = depth + 1,
             allowArrayResults = arrayRecord,
-            rng = rng,
-            memo = Some(memo),
-            workbookPath = workbookPath,
-            aggregateMemo = aggregateMemo,
-            guard = memo.placement,
             // #1118: the anchor's own result, as its top-level evaluation (TotalEvaluator) has it
             offsetSpillRoot = offsetRoot(expr)
           )
@@ -1404,14 +1413,10 @@ object Evaluator:
                   )
                 )
               case Right(expr) =>
-                new EvaluatorWithDepth(
-                  depth + 1,
+                new EvaluatorImpl(
+                  EvalSettings.precedent(rng, memo, workbookPath, aggregateMemo),
+                  currentDepth = depth + 1,
                   allowArrayResults = true,
-                  rng = rng,
-                  memo = Some(memo),
-                  workbookPath = workbookPath,
-                  aggregateMemo = aggregateMemo,
-                  guard = memo.placement,
                   // #1118: as evalCrossSheetFormula
                   offsetSpillRoot = offsetRoot(expr)
                 ).eval(expr, targetSheet, clock, workbook, Some(anchor))
@@ -1420,9 +1425,9 @@ object Evaluator:
   /**
    * GH-715: the cell a positioned evaluation places its formula in (`at` on the sheet named
    * `sheet`), and whether anything read it. The evaluator carries it (every derived evaluator gets
-   * it, a required constructor argument of [[EvaluatorWithDepth]]) as well as the memo, so a reader
-   * that has to start a fresh memo still guards the placement, and every memo of the evaluation
-   * shares the one record of the read. Single-threaded, like the memo.
+   * it, a required constructor argument of [[EvalSettings]]) as well as the memo, so a reader that
+   * has to start a fresh memo still guards the placement, and every memo of the evaluation shares
+   * the one record of the read. Single-threaded, like the memo.
    */
   private[formula] final class PlacementGuard(
     sheet: SheetName,
@@ -1469,7 +1474,7 @@ object Evaluator:
    * Excel's one-computation-per-cell-per-recalc semantics.
    *
    * Scope and purity: a memo is created where recursion begins (an uncached reference or a function
-   * reading uncached cells at depth 0) and threads only through the derived `EvaluatorWithDepth`
+   * reading uncached cells at depth 0) and threads only through the derived `EvaluatorImpl`
    * instances and `EvalContext`s of that pass, so it never outlives a single top-level evaluation
    * and is invisible at the public API — local mutation only, the same pattern as the iterative
    * Tarjan engine in DependencyGraph. Sharing is per recursion tree, not per top-level eval:
@@ -1849,7 +1854,7 @@ private[formula] object EvalResult:
  * The evaluation boundary every [[Evaluator]] factory returns (#681 item 5): the outermost frame of
  * one evaluation, containing a throwable that escapes it as `EvalError.EvalFailed`
  * ([[EvalDefect]]). The implementation recurses through its own unguarded `eval` and derives
- * unguarded [[EvaluatorWithDepth]] instances, so this is the only frame that catches — no formula
+ * unguarded [[EvaluatorImpl]] instances, so this is the only frame that catches — no formula
  * construct (IFERROR, ISERROR, the array broadcasts) can swallow a defect as an ordinary Left.
  */
 private final class TotalEvaluator(underlying: Evaluator) extends Evaluator:
@@ -1872,40 +1877,52 @@ private final class TotalEvaluator(underlying: Evaluator) extends Evaluator:
     underlying.generationMemo
 
 /**
- * Private implementation of Evaluator.
- *
- * Implements all TExpr cases with proper error handling and short-circuit semantics.
- *
- * @param bindings
- *   GH-193: the LET environment — values of in-scope bindings, keyed by declared name. Threaded
- *   through instance state so every recursive eval (including function-argument evaluation via
- *   EvalContext) sees the same environment.
- * @param rng
- *   GH-115: randomness capability for RAND/RANDBETWEEN, threaded like bindings so derived
- *   evaluators (array args, cross-sheet recursion, LET bodies) draw from the same source.
- * @param resolvingNames
- *   GH-384: the defined names currently being resolved on this evaluation path — the name→name
- *   cycle guard, keyed on the resolved name (#691, [[Evaluator.NameTrail]]). A refersTo chain that
- *   revisits a member (aa → bb → aa) is a clean per-cell error instead of unbounded recursion, and
- *   so is one deeper than [[NameWalk.MaxDepth]] names. It carries the outermost name's value memo
- *   ([[Evaluator.NameMemo]]). Cell-mediated cycles (name → cell → name) are covered separately by
- *   the depth-guarded cross-sheet recursion.
- * @param workbookPath
- *   GH-424: the workbook's saved location if the embedder knows one, surfaced to functions via
- *   EvalContext (CELL("filename")). None reproduces Excel's pre-save behavior.
+ * Settings shared by derived evaluators within one formula (#734). A copy changes just the settings
+ * local to a boundary. In particular a name enters a new trail outside SUMPRODUCT's bounds. A
+ * placement guard is required even before the first recursion memo exists (#715).
  */
-private class EvaluatorImpl(
-  allowArrayResults: Boolean = false,
-  bindings: Map[String, Any] = Map.empty,
+private final case class EvalSettings(
+  placementGuard: Option[Evaluator.PlacementGuard],
   rng: Rng = Rng.system,
+  memo: Option[Evaluator.EvalMemo] = None,
+  // The current defined-name cycle guard and its shared name memo (#384, #691).
   resolvingNames: Evaluator.NameTrail = Evaluator.NameTrail.empty,
   workbookPath: Option[String] = None,
   aggregateMemo: Option[Evaluator.AggregateMemo] = None,
-  // SUMPRODUCT's shared extent, ambient below it: scope documented on EvalContext.Operands
+  // The shared extent applies only inside the enclosing SUMPRODUCT (#712).
   arrayRangeBounds: Option[CellRange => CellRange] = None,
-  // #767: the pass slot of a top-level evaluation at its own slot; derived evaluators of the same
-  // formula keep it, a precedent evaluated on demand (a deeper evaluator) does not
-  passPosition: EvalPosition = EvalPosition.None,
+  passPosition: EvalPosition = EvalPosition.None
+)
+
+private object EvalSettings:
+  /**
+   * A referenced formula or spill starts a new lexical unit. Share the caller's recursion memo and
+   * guard, random stream, path and generation cache. The name trail, range bounds and top-level
+   * pass position belong to the calling formula alone (#767).
+   */
+  def precedent(
+    rng: Rng,
+    memo: Evaluator.EvalMemo,
+    workbookPath: Option[String],
+    aggregateMemo: Option[Evaluator.AggregateMemo]
+  ): EvalSettings =
+    EvalSettings(
+      placementGuard = memo.placement,
+      rng = rng,
+      memo = Some(memo),
+      workbookPath = workbookPath,
+      aggregateMemo = aggregateMemo
+    )
+
+/**
+ * The evaluator's recursion depth, array mode and LET bindings are explicit at each boundary. Only
+ * the root OFFSET and plain-cell argument policies depend on the immediate expression.
+ */
+private final class EvaluatorImpl(
+  settings: EvalSettings,
+  currentDepth: Int = 0,
+  allowArrayResults: Boolean = false,
+  bindings: Map[String, Any] = Map.empty,
   // Only while evaluating a reference producer's scalar input; plain references still intersect.
   preserveInputArrays: Boolean = false,
   // #940: set on the array evaluator of a plain cell's array-typed argument (arrayTypedOperands):
@@ -1915,58 +1932,37 @@ private class EvaluatorImpl(
   // #732: the formula's root OFFSET call, when it is one (see `offsetArrayInputs`)
   offsetSpillRoot: Option[TExpr.Call[?]] = None
 ) extends Evaluator:
-  /** Current recursion depth for cross-sheet formula evaluation. */
-  protected def currentDepth: Int = 0
+  import settings.{
+    aggregateMemo,
+    arrayRangeBounds,
+    passPosition,
+    placementGuard,
+    resolvingNames,
+    rng,
+    workbookPath
+  }
 
-  /**
-   * GH-346: the current pass's memo for recursively evaluated uncached formula cells — None at the
-   * top level (a memo is created at the first point recursion can begin and threads through every
-   * derived evaluator of the pass via EvaluatorWithDepth).
-   */
-  protected def memoOpt: Option[Evaluator.EvalMemo] = None
-
-  /** GH-715: the placement a positioned evaluation guards; None outside one. */
-  protected def placementGuard: Option[Evaluator.PlacementGuard] = None
-
-  /**
-   * The pass's memo, or a fresh one where recursion begins here. GH-715: a fresh memo inherits the
-   * evaluator's placement guard, so the guard never depends on a memo having been threaded.
-   */
-  protected def passMemo: Evaluator.EvalMemo =
-    memoOpt.getOrElse(new Evaluator.EvalMemo(placementGuard))
-
-  /** One workbook recalculation generation's raw-range aggregate memo, absent for public eval. */
-  protected def aggregateMemoOpt: Option[Evaluator.AggregateMemo] = aggregateMemo
+  /** Start the memo at the first recursion boundary, never on a reusable public evaluator. */
+  private def passMemo: Evaluator.EvalMemo =
+    settings.memo.getOrElse(new Evaluator.EvalMemo(placementGuard))
 
   override private[formula] def generationMemo: Option[Evaluator.AggregateMemo] = aggregateMemo
 
-  /** #767: the pass's work counters; disabled outside a measured recalculation. */
-  protected def passCounters: RecalcCounters =
-    aggregateMemo.fold(RecalcCounters.disabled)(_.counters)
-
   override private[formula] def withArrayResults: Evaluator =
     new EvaluatorImpl(
+      settings,
+      currentDepth,
       allowArrayResults = true,
       bindings,
-      rng,
-      resolvingNames,
-      workbookPath,
-      aggregateMemo,
-      arrayRangeBounds = arrayRangeBounds,
-      passPosition = passPosition,
       preserveInputArrays = preserveInputArrays
     )
 
   override private[formula] def rootedAtOffset(root: TExpr.Call[?]): Evaluator =
     new EvaluatorImpl(
+      settings,
+      currentDepth,
       allowArrayResults,
       bindings,
-      rng,
-      resolvingNames,
-      workbookPath,
-      aggregateMemo,
-      arrayRangeBounds = arrayRangeBounds,
-      passPosition = passPosition,
       preserveInputArrays = preserveInputArrays,
       plainCalls = plainCalls,
       offsetSpillRoot = Some(root)
@@ -1976,18 +1972,11 @@ private class EvaluatorImpl(
   private def inputArrayPolicy(preserve: Boolean): EvaluatorImpl =
     if preserve == preserveInputArrays then this
     else
-      new EvaluatorWithDepth(
+      new EvaluatorImpl(
+        settings,
         currentDepth,
         allowArrayResults,
         bindings,
-        rng,
-        memoOpt,
-        resolvingNames,
-        workbookPath,
-        aggregateMemoOpt,
-        placementGuard,
-        arrayRangeBounds = arrayRangeBounds,
-        passPosition = passPosition,
         preserveInputArrays = preserve
       )
 
@@ -1999,18 +1988,11 @@ private class EvaluatorImpl(
    * plain evaluator (`plainCalls`), so the call keeps its own parameters' typing.
    */
   private lazy val arrayTypedOperands: EvaluatorImpl =
-    new EvaluatorWithDepth(
+    new EvaluatorImpl(
+      settings,
       currentDepth,
       allowArrayResults = true,
       bindings,
-      rng,
-      memoOpt,
-      resolvingNames,
-      workbookPath,
-      aggregateMemoOpt,
-      placementGuard,
-      arrayRangeBounds = arrayRangeBounds,
-      passPosition = passPosition,
       plainCalls = Some(this)
     )
   private lazy val ordinaryScalarInputs: EvaluatorImpl = inputArrayPolicy(false)
@@ -2094,7 +2076,7 @@ private class EvaluatorImpl(
                           rng,
                           memo,
                           workbookPath,
-                          aggregateMemoOpt,
+                          aggregateMemo,
                           Some(at),
                           Evaluator.isArrayRecord(kind)
                         )
@@ -2175,7 +2157,7 @@ private class EvaluatorImpl(
                     rng,
                     memo,
                     workbookPath,
-                    aggregateMemoOpt,
+                    aggregateMemo,
                     Some(at),
                     Evaluator.isArrayRecord(kind)
                   )
@@ -2319,7 +2301,7 @@ private class EvaluatorImpl(
               // follows the aggregate's error-argument policy, exactly as the Call form does
               case Left(err) => errorArgumentResult(agg, err)
               case Right((targetSheet, range)) =>
-                aggregateMemoOpt match
+                aggregateMemo match
                   case Some(memo) =>
                     memo.getOrCompute(
                       targetSheet,
@@ -2470,18 +2452,11 @@ private class EvaluatorImpl(
 
   /** This evaluator without SUMPRODUCT's shared extent (see [[evalCall]]). */
   private lazy val outsideArrayRangeBounds: EvaluatorImpl =
-    new EvaluatorWithDepth(
+    new EvaluatorImpl(
+      settings.copy(arrayRangeBounds = None),
       currentDepth,
       allowArrayResults,
       bindings,
-      rng,
-      memoOpt,
-      resolvingNames,
-      workbookPath,
-      aggregateMemoOpt,
-      placementGuard,
-      arrayRangeBounds = None,
-      passPosition = passPosition,
       preserveInputArrays = preserveInputArrays
     )
 
@@ -2535,7 +2510,7 @@ private class EvaluatorImpl(
       hops < 8 && workbook.exists { wb =>
         Evaluator.lookupDefinedName(wb, from, name).exists { dn =>
           val definedFrom = Evaluator.definedNameScope(wb, dn).fold(from)(_.name)
-          Evaluator.parseNameBody(dn.formula, aggregateMemoOpt).toOption.exists {
+          Evaluator.parseNameBody(dn.formula, aggregateMemo).toOption.exists {
             case TExpr.NameRef(next) => namesArrayConstant(next, definedFrom, hops + 1)
             case TExpr.SheetNameRef(qualifier, next) =>
               namesArrayConstant(next, qualifier, hops + 1)
@@ -2617,18 +2592,11 @@ private class EvaluatorImpl(
       expr: TExpr[Any],
       bounds: Option[CellRange => CellRange] = arrayRangeBounds
     )(using DateSystem): Either[EvalError, Any] =
-      new EvaluatorWithDepth(
+      new EvaluatorImpl(
+        settings.copy(memo = Some(callMemo), arrayRangeBounds = bounds),
         currentDepth,
         allowArrayResults = true,
         bindings,
-        rng,
-        Some(callMemo),
-        resolvingNames, // GH-384: the name-cycle guard survives array-argument evaluation
-        workbookPath,
-        aggregateMemoOpt,
-        placementGuard,
-        arrayRangeBounds = bounds,
-        passPosition = passPosition,
         preserveInputArrays = preserveInputArrays
       )
         .eval(expr, sheet, clock, workbook, currentCell)
@@ -2645,7 +2613,7 @@ private class EvaluatorImpl(
       rng,
       Some(callMemo),
       workbookPath,
-      aggregateMemoOpt,
+      aggregateMemo,
       placementGuard = placementGuard,
       operands = EvalContext.Operands(
         arrayMode = allowArrayResults,
@@ -2730,18 +2698,11 @@ private class EvaluatorImpl(
     currentCell: Option[ARef]
   )(using DateSystem): EvalContext.Operands =
     val trail = resolvingNames.enter(name)
-    val derived: EvaluatorImpl = new EvaluatorWithDepth(
+    val derived: EvaluatorImpl = new EvaluatorImpl(
+      settings.copy(resolvingNames = trail, arrayRangeBounds = None),
       currentDepth,
       allowArrayResults = true,
-      Map.empty,
-      rng,
-      memoOpt,
-      trail,
-      workbookPath,
-      aggregateMemoOpt,
-      placementGuard,
-      arrayRangeBounds = None,
-      passPosition = passPosition,
+      bindings = Map.empty,
       preserveInputArrays = preserveInputArrays
     )
     EvalContext.Operands(
@@ -3013,7 +2974,7 @@ private class EvaluatorImpl(
         rng,
         passMemo,
         workbookPath,
-        aggregateMemoOpt
+        aggregateMemo
       )(at)
     def reference(
       location: TExpr.RangeLocation,
@@ -3090,7 +3051,7 @@ private class EvaluatorImpl(
       case Some(wb) =>
         def build(book: Workbook) =
           WorkbookAudit.namesReaching(book, WorkbookAudit.callsWhere(_, _, SumProductTail.draws))
-        val reach = aggregateMemoOpt.fold(build(wb))(_.namesReachingDraw(wb, build))
+        val reach = aggregateMemo.fold(build(wb))(_.namesReachingDraw(wb, build))
         (scope, name) => reach(sheet.name, scope, name) != NameWalk.Reach.Absent
 
   // ===== GH-193: LET evaluation =====
@@ -3124,18 +3085,11 @@ private class EvaluatorImpl(
     arrayTypedBody: Boolean = false
   )(using DateSystem): Either[EvalError, Any] =
     def scoped(env: Map[String, Any])(using DateSystem): EvaluatorImpl =
-      new EvaluatorWithDepth(
+      new EvaluatorImpl(
+        settings,
         currentDepth,
         allowArrayResults,
         env,
-        rng,
-        memoOpt,
-        resolvingNames,
-        workbookPath,
-        aggregateMemoOpt,
-        placementGuard,
-        arrayRangeBounds = arrayRangeBounds,
-        passPosition = passPosition,
         preserveInputArrays = preserveInputArrays
       )
     // An array evaluation binds references when a range slot reads a LET name (GH-710) or when
@@ -3314,7 +3268,7 @@ private class EvaluatorImpl(
     currentCell: Option[ARef],
     asReference: Boolean
   )(using DateSystem): Either[EvalError, Any] =
-    Evaluator.parseNameBody(dn.formula, aggregateMemoOpt) match
+    Evaluator.parseNameBody(dn.formula, aggregateMemo) match
       case Left(parseErr) =>
         Left(
           EvalError.EvalFailed(
@@ -3351,18 +3305,11 @@ private class EvaluatorImpl(
             // `MAX(ROW(Sheet1!$A:$A))` is 1,048,576); a reference it returns is
             // bounded by the ROW or COLUMN that reads it.
             val resolved = TExpr.asResolvedValueExpr(other)
-            val derived: EvaluatorImpl = new EvaluatorWithDepth(
+            val derived: EvaluatorImpl = new EvaluatorImpl(
+              settings.copy(rng = bodyRng, resolvingNames = trail, arrayRangeBounds = None),
               currentDepth,
               allowArrayResults = true,
-              Map.empty,
-              bodyRng,
-              memoOpt,
-              trail,
-              workbookPath,
-              aggregateMemoOpt,
-              placementGuard,
-              arrayRangeBounds = None,
-              passPosition = passPosition,
+              bindings = Map.empty,
               preserveInputArrays = preserveInputArrays
             )
             // Keep references through name aliases and LET bodies too. Materializing
@@ -3417,7 +3364,7 @@ private class EvaluatorImpl(
       rng,
       passMemo,
       workbookPath,
-      aggregateMemoOpt
+      aggregateMemo
     )
     val result = range.cells.foldLeft[Either[EvalError, Acc]](Right(agg.empty)) { (accE, at) =>
       accE.flatMap { acc =>
@@ -3697,7 +3644,7 @@ private class EvaluatorImpl(
         rng,
         memo,
         workbookPath,
-        aggregateMemoOpt
+        aggregateMemo
       ),
       Some(memo)
     )
@@ -3969,76 +3916,3 @@ private class EvaluatorImpl(
               val eq = ArrayArithmetic.operandsEqual(xcv, ycv)
               Right(if negate then !eq else eq)
     yield result
-
-/**
- * Depth-aware evaluator for cross-sheet formula cycle protection (GH-161).
- *
- * Extends EvaluatorImpl but tracks recursion depth. When a SheetRef with uncached formula triggers
- * recursive evaluation, the depth is passed through to detect infinite loops. Also carries the LET
- * environment (GH-193) so derived evaluators preserve in-scope bindings.
- */
-private class EvaluatorWithDepth(
-  depth: Int,
-  allowArrayResults: Boolean = false,
-  bindings: Map[String, Any] = Map.empty,
-  rng: Rng = Rng.system,
-  memo: Option[Evaluator.EvalMemo] = None,
-  resolvingNames: Evaluator.NameTrail = Evaluator.NameTrail.empty,
-  workbookPath: Option[String] = None,
-  aggregateMemo: Option[Evaluator.AggregateMemo] = None,
-  // GH-715: required, so every derived evaluator decides it; see Evaluator.PlacementGuard
-  guard: Option[Evaluator.PlacementGuard],
-  arrayRangeBounds: Option[CellRange => CellRange] = None,
-  passPosition: EvalPosition = EvalPosition.None,
-  // Only while evaluating a reference producer's scalar input; plain references still intersect.
-  preserveInputArrays: Boolean = false,
-  plainCalls: Option[EvaluatorImpl] = None,
-  offsetSpillRoot: Option[TExpr.Call[?]] = None
-) extends EvaluatorImpl(
-      allowArrayResults,
-      bindings,
-      rng,
-      resolvingNames,
-      workbookPath,
-      aggregateMemo,
-      arrayRangeBounds = arrayRangeBounds,
-      passPosition = passPosition,
-      preserveInputArrays = preserveInputArrays,
-      plainCalls = plainCalls,
-      offsetSpillRoot = offsetSpillRoot
-    ):
-  override protected def currentDepth: Int = depth
-  override protected def memoOpt: Option[Evaluator.EvalMemo] = memo
-  override protected def placementGuard: Option[Evaluator.PlacementGuard] = guard
-  override private[formula] def rootedAtOffset(root: TExpr.Call[?]): Evaluator =
-    new EvaluatorWithDepth(
-      depth,
-      allowArrayResults,
-      bindings,
-      rng,
-      memo,
-      resolvingNames,
-      workbookPath,
-      aggregateMemo,
-      guard,
-      arrayRangeBounds = arrayRangeBounds,
-      passPosition = passPosition,
-      preserveInputArrays = preserveInputArrays,
-      plainCalls = plainCalls,
-      offsetSpillRoot = Some(root)
-    )
-  override private[formula] def withArrayResults: Evaluator =
-    new EvaluatorWithDepth(
-      depth,
-      allowArrayResults = true,
-      bindings,
-      rng,
-      memo,
-      resolvingNames,
-      workbookPath,
-      aggregateMemo,
-      guard,
-      arrayRangeBounds = arrayRangeBounds,
-      passPosition = passPosition,
-      preserveInputArrays = preserveInputArrays
-    )
