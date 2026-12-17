@@ -1859,7 +1859,22 @@ xl -f f.xlsx -o o.xlsx remove-sheet Scratch
 xl -f f.xlsx -o o.xlsx rename-sheet "Old Name" "New Name"
 xl -f f.xlsx -o o.xlsx move-sheet Summary --to 0             # or --after/--before <name>
 xl -f f.xlsx -o o.xlsx copy-sheet Template "Q2 Report"
+xl -f report.xlsx -o out.xlsx copy-sheet Summary --from template.xlsx --styles-only --as Report
 ```
+
+With `--from`, supply `--styles-only`. The new tab keeps the requested source name unless
+you set `--as`. Use a different output from the template. Both workbooks are read into memory
+with the same file limits. The output keeps the destination’s other sheets.
+
+The new sheet has blank cells with direct styles, row and column settings, merges, panes,
+view, tab color and modeled print settings, including printable header and footer text.
+Custom number formats travel by format code. Borders retain the modeled edges and diagonals.
+Unmodeled border markup stays in the template.
+The `TEMPLATE_STYLES_ONLY` warning explains that the destination controls theme colors and
+default fonts. Named-style links, conditional formats, validations, tables, drawings, workbook
+names, protection, links, comments, formulas and values stay behind. This form has no batch
+equivalent. The two positional arguments still copy a sheet within one workbook.
+
 
 `rename-sheet` rewrites every reference to the old name (formulas on every sheet, defined names,
 conditional formats, data validations). A dependent that mentions the sheet but cannot be parsed
