@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `SUMPRODUCT(ROW(A:A))` now sums all 1,048,576 row positions even when the sheet contains
+  only a few cells. `SUMPRODUCT(COLUMN(1:1))` likewise sums every column position.
+  Products that also read a mask keep their shared range bounds (#732).
+
 ## [0.29.2] - 2026-12-14
 
 ### Fixed
