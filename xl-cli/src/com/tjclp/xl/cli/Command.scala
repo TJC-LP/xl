@@ -39,6 +39,10 @@ enum Depth derives CanEqual:
   case Hops(n: Int)
   case All
 
+/** Formatting source relative to the new band. Before means above or left. */
+enum InsertFormat derives CanEqual:
+  case None, Before, After
+
 /** Named-range (defined name) operations: add/replace and remove. */
 sealed trait NameAction derives CanEqual
 object NameAction:
@@ -241,9 +245,17 @@ enum CliCommand derives CanEqual:
   // Range operations (require -o)
   case Copy(source: String, target: String, valuesOnly: Boolean)
   // Structural editing: insert/delete rows & columns with formula rewriting (require -o)
-  case InsertRows(at: Int, count: Int) // Insert `count` rows before 1-based row `at`
+  case InsertRows(
+    at: Int,
+    count: Int,
+    formatFrom: InsertFormat = InsertFormat.None
+  ) // Insert `count` rows before 1-based row `at`
   case DeleteRows(at: Int, count: Int) // Delete `count` rows starting at 1-based row `at`
-  case InsertColumns(col: String, count: Int) // Insert `count` columns before column `col`
+  case InsertColumns(
+    col: String,
+    count: Int,
+    formatFrom: InsertFormat = InsertFormat.None
+  ) // Insert `count` columns before column `col`
   case DeleteColumns(col: String, count: Int) // Delete `count` columns starting at column `col`
   // Compare two workbooks (-f vs -g); exit code 0 = identical, 1 = differs, 3 = error
   // format None: markdown, or JSON under --json; formulasOnly (GH-607) keeps the text-only formula
@@ -380,9 +392,9 @@ enum CliCommand derives CanEqual:
     case _: ChartAdd => "chart add"
     case AddImage(_, _, _) => "add-image"
     case Copy(_, _, _) => "copy"
-    case InsertRows(_, _) => "insert-rows"
+    case InsertRows(_, _, _) => "insert-rows"
     case DeleteRows(_, _) => "delete-rows"
-    case InsertColumns(_, _) => "insert-cols"
+    case InsertColumns(_, _, _) => "insert-cols"
     case DeleteColumns(_, _) => "delete-cols"
     case Diff(_, _, _, _) => "diff"
     case Lint(_) => "lint"
