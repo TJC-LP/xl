@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `xl --json put` and `putf` show before and after values for up to ten directly targeted
+  cells, with the full count and a truncation flag. A failed `--strict` recalculation
+  reports the failing cells under `data.recalc.errors` while withholding the output.
+  Streaming writes keep their existing behavior ([#591](https://github.com/TJC-LP/xl/issues/591)).
+
+### Fixed
+
+- In-memory `put` and `putf` now check the entire range size for explicit lists. A range
+  larger than 2³² cells could previously accept a short list and write only its first cells.
+
 ## [0.29.2] - 2026-12-14
 
 ### Fixed
