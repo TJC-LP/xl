@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `insert-rows --format-from above|below` and `insert-cols --format-from left|right` can
+  copy adjacent cell styles, axis styles, size and outline level into a blank band. The default
+  remains `none` (#889).
+
 ## [0.29.2] - 2026-12-14
 
 ### Fixed
