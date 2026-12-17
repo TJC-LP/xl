@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Workbook recalculation refreshes dynamic spill cells and their readers when the result keeps
+  its saved dimensions. Changing a source of `SORT` now updates a formula reading its second
+  result in the same `put` ([#737](https://github.com/TJC-LP/xl/issues/737)).
+
 ## [0.29.2] - 2026-12-14
 
 ### Fixed
