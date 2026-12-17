@@ -500,7 +500,7 @@ object WorkbookAudit:
   ): Vector[StaleDataTable] =
     val declared = wb.sheets.flatMap(sheet => DataTableSeeder.dataTables(sheet).map(sheet -> _))
     // The recalculation graph may have narrowed a lookup on a selector a table substitutes. The
-    // what-if pass reads such a lookup whole, so the exemption asks the graph that pass uses: a
+    // what-if pass covers every possible strip, so the exemption asks the graph that pass uses: a
     // volatile strip only another selector value reaches is in the table's cone all the same.
     lazy val whatIf =
       if graph.narrowsOnWhatIfInput then

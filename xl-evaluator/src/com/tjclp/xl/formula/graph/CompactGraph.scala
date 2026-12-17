@@ -7,7 +7,8 @@ import com.tjclp.xl.CellRange
 import com.tjclp.xl.addressing.{ARef, SheetName}
 import com.tjclp.xl.formula.ast.TExpr
 import com.tjclp.xl.formula.eval.RecalcCounters
-import com.tjclp.xl.formula.graph.DependencyGraph.QualifiedRef
+import com.tjclp.xl.formula.graph.DependencyGraph.{LookupSelector, QualifiedRef}
+import com.tjclp.xl.cells.{CellValue, FormulaKind}
 import com.tjclp.xl.formula.parser.FormulaParser
 import com.tjclp.xl.workbooks.Workbook
 
@@ -595,6 +596,54 @@ private[formula] object CompactGraph:
     (sheet.toLong << 32) | (col.toLong & 0xffffffffL)
 
   /**
+   * #905: When the book has just one table, no earlier table can rewrite its axis before
+   * substitution. Use only integer literals, never a formula cache. Repeated records for the same
+   * table are common. Bound both the scan of a declared axis and the number of strips per lookup.
+   * For any uncertain case the caller keeps the whole lookup range.
+   */
+  private def literalSelectors(wb: Workbook): Map[QualifiedRef, Vector[Int]] =
+    // A cached array child can also feed a lookup from another sheet. The what-if
+    // evaluator updates the anchor alone. Any multi-cell array therefore vetoes narrowing.
+    val records = wb.sheets.iterator
+      .flatMap { sheet =>
+        sheet.cells.iterator.map(_.value).collect {
+          case CellValue.Formula(_, _, table: FormulaKind.DataTable) => Some(sheet.name -> table)
+          case CellValue.Formula(_, _, arr: FormulaKind.ArrayFormula) if arr.ref.cellCount > 1L =>
+            None
+        }
+      }
+      .distinct
+      .take(2)
+      .toList
+    val selector = records match
+      case Some((name, table)) :: Nil if !table.dt2D && !table.del1 && !table.del2 =>
+        val range = table.ref
+        val row = range.start.row.index0
+        val col = range.start.col.index0
+        // Each output is a source in the seeder. A second source can see the first one's
+        // unmodified cache because sources are excluded from the reevaluation cone.
+        val outputs = if table.dtr then range.height else range.width
+        val length = if table.dtr then range.width else range.height
+        for
+          sheet <- wb(name).toOption
+          input <- table.r1
+          if outputs == 1 && row > 0 && col > 0 && length <= 4096
+          indices = Vector.tabulate(length) { i =>
+            val axis =
+              if table.dtr then ARef.from0(col + i, row - 1)
+              else ARef.from0(col - 1, row + i)
+            sheet.cells.valueAt(axis) match
+              case CellValue.Number(n) if n.isValidInt => Some(n.toInt)
+              case _ => None
+          }
+          if indices.forall(_.isDefined)
+          choices = indices.flatten.distinct
+          if choices.size <= 32
+        yield QualifiedRef(sheet.name, input) -> choices
+      case _ => None
+    selector.toList.toMap
+
+  /**
    * Build the graph of `wb`. Each formula is parsed once (timed as [[RecalcCounters.Phase.Parse]])
    * and its reads extracted with the legacy extractor in range-recording mode, with the precise
    * VLOOKUP/HLOOKUP strips of the ordering graph; each defined-name body is parsed once per build.
@@ -608,17 +657,38 @@ private[formula] object CompactGraph:
     whatIfSafe: Boolean = false
   ): CompactGraph =
     val (nodes, texts) = NodeTable.build(wb)
-    // `whatIfSafe`: a lookup whose selector is a data-table input keeps its whole range, so the
-    // graph orders and closes over every strip a substitution can select. Otherwise the lookup is
-    // narrowed as recalculation reads it, and the graph says that it was.
+
+    // Finish parsing before deriving edges. A selected strip can read an unparseable
+    // formula through other cells, including cells encountered later in node order.
+    // Its cached value cannot be trusted after substituting the table input.
+    val f = nodes.formulaCount
+    val parsed = new Array[Option[TExpr[?]]](f)
+    var parseAt = 0
+    while parseAt < f do
+      counters.increment(RecalcCounters.Counter.FormulaParses)
+      parsed(parseAt) =
+        counters.time(RecalcCounters.Phase.Parse)(FormulaParser.parse(texts(parseAt))).toOption
+      parseAt += 1
+
+    // Keep one graph for all substitutions. A selector with no proven finite set of choices
+    // still reads the whole range. Ordinary recalculation reads the current strip only.
     var narrowed = false
-    val whatIfSelector: Option[QualifiedRef => Boolean] =
+    // A second table elsewhere can observe the selector without substituting it.
+    lazy val choices =
+      if nodes.whatIfInputs.size == 1 && parsed.forall(_.nonEmpty) then literalSelectors(wb)
+      else Map.empty[QualifiedRef, Vector[Int]]
+    val whatIfSelector: Option[QualifiedRef => LookupSelector] =
       if nodes.whatIfInputs.isEmpty then None
-      else if whatIfSafe then Some(nodes.whatIfInputs.contains)
       else
         Some { q =>
-          if nodes.whatIfInputs.contains(q) then narrowed = true
-          false
+          if !nodes.whatIfInputs.contains(q) then LookupSelector.Current
+          else if whatIfSafe then
+            choices
+              .get(q)
+              .fold[LookupSelector](LookupSelector.Unknown)(LookupSelector.Choices.apply)
+          else
+            narrowed = true
+            LookupSelector.Current
         }
     // #949: a legacy array's other cells are constants its anchor's evaluation writes, indexed by
     // row per sheet. Empty, and never consulted, in a book without such arrays.
@@ -637,12 +707,14 @@ private[formula] object CompactGraph:
         }
         member
       }
-    // a selector cell the graph must not fold: a data-table input (above) or a legacy array's
-    // non-anchor cell, which holds last generation's element until its anchor recomputes
-    val foldGuard: Option[QualifiedRef => Boolean] =
+    // An array member holds the preceding generation's value until its anchor runs.
+    val foldGuard: Option[QualifiedRef => LookupSelector] =
       if legacyBySheet.isEmpty then whatIfSelector
-      else Some(q => whatIfSelector.exists(_(q)) || isLegacyMember(q))
-    val f = nodes.formulaCount
+      else
+        Some(q =>
+          if isLegacyMember(q) then LookupSelector.Unknown
+          else whatIfSelector.fold[LookupSelector](LookupSelector.Current)(_(q))
+        )
 
     // ---- 1. reads of every formula -----------------------------------------------------------
     val canonicalSheet = DependencyGraph.sheetCanonicaliser(wb)
@@ -662,7 +734,6 @@ private[formula] object CompactGraph:
     val constReaders = new IntBuf()
     val selfReads = mutable.BitSet.empty
     val scratch = new IntBuf()
-    val parsed = new Array[Option[TExpr[?]]](f)
 
     def intern(sheet: Int, range: CellRange): Int =
       val r0 = range.start.row.index0
@@ -737,11 +808,8 @@ private[formula] object CompactGraph:
     while i < f do
       val sheetName = nodes.sheetNames(nodes.sheet(i))
       scratch.clear()
-      counters.increment(RecalcCounters.Counter.FormulaParses)
-      val parse = counters.time(RecalcCounters.Phase.Parse)(FormulaParser.parse(texts(i)))
-      parsed(i) = parse.toOption
-      parse match
-        case Right(expr) =>
+      parsed(i) match
+        case Some(expr) =>
           val points = DependencyGraph.extractQualifiedDependencies(
             expr,
             sheetName,
@@ -779,7 +847,7 @@ private[formula] object CompactGraph:
             readerRange += scratch(k)
             readerDst += reader
             k += 1
-        case Left(_) => () // an unparseable formula reads nothing (as in the legacy graph)
+        case None => () // an unparseable formula reads nothing (as in the legacy graph)
       i += 1
 
     val r = rSheet.length
