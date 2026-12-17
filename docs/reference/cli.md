@@ -777,6 +777,15 @@ hyperlink, dependencies, dependents}` — the typed cell record plus what the sh
 `null` whether absent or unknown. The comment text is the same from both sources (the author-prefix
 run XL's writer adds is stripped on both paths).
 
+For a merged title in `A1:F1`, both `cell A1` and `cell F1` print `Merged: A1:F1` and
+report `"mergedInto": "A1:F1"` in JSON. Each cell keeps its own value. This also works
+with `--no-style`. Omit `--stream` to inspect merged ranges.
+
+A style reports `align.indent` as a number (zero for no indentation). The edge styles
+remain strings such as `"bottom": "medium"`. The matching `border.topColor`,
+`border.rightColor`, `border.bottomColor` and `border.leftColor` fields show RGB hex
+such as `000000`, a theme such as `Accent1 tint=-0.25`, or `null` when no color is set.
+
 ---
 
 ### `xl describe [--full]`
@@ -1385,11 +1394,12 @@ Styles **merge** with existing formatting by default; `--replace` overwrites.
 | `--underline` | flag | Underlined text |
 | `--font-size` | double | Font size in points |
 | `--font-name` | string | Font family (e.g., "Arial") |
-| `--bg` | string | Background color (name, #hex, or rgb(r,g,b)) |
-| `--fg` | string | Text color |
+| `--bg` | string | Background color (name, #hex, rgb(r,g,b) or theme:accent1[:tint]) |
+| `--fg` | string | Text color, in the same forms as `--bg` |
 | `--align` | string | Horizontal alignment: left, center, right |
 | `--valign` | string | Vertical alignment: top, middle, bottom |
 | `--wrap` | flag | Enable text wrapping |
+| `--indent` | integer | Set the indent level from 0 to 250. Zero clears indentation. |
 | `--format` | string | Number format: general, number, currency, percent, date, text |
 | `--border` | string | Border style for all sides: none, thin, medium, thick |
 | `--border-top` / `--border-right` / `--border-bottom` / `--border-left` | string | Per-side border style |
@@ -1399,7 +1409,16 @@ Styles **merge** with existing formatting by default; `--replace` overwrites.
 **Example**:
 ```bash
 xl -f input.xlsx -s S1 -o output.xlsx style A1:D1 --bold --bg yellow --align center
+xl -f input.xlsx -s S1 -o output.xlsx style A4:A5 --indent 1
 ```
+
+With S1 selected and A4 and A5 already stored, the second command has the same effect as
+`{"op":"style","range":"A4:A5","indent":1}` in a batch. At a position with no stored cell,
+the direct command without `--stream` starts from the inherited row or column style. Batch
+starts from the default cell style in both modes.
+
+Omitting `indent` leaves the existing level in place when merging styles. With `--replace`
+(batch `"replace":true`), it defaults to zero.
 
 A whole column (`C:C`, `C:E`) or a whole row (`5:5`, `5:9`) sets that column's or row's default
 style, as Excel does when you format one, instead of writing a styled cell into every position:

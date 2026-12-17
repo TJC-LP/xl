@@ -492,7 +492,7 @@ Subcommands:
         STYLE PROPERTIES (style op):
           Font:      bold, italic, underline, fg, fontSize, fontName
           Fill:      bg (background color, e.g., "#FFFF00" or "yellow")
-          Align:     align (left/center/right), valign (top/middle/bottom), wrap
+          Align:     align (left/center/right), valign (top/middle/bottom), wrap, indent (0-250)
           Format:    numFormat (general/number/currency/percent/date/text or an Excel format code)
           Border:    border (all), borderTop/Right/Bottom/Left, borderColor
           Mode:      replace (true=replace style, false=merge with existing)
@@ -596,6 +596,7 @@ Subcommands:
           --align <left|center|right>
           --valign <top|middle|bottom>
           --wrap              Enable text wrapping
+          --indent <level>    Set indentation from 0 to 250 (0 clears)
 
         NUMBER FORMAT:
           --format <general|number|currency|percent|date|text>
@@ -609,6 +610,7 @@ Subcommands:
           Named: red, blue, navy, yellow, green, white, black, orange, purple, gray
           Hex: #FF6600, #4472C4
           RGB: rgb(100,150,200)
+          Theme: theme:accent1 or theme:accent1:-0.25
 
         EXAMPLES:
           xl -f f.xlsx -s S1 -o o.xlsx style A1:E1 --bold --bg navy --fg white --align center
@@ -682,7 +684,7 @@ Subcommands:
         STYLE PROPERTIES (style op):
           Font:      bold, italic, underline, fg, fontSize, fontName
           Fill:      bg (background color, e.g., "#FFFF00" or "yellow")
-          Align:     align (left/center/right), valign (top/middle/bottom), wrap
+          Align:     align (left/center/right), valign (top/middle/bottom), wrap, indent (0-250)
           Format:    numFormat (general/number/currency/percent/date/text or an Excel format code)
           Border:    border (all), borderTop/Right/Bottom/Left, borderColor
           Mode:      replace (true=replace style, false=merge with existing)

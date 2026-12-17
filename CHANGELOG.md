@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `xl cell` shows indentation and per-side border colors. It also prints the merged
+  range for both the anchor and other cells when the workbook is loaded, matching
+  JSON's existing `mergedInto` field. Set an indent with `xl style --indent` or the
+  batch `style` operation's `indent` field. Zero clears it
+  ([#888](https://github.com/TJC-LP/xl/issues/888)).
+
+### Fixed
+
+- Streaming XLSX style edits preserve vertical centering, distributed and center-across-selection
+  horizontal alignment, and wrapping stored as `wrapText="true"`
+  ([#888](https://github.com/TJC-LP/xl/issues/888)).
+
 ## [0.29.2] - 2026-12-14
 
 ### Fixed

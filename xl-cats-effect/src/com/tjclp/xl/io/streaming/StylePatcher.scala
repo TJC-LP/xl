@@ -105,6 +105,14 @@ object StylePatcher:
    *   Merged CellStyle
    */
   def mergeStyles(existing: CellStyle, overlay: CellStyle): CellStyle =
+    mergeStyles(existing, overlay, clearIndent = false)
+
+  /** A CellStyle alone cannot distinguish an omitted indent from an explicit zero (GH-888). */
+  private[xl] def mergeStyles(
+    existing: CellStyle,
+    overlay: CellStyle,
+    clearIndent: Boolean
+  ): CellStyle =
     // Merge font
     val mergedFont = Font(
       name =
@@ -139,7 +147,7 @@ object StylePatcher:
 
     // Merge alignment
     val mergedAlign =
-      if overlay.align == Align.default then existing.align
+      if overlay.align == Align.default && !clearIndent then existing.align
       else
         // Merge individual components
         val h =
@@ -150,7 +158,9 @@ object StylePatcher:
           else existing.align.vertical
         val wrap = overlay.align.wrapText || existing.align.wrapText
         val indent =
-          if overlay.align.indent > 0 then overlay.align.indent else existing.align.indent
+          if clearIndent then 0
+          else if overlay.align.indent > 0 then overlay.align.indent
+          else existing.align.indent
         val rotation =
           if overlay.align.textRotation != 0 then overlay.align.textRotation
           else existing.align.textRotation
@@ -452,7 +462,9 @@ object StylePatcher:
         case other => other.toString.toLowerCase(Locale.ROOT)
       attrs += "horizontal" -> hAlignStr
     if align.vertical != VAlign.Bottom then
-      val vAlignStr = align.vertical.toString.toLowerCase(Locale.ROOT)
+      val vAlignStr = align.vertical match
+        case VAlign.Middle => "center" // OOXML spelling, as in StyleSerializer (GH-888)
+        case other => other.toString.toLowerCase(Locale.ROOT)
       attrs += "vertical" -> vAlignStr
     if align.wrapText then attrs += "wrapText" -> "1"
     if align.indent > 0 then attrs += "indent" -> align.indent.toString
@@ -515,6 +527,8 @@ object StylePatcher:
         case "right" => HAlign.Right
         case "justify" => HAlign.Justify
         case "fill" => HAlign.Fill
+        case "centerContinuous" => HAlign.CenterContinuous
+        case "distributed" => HAlign.Distributed
         case _ => HAlign.General
       val v = (alignment \ "@vertical").text match
         case "top" => VAlign.Top
@@ -523,7 +537,9 @@ object StylePatcher:
         case "justify" => VAlign.Justify
         case "distributed" => VAlign.Distributed
         case _ => VAlign.Bottom
-      val wrap = (alignment \ "@wrapText").text == "1"
+      val wrap = (alignment \ "@wrapText").text match
+        case "1" | "true" | "TRUE" => true
+        case _ => false
       // OOXML indent is an unsigned int; ignore negative values from malformed files so the
       // streaming path stays total (Align requires indent >= 0), matching the DOM StyleParser
       val indent = (alignment \ "@indent").text.toIntOption.filter(_ >= 0).getOrElse(0)

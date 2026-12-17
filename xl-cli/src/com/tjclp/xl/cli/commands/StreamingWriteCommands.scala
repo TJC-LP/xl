@@ -494,7 +494,8 @@ object StreamingWriteCommands:
     borderLeft: Option[String],
     borderColor: Option[String],
     replace: Boolean,
-    config: ReaderConfig = ReaderConfig.default
+    config: ReaderConfig = ReaderConfig.default,
+    indent: Option[Int] = None
   ): IO[String] =
     for
       // Parse the range (optionally sheet-qualified; a single cell is a 1x1 range)
@@ -531,7 +532,8 @@ object StreamingWriteCommands:
         borderRight,
         borderBottom,
         borderLeft,
-        borderColor
+        borderColor,
+        indent
       )
 
       // Execute streaming transform
@@ -556,7 +558,8 @@ object StreamingWriteCommands:
             borderBottom,
             borderLeft,
             borderColor,
-            replace
+            replace,
+            indent
           )
           buildStreamingBatchPatches(
             sourcePath,
@@ -575,7 +578,8 @@ object StreamingWriteCommands:
             worksheetPath,
             range,
             cellStyle,
-            replace
+            replace,
+            clearIndent = indent.contains(0)
           )
 
       // Build result message
@@ -592,7 +596,8 @@ object StreamingWriteCommands:
         valign,
         wrap,
         numFormat,
-        border
+        border,
+        indent
       )
     yield s"Styled: ${range.toA1} $modeLabel\n" +
       s"Applied: ${appliedList.mkString(", ")}\n" +
@@ -1244,7 +1249,11 @@ object StreamingWriteCommands:
                 if props.replace then registerStyle(overlay, None)
                 else
                   registerStyle(
-                    StyleBuilder.mergeStyles(currentStyleOf(ref), overlay),
+                    StyleBuilder.mergeStyles(
+                      currentStyleOf(ref),
+                      overlay,
+                      clearIndent = props.indent.contains(0)
+                    ),
                     existingStyles.get(ref)
                   )
 
@@ -2124,6 +2133,7 @@ object StreamingWriteCommands:
       .pipe(a => hAlign.fold(a)(h => a.withHAlign(h)))
       .pipe(a => vAlign.fold(a)(v => a.withVAlign(v)))
       .pipe(a => if props.wrap then a.withWrap() else a)
+      .pipe(a => props.indent.fold(a)(a.withIndent))
 
     CellStyle(
       font = font,

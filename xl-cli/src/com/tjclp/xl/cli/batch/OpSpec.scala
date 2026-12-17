@@ -8,6 +8,7 @@ import com.tjclp.xl.cli.helpers.BatchParser.BatchOp
 /** The JSON shape of one batch-op property (ADR-017 §2.6). */
 enum FieldKind derives CanEqual:
   case Str, Num, Int, Bool, Ref, Range, Sheet, Color, NumFmt, Formula, Value, Values, Formulas
+  case BoundedInt(minimum: scala.Int, maximum: scala.Int)
   case Enum(values: Vector[String])
   case Arr(of: FieldKind)
 

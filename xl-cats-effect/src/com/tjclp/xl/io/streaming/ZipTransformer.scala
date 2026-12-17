@@ -79,8 +79,20 @@ object ZipTransformer:
     style: CellStyle,
     replace: Boolean
   ): F[TransformResult] =
+    transformStyle(source, output, worksheetPath, range, style, replace, clearIndent = false)
+
+  /** Keep the public merge semantics while allowing the CLI to clear an indent explicitly. */
+  private[xl] def transformStyle[F[_]: Sync](
+    source: Path,
+    output: Path,
+    worksheetPath: String,
+    range: CellRange,
+    style: CellStyle,
+    replace: Boolean,
+    clearIndent: Boolean
+  ): F[TransformResult] =
     Sync[F].blocking {
-      val (xml, plan) = buildStylePlan(source, worksheetPath, range, style, replace)
+      val (xml, plan) = buildStylePlan(source, worksheetPath, range, style, replace, clearIndent)
       transformZip(source, output, worksheetPath, Map.empty, None, Some(xml), Some(plan))
       TransformResult(range.cellCount, plan.remap.size + plan.replacement.fold(0)(_ => 1))
     }
@@ -243,7 +255,8 @@ object ZipTransformer:
     worksheetPath: String,
     range: CellRange,
     style: CellStyle,
-    replace: Boolean
+    replace: Boolean,
+    clearIndent: Boolean
   ): (String, StreamingTransform.RangeStyles) =
     Using.resource(new ZipFile(source.toFile)) { archive =>
       val stylesXml = Option(archive.getEntry("xl/styles.xml")).fold(minimalStylesXml) { entry =>
@@ -267,7 +280,8 @@ object ZipTransformer:
             val existing = StylePatcher
               .getStyle(xml, oldId)
               .fold(e => throw new Exception(s"Failed to get style: ${e.message}"), identity)
-            val merged = StylePatcher.mergeStyles(existing.getOrElse(CellStyle.default), style)
+            val merged =
+              StylePatcher.mergeStyles(existing.getOrElse(CellStyle.default), style, clearIndent)
             val (next, id) = StylePatcher
               .addStyle(xml, merged)
               .fold(e => throw new Exception(s"Failed to add merged style: ${e.message}"), identity)

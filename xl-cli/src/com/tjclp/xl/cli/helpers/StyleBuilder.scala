@@ -6,6 +6,7 @@ import cats.effect.IO
 import cats.syntax.traverse.*
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
 import com.tjclp.xl.cli.ColorParser
+import com.tjclp.xl.io.streaming.StylePatcher
 import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.sheets.styleSyntax.{withCellStyle, withRangeStyle}
 import com.tjclp.xl.styles.alignment.{Align, HAlign, VAlign}
@@ -21,6 +22,11 @@ import com.tjclp.xl.styles.numfmt.NumFmt
  * Provides helpers for building CellStyle from CLI options and parsing style-related strings.
  */
 object StyleBuilder:
+
+  /** Both writers accept this range. XLSB xf records cap indentation at 250 (GH-888). */
+  private[cli] val maxIndent = 250
+  private[cli] val indentHelp = s"Indent level from 0 to $maxIndent (0 clears indentation)"
+  private[cli] def validIndent(level: Int): Boolean = level >= 0 && level <= maxIndent
 
   /**
    * Build a CellStyle from CLI options.
@@ -45,7 +51,8 @@ object StyleBuilder:
     borderRight: Option[String],
     borderBottom: Option[String],
     borderLeft: Option[String],
-    borderColor: Option[String]
+    borderColor: Option[String],
+    indent: Option[Int] = None
   ): IO[CellStyle] =
     for
       bgColor <- bg.traverse(s => IO.fromEither(ColorParser.parse(s).left.map(new Exception(_))))
@@ -90,6 +97,7 @@ object StyleBuilder:
         .pipe(a => hAlign.fold(a)(h => a.withHAlign(h)))
         .pipe(a => vAlign.fold(a)(v => a.withVAlign(v)))
         .pipe(a => if wrap then a.withWrap() else a)
+        .pipe(a => indent.fold(a)(a.withIndent))
 
       CellStyle(
         font = font,
@@ -136,7 +144,8 @@ object StyleBuilder:
     valign: Option[String],
     wrap: Boolean,
     numFormat: Option[String],
-    border: Option[String]
+    border: Option[String],
+    indent: Option[Int] = None
   ): List[String] =
     List(
       if bold then Some("bold") else None,
@@ -149,6 +158,7 @@ object StyleBuilder:
       align.map(a => s"align=$a"),
       valign.map(v => s"valign=$v"),
       if wrap then Some("wrap") else None,
+      indent.map(i => s"indent=$i"),
       numFormat.map(f => s"format=$f"),
       border.map(b => s"border=$b")
     ).flatten
@@ -324,64 +334,15 @@ object StyleBuilder:
     Right(parseNumFmtName(s).getOrElse(NumFmt.Custom(s)))
 
   /**
-   * Merge two CellStyles, applying non-default values from newStyle to existingStyle.
-   *
-   * The merge logic applies each component from newStyle only if it differs from the default,
-   * otherwise preserves the value from existingStyle.
+   * Share the stream writer's overlay so indent, rotation, protection and number-format IDs survive
+   * the same edits on every CLI path. An explicit zero clears an existing indent.
    */
-  def mergeStyles(existingStyle: CellStyle, newStyle: CellStyle): CellStyle =
-    val defaultStyle = CellStyle.default
-
-    // Merge fonts: apply non-default properties from newStyle
-    val mergedFont = {
-      val existing = existingStyle.font
-      val newer = newStyle.font
-      val default = Font.default
-      existing
-        .withBold(if newer.bold != default.bold then newer.bold else existing.bold)
-        .withItalic(if newer.italic != default.italic then newer.italic else existing.italic)
-        .withUnderline(
-          if newer.underline != default.underline then newer.underline else existing.underline
-        )
-        .pipe(f =>
-          if newer.color != default.color then newer.color.map(f.withColor).getOrElse(f) else f
-        )
-        .pipe(f => if newer.sizePt != default.sizePt then f.withSize(newer.sizePt) else f)
-        .pipe(f => if newer.name != default.name then f.withName(newer.name) else f)
-    }
-
-    // Merge fill: use newStyle if not None
-    val mergedFill =
-      if newStyle.fill != Fill.None then newStyle.fill else existingStyle.fill
-
-    // Merge border: delegate to the core per-side overlay so CLI semantics cannot drift
-    // from the library's (Border.merge / Patch.MergeBorder, GH-279)
-    val mergedBorder = existingStyle.border.merge(newStyle.border)
-
-    // Merge numFmt: use newStyle if not General
-    val mergedNumFmt =
-      if newStyle.numFmt != NumFmt.General then newStyle.numFmt else existingStyle.numFmt
-
-    // Merge alignment: apply non-default properties
-    val mergedAlign = {
-      val existing = existingStyle.align
-      val newer = newStyle.align
-      val default = Align.default
-      existing
-        .pipe(a =>
-          if newer.horizontal != default.horizontal then a.withHAlign(newer.horizontal) else a
-        )
-        .pipe(a => if newer.vertical != default.vertical then a.withVAlign(newer.vertical) else a)
-        .pipe(a => if newer.wrapText != default.wrapText then a.withWrap(newer.wrapText) else a)
-    }
-
-    CellStyle(
-      font = mergedFont,
-      fill = mergedFill,
-      border = mergedBorder,
-      numFmt = mergedNumFmt,
-      align = mergedAlign
-    )
+  def mergeStyles(
+    existingStyle: CellStyle,
+    newStyle: CellStyle,
+    clearIndent: Boolean = false
+  ): CellStyle =
+    StylePatcher.mergeStyles(existingStyle, newStyle, clearIndent)
 
   /**
    * Style `range` on `sheet`: `replace` sets `style` outright, otherwise it is merged into each
@@ -395,9 +356,15 @@ object StyleBuilder:
    * column crossing a row being styled for the first time. The whole sheet (`A:XFD`) sets every
    * column's default and restyles the row defaults already present.
    */
-  def styleRange(sheet: Sheet, range: CellRange, style: CellStyle, replace: Boolean): Sheet =
+  def styleRange(
+    sheet: Sheet,
+    range: CellRange,
+    style: CellStyle,
+    replace: Boolean,
+    clearIndent: Boolean = false
+  ): Sheet =
     val restyle: CellStyle => CellStyle =
-      if replace then _ => style else existing => mergeStyles(existing, style)
+      if replace then _ => style else existing => mergeStyles(existing, style, clearIndent)
     if range.isFullColumn || range.isFullRow then styleAxes(sheet, range, restyle)
     else if replace then sheet.withRangeStyle(range, style)
     else
