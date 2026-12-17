@@ -9,14 +9,22 @@ import com.tjclp.xl.api.*
 import com.tjclp.xl.codec.CellCodec.given
 import com.tjclp.xl.macros.ref
 import com.tjclp.xl.ooxml.writer.WriterConfig
-import com.tjclp.xl.sheets.{HeaderFooter, PageMargins, PageSetup, SheetView}
+import com.tjclp.xl.sheets.{
+  HeaderFooter,
+  PageMargins,
+  PageSetup,
+  PaperSize,
+  PrintOptions,
+  RepeatColumns,
+  SheetView
+}
 import com.tjclp.xl.styles.color.{Color, ThemeSlot}
 import com.tjclp.xl.workbooks.DefinedName
 import munit.FunSuite
 
 /**
  * GH-259: PageSetup print extensions round-trip — scale/orientation/fit via `<pageSetup>`, margins
- * via `<pageMargins>`, header/footer via `<headerFooter>`, and print area / repeat title rows via
+ * via `<pageMargins>`, header/footer via `<headerFooter>`, and print area / repeat titles via
  * sheet-scoped workbook defined names (`_xlnm.Print_Area` / `_xlnm.Print_Titles`).
  *
  * GH-358: `Sheet.tabColor` ⇄ `<sheetPr><tabColor .../>` with preserve-if-None merge semantics (the
@@ -43,6 +51,119 @@ class PageSetupRoundTripSpec extends FunSuite:
       .fold(e => fail(s"sheet missing: $e"), identity)
       .pageSetup
       .getOrElse(fail("pageSetup missing after round-trip"))
+
+  test("GH-685: paper and print flags survive a targeted edit, including explicit false") {
+    val options = PrintOptions(
+      gridLines = Some(true),
+      headings = Some(false),
+      horizontalCentered = Some(true),
+      verticalCentered = Some(false)
+    )
+    val setup = PageSetup(
+      paperSize = Some(PaperSize.A4),
+      printOptions = options,
+      margins = Some(PageMargins.default)
+    )
+    val (first, src) = writeRead(Workbook(Sheet("Sheet1").put(ref"A1" -> 1).withPageSetup(setup)))
+    try
+      assertEquals(sheetSetup(first), setup)
+      val xml = zipEntryString(src, "xl/worksheets/sheet1.xml")
+      assert(xml.contains("""paperSize="9""""), xml)
+      assert(xml.contains("""headings="0""""), xml)
+      val revised = setup.copy(
+        paperSize = Some(PaperSize.Legal),
+        printOptions = options.copy(gridLines = Some(false))
+      )
+      val updated = first.updateAt(0, _.withPageSetup(revised)).fold(e => fail(e.message), identity)
+      val (second, out) = writeRead(updated)
+      try
+        assertEquals(sheetSetup(second), revised)
+        val changed = zipEntryString(out, "xl/worksheets/sheet1.xml")
+        assert(changed.contains("""paperSize="5""""), changed)
+        assert(changed.contains("""gridLines="0""""), changed)
+        assertEquals("<printOptions ".r.findAllIn(changed).length, 1)
+      finally Files.deleteIfExists(out)
+    finally Files.deleteIfExists(src)
+  }
+
+  test("GH-685: the LibreOffice fixture keeps its printer details after a one-flag edit") {
+    val src = TestFixtures.copyToTemp("small-values-lo.xlsx")
+    try
+      val book = XlsxReader.read(src).fold(e => fail(e.message), identity)
+      val setup =
+        book(0).fold(e => fail(e.message), identity).pageSetup.getOrElse(fail("missing setup"))
+      assertEquals(setup.paperSize, Some(PaperSize.Letter))
+      assertEquals(setup.printOptions.gridLines, Some(false))
+      val changed =
+        setup.copy(printOptions = setup.printOptions.copy(horizontalCentered = Some(true)))
+      val edited = book.updateAt(0, _.withPageSetup(changed)).fold(e => fail(e.message), identity)
+      val (read, output) = writeRead(edited)
+      try
+        assertEquals(read(0).fold(e => fail(e.message), identity).pageSetup, Some(changed))
+        val xml = zipEntryString(output, "xl/worksheets/sheet1.xml")
+        assert(xml.contains("""horizontalCentered="1""""), xml)
+        assert(xml.contains("""gridLines="false""""), xml)
+        assert(xml.contains("""gridLinesSet="true""""), xml)
+        assert(xml.contains("""horizontalDpi="300""""), xml)
+      finally Files.deleteIfExists(output)
+    finally Files.deleteIfExists(src)
+  }
+
+  test("GH-685: enabling gridlines overrides the gridLinesSet veto") {
+    val flags = <printOptions gridLines="0" gridLinesSet="0"/>
+    val setup = PageSetup(printOptions = PrintOptions(gridLines = Some(true)))
+    val enabled = worksheet.mergePrintOptionsElem(Some(flags), Some(setup))
+    assertEquals(enabled.flatMap(_.attribute("gridLinesSet")).map(_.text), Some("1"))
+    assertEquals(worksheet.parsePrintOptions(enabled).gridLines, Some(true))
+  }
+
+  test("GH-685: an unrelated edit preserves both halves of a vetoed gridline setting") {
+    val flags = <printOptions gridLines="true" gridLinesSet="false"/>
+    val current = worksheet.parsePrintOptions(Some(flags))
+    assertEquals(current.gridLines, Some(false))
+    val setup = PageSetup(printOptions = current)
+    assertEquals(worksheet.mergePrintOptionsElem(Some(flags), Some(setup)), Some(flags))
+    val changed = setup.copy(printOptions = current.copy(headings = Some(true)))
+    val output =
+      worksheet.mergePrintOptionsElem(Some(flags), Some(changed)).getOrElse(fail("missing flags"))
+    assertEquals(output.attributes.asAttrMap, flags.attributes.asAttrMap.updated("headings", "1"))
+  }
+
+  test("GH-685: print options alone do not add a pageSetup element") {
+    val setup = PageSetup(printOptions = PrintOptions(headings = Some(true)))
+    val (read, out) = writeRead(Workbook(Sheet("Sheet1").put(ref"A1" -> 1).withPageSetup(setup)))
+    try
+      assertEquals(sheetSetup(read), setup)
+      val xml = zipEntryString(out, "xl/worksheets/sheet1.xml")
+      assert(!xml.contains("<pageSetup"), xml)
+      assert(!xml.contains("gridLines="), xml)
+    finally Files.deleteIfExists(out)
+  }
+
+  test("GH-685: preserve original spelling, custom paper codes and unrelated print attributes") {
+    val flags =
+      <printOptions headings="true" gridLines="false" gridLinesSet="1" verticalCentered="0"/>
+    val parsed = worksheet.parsePrintOptions(Some(flags))
+    assertEquals(
+      parsed,
+      PrintOptions(gridLines = Some(false), headings = Some(true), verticalCentered = Some(false))
+    )
+    val setup = PageSetup(printOptions = parsed)
+    assertEquals(worksheet.mergePrintOptionsElem(Some(flags), Some(setup)), Some(flags))
+    val edit = PageSetup(printOptions = PrintOptions(gridLines = Some(true)))
+    val merged =
+      worksheet.mergePrintOptionsElem(Some(flags), Some(edit)).getOrElse(fail("missing options"))
+    assertEquals(merged.attributes.asAttrMap, flags.attributes.asAttrMap.updated("gridLines", "1"))
+    val custom = <pageSetup paperSize="999" horizontalDpi="1200"/>
+    assertEquals(PaperSize.fromCode(999), None)
+    assertEquals(worksheet.mergePageSetupElem(Some(custom), Some(setup)), Some(custom))
+    val paper = <pageSetup paperSize="009"/>
+    assertEquals(
+      worksheet.mergePageSetupElem(Some(paper), Some(PageSetup(paperSize = Some(PaperSize.A4)))),
+      Some(paper)
+    )
+    assertEquals(worksheet.mergePrintOptionsElem(None, Some(PageSetup.default)), None)
+  }
 
   test("GH-259: scale/orientation/fitTo round-trip (previously never serialized)") {
     val setup =
@@ -108,6 +229,43 @@ class PageSetupRoundTripSpec extends FunSuite:
     assert(workbookXml.contains("localSheetId=\"0\""), s"sheet scope missing: $workbookXml")
     assert(workbookXml.contains("Sheet1!$A$1:$D$20"), s"area formula wrong: $workbookXml")
     Files.deleteIfExists(out)
+  }
+
+  private def rewriteTitles(input: String, expected: String)(edit: Sheet => Sheet): Unit =
+    val title = DefinedName(DefinedName.PrintTitles, input, Some(0))
+    val base = Workbook(Sheet("Sheet1").put(ref"A1" -> 1))
+    val (read, src) = writeRead(
+      base.copy(metadata = base.metadata.copy(definedNames = Vector(title)))
+    )
+    try
+      val edited = read.updateAt(0, edit).fold(e => fail(e.message), identity)
+      val (reread, out) = writeRead(edited)
+      try
+        assertEquals(reread.effectiveDefinedNames, Vector(title.copy(formula = expected)))
+        assertEquals(reread.metadata.definedNames, Vector.empty)
+      finally Files.deleteIfExists(out)
+    finally Files.deleteIfExists(src)
+
+  test("GH-685: editing repeated rows keeps an existing column title") {
+    rewriteTitles("Sheet1!$A:$B", "Sheet1!$A:$B,Sheet1!$1:$2") { sheet =>
+      sheet.withPageSetup(
+        sheet.pageSetup.getOrElse(PageSetup.default).copy(repeatRows = Some((1, 2)))
+      )
+    }
+  }
+
+  test("GH-685: editing repeated rows keeps a column title with a differently cased qualifier") {
+    rewriteTitles("sheet1!$A:$B", "Sheet1!$A:$B,Sheet1!$1:$2") { sheet =>
+      sheet.withPageSetup(
+        sheet.pageSetup.getOrElse(PageSetup.default).copy(repeatRows = Some((1, 2)))
+      )
+    }
+  }
+
+  test("GH-685: mixed print titles track edits on both axes through write and reload") {
+    rewriteTitles("Sheet1!$2:$3,Sheet1!$B:$D", "Sheet1!$D:$F,Sheet1!$2:$2")(
+      _.insertColumns(0, 2).deleteRows(1, 1)
+    )
   }
 
   test("GH-259: repeat rows round-trip via _xlnm.Print_Titles defined name") {
@@ -281,11 +439,42 @@ class PageSetupRoundTripSpec extends FunSuite:
       val reread = XlsxReader.read(out).fold(e => fail(s"reread failed: $e"), identity)
       assertEquals(sheetSetup(reread).printArea, expected.printArea)
       assertEquals(sheetSetup(reread).repeatRows, expected.repeatRows)
+      assertEquals(sheetSetup(reread).repeatColumns, expected.repeatColumns)
+      assertEquals(sheetSetup(reread).paperSize, expected.paperSize)
       assertEquals(reread.metadata.definedNames, Vector.empty, "both names lift on reread")
     finally Files.deleteIfExists(out)
 
   List("ScalaXml" -> WriterConfig(), "SaxStax" -> WriterConfig.saxStax).foreach {
     (backend, config) =>
+      test(s"GH-685: author mixed print titles and clear just one span ($backend)") {
+        val columns = RepeatColumns.parse("C:D").fold(e => fail(e.message), identity)
+        val setup = PageSetup(
+          printArea = Some(ref"A1:H10"),
+          repeatRows = Some((1, 2)),
+          repeatColumns = Some(columns),
+          paperSize = Some(PaperSize.A4)
+        )
+        val wb = Workbook(Sheet("Sheet1").put(ref"A1" -> 1).withPageSetup(setup))
+        assertPrintEditRoundTrip(
+          wb,
+          config,
+          setup,
+          "Sheet1!$A$1:$H$10",
+          "Sheet1!$C:$D,Sheet1!$1:$2"
+        )
+        val (read, src) = writeRead(wb)
+        try
+          val edited = read.updateAt(0, _.deleteRows(0, 2)).fold(e => fail(e.message), identity)
+          assertPrintEditRoundTrip(
+            edited,
+            config,
+            setup.copy(repeatRows = None, printArea = Some(ref"A1:H8")),
+            "Sheet1!$A$1:$H$8",
+            "Sheet1!$C:$D"
+          )
+        finally Files.deleteIfExists(src)
+      }
+
       test(s"GH-462: scoped print names override earlier PageSetup edits ($backend)") {
         val original = Workbook(
           Sheet("Sheet1")
@@ -346,7 +535,7 @@ class PageSetupRoundTripSpec extends FunSuite:
   }
 
   /**
-   * GH-462 (rework): a print name the read could NOT lift — multi-area, column-span, hidden — stays
+   * GH-462 (rework): a print name the read could NOT lift — multi-area, attributed, hidden — stays
    * in the metadata verbatim, so a later `withPageSetup` edit of the same field is the newer
    * intent: the writer emits the derived name, once, and drops the verbatim one (the pre-GH-462
    * rule). The same precedence applies to names authored in the current session.
@@ -364,7 +553,7 @@ class PageSetupRoundTripSpec extends FunSuite:
     val read = XlsxReader.read(src).fold(e => fail(s"seed read failed: $e"), identity)
     assertEquals(read.metadata.definedNames, Vector(verbatim), "fixture sanity: left verbatim")
     assert(
-      read.sheets(0).pageSetup.forall(ps => ps.printArea.isEmpty && ps.repeatRows.isEmpty),
+      read.sheets(0).pageSetup.forall(ps => ps.printArea.isEmpty && !ps.hasPrintTitles),
       "fixture sanity: nothing lifted"
     )
 
@@ -407,17 +596,17 @@ class PageSetupRoundTripSpec extends FunSuite:
   }
 
   test(
-    "GH-462: a column-span Print_Titles (verbatim) yields to a later withPageSetup(repeatRows)"
+    "GH-462: a hidden column-span Print_Titles (verbatim) yields to a later withPageSetup(repeatRows)"
   ) {
     verbatimYieldsToEdit(
       "titles",
-      DefinedName("_xlnm.Print_Titles", "Sheet1!$A:$B", localSheetId = Some(0)),
+      DefinedName("_xlnm.Print_Titles", "Sheet1!$A:$B", localSheetId = Some(0), hidden = true),
       PageSetup(repeatRows = Some((1, 2))),
       "Sheet1!$1:$2"
     )
   }
 
-  test("GH-259: unmodelable Print_Titles (column span) stays in metadata.definedNames verbatim") {
+  test("GH-685: a plain column span lifts into the sheet's setup and keeps its effective name") {
     val colTitles =
       DefinedName("_xlnm.Print_Titles", "Sheet1!$A:$B", localSheetId = Some(0))
     val base = Workbook(Sheet("Sheet1").put(ref"A1" -> 1))
@@ -426,19 +615,21 @@ class PageSetupRoundTripSpec extends FunSuite:
 
     val sheet = reread("Sheet1").fold(e => fail(s"sheet missing: $e"), identity)
     assertEquals(sheet.pageSetup.flatMap(_.repeatRows), None)
-    assertEquals(reread.metadata.definedNames, Vector(colTitles))
+    assertEquals(sheet.pageSetup.flatMap(_.repeatColumns).map(_.render), Some("A:B"))
+    assertEquals(reread.metadata.definedNames, Vector.empty)
+    assertEquals(reread.effectiveDefinedNames, Vector(colTitles))
     Files.deleteIfExists(out)
   }
 
   test("GH-434: verbatim print names follow their sheet across a removal (read-remove-write)") {
-    // Column-span Print_Titles and multi-range Print_Area never ride the PageSetup lift —
+    // Attributed Print_Titles and multi-range Print_Area never ride the PageSetup lift —
     // they stay in metadata.definedNames verbatim, so the removeAt remap is their only
     // protection against attaching to whatever sheet slides into their old index.
     val base = Workbook(Sheet("Cover").put(ref"A1" -> 1), Sheet("Data").put(ref"B2" -> 2))
     val wb0 = base.copy(metadata =
       base.metadata.copy(definedNames =
         Vector(
-          DefinedName("_xlnm.Print_Titles", "Data!$A:$B", localSheetId = Some(1)),
+          DefinedName("_xlnm.Print_Titles", "Data!$A:$B", localSheetId = Some(1), hidden = true),
           DefinedName(
             "_xlnm.Print_Area",
             "Data!$A$1:$B$2,Data!$D$1:$E$2",
@@ -462,6 +653,7 @@ class PageSetupRoundTripSpec extends FunSuite:
 
     val reread = XlsxReader.read(out).fold(e => fail(s"reread failed: $e"), identity)
     assertEquals(reread.sheetNames.map(_.value), Vector("Data"))
+    assert(reread.metadata.definedNames.exists(n => n.name == DefinedName.PrintTitles && n.hidden))
     assertEquals(
       reread.metadata.definedNames.map(dn => (dn.name, dn.localSheetId, dn.formula)).sortBy(_._1),
       Vector(
