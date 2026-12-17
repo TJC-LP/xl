@@ -1,8 +1,8 @@
 package com.tjclp.xl.formula.functions
 
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row, SheetName}
-import com.tjclp.xl.formula.ast.TExpr
-import com.tjclp.xl.formula.eval.{EvalError, WorkbookAudit}
+import com.tjclp.xl.formula.ast.{BinarySpine, TExpr}
+import com.tjclp.xl.formula.eval.{ArrayResult, EvalError, RangeOperand, WorkbookAudit}
 import com.tjclp.xl.sheets.Sheet
 
 /**
@@ -31,22 +31,64 @@ private[formula] object SumProductTail:
   /**
    * What the bound dropped: how many rows (columns), along which axis, how many it kept of each
    * range that reaches the edge (the extent the trimmed arguments have), and how to read any one of
-   * them, a one-row (one-column) range in place of each range that reaches the edge.
+   * them, a one-row (one-column) range in place of each range that reaches the edge. For a whole
+   * sheet, count cells, keep both dimensions (rows in kept, columns in keptWidth) and read a square
+   * sample of blank cells.
    */
   final case class Tail(
     count: Long,
     kept: Long,
     alongRows: Boolean,
     edges: Boolean,
-    line: CellRange => CellRange
+    line: CellRange => CellRange,
+    keptWidth: Option[Int] = None,
+    sampleSide: Int = 1
   ):
+    def wholeSheet: Boolean = keptWidth.isDefined
+
     /**
      * Whether the bound trims `range` along the trimmed axis, over more than one row (column): the
      * one-row line itself never is, even when it is the sheet's last row.
      */
     def spans(range: CellRange): Boolean =
-      if alongRows then trimsRows(range, edges) && range.height > 1
+      if wholeSheet then isSheet(range)
+      else if alongRows then trimsRows(range, edges) && range.height > 1
       else trimsColumns(range, edges) && range.width > 1
+
+  private def isSheet(r: CellRange): Boolean = r.isFullColumn && r.isFullRow
+
+  /**
+   * #758: when every trimmed range is the whole sheet, the cells outside the shared used rectangle
+   * are blank in every argument. Count the complement once, including the corners. On each axis
+   * take the sample before the used extent if it fits there, at the far end otherwise.
+   *
+   * When the used rectangle is one cell, a scalar and an array trimmed to that cell have the same
+   * shape. Sample 2×2 instead: the array must follow both dimensions. An unselected sheet reference
+   * in IF or an unused LET binding leaves its scalar result 1×1.
+   */
+  private def sheetTail(
+    bounds: (Option[(Row, Row)], Option[(Column, Column)]),
+    edges: Boolean
+  ): Option[Tail] =
+    val rows = bounds._1.fold(0)((lo, hi) => hi.index0 - lo.index0 + 1)
+    val cols = bounds._2.fold(0)((lo, hi) => hi.index0 - lo.index0 + 1)
+    val total = (Row.MaxIndex0 + 1L) * (Column.MaxIndex0 + 1L)
+    val dropped = total - rows.toLong * cols
+    Option.when(dropped > 0L) {
+      val side = if rows == 1 && cols == 1 then 2 else 1
+      val row = if bounds._1.exists(_._1.index0 >= side) then 0 else Row.MaxIndex0 + 1 - side
+      val col = if bounds._2.exists(_._1.index0 >= side) then 0 else Column.MaxIndex0 + 1 - side
+      val blank = CellRange(ARef.from0(col, row), ARef.from0(col + side - 1, row + side - 1))
+      Tail(
+        dropped,
+        rows.toLong,
+        alongRows = true,
+        edges,
+        r => if isSheet(r) then blank else r,
+        keptWidth = Some(cols),
+        sampleSide = side
+      )
+    }
 
   /**
    * The tail of SUMPRODUCT's `ranges` under its shared bounds (the kept rows, the kept columns):
@@ -72,7 +114,10 @@ private[formula] object SumProductTail:
         case Some((lo, hi)) =>
           val dropped = total.toLong - (hi - lo + 1)
           Option.when(dropped > 0L)((if lo > 0 then 0 else hi + 1, dropped))
-    if columns == rows then None
+    if columns && rows then
+      val trimmed = ranges.filter(r => trimsRows(r, edges) || trimsColumns(r, edges))
+      if trimmed.forall(isSheet) then sheetTail(bounds, edges) else None
+    else if !columns && !rows then None
     else if columns then
       val total = Row.MaxIndex0 + 1
       for
@@ -183,10 +228,11 @@ private[formula] object SumProductTail:
     args: List[ArgSpec.SumProductArg],
     trimmedExtent: Int,
     spansLocation: TExpr.RangeLocation => Boolean,
-    drawsViaName: (Option[SheetName], String) => Boolean = (_, _) => false
+    drawsViaName: (Option[SheetName], String) => Boolean = (_, _) => false,
+    bindings: Map[String, Any] = Map.empty
   ): Option[List[ArgSpec.SumProductArg]] =
     if trimmedExtent.toLong == tail.kept then
-      planArgs(tail, args, spansLocation, drawsViaName).toOption
+      planArgs(tail, args, spansLocation, drawsViaName, bindings).toOption
     else None
 
   /**
@@ -216,6 +262,9 @@ private[formula] object SumProductTail:
     /** an argument reads a row or column number (ROW, COLUMN), which varies from row to row */
     case PositionRead
 
+    /** A computed binding or independent array may change the product across omitted cells. */
+    case NonUniformSheet
+
     /** The reason in a sentence, for the audit. */
     def describe: String = this match
       case MixedAxes => "whole columns are mixed with whole rows"
@@ -225,13 +274,61 @@ private[formula] object SumProductTail:
       case WholeColumnKept => "a whole column is used as a value that varies by row (ROW(A:A))"
       case BoundedBeside => "a bounded range sits beside the whole column"
       case PositionRead => "an argument reads a row or column number (ROW, COLUMN)"
+      case NonUniformSheet =>
+        "the arguments do not guarantee the same product at every blank cell of the sheet"
+
+  /**
+   * #758: matching the sample's dimensions does not prove that each omitted cell has the same
+   * product. Accept only scalar operands and operations acting element by element on the sheet. In
+   * particular, sampling a computed LET binding can change an aggregate over it, and a selector can
+   * choose an unrelated array that happens to have the sample's shape.
+   */
+  private def uniformSheet(expr: TExpr[?], bindings: Map[String, Any]): Boolean =
+    def scalar(value: Any): Boolean = value match
+      case a: ArrayResult => a.cellCount == 1L
+      case r: RangeOperand => r.range.cellCount == 1L
+      case _ => true
+    def safe(e: TExpr[?]): Boolean = e match
+      case TExpr.Lit(value) => scalar(value)
+      case _: TExpr.Ref[?] | _: TExpr.PolyRef | _: TExpr.SheetRef[?] | _: TExpr.SheetPolyRef |
+          _: TExpr.ErrorLit | TExpr.Missing =>
+        true
+      // planArgs has already checked the size and placement of every written range.
+      case _: TExpr.RangeRef | _: TExpr.SheetRange => true
+      case TExpr.BindingRef(name) => bindings.get(name).forall(scalar)
+      case TExpr.CoercedBindingRef(name, _) => bindings.get(name).forall(scalar)
+      case TExpr.Let(values, body) =>
+        // The parser substitutes a bare range at its uses. Other bindings are evaluated once
+        // inside the sampled expression, so only a scalar literal is safe here.
+        values.forall {
+          case (_, _: TExpr.RangeRef | _: TExpr.SheetRange) => true
+          case (_, TExpr.Lit(value)) => scalar(value)
+          case _ => false
+        } && safe(body)
+      case call: TExpr.Call[?] =>
+        val flags = call.spec.flags
+        (flags.selector || flags.lift == ArrayLift.all) &&
+        call.spec.argSpec.toValues(call.args).forall {
+          case ArgValue.Expr(arg) => safe(arg)
+          case _ => false
+        }
+      case TExpr.Coerced(value, _) => safe(value)
+      case TExpr.UnaryPlus(value) => safe(value)
+      case TExpr.Percent(value) => safe(value)
+      case TExpr.ToInt(value) => safe(value)
+      case TExpr.DateToSerial(value) => safe(value)
+      case TExpr.DateTimeToSerial(value) => safe(value)
+      case chain if BinarySpine.isBinary(chain) => !BinarySpine.existsOperand(chain)(x => !safe(x))
+      case _ => false
+    safe(expr)
 
   /** [[plan]] without the extent check: the lines, or the reason the plan declines. */
   private def planArgs(
     tail: Tail,
     args: List[ArgSpec.SumProductArg],
     spansLocation: TExpr.RangeLocation => Boolean,
-    drawsViaName: (Option[SheetName], String) => Boolean
+    drawsViaName: (Option[SheetName], String) => Boolean,
+    bindings: Map[String, Any] = Map.empty
   ): Either[NoTail, List[ArgSpec.SumProductArg]] =
     def extent(r: CellRange): Int = if tail.alongRows then r.height else r.width
     def readsLineOnly(expr: TExpr[?], line: TExpr[?]): Option[NoTail] =
@@ -239,6 +336,9 @@ private[formula] object SumProductTail:
       val after = TExpr.collectValueRanges(line).map(_._2)
       if !before.exists(tail.spans) then Some(NoTail.NoWholeColumnValue)
       else if after.exists(tail.spans) then Some(NoTail.WholeColumnKept)
+      // Check the original operands for bounded ranges, so the 2×2 sample itself is allowed.
+      else if tail.wholeSheet then
+        Option.when(before.exists(r => !isSheet(r) && r.cellCount > 1L))(NoTail.BoundedBeside)
       else if after.exists(extent(_) > 1) then Some(NoTail.BoundedBeside)
       else None
     val lines: List[Either[NoTail, ArgSpec.SumProductArg]] = args.map {
@@ -256,6 +356,8 @@ private[formula] object SumProductTail:
           case Some(reason) => Left(reason)
           case None if !drawsNone => Left(NoTail.RandomDraw)
           case None if !readsNoPosition => Left(NoTail.PositionRead)
+          case None if tail.wholeSheet && !uniformSheet(writtenExpr, bindings) =>
+            Left(NoTail.NonUniformSheet)
           case None => Right(Right(line))
     }
     lines.collectFirst { case Left(reason) => reason } match
@@ -311,7 +413,8 @@ private[formula] object SumProductTail:
           // the line is the sheet's last row (column), blank unless the used range reaches it
           val tail = base.copy(line =
             r =>
-              if !trimsEdge(r, base) then r
+              if base.wholeSheet then base.line(r)
+              else if !trimsEdge(r, base) then r
               else if base.alongRows then
                 CellRange(
                   ARef.from0(r.colStart.index0, Row.MaxIndex0),
@@ -357,10 +460,11 @@ private[formula] object SumProductTail:
     rangeArray: (Sheet, CellRange) => A,
     shape: A => (Int, Int),
     sumOfProducts: (List[A], Int, Int) => Either[EvalError, BigDecimal],
-    edges: Boolean = true
+    edges: Boolean = true,
+    bindings: Map[String, Any] = Map.empty
   ): Either[EvalError, Option[BigDecimal]] =
     val none: Either[EvalError, Option[BigDecimal]] = Right(None)
-    of(ranges, bounds, edges).fold(none) { tail =>
+    of(ranges, bounds, edges).filter(_.keptWidth.forall(_ == trimmedCols)).fold(none) { tail =>
       val located: Map[TExpr.RangeLocation, (Sheet, CellRange)] =
         args
           .collect { case Left(loc) => loc }
@@ -374,7 +478,8 @@ private[formula] object SumProductTail:
         args,
         if tail.alongRows then trimmedRows else trimmedCols,
         loc => located.get(loc).exists((_, range) => tail.spans(range)),
-        drawsViaName
+        drawsViaName,
+        bindings
       ).fold(none) { lineArgs =>
         lineArgs
           .foldLeft[Either[EvalError, List[A]]](Right(List.empty)) {
@@ -394,11 +499,16 @@ private[formula] object SumProductTail:
             val (lineRows, lineCols) = lines.headOption.map(shape).getOrElse((0, 0))
             val aligned =
               lines.forall(shape(_) == (lineRows, lineCols)) &&
-                (if tail.alongRows then
+                (if tail.wholeSheet then lineRows == tail.sampleSide && lineCols == tail.sampleSide
+                 else if tail.alongRows then
                    lineRows == 1 && (trimmedRows == 0 || lineCols == trimmedCols)
                  else lineCols == 1 && (trimmedCols == 0 || lineRows == trimmedRows))
             if aligned then
-              sumOfProducts(lines, lineRows, lineCols).map(p => Some(p * BigDecimal(tail.count)))
+              sumOfProducts(lines, lineRows, lineCols).map { p =>
+                // Each of a sheet sample's cells contributes the same product.
+                val product = if tail.sampleSide == 1 then p else p / (lineRows * lineCols)
+                Some(product * BigDecimal(tail.count))
+              }
             else none
           }
       }

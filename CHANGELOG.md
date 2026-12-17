@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `SUMPRODUCT((A:XFD="")*1)` now counts blank cells outside the used area, including all
+  17,179,869,184 cells on an empty sheet ([#758](https://github.com/TJC-LP/xl/issues/758)).
+
 ## [0.29.2] - 2026-12-14
 
 ### Fixed
