@@ -363,35 +363,140 @@ class DataTableSeederSpec extends FunSuite:
     assertEquals(seededInterior(wb), selectorExpected)
   }
 
-  test("#891: a selector held in a table input still narrows the lookup for recalculation") {
-    // Excel (checked): B1 sits inside its own table and reads C1 through K1 = 3; that is not a
-    // circular reference, and the table over K1 computes. Only seeding reads the lookup whole.
+  private def selfLookupTable(horizontal: Boolean, result: CellValue, second: CellValue): Sheet =
     val kind: FormulaKind.DataTable = colKind("F10:F11", "K1")
-    val sheet: Sheet = Sheet("S")
+    val lookup = if horizontal then "HLOOKUP(1,A1:A3,K1,FALSE)" else "VLOOKUP(1,A1:C1,K1,FALSE)"
+    val reader = if horizontal then "A2" else "B1"
+    Sheet("S")
       .put(ref"A1", num(1))
-      .put(ref"C1", num(7))
+      .put(if horizontal then ref"A3" else ref"C1", result)
       .put(ref"K1", num(3))
-      .put(ref"B1", CellValue.Formula("VLOOKUP(1,A1:C1,K1,FALSE)"))
-      .put(ref"F9", CellValue.Formula("B1"))
+      .put(aref(reader), CellValue.Formula(lookup))
+      .put(ref"F9", CellValue.Formula(reader))
       .put(ref"E10", num(3))
-      .put(ref"E11", num(1))
+      .put(ref"E11", second)
       .put(ref"F10", CellValue.dataTable(kind, None))
-    val recalculated = Workbook(sheet).recalculate()
-    assertEquals(recalculated.errors, Vector.empty)
-    assertEquals(interiorNum(sheetNamed(recalculated.workbook, "S"), ref"B1"), Some(BigDecimal(7)))
-    val seeded = recalculated.workbook
-      .seedDataTablesReport()
-      .fold(err => fail(s"seed failed: $err"), identity)
-    // Seeding reads the lookup whole, so it sees B1 inside B1's own table and refuses the table
-    // with a warning. Excel computes it (9 and 1 after C1 := 9): a known gap, never a wrong value.
-    assert(
-      seeded.warnings.exists {
+
+  test("#905: a lookup inside its table seeds when no selector reads its own strip") {
+    for horizontal <- List(false, true); result <- List(7, 9) do
+      val sheet = selfLookupTable(horizontal, num(result), num(1))
+      val recalculated = Workbook(sheet).recalculate()
+      assertEquals(recalculated.errors, Vector.empty)
+      val reader = if horizontal then ref"A2" else ref"B1"
+      assertEquals(
+        interiorNum(sheetNamed(recalculated.workbook, "S"), reader),
+        Some(BigDecimal(result))
+      )
+      val seeded =
+        recalculated.workbook.seedDataTablesReport().fold(err => fail(err.message), identity)
+      assertEquals(seeded.warnings, Vector.empty)
+      val out = sheetNamed(seeded.workbook, "S")
+      assertEquals(interiorNum(out, ref"F10"), Some(BigDecimal(result)))
+      assertEquals(interiorNum(out, ref"F11"), Some(BigDecimal(1)))
+      assertEquals(interiorNum(out, ref"K1"), Some(BigDecimal(3)))
+  }
+
+  test("#905: a selector can reach a formula strip absent from the base lookup") {
+    val sheet = selfLookupTable(false, CellValue.Formula("K1*3"), num(1)).put(ref"K1", num(1))
+    val wb = Workbook(sheet).recalculate().workbook
+    val seeded = wb.seedDataTablesReport().fold(err => fail(err.message), identity)
+    assertEquals(seeded.warnings, Vector.empty)
+    val out = sheetNamed(seeded.workbook, "S")
+    assertEquals(interiorNum(out, ref"F10"), Some(BigDecimal(9)))
+    assertEquals(interiorNum(out, ref"F11"), Some(BigDecimal(1)))
+    val stale = seeded.workbook.put(out.put(ref"F11", num(99)))
+    assert(com.tjclp.xl.formula.eval.WorkbookAudit.of(stale).staleDataTables.nonEmpty)
+  }
+
+  test("#905: a horizontal axis can use repeated records and recompute after an edit") {
+    val kind: FormulaKind.DataTable = FormulaKind.DataTable(
+      range("F10:G10"),
+      dt2D = false,
+      dtr = true,
+      r1 = Some(ref"K1"),
+      r2 = None
+    )
+    val sheet = selfLookupTable(false, num(7), num(1))
+      .put(ref"E10", CellValue.Formula("B1"))
+      .put(ref"F9", num(3))
+      .put(ref"G9", num(1))
+      .put(ref"F10", CellValue.dataTable(kind, None))
+      .put(ref"G10", CellValue.dataTable(kind, None))
+    def seed(s: Sheet, expected: Int): Sheet =
+      val wb = Workbook(s).recalculate().workbook
+      val report = wb.seedDataTablesReport().fold(err => fail(err.message), identity)
+      assertEquals(report.warnings, Vector.empty)
+      val out = sheetNamed(report.workbook, "S")
+      assertEquals(interiorNum(out, ref"F10"), Some(BigDecimal(expected)))
+      assertEquals(interiorNum(out, ref"G10"), Some(BigDecimal(1)))
+      out
+    val first = seed(sheet, 7)
+    val edited = seed(first.put(ref"C1", num(9)), 9)
+    assertEquals(interiorNum(edited, ref"B1"), Some(BigDecimal(9)))
+  }
+
+  test("#905: another table may read the selector without substituting it") {
+    val sheet = selfLookupTable(false, num(7), num(1))
+    val other = Sheet("Other")
+      .put(ref"F9", CellValue.Formula("S!B1"))
+      .put(ref"E10", num(2))
+      .put(ref"F10", CellValue.dataTable(colKind("F10:F10", "K1"), None))
+    val seeded =
+      Workbook(sheet, other).seedDataTablesReport().fold(err => fail(err.message), identity)
+    assertEquals(interiorNum(sheetNamed(seeded.workbook, "S"), ref"F10"), None)
+    assert(seeded.warnings.nonEmpty)
+  }
+
+  test("#905: a real self-selection or an uncertain axis keeps the cycle warning") {
+    for second <- List(num(2), CellValue.Formula("1+1"), CellValue.Text("2")) do
+      val sheet = selfLookupTable(false, num(7), second)
+      val seeded = Workbook(sheet).seedDataTablesReport().fold(err => fail(err.message), identity)
+      assert(seeded.warnings.exists {
         case _: SeedTableWarning.CircularNotIterated => true
         case _ => false
-      },
-      seeded.warnings.toString
-    )
-    assertEquals(interiorNum(sheetNamed(seeded.workbook, "S"), ref"F10"), None)
+      })
+      assertEquals(seeded.workbook, Workbook(sheet))
+  }
+
+  // A conservative refusal is preferable to accepting a result from another iteration's cache.
+  private def assertSelectorRefused(sheet: Sheet, output: ARef, expected: Int): Unit =
+    val calculated = Workbook(sheet).recalculate()
+    assertEquals(calculated.errors, Vector.empty)
+    val report = calculated.workbook.seedDataTablesReport().fold(err => fail(err.message), identity)
+    val actual = interiorNum(sheetNamed(report.workbook, "S"), output)
+    assertEquals(actual, Option.empty[BigDecimal], s"refuse unless this can safely seed $expected")
+    assert(report.warnings.exists {
+      case _: SeedTableWarning.CircularNotIterated => true
+      case _ => false
+    })
+
+  test("#905 review: a second output may read a stale cache of the first") {
+    val sheet = selfLookupTable(false, num(7), num(1))
+      .put(ref"G9", CellValue.Formula("F9*10"))
+      .put(ref"F10", CellValue.dataTable(colKind("F10:G11", "K1"), None))
+    assertSelectorRefused(sheet, ref"G11", 10)
+  }
+
+  test("#905 review: the chosen strip may contain a stale array member") {
+    val sheet = selfLookupTable(false, num(7), num(1))
+      .put(ref"B1", CellValue.Formula("VLOOKUP(1,A1:D1,K1,FALSE)"))
+      .put(ref"J1", num(5))
+      .put(ref"K1", num(1))
+      .put(ref"C1", CellValue.Formula("J1:K1*2", None, FormulaKind.ArrayFormula(range("C1:D1"))))
+      .put(ref"D1", num(2))
+      .put(ref"E10", num(4))
+    assertSelectorRefused(sheet, ref"F10", 8)
+  }
+
+  test("#905 review: the chosen strip may contain a stale dynamic spill child") {
+    val sheet = selfLookupTable(false, num(7), num(1))
+      .put(ref"B1", CellValue.Formula("VLOOKUP(1,A1:D1,K1,FALSE)"))
+      .put(ref"J1", num(5))
+      .put(ref"K1", num(1))
+      .put(ref"C1", CellValue.Formula("J1:K1*2", None, FormulaKind.dynamicArray(range("C1:D1"))))
+      .put(ref"D1", num(2))
+      .put(ref"E10", num(4))
+    assertSelectorRefused(sheet, ref"F10", 8)
   }
 
   test("#891: the audit re-derives a selector table as seeding does (no stale note)") {

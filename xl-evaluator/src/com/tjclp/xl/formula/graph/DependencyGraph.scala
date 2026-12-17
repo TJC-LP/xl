@@ -1263,6 +1263,11 @@ object DependencyGraph:
         .collect { case (key, Vector(only)) => key -> only.name }
     sheet => if exact.contains(sheet) then sheet else byFold.getOrElse(sheet.folded, sheet)
 
+  /** Values a what-if pass may read from a lookup selector (#905). */
+  private[graph] enum LookupSelector:
+    case Current, Unknown
+    case Choices(indices: Vector[Int])
+
   /**
    * What `expr`, a formula on `sheet`, reads on that sheet, never expanded: each cell it names and
    * each range it reads (a whole column stays one range). With a workbook, defined names resolve
@@ -1295,7 +1300,7 @@ object DependencyGraph:
     cellsFor: (SheetName, CellRange) => Set[QualifiedRef] = unboundedQualifiedCells,
     workbook: Option[Workbook] = None,
     preciseLookups: Boolean = false,
-    whatIfSelector: Option[QualifiedRef => Boolean] = None,
+    whatIfSelector: Option[QualifiedRef => LookupSelector] = None,
     canonicalSheet: SheetName => SheetName = identity,
     nameRanges: NameRanges = NameRanges.empty,
     parseName: String => Option[TExpr[?]] = text => FormulaParser.parseDefinition(text).toOption,
@@ -1397,7 +1402,7 @@ object DependencyGraph:
     cellsFor: (SheetName, CellRange) => Set[QualifiedRef],
     workbook: Option[Workbook],
     preciseLookups: Boolean,
-    whatIfSelector: Option[QualifiedRef => Boolean],
+    whatIfSelector: Option[QualifiedRef => LookupSelector],
     canonicalSheet: SheetName => SheetName,
     nameRanges: NameRanges,
     reader: Option[ARef]
@@ -1439,27 +1444,28 @@ object DependencyGraph:
           env.get(name).fold(Set.empty[QualifiedRef])(_(false))
         case TExpr.RangeLocation.Computed(expr) => walk(reader, false, env)(expr)
 
-    def fixedIndex(expr: TExpr[?]): Option[Int] =
-      def number(value: Any): Option[Int] = value match
-        case n: Int => Some(n)
-        case n: BigDecimal if n.isValidInt => Some(n.toInt)
+    def fixedIndices(expr: TExpr[?]): Option[Vector[Int]] =
+      def number(value: Any): Option[Vector[Int]] = value match
+        case n: Int => Some(Vector(n))
+        case n: BigDecimal if n.isValidInt => Some(Vector(n.toInt))
         case _ => None
-      def cell(sheet: SheetName, ref: ARef): Option[Int] =
-        // `whatIfSelector` answers for a selector cell a data table substitutes: true when the
-        // caller's graph must not fold it (the what-if pass would select a strip the graph never
-        // ordered or recomputed)
-        if whatIfSelector.exists(_(QualifiedRef(sheet, ref))) then None
-        else
-          workbook.flatMap(_(sheet).toOption).flatMap { target =>
-            target(ref).value match
-              case CellValue.Number(n) => number(n)
-              case _ => None // a cached formula may change during this generation
-          }
+      def cell(sheet: SheetName, ref: ARef): Option[Vector[Int]] =
+        whatIfSelector.fold[LookupSelector](LookupSelector.Current)(
+          _(QualifiedRef(sheet, ref))
+        ) match
+          case LookupSelector.Unknown => None
+          case LookupSelector.Choices(indices) => Some(indices)
+          case LookupSelector.Current =>
+            workbook.flatMap(_(sheet).toOption).flatMap { target =>
+              target(ref).value match
+                case CellValue.Number(n) => number(n)
+                case _ => None // a cached formula may change during this generation
+            }
       expr match
         case TExpr.Lit(value) => number(value)
-        case TExpr.ToInt(inner) => fixedIndex(inner)
-        case TExpr.UnaryPlus(inner) => fixedIndex(inner)
-        case TExpr.Coerced(inner, BindingCoercion.Integer) => fixedIndex(inner)
+        case TExpr.ToInt(inner) => fixedIndices(inner)
+        case TExpr.UnaryPlus(inner) => fixedIndices(inner)
+        case TExpr.Coerced(inner, BindingCoercion.Integer) => fixedIndices(inner)
         case TExpr.Ref(ref, _, _) => cell(currentSheet, ref)
         case TExpr.SheetRef(sheet, ref, _, _) => cell(canonicalSheet(sheet), ref)
         case _ => None
@@ -1472,14 +1478,15 @@ object DependencyGraph:
         args match
           case ArgValue.Expr(_) :: ArgValue.Range(location) :: ArgValue.Expr(selector) :: _ =>
             for
-              index <- fixedIndex(selector)
+              indices <- fixedIndices(selector)
               source <- workbook.flatMap(_(currentSheet).toOption)
               resolved <- Evaluator.resolveRangeLocation(location, source, workbook).toOption
             yield
               val (target, range) = resolved
               val vertical = name == "VLOOKUP"
               val extent = if vertical then range.width else range.height
-              if index < 1 || index > extent then Set.empty[QualifiedRef]
+              val valid = indices.filter(i => i >= 1 && i <= extent)
+              if valid.isEmpty then Set.empty[QualifiedRef]
               else
                 def strip(offset: Int): CellRange =
                   if vertical then
@@ -1494,7 +1501,9 @@ object DependencyGraph:
                       ARef.from0(range.colStart.index0, row),
                       ARef.from0(range.colEnd.index0, row)
                     )
-                union(cellsFor(target.name, strip(0)), cellsFor(target.name, strip(index - 1)))
+                valid.foldLeft(cellsFor(target.name, strip(0))) { (acc, index) =>
+                  if index == 1 then acc else union(acc, cellsFor(target.name, strip(index - 1)))
+                }
           case _ => None
 
     // #691: a name's body is the caller's to expand (`names`); here it reads nothing

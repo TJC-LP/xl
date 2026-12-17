@@ -230,7 +230,7 @@ class ParseCountLawSpec extends ScalaCheckSuite:
   test("a lookup narrowed on a what-if input costs seeding a second graph: 2F, by design") {
     // the corner's column selector is the table's input. Recalculation reads the one strip the
     // selector picks today; seeding substitutes the selector, so it sets that graph aside and
-    // builds one with the lookup's whole table (RecalcGraph.narrowsOnWhatIfInput)
+    // builds one with all possible selector strips (RecalcGraph.narrowsOnWhatIfInput)
     def lookupBook(rows: Int): Workbook =
       val interior = CellRange.parse("M2:M3").fold(fail(_), identity)
       val kind: FormulaKind.DataTable =
