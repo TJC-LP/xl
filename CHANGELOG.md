@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Iterative recalculation reuses the completed Gauss–Seidel sweep for the next round.
+  Jacobi builds each round from the previous results using the same member references
+  ([#904](https://github.com/TJC-LP/xl/issues/904)).
+
 ## [0.29.2] - 2026-12-14
 
 ### Fixed
