@@ -851,7 +851,7 @@ in the JSON report, each entry with its `sampled` cells and `stale` cached/recom
 re-evaluation can cost many recalculations on a large circular model, and `--skip-data-tables`
 leaves the note out — `dataTableCheck` is `"skipped"` instead of `"checked"` and text mode prints
 `Stale data tables: not checked`; being a note, it never changes `clean` or `findings`),
-`Calculation` (the file's calcPr, when it has one), and three of Excel's background
+`Calculation` (the file's calcPr, when it has one), and four of Excel's background
 error-checking rules (#865; the green-triangle warnings, each line a cell and what the rule saw):
 `Formula inconsistent with other formulas in the region` — the formulas on both sides of the cell
 in its row (else its column) are the same formula in R1C1 terms (function names compared ignoring case) and the cell's is not
@@ -862,12 +862,14 @@ such as the subtotal above the next block, does not count, nor does a cell the f
 through another reference, as in `=B2-SUM(B3:B5)`; a numeric header such as a year counts, as in
 Excel); `Number stored as text` — a text cell that reads as a plain decimal number (`"00123"`,
 `"-1,234.50"`, `"1E3"`; currency, percent and dates are not read as numbers here).
-The cells an array formula or a data table fills hold results, not typed values, and are never
-noted. The book's `<ignoredErrors>` (cells the author told Excel to ignore) are not read yet, so such a cell is
-still noted, and the Unlocked-formula rule is not checked (xl does not model cell protection).
-JSON keys `inconsistentFormulas`, `formulasOmittingCells`, `numbersAsText`, each `[{ref, message}]`.
+`Unlocked formula on a protected sheet` flags a formula that remains editable when sheet
+protection is enabled. XL checks the cell, row, column and default protection styles in that
+order. A formula anchor counts. Plain results filled by an array or data table do not.
+XL does not read the book's `<ignoredErrors>` exemptions.
+The JSON fields `inconsistentFormulas`, `formulasOmittingCells`, `numbersAsText` and
+`unlockedFormulas` each hold `[{ref, message}]`.
 
-A fourth note, `sumproductTails`, flags a `SUMPRODUCT` with a whole-column (or whole-row) argument whose blank
+The separate `sumproductTails` note flags a `SUMPRODUCT` with a whole-column (or whole-row) argument whose blank
 rows are not counted the way Excel counts them: either the call reads no blank tail (a random draw, a whole
 column used as a varying value such as `ROW(A:A)`, a bounded range beside it, whole columns mixed with whole
 rows, whole columns that start at different rows, a defined name standing for a whole column), so its sum stops at
@@ -924,7 +926,7 @@ A clean book prints `Audit: clean`.
 **JSON** (`--json`): `data` = `{clean, findings, errorCells: [{ref, error}], uncachedFormulas: [ref],
 unparseable: [{ref, message}], volatile: [ref], dynamic: [ref], cycles: [[ref]], externalRefs: [ref],
 unresolvedReaders: [ref], calcPr, inconsistentFormulas: [{ref, message}], formulasOmittingCells:
-[{ref, message}], numbersAsText: [{ref, message}], sumproductTails: [{ref, message}], staleArrayMembers: [{ref, message}]}` — refs as `Sheet!A1` (quoted when the name needs it).
+[{ref, message}], numbersAsText: [{ref, message}], unlockedFormulas: [{ref, message}], sumproductTails: [{ref, message}], staleArrayMembers: [{ref, message}]}` — refs as `Sheet!A1` (quoted when the name needs it).
 
 ---
 
@@ -2699,7 +2701,7 @@ otherwise:
   [`xl schema`](#xl-schema---json)); `describe` → `{sheets, definedNames, date1904}` (`--full`
   adds per-sheet counts and `calcPr`); `audit` → `{clean, findings, errorCells,
   uncachedFormulas, unparseable, volatile, dynamic, cycles, externalRefs, unresolvedReaders,
-  calcPr, inconsistentFormulas, formulasOmittingCells, numbersAsText, sumproductTails, staleArrayMembers}`; `deps` → `{ref, formula, value, direction, depth, expand, precedents, dependents}`.
+  calcPr, inconsistentFormulas, formulasOmittingCells, numbersAsText, unlockedFormulas, sumproductTails, staleArrayMembers}`; `deps` → `{ref, formula, value, direction, depth, expand, precedents, dependents}`.
 - The record-based reads are typed too (since 0.21.0): `cell` → the cell record with `style`,
   `comment`, `hyperlink`, `dependencies`, `dependents`; `search` → `{pattern, sheets, count,
   total, totalExact, matches}`; `stats` → `{sheet, range, count, sum, min, max, mean}` — every

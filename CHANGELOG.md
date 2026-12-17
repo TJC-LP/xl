@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `xl audit` lists unlocked formula cells on protected sheets as notes. The new
+  `unlockedFormulas` field in JSON and `WorkbookAudit` leaves `--fail-on-findings`
+  unchanged ([#865](https://github.com/TJC-LP/xl/issues/865)).
+
+### Breaking
+
+- Positional pattern matches on `WorkbookAudit` need one more trailing field for
+  `unlockedFormulas`. Existing construction calls can omit it.
+
 ## [0.29.2] - 2026-12-14
 
 ### Fixed

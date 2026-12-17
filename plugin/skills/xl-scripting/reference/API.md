@@ -424,7 +424,8 @@ Header/footer strings support Excel codes — `&P` page, `&N` total pages, `&D` 
 
 **Formula syntax notes (0.13.0)**: percent postfix `=A1*10%` / `=10%` / `=(1+5%)^2` parses, evaluates (`10%` → exact `0.1`), broadcasts over ranges, and prints byte-identically (never rewritten to `/100`). Leading unary plus is preserved through print (`=+A1`, `=++A1`, `=2^+2` round-trip; evaluation is pure identity). Defined names resolve — `=IF(case=2,…)`, `=entry_mult*ltm_ebitda`, `=SUM(rev_range)` evaluate against workbook- and sheet-scoped names (sheet-scoped shadows global) and contribute dependency edges; unresolvable names are clean per-cell errors.
 
-In 0.29.0, `wb.audit` includes five additional `WorkbookAudit` notes.
+The `wb.audit` report also includes notes. The `unlockedFormulas` field lists editable
+formulas on protected sheets. It and the five notes introduced in 0.29.0,
 `inconsistentFormulas`, `formulasOmittingCells`, `numbersAsText`, `sumproductTails`
 and `staleArrayMembers` each return a `Vector[(QualifiedRef, String)]`. They leave
 `audit.isClean` unchanged. Inspect the relevant vectors separately if these notes should

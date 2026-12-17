@@ -371,6 +371,7 @@ object InspectCommands:
       "inconsistentFormulas" -> notesJson(audit.inconsistentFormulas),
       "formulasOmittingCells" -> notesJson(audit.formulasOmittingCells),
       "numbersAsText" -> notesJson(audit.numbersAsText),
+      "unlockedFormulas" -> notesJson(audit.unlockedFormulas),
       // #740, a note: whole-column SUMPRODUCTs that skip the blank tail or whose blank row is an error
       "sumproductTails" -> notesJson(audit.sumproductTails),
       // #949, a note: legacy-array cells whose value differs from what their anchor computes
@@ -433,6 +434,10 @@ object InspectCommands:
         section(
           "Number stored as text (Excel error check, a note)",
           audit.numbersAsText.map((q, detail) => one(s"$q  $detail"))
+        ) ++
+        section(
+          "Unlocked formula on a protected sheet (Excel error check, a note)",
+          audit.unlockedFormulas.map((q, detail) => one(s"$q  $detail"))
         ) ++
         section(
           "SUMPRODUCT over whole columns: blank rows not counted as Excel counts them (a note)",
