@@ -470,6 +470,34 @@ class DataTableSeederSpec extends FunSuite:
       case _ => false
     })
 
+  test("#905 review: a cached unparsed formula can hide an input read or a real cycle") {
+    for horizontal <- List(false, true) do
+      val reader = if horizontal then "A2" else "B1"
+      for formula <- List("K1*10+SIN(0)", s"$reader*10+UNKNOWNTEST(0)") do
+        val cached = CellValue.Formula(formula, Some(num(10)))
+        val sheet = selfLookupTable(horizontal, cached, num(1)).put(ref"K1", num(1))
+        val report = Workbook(sheet)
+          .recalculate()
+          .workbook
+          .seedDataTablesReport()
+          .fold(err => fail(err.message), identity)
+        assert(report.warnings.exists {
+          case _: SeedTableWarning.CircularNotIterated => true
+          case _ => false
+        })
+        assertEquals(
+          interiorNum(sheetNamed(report.workbook, "S"), ref"F10"),
+          Option.empty[BigDecimal]
+        )
+  }
+
+  test("#905 review: a parsed strip may depend on an unparsed formula outside the lookup") {
+    val sheet = selfLookupTable(false, CellValue.Formula("Z9"), num(1))
+      .put(ref"K1", num(1))
+      .put(ref"Z9", CellValue.Formula("K1*10+UNKNOWNTEST(0)", Some(num(10))))
+    assertSelectorRefused(sheet, ref"F10", 30)
+  }
+
   test("#905 review: a second output may read a stale cache of the first") {
     val sheet = selfLookupTable(false, num(7), num(1))
       .put(ref"G9", CellValue.Formula("F9*10"))

@@ -657,12 +657,25 @@ private[formula] object CompactGraph:
     whatIfSafe: Boolean = false
   ): CompactGraph =
     val (nodes, texts) = NodeTable.build(wb)
+
+    // Finish parsing before deriving edges. A selected strip can read an unparseable
+    // formula through other cells, including cells encountered later in node order.
+    // Its cached value cannot be trusted after substituting the table input.
+    val f = nodes.formulaCount
+    val parsed = new Array[Option[TExpr[?]]](f)
+    var parseAt = 0
+    while parseAt < f do
+      counters.increment(RecalcCounters.Counter.FormulaParses)
+      parsed(parseAt) =
+        counters.time(RecalcCounters.Phase.Parse)(FormulaParser.parse(texts(parseAt))).toOption
+      parseAt += 1
+
     // Keep one graph for all substitutions. A selector with no proven finite set of choices
     // still reads the whole range. Ordinary recalculation reads the current strip only.
     var narrowed = false
     // A second table elsewhere can observe the selector without substituting it.
     lazy val choices =
-      if nodes.whatIfInputs.size == 1 then literalSelectors(wb)
+      if nodes.whatIfInputs.size == 1 && parsed.forall(_.nonEmpty) then literalSelectors(wb)
       else Map.empty[QualifiedRef, Vector[Int]]
     val whatIfSelector: Option[QualifiedRef => LookupSelector] =
       if nodes.whatIfInputs.isEmpty then None
@@ -702,7 +715,6 @@ private[formula] object CompactGraph:
           if isLegacyMember(q) then LookupSelector.Unknown
           else whatIfSelector.fold[LookupSelector](LookupSelector.Current)(_(q))
         )
-    val f = nodes.formulaCount
 
     // ---- 1. reads of every formula -----------------------------------------------------------
     val canonicalSheet = DependencyGraph.sheetCanonicaliser(wb)
@@ -722,7 +734,6 @@ private[formula] object CompactGraph:
     val constReaders = new IntBuf()
     val selfReads = mutable.BitSet.empty
     val scratch = new IntBuf()
-    val parsed = new Array[Option[TExpr[?]]](f)
 
     def intern(sheet: Int, range: CellRange): Int =
       val r0 = range.start.row.index0
@@ -797,11 +808,8 @@ private[formula] object CompactGraph:
     while i < f do
       val sheetName = nodes.sheetNames(nodes.sheet(i))
       scratch.clear()
-      counters.increment(RecalcCounters.Counter.FormulaParses)
-      val parse = counters.time(RecalcCounters.Phase.Parse)(FormulaParser.parse(texts(i)))
-      parsed(i) = parse.toOption
-      parse match
-        case Right(expr) =>
+      parsed(i) match
+        case Some(expr) =>
           val points = DependencyGraph.extractQualifiedDependencies(
             expr,
             sheetName,
@@ -839,7 +847,7 @@ private[formula] object CompactGraph:
             readerRange += scratch(k)
             readerDst += reader
             k += 1
-        case Left(_) => () // an unparseable formula reads nothing (as in the legacy graph)
+        case None => () // an unparseable formula reads nothing (as in the legacy graph)
       i += 1
 
     val r = rSheet.length
