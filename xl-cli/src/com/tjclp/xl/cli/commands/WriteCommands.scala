@@ -44,15 +44,16 @@ import com.tjclp.xl.formula.{
   SheetEvaluator,
   TExpr
 }
-import com.tjclp.xl.formula.eval.DependentRecalculation
 import com.tjclp.xl.formula.eval.EvalFormulaSupport
 import com.tjclp.xl.formula.eval.{
   DynamicArrayAuthoring,
   ImplicitIntersection,
+  Recalc,
   StructuralCachePolicy,
   StructuralEditor
 }
-import com.tjclp.xl.formula.graph.{MetadataChanges, NameChanges}
+import com.tjclp.xl.formula.eval.Recalc.{oldSelf, sheetKey, writtenRefs}
+import com.tjclp.xl.formula.graph.MetadataChanges
 import com.tjclp.xl.formula.printer.FormulaOps
 import com.tjclp.xl.formatted.Formatted
 import com.tjclp.xl.styles.numfmt.NumFmt
@@ -253,31 +254,7 @@ object WriteCommands:
       else
         // GH-636: the recalculation builds the graph and every result at once — under the guard
         MemoryGuard.blocking(outputPath, "recalc") {
-          // GH-935 review 3: a dynamic array a merge truncated on this sheet spills again once
-          // nothing blocks it (after an unmerge, a styles clear), its new cells joining the seeds
-          val (respilled, respillSeeds) =
-            DynamicArrayAuthoring.respillOnSheet(wb0, sheetName, clock.getOrElse(Clock.system))
-          val wb = respilled
-          val modifiedRefs = modifiedRefs0 ++ respillSeeds
-          val result =
-            if wb.metadata.calcPr.exists(_.iterativeCalculation) then
-              val (full, cone) =
-                recalcWithCone(
-                  wb,
-                  Map(sheetName -> modifiedRefs),
-                  clock.getOrElse(Clock.system),
-                  pinned = Map(sheetName -> modifiedRefs0)
-                )
-              val written = applyConeCaches(wb, full.workbook, cone)
-              scopeToCone(full, cone, written).copy(workbook = written)
-            else
-              DependentRecalculation.recalculateAfterEdit(
-                wb,
-                sheetName,
-                modifiedRefs,
-                clock.getOrElse(Clock.system)
-              )
-          Some(result)
+          Some(Recalc.afterWrite(wb0, sheetName, modifiedRefs0, clock.getOrElse(Clock.system)))
         }
     calculation.flatMap { result =>
       // GH-869: put/putf widen a never-sized column a formatted number would overflow, as Excel's
@@ -1577,12 +1554,7 @@ object WriteCommands:
   private val noRecalcNote: String =
     "Recalculation skipped (--no-recalc): every existing cached value preserved"
 
-  /**
-   * GH-453/GH-481: recalculate honoring the FILE's declared calculation settings, like Excel
-   * opening the book — `<calcPr iterate="1"/>` turns on bounded iterative evaluation of declared
-   * cycles. Every CLI verb that recalculates goes through here, so an iterate-declared circular
-   * book fixpoints under `batch` and the structural verbs exactly as it does under `recalc`.
-   */
+  /** The explicit `recalc` command also reports ignored parallelism and data-table seeding. */
   private final case class RecalcRun(
     result: RecalcResult,
     advisory: Option[String],
@@ -1624,50 +1596,6 @@ object WriteCommands:
           )
 
   /**
-   * Cells whose value (or formula TEXT — a structural edit rewrites references) differs between two
-   * states of the same workbook. Sheets that did not exist before are dirty in full.
-   */
-  private def changedRefs(before: Workbook, after: Workbook): Map[SheetName, Set[ARef]] =
-    diffRefs(before, after, None)
-
-  /**
-   * #949: the cells an edit wrote, which keep their values through the recalculation: as
-   * [[changedRefs]], but a renamed sheet is compared with its old self ([[oldSelf]]), so a rename
-   * does not pin every cell on it.
-   */
-  private def writtenRefs(
-    before: Workbook,
-    after: Workbook,
-    origins: Map[String, Option[String]]
-  ): Map[SheetName, Set[ARef]] =
-    diffRefs(before, after, Some(origins))
-
-  /**
-   * #949: a sheet of `after` as it was in `before`. `origins` ([[sheetOrigins]]) wins: a name a
-   * batch renamed to or added names that sheet's origin (`None` for a new one), even when an old
-   * sheet had the same name. Any other sheet is its namesake; with no origins known, a sheet
-   * renamed in place (its old name gone, at the same position) is matched by position.
-   */
-  private def oldSelf(
-    before: Workbook,
-    after: Workbook,
-    origins: Map[String, Option[String]]
-  ): (Sheet, Int) => Option[Sheet] =
-    val previous = before.sheets.map(s => s.name -> s).toMap
-    val current = after.sheets.iterator.map(_.name).toSet
-    def named(name: String) = before.sheets.find(_.name.value.equalsIgnoreCase(name))
-    (sheet, index) =>
-      origins.get(sheetKey(sheet.name.value)) match
-        case Some(origin) => origin.flatMap(named)
-        case None =>
-          previous.get(sheet.name).orElse {
-            if origins.nonEmpty then None
-            else before.sheets.lift(index).filterNot(s => current.contains(s.name))
-          }
-
-  private def sheetKey(name: String): String = name.toLowerCase(java.util.Locale.ROOT)
-
-  /**
    * #949: where each sheet a batch renamed or added came from, by its name now (lower-cased): the
    * name it had before the batch, or `None` for a sheet the batch added. Sheet names are
    * case-insensitive, as in Excel.
@@ -1679,87 +1607,6 @@ object WriteCommands:
         (m - key) + (sheetKey(to) -> m.getOrElse(key, Some(from)))
       case (m, BatchParser.BatchOp.AddSheet(name, _)) => m + (sheetKey(name) -> None)
       case (m, _) => m
-    }
-
-  private def diffRefs(
-    before: Workbook,
-    after: Workbook,
-    origins: Option[Map[String, Option[String]]]
-  ): Map[SheetName, Set[ARef]] =
-    val previous = before.sheets.map(s => s.name -> s).toMap
-    val matched = origins.map(oldSelf(before, after, _))
-    after.sheets.iterator.zipWithIndex
-      .map { (sheet, index) =>
-        val old = matched.fold(previous.get(sheet.name))(_(sheet, index))
-        old match
-          case None => sheet.name -> sheet.cells.refs.toSet
-          case Some(old) =>
-            val refs = (old.cells.refs.toSet ++ sheet.cells.refs.toSet).filter { r =>
-              old.cells.get(r).map(_.value) != sheet.cells.get(r).map(_.value)
-            }
-            sheet.name -> refs
-      }
-      .filter(_._2.nonEmpty)
-      .toMap
-
-  /**
-   * A whole-book recalculation of `wb` honoring its `<calcPr>` (as [[recalcHonoringCalcPr]]) with
-   * the dirty dependency cone of an edit to `seeds` on it, from one recalculation graph (#891: the
-   * two used to build one each).
-   *
-   * The cone is `DependentRecalculation.editCone`, the same cone
-   * `DependentRecalculation.recalculateAfterEdit` evaluates, grouped by sheet: the changed cells
-   * themselves plus every transitive dependent, workbook-wide (cross-sheet dependents included).
-   * Dynamic-reference cells (INDIRECT / OFFSET) on every sheet join unconditionally and drag their
-   * own dependents in — the static graph cannot see what text they resolve to, so any edit may
-   * affect them. Formulas the parser rejects join only when their TEXT names a dirty cell (GH-606,
-   * `ReferenceScan`); one the scanner cannot bound is always dirty, as before.
-   */
-  private def recalcWithCone(
-    wb: Workbook,
-    seeds: Map[SheetName, Set[ARef]],
-    clock: Clock,
-    pinned: Map[SheetName, Set[ARef]] = Map.empty
-  ): (RecalcResult, Map[SheetName, Set[ARef]]) =
-    import DependencyGraph.QualifiedRef
-    def qualified(refs: Map[SheetName, Set[ARef]]): Set[QualifiedRef] =
-      refs.iterator.flatMap((name, rs) => rs.iterator.map(QualifiedRef(name, _))).toSet
-    // #949: a legacy array member the edit wrote keeps the written value (`pinned`)
-    val (result, cone) = WorkbookEvaluator.recalculateWithEditCone(
-      wb,
-      clock,
-      declaredIterative(wb),
-      qualified(seeds),
-      qualified(pinned)
-    )
-    (result, cone.groupMap(_.sheet)(_.ref))
-
-  /**
-   * Carry the recalculated caches of the cone — and only those — back onto the edited workbook.
-   *
-   * A cell outside the cone keeps the value it had, byte for byte: whatever engine authored its
-   * cache stays the author (GH-468). A sheet with no cone change is not `put` back at all, so the
-   * surgical writer's ModificationTracker still sees it as untouched and preserves its worksheet
-   * XML verbatim (pivot tables, slicers and other unparsed parts ride along).
-   */
-  private def applyConeCaches(
-    edited: Workbook,
-    recalculated: Workbook,
-    cone: Map[SheetName, Set[ARef]]
-  ): Workbook =
-    val fresh = recalculated.sheets.map(s => s.name -> s).toMap
-    edited.sheets.foldLeft(edited) { (acc, sheet) =>
-      fresh.get(sheet.name) match
-        case None => acc
-        case Some(freshSheet) =>
-          val (updated, changed) =
-            cone.getOrElse(sheet.name, Set.empty[ARef]).foldLeft((sheet, false)) {
-              case ((s, dirty), r) =>
-                freshSheet.cells.get(r).map(_.value) match
-                  case Some(v) if !s.cells.get(r).map(_.value).contains(v) => (s.put(r, v), true)
-                  case _ => (s, dirty)
-            }
-          if changed then acc.put(updated) else acc
     }
 
   /**
@@ -1831,60 +1678,7 @@ object WriteCommands:
     val cachedAfter = cachedCells(edited, (_, _) => true)
     StructuralCaches(preserved, cachedBefore - cachedAfter)
 
-  /**
-   * Scope a whole-book recalculation to the cone that is written back.
-   *
-   * Computed values and the convergence verdict come from the cone alone. A failure is kept when
-   * its cell is in the cone — every formula the edit authored or dirtied, so the #572 guarantee
-   * holds: an authored formula that does not parse or evaluate is reported and fails `--strict` —
-   * or when the WRITTEN workbook leaves the cell without a cache, which is exactly what the
-   * diagnostic claims (the book carries a formula xl cannot compute and nothing gave it a value). A
-   * failure on a cell outside the cone whose cache the written workbook kept is dropped (GH-606):
-   * `applyConeCaches` never applied that failure, the cache — Excel's, usually — is untouched, and
-   * "could not be evaluated and left uncached" would be false. This is what keeps a batch `put` on
-   * a formula-free cover sheet from listing the 273 unparseable formulas of a model whose caches it
-   * preserved, and makes the batch and structural verbs report the same cells the targeted `put`
-   * path does for a kept cache.
-   */
-  private def scopeToCone(
-    result: RecalcResult,
-    cone: Map[SheetName, Set[ARef]],
-    written: Workbook
-  ): RecalcResult =
-    def inCone(sheet: SheetName, ref: ARef): Boolean =
-      cone.getOrElse(sheet, Set.empty[ARef]).contains(ref)
-    def leftUncached(sheet: SheetName, ref: ARef): Boolean =
-      written(sheet).toOption.flatMap(_.cells.get(ref)).map(_.value) match
-        case Some(CellValue.Formula(_, None, _)) => true
-        case _ => false
-    val cycles = result.cycles.filter(_.members.exists(inCone))
-    result.copy(
-      evaluated = result.evaluated.map { (name, cells) =>
-        val scope = cone.getOrElse(name, Set.empty[ARef])
-        name -> cells.filter((r, _) => scope.contains(r))
-      },
-      errors = result.errors.filter(e => inCone(e.sheet, e.ref) || leftUncached(e.sheet, e.ref)),
-      converged = cycles.forall(_.converged),
-      iterationsUsed = cycles.map(_.rounds).maxOption.getOrElse(0),
-      cycles = cycles
-    )
-
-  /**
-   * GH-468: the trailing recalculation of an edit, scoped to its dirty cone.
-   *
-   * Ordering and cycle isolation stay whole-book (one topological order over the qualified graph,
-   * Excel's own model — a cone cell's precedents are recomputed before it), but only the cone's
-   * caches are written back. Failures are reported for the cone and for any cell the written book
-   * leaves uncached; a failure on a kept cache outside the cone is not (see [[scopeToCone]]).
-   * Returns the workbook to write and the result for the summary.
-   *
-   * Known limitations: the evaluation itself is still whole-book, so the SAVING is fidelity, not
-   * time; a cone cell recomputes off freshly evaluated precedents rather than off any preserved
-   * cache of theirs (scoping the evaluation itself needs a cone-aware entry point in xl-evaluator);
-   * and volatile functions (TODAY/NOW/RAND) are not always-dirty the way dynamic references are —
-   * outside the cone they keep the generation the file already carried. `xl recalc` remains the
-   * verb that refreshes an entire book on purpose.
-   */
+  /** Pair the workbook to save with its scoped result for the CLI's summary and strict gate. */
   private def scopedRecalc(
     before: Workbook,
     editedRaw: Workbook,
@@ -1892,29 +1686,8 @@ object WriteCommands:
     pinWrites: Boolean = false,
     origins: Map[String, Option[String]] = Map.empty
   ): (Workbook, RecalcResult) =
-    // GH-935 review 3: a dynamic array a merge truncated spills again once nothing blocks it (an
-    // unmerge, a styles clear); its new cells are changes like any other
-    val edited = DynamicArrayAuthoring.respillTruncated(editedRaw, clock)._1
-    val changed = changedRefs(before, edited)
-    // A name's binding can change while every cell retains its text and cache. Seed its readers
-    // explicitly before closing the cell graph, including readers of removed names and aliases.
-    // #1001: so do the CELL formulas whose style or width an edit changed under their feet
-    val nameReaders =
-      (NameChanges.readers(before, edited) ++ MetadataChanges.readers(before, edited))
-        .groupMap(_.sheet)(_.ref)
-    val seeds = (changed.keySet ++ nameReaders.keySet).iterator.map { sheet =>
-      sheet -> (changed.getOrElse(sheet, Set.empty) ++ nameReaders.getOrElse(sheet, Set.empty))
-    }.toMap
-    // #949: cells a content edit wrote keep their values; a structural edit moves cells, writes none
-    val (result, cone) =
-      recalcWithCone(
-        edited,
-        seeds,
-        clock,
-        if pinWrites then writtenRefs(before, edited, origins) else Map.empty
-      )
-    val written = applyConeCaches(edited, result.workbook, cone)
-    (written, scopeToCone(result, cone, written))
+    val result = Recalc.afterEdits(before, editedRaw, clock, pinWrites, origins)
+    (result.workbook, result)
 
   /**
    * Whether an edit changed the defined-name table — the reason a name edit recalculates. As a set:

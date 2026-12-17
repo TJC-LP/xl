@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The evaluator now selects which formula results CLI edits save and report
+  ([#587](https://github.com/TJC-LP/xl/issues/587)). Changes to names and cell formatting
+  still refresh their readers and dependents while preserving unrelated cached values.
+
 ## [0.29.2] - 2026-12-14
 
 ### Fixed
