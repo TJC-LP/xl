@@ -6,8 +6,7 @@ import com.tjclp.xl.cli.read.{CellDetail, CellKind, CellRecord}
 import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.styles.{CellStyle, StyleId}
 import com.tjclp.xl.styles.alignment.Align
-import com.tjclp.xl.styles.border.{Border, BorderStyle}
-import com.tjclp.xl.styles.color.Color
+import com.tjclp.xl.styles.border.{Border, BorderSide, BorderStyle}
 import com.tjclp.xl.styles.fill.Fill
 import com.tjclp.xl.styles.font.{Font, Underline}
 import com.tjclp.xl.styles.numfmt.NumFmt
@@ -112,6 +111,8 @@ object Format:
           record.formatted != rawStr.stripPrefix("\"").stripSuffix("\"")
         then sb.append(s"Formatted: ${record.formatted}\n")
 
+    record.mergedInto.foreach(range => sb.append(s"Merged: ${range.toA1}\n"))
+
     // Style (non-default properties only)
     formatStyle(record.style).foreach(s => sb.append(s).append("\n"))
 
@@ -153,26 +154,13 @@ object Format:
           case Underline.None => ()
           case Underline.Single => fontDesc = fontDesc :+ "underline"
           case other => fontDesc = fontDesc :+ s"underline=${Underline.token(other)}"
-        s.font.color.foreach {
-          case Color.Rgb(argb) =>
-            // Show RGB color as 6-digit hex (drop alpha)
-            fontDesc = fontDesc :+ f"${argb & 0xffffff}%06X"
-          case Color.Theme(slot, tint) =>
-            // Show theme color as descriptive string
-            val tintStr = if tint == 0.0 then "" else f" tint=$tint%.2f"
-            fontDesc = fontDesc :+ s"$slot$tintStr"
-        }
+        s.font.color.foreach(c => fontDesc = fontDesc :+ CellRecord.colorText(c))
         parts += s"Font: ${fontDesc.mkString(" ")}"
 
       // Fill (if non-default)
       s.fill match
         case Fill.Solid(color) =>
-          val colorStr = color match
-            case Color.Rgb(argb) => f"${argb & 0xffffff}%06X"
-            case Color.Theme(slot, tint) =>
-              val tintStr = if tint == 0.0 then "" else f" tint=$tint%.2f"
-              s"$slot$tintStr"
-          parts += s"Fill: $colorStr (solid)"
+          parts += s"Fill: ${CellRecord.colorText(color)} (solid)"
         case Fill.Pattern(_, _, _) => parts += "Fill: (pattern)"
         case Fill.None => ()
 
@@ -187,28 +175,25 @@ object Format:
       // Alignment (if non-default)
       if s.align != Align.default then
         val wrapStr = if s.align.wrapText then ", wrap" else ""
-        parts += s"Align: ${s.align.horizontal}, ${s.align.vertical}$wrapStr"
+        val indentStr = if s.align.indent == 0 then "" else s", indent=${s.align.indent}"
+        parts += s"Align: ${s.align.horizontal}, ${s.align.vertical}$wrapStr$indentStr"
 
       // Border (if non-default)
       if s.border != Border.none then
-        val sides = Vector(
-          if s.border.top.style != BorderStyle.None then Some(s"top: ${s.border.top.style}")
-          else None,
-          if s.border.bottom.style != BorderStyle.None then
-            Some(s"bottom: ${s.border.bottom.style}")
-          else None,
-          if s.border.left.style != BorderStyle.None then Some(s"left: ${s.border.left.style}")
-          else None,
-          if s.border.right.style != BorderStyle.None then Some(s"right: ${s.border.right.style}")
-          else None
-        ).flatten
+        def describe(side: BorderSide): String =
+          side.color.fold(side.style.toString)(c => s"${side.style} ${CellRecord.colorText(c)}")
+        val edges = Vector(
+          "top" -> s.border.top,
+          "bottom" -> s.border.bottom,
+          "left" -> s.border.left,
+          "right" -> s.border.right
+        )
+        val sides = edges.collect {
+          case (name, side) if side.style != BorderStyle.None => s"$name: ${describe(side)}"
+        }
         if sides.nonEmpty then
-          // If all sides are the same, show "all: style"
-          val allSame = s.border.top == s.border.bottom &&
-            s.border.bottom == s.border.left &&
-            s.border.left == s.border.right &&
-            s.border.top.style != BorderStyle.None
-          if allSame then parts += s"Border: ${s.border.top.style} (all sides)"
+          if edges.forall(_._2 == s.border.top) then
+            parts += s"Border: ${describe(s.border.top)} (all sides)"
           else parts += s"Border: ${sides.mkString(", ")}"
 
       val result = parts.result()
