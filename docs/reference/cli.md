@@ -2709,6 +2709,32 @@ otherwise:
   user-visible output path once the write was committed; it is `null` (and `written` is `false`)
   when nothing was — a read, or a run whose `--strict` gate withheld the staged file (`-o` or `-i`).
 
+**Write details.** In-memory `put` and `putf` add `changes`, `changeCount` and
+`changesTruncated` to `data` on success. For example, changing D5 from 9173 to 42
+includes this entry in `data.changes`.
+
+```json
+{"sheet":"Data","target":"D5","before":{"type":"number","value":"9173"},"after":{"type":"number","value":"42"}}
+```
+
+Each entry shows the contents before editing and after the refresh, as sent to the writer.
+An empty cell is `null`. The `value` string keeps exact decimal digits, the stored expression
+with a leading `=` for formulas, and plain text for rich text. Styles and cached formula
+results are outside this preview. `changeCount` counts directly addressed cells, including
+writes of the same value. `changes` shows the first ten in row-major order. `changesTruncated`
+is true when more follow. An array contributes only its anchor. Recalculated dependents
+and spill cells are excluded. A list of explicit values or formulas must match the full
+range size, even above 2,147,483,647 cells. Streaming writes retain the three original fields.
+
+On those writes, `data.recalc.errors` lists the first ten formula evaluation failures as
+`{sheet, ref, message}`. `errorCount` and `errorsTruncated` within `recalc` give the total
+and whether more follow. Computed Excel error values such as `#DIV/0!` are successful
+evaluations. `data.recalc` is `null` when `--no-recalc` skips the refresh. A `--strict`
+refusal with a recalculation report also carries these error details, including for `recalc`
+itself. A strict refusal without a refresh, such as dragging a reference off the grid
+under `--no-recalc`, omits `recalc`. Withheld writes omit `changes`. Always check
+`data.written` before using the file.
+
 **Findings and gates are `ok: false` with the report kept.** `diff` with differences, `lint` with
 findings, `audit --fail-on-findings` on a dirty book and a `--strict` write that fails its gate exit
 `1` and carry `error.code` `DIFFERENCES_FOUND` / `LINT_FINDINGS` / `AUDIT_FINDINGS` /
