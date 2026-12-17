@@ -27,10 +27,15 @@ import com.tjclp.xl.formula.{
   TExpr
 }
 import com.tjclp.xl.formula.Clock
-import com.tjclp.xl.formula.eval.{CellMover, DynamicArrayAuthoring, ImplicitIntersection}
+import com.tjclp.xl.formula.eval.{
+  CellMover,
+  DynamicArrayAuthoring,
+  ImplicitIntersection,
+  StructuralEditor
+}
 import com.tjclp.xl.formula.printer.FormulaOps
 import com.tjclp.xl.sheets.SheetEdits
-import com.tjclp.xl.ops.OffGridRef
+import com.tjclp.xl.ops.{Edit, OffGridRef}
 import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.styles.numfmt.NumFmt
 import com.tjclp.xl.text.Suggest
@@ -77,6 +82,9 @@ object BatchParser:
    * percent, dates).
    */
   final case class ParsedValue(cellValue: CellValue, format: Option[NumFmt])
+
+  /** Sheet selection belongs to ScopedOp until the batch runs, including earlier renames. */
+  type StructuralEdit = Edit.InsertRows | Edit.DeleteRows | Edit.InsertCols | Edit.DeleteCols
 
   /**
    * Batch operation ADT.
@@ -126,6 +134,7 @@ object BatchParser:
     case GroupCols(cols: String, level: Int, collapsed: Boolean)
     case UngroupRows(rows: String)
     case UngroupCols(cols: String)
+    case Structural(edit: StructuralEdit)
     case AutoFit(columns: Option[String])
     case AddSheet(name: String, after: Option[String])
     case RenameSheet(from: String, to: String)
@@ -266,6 +275,10 @@ object BatchParser:
         s"  GROUP-COLS $cols level=$level${if collapsed then " (collapsed)" else ""}"
       case BatchOp.UngroupRows(rows) => s"  UNGROUP-ROWS $rows"
       case BatchOp.UngroupCols(cols) => s"  UNGROUP-COLS $cols"
+      case BatchOp.Structural(Edit.InsertRows(_, at, n)) => s"  INSERT-ROWS ${at.index1} $n"
+      case BatchOp.Structural(Edit.DeleteRows(_, at, n)) => s"  DELETE-ROWS ${at.index1} $n"
+      case BatchOp.Structural(Edit.InsertCols(_, at, n)) => s"  INSERT-COLS ${at.toLetter} $n"
+      case BatchOp.Structural(Edit.DeleteCols(_, at, n)) => s"  DELETE-COLS ${at.toLetter} $n"
       case BatchOp.AutoFit(cols) => s"  AUTOFIT ${cols.getOrElse("all")}"
       case BatchOp.AddSheet(name, _) => s"  ADD-SHEET $name"
       case BatchOp.RenameSheet(from, to) => s"  RENAME-SHEET $from -> $to"
@@ -596,6 +609,9 @@ object BatchParser:
 
           case "ungroup-cols" =>
             BatchOp.UngroupCols(requireString(objMap, "cols", idx))
+
+          case "insert-rows" | "delete-rows" | "insert-cols" | "delete-cols" =>
+            BatchOp.Structural(parseStructural(objMap, spec.name, idx))
 
           case "autofit" =>
             val columns = objMap.get("columns").flatMap(_.strOpt)
@@ -1165,6 +1181,31 @@ object BatchParser:
       .flatMap(_.strOpt)
       .getOrElse(throw invalid(idx, s"Missing or invalid '$field' field"))
 
+  /** A fractional or out-of-grid coordinate must never be truncated into a different edit. */
+  private def parseStructural(obj: ObjMap, name: String, idx: Int): StructuralEdit =
+    def positive(key: String, max: Int): Int =
+      obj
+        .get(key)
+        .flatMap(_.numOpt)
+        .filter(n => n.isValidInt && n > 0 && n <= max)
+        .map(_.toInt)
+        .getOrElse(throw invalidOp(idx, name, s"'$key' must be an integer from 1 to $max"))
+    def count(max: Int): Int = if obj.contains("count") then positive("count", max) else 1
+    if name.endsWith("-rows") then
+      val at = Row.from1(positive("at", Row.MaxIndex0 + 1))
+      val n = count(Row.MaxIndex0 + 1)
+      if name == "insert-rows" then Edit.InsertRows(None, at, n) else Edit.DeleteRows(None, at, n)
+    else
+      val at = obj
+        .get("at")
+        .flatMap(_.strOpt)
+        .map(_.trim)
+        .filter(_.length <= 3)
+        .flatMap(s => Column.fromLetter(s).toOption)
+        .getOrElse(throw invalidOp(idx, name, "'at' must be a column letter from A to XFD"))
+      val n = count(Column.MaxIndex0 + 1)
+      if name == "insert-cols" then Edit.InsertCols(None, at, n) else Edit.DeleteCols(None, at, n)
+
   /** Extract required numeric field from JSON object. */
   private def requireNumber(objMap: ObjMap, field: String, idx: Int): Double =
     objMap
@@ -1694,6 +1735,27 @@ object BatchParser:
           GroupingOps.ungroupCols(_, cols)
         )
 
+      case BatchOp.Structural(edit) =>
+        // The checked editor rewrites the whole workbook. It would no-op on a missing tab,
+        // so resolve it first and let applyOne report any refusal at this batch index.
+        for
+          name <- sheetFor(currentWb, defaultSheetName, OpRegistry.nameOf(scoped.op))
+          sheet <- IO.fromEither(Resolve.named(currentWb, name).left.map(CliException(_)))
+          updated <- IO.fromEither {
+            val preserve = !recalcDependents
+            val result = edit match
+              case Edit.InsertRows(_, at, n) =>
+                StructuralEditor.insertRowsChecked(currentWb, sheet.name, at.index0, n, preserve)
+              case Edit.DeleteRows(_, at, n) =>
+                StructuralEditor.deleteRowsChecked(currentWb, sheet.name, at.index0, n, preserve)
+              case Edit.InsertCols(_, at, n) =>
+                StructuralEditor.insertColumnsChecked(currentWb, sheet.name, at.index0, n, preserve)
+              case Edit.DeleteCols(_, at, n) =>
+                StructuralEditor.deleteColumnsChecked(currentWb, sheet.name, at.index0, n, preserve)
+            result.left.map(err => CliException(CliError.fromXLError(err, None)))
+          }
+        yield updated
+
       case BatchOp.AutoFit(columnsOpt) =>
         applyAutoFit(currentWb, defaultSheetName, columnsOpt)
 
@@ -1919,17 +1981,14 @@ object BatchParser:
     defaultSheetOpt: Option[Sheet],
     scoped: Vector[ScopedOp]
   ): Vector[(SheetName, CellRange)] =
-    scoped.flatMap { s =>
-      val refs = s.op match
-        case BatchOp.PutFormula(ref, _, _, false) => Vector(ref)
-        // a drag keeps its source's shape: a source that cannot diverge has no copy that can
-        case BatchOp.PutFormulaDragging(range, formula, _, _)
-            if dragExpression(formula).exists(ImplicitIntersection.mayDiverge) =>
-          Vector(range)
-        case BatchOp.PutFormulas(range, _, _) => Vector(range)
-        case _ => Vector.empty
-      if refs.isEmpty then Vector.empty
-      else targetAreas(opSheet(wb, defaultSheetOpt.map(_.name), s).toOption.flatten, refs)
+    finalTargets(wb, defaultSheetOpt, scoped) {
+      case BatchOp.PutFormula(ref, _, _, false) => Vector(ref)
+      // a drag keeps its source's shape: a source that cannot diverge has no copy that can
+      case BatchOp.PutFormulaDragging(range, formula, _, _)
+          if dragExpression(formula).exists(ImplicitIntersection.mayDiverge) =>
+        Vector(range)
+      case BatchOp.PutFormulas(range, _, _) => Vector(range)
+      case _ => Vector.empty
     }
 
   /**
@@ -1945,9 +2004,23 @@ object BatchParser:
     defaultSheetOpt: Option[Sheet],
     scoped: Vector[ScopedOp]
   ): Vector[(SheetName, CellRange)] =
+    finalTargets(wb, defaultSheetOpt, scoped) {
+      case op @ (_: BatchOp.Put | _: BatchOp.PutValues | _: BatchOp.PutFormula |
+          _: BatchOp.PutFormulaDragging | _: BatchOp.PutFormulas) =>
+        OpRegistry.targetRefs(op)
+      case _ => Vector.empty
+    }
+
+  /** Move earlier writes along with their cells. A deletion can remove a target entirely. */
+  private def finalTargets(
+    wb: Workbook,
+    defaultSheetOpt: Option[Sheet],
+    scoped: Vector[ScopedOp],
+    array: Option[(SheetName, CellRange)] = None
+  )(written: BatchOp => Vector[String]): Vector[(SheetName, CellRange)] =
     def same(a: SheetName, b: SheetName): Boolean = a.value.equalsIgnoreCase(b.value)
     val (_, areas) = scoped.foldLeft(
-      (defaultSheetOpt.map(_.name), Vector.empty[(SheetName, CellRange)])
+      (defaultSheetOpt.map(_.name), array.iterator.toVector)
     ) { case ((default, acc), s) =>
       s.op match
         case BatchOp.RenameSheet(from, to) =>
@@ -1958,18 +2031,67 @@ object BatchParser:
                 acc.map((name, r) => (if same(name, f) then t else name) -> r)
               )
             case _ => (default, acc)
+        case BatchOp.Structural(edit) =>
+          val target = opSheet(wb, default, s).toOption.flatten
+          val moved = acc.flatMap { (name, range) =>
+            if target.exists(same(name, _)) then
+              shiftTarget(range, edit, array.isDefined).map(name -> _)
+            else Iterator.single(name -> range)
+          }
+          (default, moved)
         case op =>
-          val refs = op match
-            case BatchOp.Put(ref, _, _) => Vector(ref)
-            case BatchOp.PutValues(range, _) => Vector(range)
-            case BatchOp.PutFormula(ref, _, _, _) => Vector(ref)
-            case BatchOp.PutFormulaDragging(range, _, _, _) => Vector(range)
-            case BatchOp.PutFormulas(range, _, _) => Vector(range)
-            case _ => Vector.empty
+          val refs = written(op)
           if refs.isEmpty then (default, acc)
           else (default, acc ++ targetAreas(opSheet(wb, default, s).toOption.flatten, refs))
     }
-    areas
+    areas.map((name, range) => tab(wb, name) -> range)
+
+  /** Follow an existing array through the batch, using the same coordinates as earlier writes. */
+  private[cli] def finalArray(
+    wb: Workbook,
+    default: Option[Sheet],
+    scoped: Vector[ScopedOp],
+    sheet: SheetName,
+    range: CellRange
+  ): Option[(SheetName, CellRange)] =
+    finalTargets(wb, default, scoped, Some(sheet -> range))(_ => Vector.empty).headOption
+
+  /**
+   * An array keeps its reference geometry. Earlier writes track only surviving cells, even for a
+   * full row or column. Split at an insertion so a large gap adds no cells to the worklist.
+   */
+  private[cli] def shiftTarget(
+    range: CellRange,
+    edit: StructuralEdit,
+    array: Boolean
+  ): Iterator[CellRange] =
+    def shift(rows: Boolean, at: Int, n: Int, deleting: Boolean): Iterator[CellRange] =
+      if array then Sheet.shiftRange(range, rows, at, n, deleting).iterator
+      else
+        val first = if rows then range.rowStart.index0 else range.colStart.index0
+        val last = if rows then range.rowEnd.index0 else range.colEnd.index0
+        val limit = if rows then Row.MaxIndex0 else Column.MaxIndex0
+        def part(lo: Int, hi: Int): CellRange =
+          if rows then
+            CellRange(ARef(range.colStart, Row.from0(lo)), ARef(range.colEnd, Row.from0(hi)))
+          else
+            CellRange(ARef(Column.from0(lo), range.rowStart), ARef(Column.from0(hi), range.rowEnd))
+
+        val before = Option.when(first < at)(part(first, last.min(at - 1)))
+        val lo = if deleting then at.max(first - n) else at.max(first) + n
+        val hi = if deleting then last - n else limit.min(last + n)
+        val after = Option.when(lo <= hi)(part(lo, hi))
+        (before, after) match
+          case (Some(a), Some(b)) if deleting => Iterator.single(CellRange(a.start, b.end))
+          // Formula advisories visit earlier writes in row-major order, including across a gap.
+          case (Some(a), Some(b)) if !rows => a.rows.zip(b.rows).flatMap((l, r) => Iterator(l, r))
+          case _ => before.iterator ++ after.iterator
+
+    edit match
+      case Edit.InsertRows(_, at, n) => shift(true, at.index0, n, false)
+      case Edit.DeleteRows(_, at, n) => shift(true, at.index0, n, true)
+      case Edit.InsertCols(_, at, n) => shift(false, at.index0, n, false)
+      case Edit.DeleteCols(_, at, n) => shift(false, at.index0, n, true)
 
   /**
    * GH-714: which of the [[putfTargets]] cells the `IMPLICIT_INTERSECTION` check need not parse
@@ -2037,7 +2159,8 @@ object BatchParser:
 
     /** These writes, preceded by `op` writing `areas`. */
     def after(op: BatchOp, areas: Vector[(SheetName, CellRange)]): LaterWrites = op match
-      case _: BatchOp.CopyRange => copy(copied = true)
+      // A structural edit may move the whole drag and rewrite its formula. Recheck it.
+      case _: BatchOp.CopyRange | _: BatchOp.Structural => copy(copied = true)
       case BatchOp.Clear(_, all, styles, comments) if !(all || (!styles && !comments)) => this
       case _: BatchOp.Put | _: BatchOp.PutFormula | _: BatchOp.PutFormulaDragging |
           _: BatchOp.PutFormulas | _: BatchOp.PutValues | _: BatchOp.Clear =>

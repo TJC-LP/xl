@@ -215,10 +215,12 @@ newly written formulas can carry caches produced by the verb's authoring step. U
 
 How completely caches survive depends on the verb:
 
-- **Non-structural** (`put`, `putf`, `fill`, `copy`, `batch`): explicitly written cells take their
-  new content; existing formula caches elsewhere are preserved, including dependents.
-- **Structural** (`insert-rows`, `insert-cols`, `delete-rows`, `delete-cols`): a structural edit
-  moves cells, rewrites formula text and rewrites defined names. xl keeps a pre-edit cache only
+- **Non-structural writes** include `put`, `putf`, `fill`, `copy` and batches without row or column
+  insertions or deletions. Written cells take their new content. Existing formula caches elsewhere
+  are preserved, including dependents.
+- **Structural writes** include `insert-rows`, `insert-cols`, `delete-rows` and `delete-cols`, alone
+  or in a batch. Each such edit moves cells, rewrites formula text and updates defined names.
+  xl keeps a pre-edit cache only
   where the edit **provably** could not have changed it — the formula's text, record kind and
   address are unchanged and it lies outside the edit's dirty cone — and writes every other formula
   **without a `<v>`**: a formula whose text the edit rewrote or whose cell it moved (`=ROW()`
@@ -231,6 +233,8 @@ How completely caches survive depends on the verb:
   **`<calcPr fullCalcOnLoad="1"/>`** into `workbook.xml`, overlaying the book's existing
   `<calcPr>` (a declared `iterate` triple, `calcMode`, `calcId` and unmodeled attributes survive).
   The marker is set on every `--no-recalc` structural write, including an edit beside the data.
+  In a mixed batch, ordinary writes still skip their dependent refresh. The marker covers the
+  entire batch, and the summary reports it without a count of withdrawn caches.
 
   What each reader then shows:
 
@@ -341,8 +345,8 @@ positionals):
 
 | Verb | Shape | Batch twin |
 |------|-------|------------|
-| `insert-rows` / `delete-rows` | `<at-row> [count]` — a 1-based row and a count (default 1): `delete-rows 7 5` deletes rows 7-11. There is **no** `7:11` form | — |
-| `insert-cols` / `delete-cols` | `<at-col> [count]` — a letter and a count; the column verbs also take an inclusive `C:E`, which overrides the count | — |
+| `insert-rows` / `delete-rows` | `<at-row> [count]` — a 1-based row and a count (default 1): `delete-rows 7 5` deletes rows 7-11. There is **no** `7:11` form | Same names, e.g. `{"op":"delete-rows","at":7,"count":5}` |
+| `insert-cols` / `delete-cols` | `<at-col> [count]` — a letter and a count; the column verbs also take an inclusive `C:E`, which overrides the count | Same names, e.g. `{"op":"insert-cols","at":"C","count":3}` |
 | `group-rows` / `group-cols` | `<10:20>` / `<E:H>` `[--level n] [--collapsed]` (`ungroup-rows`/`ungroup-cols` take the span alone) | `group-rows`, `group-cols` |
 | `copy` | `<source> <target> [--values-only]` — relative references shift like Excel; the target is a cell (expanded to the source's size) or a range | `copy` (`source`, `target`, `valuesOnly`; each side may be sheet-qualified) |
 | `fill` | `<source> <target> [--right]` — Excel Ctrl+D / Ctrl+R | — |
@@ -1944,6 +1948,14 @@ own `hint`.
   ([#560](https://github.com/TJC-LP/xl/issues/560)). A format *detected* from a string value
   (currency, percent, ISO date) is only a hint: it applies when the cell's format is General and
   leaves an existing format alone.
+- **Insert or delete rows and columns** with `insert-rows`, `delete-rows`, `insert-cols` and
+  `delete-cols`. Set `at` to a 1-based row number or a single column letter such as `"AA"`.
+  Use `"at":"C","count":3` for C through E. The optional positive integer `count` defaults to 1
+  and can be at most 1,048,576 rows or 16,384 columns.
+  Insertion starts before `at` and deletion starts at `at`. Later operations use the shifted
+  coordinates. References on other sheets follow the moved cells. A dry run checks the fields.
+  Workbook-dependent checks, such as whether an insert would push data past the last row, run
+  when applying the batch.
 - **`rename-sheet` rewrites references**: every formula, defined name, conditional-formatting
   rule and chart series that named the old sheet now names the new one, on every sheet.
 - **Defined-name edits recalculate their readers**: `define-name` and `remove-name` refresh
