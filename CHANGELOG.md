@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance
+
+- A literal `OFFSET` over constants or blanks can now track its shifted rectangle and skip
+  unrelated edits, including under `SUM` or arithmetic with literals. Formula targets,
+  self-reads, computed offsets and `INDIRECT` keep dynamic recalculation ([#792](https://github.com/TJC-LP/xl/issues/792)).
+
 ## [0.29.2] - 2026-12-14
 
 ### Fixed
