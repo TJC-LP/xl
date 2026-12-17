@@ -50,6 +50,7 @@ audit
     "inconsistentFormulas": [],
     "formulasOmittingCells": [],
     "numbersAsText": [],
+    "unlockedFormulas": [],
     "sumproductTails": [],
     "staleArrayMembers": []
   },
