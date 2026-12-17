@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Workbook edits without `-o` or `-i` now report `OUTPUT_REQUIRED` (exit 2) before XL opens the
+  input file. Batch inspection still works without an output path (#584).
+
 ## [0.29.2] - 2026-12-14
 
 ### Fixed

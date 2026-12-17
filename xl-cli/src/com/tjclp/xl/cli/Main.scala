@@ -3999,10 +3999,7 @@ EXAMPLES:
   private def missingOutputError(commandName: String): String =
     s"$commandName requires -o <out.xlsx> (or -i to modify in place)"
 
-  /**
-   * A write verb without `-o`/`-i`: `OUTPUT_REQUIRED`, exit 2 (still raised after the read until
-   * Wave 2).
-   */
+  /** A write verb without `-o` or `-i` reports `OUTPUT_REQUIRED` (exit 2). */
   private def outputRequired(message: String): CliException =
     CliException(CliError(ErrorCode.OUTPUT_REQUIRED, message))
 
@@ -4198,6 +4195,12 @@ EXAMPLES:
       case _ => false)
     val operation =
       if noInput then staged(file, None)
+      // GH-584: check the parsed subcommand, including e.g. sheets hide vs sheets list,
+      // before even probing the input. Keep the handler checks for programmatic callers.
+      else if outOpt.isEmpty && !inPlace && Schema.verbs.exists(v =>
+          v.needs.output && v.verb == cmd.verb
+        )
+      then IO.raiseError[ExitCode](outputRequired(missingOutputError(cmd.verb)))
       else WorkbookPasswords.input(file, io, buildReaderConfig(maxSize))(staged)
     operation.handleErrorWith(e =>
       emit(Outcome.failed(cmd.verb, CliError.fromThrowable(e)), mode, io)
