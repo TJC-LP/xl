@@ -373,7 +373,10 @@ copied one small trie node per level. On 20-column rows that is 1.1× to 1.5× t
 `buildUnsorted` are folds of 100,000 single `put`s, not builder runs: in row-major order they match
 the map, in shuffled order they cost about 1.75× on both shapes. Code that writes many cells should
 not fold single `put`s: `Sheet.withValues`, `CellStore.putAll` and `CellStore.from` /
-`CellStore.newBuilder` build each row once.
+`CellStore.newBuilder` build each row once. If a codec also supplies number formats, pass all
+entries to one `Sheet.put` or `Sheet.putTyped` call. XL applies those styles before building the
+store. For a repeated address, the last value wins and the last codec style survives even if
+a later input supplies no style.
 
 The builder is the bulk path (the worksheet reader uses it), and it is not what the JMH rows above
 measure. 2,000,000 cells in row-major order, same machine and caveat (`ThreadMXBean` allocation;

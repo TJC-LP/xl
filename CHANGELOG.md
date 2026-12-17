@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `Sheet.put` with multiple entries and `Sheet.putTyped` now apply codec styles in the bulk
+  cell build. The last value and last supplied style at a repeated address still win
+  independently (#907).
+
 ## [0.29.2] - 2026-12-14
 
 ### Fixed
