@@ -625,9 +625,23 @@ object RenderUtils:
     range: CellRange,
     scaleFactor: Double = 1.0
   ): IndexedSeq[Int] =
+    rowHeights(sheet, range, scaleFactor, measureTextWidth)
+
+  /** Page planning is independent of platform graphics and installed fonts. */
+  private[render] def plannedRowHeights(sheet: Sheet, range: CellRange): IndexedSeq[Int] =
+    rowHeights(sheet, range, 1.0, estimateTextWidth)
+
+  private type Measure = (String, Option[Font]) => Int
+
+  private def rowHeights(
+    sheet: Sheet,
+    range: CellRange,
+    scaleFactor: Double,
+    measure: Measure
+  ): IndexedSeq[Int] =
     val startRow = range.start.row.index0
     val endRow = range.end.row.index0
-    val content = autofitRowHeights(sheet, startRow, endRow)
+    val content = autofitRowHeights(sheet, startRow, endRow, measure)
     (startRow to endRow).map(r => rowHeightPx(sheet, Row.from0(r), content.get(r), scaleFactor))
 
   /**
@@ -720,6 +734,14 @@ object RenderUtils:
    * merges) and cells in hidden columns do not count. A row with no counting cell is absent.
    */
   private[render] def autofitRowHeights(sheet: Sheet, startRow: Int, endRow: Int): Map[Int, Int] =
+    autofitRowHeights(sheet, startRow, endRow, measureTextWidth)
+
+  private def autofitRowHeights(
+    sheet: Sheet,
+    startRow: Int,
+    endRow: Int,
+    measure: Measure
+  ): Map[Int, Int] =
     val merges = sheet.mergedRanges.filter { m =>
       m.start.row.index0 <= endRow && m.end.row.index0 >= startRow
     }
@@ -730,13 +752,13 @@ object RenderUtils:
         val props = sheet.getRowProperties(cell.ref.row)
         if props.height.isDefined || props.hidden || merges.exists(_.contains(cell.ref)) then acc
         else
-          contentHeightPx(cell, sheet) match
+          contentHeightPx(cell, sheet, measure) match
             case Some(h) if h > acc.getOrElse(r, 0) => acc.updated(r, h)
             case _ => acc
     }
 
   /** The height a cell's content needs (see [[autofitRowHeights]]); None when it needs none. */
-  private def contentHeightPx(cell: Cell, sheet: Sheet): Option[Int] =
+  private def contentHeightPx(cell: Cell, sheet: Sheet, measure: Measure): Option[Int] =
     val width = columnWidthPx(sheet, cell.ref.col.index0, 1.0)
     cell.value match
       case CellValue.Empty => None
@@ -753,7 +775,7 @@ object RenderUtils:
           case CellValue.RichText(_) => 1
           case _ if style.exists(_.align.wrapText) =>
             val text = renderedContent(value, style.fold(NumFmt.General)(_.numFmt)).text
-            wrapText(text, width - CellPaddingX * 2, style.map(_.font)).size
+            wrapText(text, width - CellPaddingX * 2, style.map(_.font), measure).size
           case _ => 1
         Some(lines * lineHeightPx(sheet, fontPt))
 
@@ -764,17 +786,26 @@ object RenderUtils:
    * alone.
    */
   private[render] def wrapText(text: String, maxWidth: Int, font: Option[Font]): List[String] =
+    wrapText(text, maxWidth, font, measureTextWidth)
+
+  private def wrapText(
+    text: String,
+    maxWidth: Int,
+    font: Option[Font],
+    measure: Measure
+  ): List[String] =
     if maxWidth <= 0 || text.isEmpty then List(text)
     else
       val words = text.split("\\s+").toList
       if words.isEmpty then List("")
-      else wrapWords(words, maxWidth, font)
+      else wrapWords(words, maxWidth, font, measure)
 
   @scala.annotation.tailrec
   private def wrapWords(
     words: List[String],
     maxWidth: Int,
     font: Option[Font],
+    measure: Measure,
     lines: List[String] = Nil,
     currentLine: String = ""
   ): List[String] =
@@ -784,14 +815,14 @@ object RenderUtils:
         else (currentLine :: lines).reverse
       case word :: rest =>
         val testLine = if currentLine.isEmpty then word else s"$currentLine $word"
-        if measureTextWidth(testLine, font) <= maxWidth then
-          wrapWords(rest, maxWidth, font, lines, testLine)
+        if measure(testLine, font) <= maxWidth then
+          wrapWords(rest, maxWidth, font, measure, lines, testLine)
         else if currentLine.isEmpty then
           // Word is too long to fit on a line, force it
-          wrapWords(rest, maxWidth, font, word :: lines, "")
+          wrapWords(rest, maxWidth, font, measure, word :: lines, "")
         else
           // Start a new line with this word
-          wrapWords(rest, maxWidth, font, currentLine :: lines, word)
+          wrapWords(rest, maxWidth, font, measure, currentLine :: lines, word)
 
   /** Get cell value as plain text with formatting: the text of [[renderedContent]]. */
   def cellValueToText(value: CellValue, numFmt: NumFmt): String =
