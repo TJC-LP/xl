@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `PageSetup` can read and write common paper sizes, printed gridlines and headings, and
+  horizontal and vertical centering in XLSX and XLSB worksheets ([#685](https://github.com/TJC-LP/xl/issues/685)).
+  To turn off a flag in an existing worksheet, set it to `Some(false)`.
+  Rebuilding an XLSX without its source context now retains the paper size and explicit
+  print flags, including false values. This changes the worksheet XML for six test fixtures.
+
+- `PageSetup.repeatColumns` accepts a checked column span such as `RepeatColumns.parse("A:B")`.
+  A worksheet can now repeat rows and columns together. Changing one span with `copy` keeps
+  the other. Structural edits shift, trim or remove the affected span ([#685](https://github.com/TJC-LP/xl/issues/685)).
+
+### Breaking
+
+- `PageSetup` adds three trailing fields, `paperSize`, `printOptions` and `repeatColumns`.
+  Update positional extractor patterns to match twelve fields. Existing nine-argument
+  construction and copy calls have compatibility overloads.
+- Plain sheet-local column and mixed print titles now live in `Sheet.pageSetup` on XLSX
+  and XLSB model reads. Use `Workbook.effectiveDefinedNames` to include modeled print titles
+  when listing names. Attributed or unsupported titles stay in `metadata.definedNames`.
+
 ## [0.29.2] - 2026-12-14
 
 ### Fixed

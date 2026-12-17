@@ -5,7 +5,10 @@ import scala.util.Using
 import cats.effect.{IO, Resource}
 import munit.CatsEffectSuite
 
+import com.tjclp.xl.addressing.SheetName
 import com.tjclp.xl.cells.CellValue
+import com.tjclp.xl.sheets.{PageSetup, RepeatColumns, Sheet}
+import com.tjclp.xl.workbooks.{DefinedName, Workbook}
 import com.tjclp.xl.macros.ref
 import com.tjclp.xl.ooxml.{TestFixtures, XlsxWriter}
 
@@ -31,6 +34,49 @@ class XlsbPreservationSpec extends CatsEffectSuite:
             assertEquals(cached, Some(CellValue.Number(4995)))
           case other => fail(s"expected stored formula at B10, got $other")
         assert(XlsxWriter.writeToBytes(book).isLeft)
+    }
+  }
+
+  test("GH-685: XLSB mixed print titles survive no-op, edit, removal and re-creation") {
+    val tab = SheetName.unsafe("O'Brien, Q1")
+    val cols = RepeatColumns.parse("B:C").fold(e => fail(e.message), identity)
+    val setup = PageSetup(repeatRows = Some((1, 2)), repeatColumns = Some(cols))
+    val initial = Workbook(Sheet(tab).withPageSetup(setup)).withDefinedName("Rate", "0.5")
+    val rate = DefinedName("Rate", "0.5")
+    val title =
+      DefinedName(DefinedName.PrintTitles, "'O''Brien, Q1'!$B:$C,'O''Brien, Q1'!$1:$2", Some(0))
+    def save(book: Workbook, path: java.nio.file.Path) =
+      excel.writeXlsb(book, path).map(_.fold(e => fail(e.message), identity))
+    output.flatMap(a => output.map(b => a -> b)).use { (a, b) =>
+      for
+        _ <- save(initial, a)
+        read <- excel.read(a)
+        names <- excel.readMetadata(a)
+        _ = assertEquals(names.definedNames, Vector(rate, title))
+        _ = assertEquals(read.sheets(0).pageSetup.flatMap(_.repeatColumns), Some(cols))
+        _ = assertEquals(read.sheets(0).pageSetup.flatMap(_.repeatRows), Some((1, 2)))
+        _ = assertEquals(read.metadata.definedNames, Vector(rate))
+        _ <- save(read, b)
+        _ = assertEquals(Files.mismatch(a, b), -1L)
+        changed = read
+          .updateAt(0, _.withPageSetup(setup.copy(repeatRows = None)))
+          .fold(e => fail(e.message), identity)
+        _ <- save(changed, b)
+        columns <- excel.read(b)
+        _ = assertEquals(
+          columns.effectiveDefinedNames,
+          Vector(rate, title.copy(formula = "'O''Brien, Q1'!$B:$C"))
+        )
+        cleared = columns
+          .removeDefinedName(DefinedName.PrintTitles, tab)
+          .fold(e => fail(e.message), identity)
+        _ <- save(cleared, a)
+        empty <- excel.read(a)
+        _ = assertEquals(empty.effectiveDefinedNames, Vector(rate))
+        restored = empty.updateAt(0, _.withPageSetup(setup)).fold(e => fail(e.message), identity)
+        _ <- save(restored, b)
+        finalBook <- excel.read(b)
+      yield assertEquals(finalBook.effectiveDefinedNames, Vector(rate, title))
     }
   }
 

@@ -27,6 +27,8 @@ import com.tjclp.xl.sheets.{
   HeaderFooter,
   PageMargins,
   PageSetup,
+  PaperSize,
+  PrintOptions,
   RowProperties,
   Sheet,
   SheetView
@@ -175,6 +177,8 @@ class DirectSaxEmitterParitySpec extends FunSuite:
     assert(xml.contains("showGridLines=\"0\""), s"view settings missing: $xml")
     assert(xml.contains("tabSelected=\"1\""), s"tabSelected (GH-372) missing: $xml")
     assert(xml.contains("orientation=\"landscape\""), s"pageSetup missing: $xml")
+    assert(xml.contains("""paperSize="1""""), xml)
+    assert(xml.contains("""horizontalCentered="1""""), xml)
     assert(xml.contains("<pageMargins "), s"pageMargins missing: $xml")
     assert(xml.contains("<evenHeader>"), s"even header (GH-266) missing: $xml")
     assert(xml.contains("fitToPage=\"1\""), s"sheetPr fitToPage flag missing: $xml")
@@ -193,6 +197,7 @@ class DirectSaxEmitterParitySpec extends FunSuite:
       "<sheetData>",
       "<mergeCells ",
       "<hyperlinks>",
+      "<printOptions ",
       "<pageMargins ",
       "<pageSetup ",
       "<headerFooter ",
@@ -246,6 +251,8 @@ class DirectSaxEmitterParitySpec extends FunSuite:
       .withPageSetup(
         PageSetup(
           orientation = Some("landscape"),
+          paperSize = Some(PaperSize.Letter),
+          printOptions = PrintOptions(horizontalCentered = Some(true), gridLines = Some(false)),
           fitToWidth = Some(1),
           headerFooter = Some(
             HeaderFooter(

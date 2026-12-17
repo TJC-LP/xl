@@ -515,9 +515,40 @@ date formatting #667 already fixed.
 
 ---
 
-#### 16. Print Settings and Page Setup ⚠️ PARTIALLY SUPPORTED (0.11.0)
-**Status**: `PageSetup` authoring shipped in 0.11.0 (#259): odd header/footer (with `&P`/`&N` codes), page margins, print area, and repeat rows — emitted in schema order and round-tripped; print area/titles ride the defined-names pipeline as sheet-scoped `_xlnm` names. Reading now populates `Sheet.pageSetup` for any sheet with `<pageMargins>`.
-**Remaining**: even/first-page headers and the `fitToPage` flag — tracked in #266.
+#### 16. Print settings and page setup
+
+`Sheet.pageSetup` supports scale, orientation, fit, margins, odd/even/first headers and
+footers, print area, repeat rows and repeat columns. In the Scala API, use `PaperSize` for Letter, Tabloid,
+Ledger, Legal, Executive, A3, A4 and A5, and `PrintOptions` for printed gridlines, headings
+and centering. These settings apply independently of the on-screen sheet view.
+
+```scala
+import com.tjclp.xl.sheets.{PageSetup, PaperSize, PrintOptions, RepeatColumns}
+
+val setup = PageSetup(
+  paperSize = Some(PaperSize.A4),
+  printOptions = PrintOptions(gridLines = Some(false), horizontalCentered = Some(true))
+)
+
+val withTitles = RepeatColumns.parse("A:B").map { columns =>
+  setup.copy(repeatRows = Some((1, 2)), repeatColumns = Some(columns))
+}
+```
+
+When editing a sheet, use `copy` on its setup and print options to retain the other fields.
+An unspecified print flag preserves the source setting. Unsupported paper codes remain in
+the source XML or binary records. XLSB stores flags together, so absent flags in a new
+print-options record read back as false. Its page setup record defaults to Letter.
+
+Rows and columns share one sheet-local `_xlnm.Print_Titles` name. XL reads one absolute
+span per axis in either order and writes columns first. A sheet edit moves only the affected
+span. Deleting it leaves the other span intact. A name with extra attributes or an unsupported
+formula stays in workbook metadata. Explicitly replacing that title overrides the entire name.
+XLSB edits that move a defined name require a workbook-level structural edit.
+
+Manual page breaks still lack typed authoring. The CLI and batch
+interfaces do not expose paper sizes, printed flags or dedicated repeat-column settings yet ([#685](https://github.com/TJC-LP/xl/issues/685)).
+PDF export still produces a single image ([#686](https://github.com/TJC-LP/xl/issues/686)).
 
 ---
 

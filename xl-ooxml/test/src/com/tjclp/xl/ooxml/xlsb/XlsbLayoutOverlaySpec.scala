@@ -52,6 +52,110 @@ class XlsbLayoutOverlaySpec extends FunSuite:
     p.record(130)
   }
 
+  private val customViews = Biff12Out.encode { p =>
+    p.record(422)
+    p.record(423)
+    p.record(477, Biff12Out.encode(_.short(0)))
+    p.record(
+      478,
+      Biff12Out.encode { q =>
+        Vector(1, 80, 600, 600, 1, 1, 1, 1).foreach(q.int)
+        q.short(0)
+        q.int(-1)
+      }
+    )
+    p.record(424)
+    p.record(425)
+  }
+
+  private def checkViewEdit(hasSheetSettings: Boolean): Unit =
+    val bytes = Biff12Out.encode { p =>
+      p.record(129)
+      p.record(145)
+      p.record(146)
+      p.bytes(customViews)
+      if hasSheetSettings then
+        p.record(477, Biff12Out.encode(_.short(0)))
+        p.record(478, records(source).toMap.apply(478))
+      p.record(130)
+    }
+    val old = expect(XlsbSheetLayout.read("s", bytes, base))
+    if hasSheetSettings then assertEquals(old.pageSetup.flatMap(_.paperSize), Some(PaperSize.A4))
+    else
+      assertEquals(old.pageSetup, None)
+      assertEquals(expect(XlsbPageSetup.fromBinary("s", bytes)), XlsbPageSetup.Print(None, None))
+    val changed = old.withPageSetup(
+      old.pageSetup
+        .getOrElse(PageSetup.default)
+        .copy(
+          paperSize = Some(PaperSize.Legal),
+          printOptions = PrintOptions(gridLines = Some(true))
+        )
+    )
+    val out = expect(XlsbLayoutOverlay.patch("s", bytes, old, changed, Map.empty))
+    val sheet = expect(XlsbSheetLayout.read("s", out, base))
+    assertEquals(sheet.pageSetup.flatMap(_.paperSize), Some(PaperSize.Legal))
+    assertEquals(sheet.pageSetup.flatMap(_.printOptions.gridLines), Some(true))
+    assert(out.containsSlice(customViews))
+    assertEquals(records(out).map(_._1).dropWhile(_ != 425), Vector(425, 477, 478, 130))
+
+  test("GH-685: worksheet print settings are edited outside custom views") {
+    checkViewEdit(hasSheetSettings = true)
+  }
+
+  test("GH-685: print settings confined to a custom view never attract worksheet insertions") {
+    checkViewEdit(hasSheetSettings = false)
+  }
+
+  test("GH-685: converting vetoed gridlines to binary keeps printing disabled") {
+    val flags = <printOptions headings="1" gridLines="1" gridLinesSet="false"/>
+    val (options, _) = expect(XlsbPageSetup.records(XlsbPageSetup.Print(Some(flags), None)))
+    assertEquals(
+      records(options.getOrElse(fail("missing options"))).toMap.apply(477).toVector,
+      Vector[Byte](4, 0)
+    )
+  }
+
+  test("GH-685: malformed custom view boundaries cannot leak print settings") {
+    Vector(Vector(422), Vector(425), Vector(422, 422, 425, 425)).foreach { markers =>
+      val bytes = Biff12Out.encode { p =>
+        p.record(129)
+        markers.foreach(id => p.record(id))
+        p.record(130)
+      }
+      assert(XlsbSheetLayout.read("s", bytes, base).isLeft)
+      assert(XlsbWorksheetSpans.collect("s", bytes).isLeft)
+    }
+  }
+
+  test("GH-685: changing paper and inserting print flags leaves printer and DPI intact") {
+    val old = expect(XlsbSheetLayout.read("s", source, base))
+    assertEquals(old.pageSetup.flatMap(_.paperSize), Some(PaperSize.A4))
+    val changed = old.copy(pageSetup =
+      old.pageSetup.map(
+        _.copy(
+          paperSize = Some(PaperSize.Legal),
+          printOptions = PrintOptions(gridLines = Some(true), horizontalCentered = Some(true))
+        )
+      )
+    )
+    val out = expect(XlsbLayoutOverlay.patch("s", source, old, changed, Map.empty))
+    val ordered = records(out)
+    assert(ordered.indexWhere(_._1 == 477) < ordered.indexWhere(_._1 == 478))
+    assertEquals(ordered.toMap.apply(477).toVector, Vector[Byte](9, 0))
+    assertEquals(
+      ordered.toMap.apply(478).drop(4).toVector,
+      records(source).toMap.apply(478).drop(4).toVector
+    )
+    val read = expect(XlsbSheetLayout.read("s", out, base))
+    assertEquals(read.pageSetup.flatMap(_.paperSize), Some(PaperSize.Legal))
+    val next = read.copy(pageSetup =
+      read.pageSetup.map(_.copy(printOptions = PrintOptions(gridLines = Some(false))))
+    )
+    val edited = expect(XlsbLayoutOverlay.patch("s", out, read, next, Map.empty))
+    assertEquals(records(edited).toMap.apply(477).toVector, Vector[Byte](1, 0))
+  }
+
   test(
     "editing widths, notes-independent row properties, margins and tab color respects other source fields"
   ) {
