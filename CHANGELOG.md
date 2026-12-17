@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `xl batch` now accepts `insert-rows`, `delete-rows`, `insert-cols` and `delete-cols`
+  ([#583](https://github.com/TJC-LP/xl/issues/583)). Give a one-based row or column letter in
+  `at` and an optional positive integer `count`. The operations rewrite references across sheets
+  and require in-memory execution. They appear in batch help, the schema and unknown-op diagnostics.
+
 ## [0.29.2] - 2026-12-14
 
 ### Fixed

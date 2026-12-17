@@ -287,12 +287,12 @@ class SchemaSpec extends CatsEffectSuite:
     assertEquals(json("functions"), FunctionDoc.toJson(FunctionDoc.all))
   }
 
-  test("batchOps is OpRegistry.jsonSchema with one oneOf entry per op (34)") {
+  test("batchOps is OpRegistry.jsonSchema with one oneOf entry per op (38)") {
     val json = Schema.json(version)
     assertEquals(json("batchOps"), OpRegistry.jsonSchema(version))
     val oneOf = json("batchOps")("items")("oneOf").arr
     assertEquals(oneOf.size, OpRegistry.all.size)
-    assertEquals(oneOf.size, 34)
+    assertEquals(oneOf.size, 38)
     assertEquals(oneOf.map(_("title").str).toVector, OpRegistry.all.map(_.name))
   }
 
@@ -346,7 +346,7 @@ class SchemaSpec extends CatsEffectSuite:
       assertEquals(schema, OpRegistry.jsonSchema(version))
       assertEquals(schema("$schema"), ujson.Str("https://json-schema.org/draft/2020-12/schema"))
       assertEquals(schema("type"), ujson.Str("array"))
-      assertEquals(schema("items")("oneOf").arr.size, 34)
+      assertEquals(schema("items")("oneOf").arr.size, 38)
       assertEquals(
         bare.stdout,
         ujson.write(schema, indent = 2) + "\n",
@@ -359,7 +359,7 @@ class SchemaSpec extends CatsEffectSuite:
       assertEquals(e("data"), schema)
   }
 
-  test("batch --help lists all 32 ops with their examples") {
+  test("batch --help lists all 38 ops with their examples") {
     CliHarness.run("batch", "--help").map { run =>
       assertEquals(run.exit, 0)
       OpRegistry.all.foreach { spec =>
