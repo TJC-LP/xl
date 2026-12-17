@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Derived formula evaluators share their inherited settings. Defined names and referenced
+  formulas still establish their own scope ([#734](https://github.com/TJC-LP/xl/issues/734)).
+
 ## [0.29.2] - 2026-12-14
 
 ### Fixed
