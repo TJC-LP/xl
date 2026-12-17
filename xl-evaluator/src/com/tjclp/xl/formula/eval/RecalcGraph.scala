@@ -48,7 +48,7 @@ private[eval] final class RecalcGraph private (graph: CompactGraph, counters: Re
 
   /**
    * [[orderedDependents]] as a blocking walk (#949): what a failure or a cycle at `seeds` blocks. A
-   * reader of a legacy array's other cell is not reached through the array's anchor, since a
+   * reader of a multi-cell array's other cell is not reached through the array's anchor, since a
    * blocked or failed anchor writes none of its cells and the reader reads the saved value. Readers
    * of the anchor cell itself are reached as before.
    */
@@ -173,15 +173,15 @@ private[eval] final class RecalcGraph private (graph: CompactGraph, counters: Re
     close(seeds ++ refs(closed(readers.toImmutable)), bounded)
 
   /**
-   * #949: `cone` with the constant cells of every multi-cell legacy (CSE) array whose anchor is in
-   * it. The anchor's evaluation rewrites them, so a cone-scoped write must keep them (a member
-   * holding its own formula is a node and joins the cone on its own). `cone` itself in a book
-   * without such arrays.
+   * #949: `cone` with the constant cells of every multi-cell array whose anchor is in it. The
+   * anchor's evaluation rewrites them, so a cone-scoped write must keep them (a member holding its
+   * own formula is a node and joins the cone on its own). `cone` itself in a book without such
+   * arrays.
    */
   private def withArrayMembers(cone: Set[QualifiedRef]): Set[QualifiedRef] =
-    if table.legacyArrays.isEmpty then cone
+    if table.memberArrays.isEmpty then cone
     else
-      table.legacyArrays.foldLeft(cone) { case (acc, (_, range, anchor)) =>
+      table.memberArrays.foldLeft(cone) { case (acc, (_, range, anchor)) =>
         val q = table.qualified(anchor)
         if !cone.contains(q) then acc
         else acc ++ range.cells.map(QualifiedRef(q.sheet, _)).filter(m => m != q && !isFormula(m))

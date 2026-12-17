@@ -61,9 +61,9 @@ private[formula] final class CompactGraph private (
   constReaders: IArray[Int],
   val parses: FormulaParses,
   /**
-   * #949: edges (packed `src << 32 | dst`) that only order a reader of a legacy array's other cell
-   * after the array's anchor: anchor to reader for a point read, anchor to the range node for a
-   * range read. The reader reads the cell's saved value when the anchor fails, so a failure walk
+   * #949: edges (packed `src << 32 | dst`) that only order a reader of an array's other cell after
+   * the array's anchor: anchor to reader for a point read, anchor to the range node for a range
+   * read. The reader reads the cell's saved value when the anchor fails, so a failure walk
    * ([[reach]] with `valueOnly`) does not follow them.
    */
   orderingOnly: CompactGraph.SortedLongs,
@@ -524,11 +524,11 @@ private[formula] object CompactGraph:
       new SortedLongs(java.util.Arrays.copyOf(values, n))
 
   /**
-   * #949: one sheet's multi-cell legacy arrays (range, anchor id), sorted by first row, with the
-   * running maximum of their last rows, so the arrays touching a band of rows are found by a binary
-   * search and a backward scan that stops once no earlier array reaches the band.
+   * #949: one sheet's multi-cell arrays (range, anchor id), sorted by first row, with the running
+   * maximum of their last rows, so the arrays touching a band of rows are found by a binary search
+   * and a backward scan that stops once no earlier array reaches the band.
    */
-  final class LegacyArrays private (
+  final class MemberArrays private (
     ranges: Array[CellRange],
     anchors: Array[Int],
     reach: Array[Int]
@@ -547,15 +547,15 @@ private[formula] object CompactGraph:
         if ranges(k).end.row.index0 >= row0 then f(ranges(k), anchors(k))
         k -= 1
 
-  object LegacyArrays:
-    def apply(arrays: Vector[(CellRange, Int)]): LegacyArrays =
+  object MemberArrays:
+    def apply(arrays: Vector[(CellRange, Int)]): MemberArrays =
       val sorted = arrays.sortBy(_._1.start.row.index0)
       val reach = sorted.iterator
         .map(_._1.end.row.index0)
         .scanLeft(-1)(math.max)
         .drop(1)
         .toArray
-      new LegacyArrays(sorted.map(_._1).toArray, sorted.map(_._2).toArray, reach)
+      new MemberArrays(sorted.map(_._1).toArray, sorted.map(_._2).toArray, reach)
 
   /** Tarjan's result: component per node, whether each is cyclic, and the cyclic formulas. */
   final case class Components(
@@ -620,14 +620,14 @@ private[formula] object CompactGraph:
           if nodes.whatIfInputs.contains(q) then narrowed = true
           false
         }
-    // #949: a legacy array's other cells are constants its anchor's evaluation writes, indexed by
+    // #949: an array's other cells are constants its anchor's evaluation writes, indexed by
     // row per sheet. Empty, and never consulted, in a book without such arrays.
-    val legacyBySheet: Map[Int, CompactGraph.LegacyArrays] =
-      nodes.legacyArrays
+    val arraysBySheet: Map[Int, CompactGraph.MemberArrays] =
+      nodes.memberArrays
         .groupMap(_._1)((_, range, anchor) => (range, anchor))
-        .map((s, arrays) => s -> CompactGraph.LegacyArrays(arrays))
-    def isLegacyMember(q: QualifiedRef): Boolean =
-      legacyBySheet.get(nodes.sheetOf(q.sheet)).exists { arrays =>
+        .map((s, arrays) => s -> CompactGraph.MemberArrays(arrays))
+    def isArrayMember(q: QualifiedRef): Boolean =
+      arraysBySheet.get(nodes.sheetOf(q.sheet)).exists { arrays =>
         val row = q.ref.row.index0
         val col = q.ref.col.index0
         var member = false
@@ -637,11 +637,11 @@ private[formula] object CompactGraph:
         }
         member
       }
-    // a selector cell the graph must not fold: a data-table input (above) or a legacy array's
+    // a selector cell the graph must not fold: a data-table input (above) or an array's
     // non-anchor cell, which holds last generation's element until its anchor recomputes
     val foldGuard: Option[QualifiedRef => Boolean] =
-      if legacyBySheet.isEmpty then whatIfSelector
-      else Some(q => whatIfSelector.exists(_(q)) || isLegacyMember(q))
+      if arraysBySheet.isEmpty then whatIfSelector
+      else Some(q => whatIfSelector.exists(_(q)) || isArrayMember(q))
     val f = nodes.formulaCount
 
     // ---- 1. reads of every formula -----------------------------------------------------------
@@ -684,7 +684,7 @@ private[formula] object CompactGraph:
         }
       )
 
-    // #949: a read of a legacy array's other cell that misses the anchor orders after the anchor,
+    // #949: a read of an array's other cell that misses the anchor orders after the anchor,
     // so an edit upstream of the anchor reaches it: a point read by an edge from the anchor, a range
     // read by one edge from the anchor to the range's node (once per distinct range, `rangeId`)
     var i = 0
@@ -704,10 +704,10 @@ private[formula] object CompactGraph:
           c += 1
         r += 1
       found
-    def readLegacyAnchors(s: Int, range: CellRange, rangeId: Int): Unit =
+    def readArrayAnchors(s: Int, range: CellRange, rangeId: Int): Unit =
       if rangeId < 0 || !rangesOrdered.contains(rangeId) then
         if rangeId >= 0 then rangesOrdered += rangeId
-        legacyBySheet
+        arraysBySheet
           .get(s)
           .foreach(_.foreachTouching(range.start.row.index0, range.end.row.index0) {
             (array, anchor) =>
@@ -731,7 +731,7 @@ private[formula] object CompactGraph:
       if s >= 0 then
         val id = intern(s, range)
         scratch += id
-        if legacyBySheet.nonEmpty then readLegacyAnchors(s, range, id)
+        if arraysBySheet.nonEmpty then readArrayAnchors(s, range, id)
       Set.empty
 
     while i < f do
@@ -771,7 +771,7 @@ private[formula] object CompactGraph:
                 if key >= 0L then
                   constKeys += key
                   constReaders += reader
-                if legacyBySheet.nonEmpty then readLegacyAnchors(s, CellRange(p.ref, p.ref), -1)
+                if arraysBySheet.nonEmpty then readArrayAnchors(s, CellRange(p.ref, p.ref), -1)
           }
           scratch.sortDistinct()
           var k = 0

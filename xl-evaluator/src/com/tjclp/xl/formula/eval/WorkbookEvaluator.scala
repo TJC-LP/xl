@@ -1324,7 +1324,7 @@ object WorkbookEvaluator:
       }
       val threaded = SheetEvaluator.threadComputed(sheets(idx), q.ref, outcome.value)
       val sheetValues = values.getOrElse(q.sheet, Map.empty) + (q.ref -> outcome.value)
-      // #949: a legacy array's other cells, written as the constants they are
+      // #949: an array's other cells, written as the constants they are
       val (sheet, recorded) =
         if outcome.members.isEmpty then (threaded, sheetValues)
         else
