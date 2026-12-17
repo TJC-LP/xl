@@ -1684,7 +1684,23 @@ USAGE:
 
   val copySheetCmd: Opts[CliCommand] =
     Opts.subcommand("copy-sheet", "Copy sheet to new name") {
-      (sheetNameArg, newNameArg).mapN(CliCommand.CopySheet.apply)
+      val from = Opts.option[Path]("from", "Read formatting from a template workbook").orNone
+      val asName = Opts.option[String]("as", "Name the new template sheet").orNone
+      val styles = Opts
+        .flag("styles-only", "Copy static styles and layout without cell contents or rules")
+        .orFalse
+      (sheetNameArg, newNameArg.orNone, from, asName, styles).tupled.mapValidated {
+        case (source, Some(target), None, None, false) =>
+          cats.data.Validated.valid(CliCommand.CopySheet(source, target))
+        case (source, None, Some(path), target, true) =>
+          cats.data.Validated.valid(
+            CliCommand.CopySheet(source, target.getOrElse(source), Some(path))
+          )
+        case _ =>
+          cats.data.Validated.invalidNel(
+            "Use copy-sheet NAME NEW-NAME or copy-sheet NAME --from TEMPLATE --styles-only [--as NEW-NAME]"
+          )
+      }
     }
 
   /** #952: Excel's merge rules, stated where `--help` users look for them. */
@@ -3296,7 +3312,8 @@ EXAMPLES:
                         warn,
                         mode,
                         // #952: a batch announces once its ops are known to use the default sheet
-                        announceIf(true)(sheet.map(_.name), sheetNameOpt, mode, warn)
+                        announceIf(true)(sheet.map(_.name), sheetNameOpt, mode, warn),
+                        maxSizeOpt
                       ).map(Payload.text)
             yield payload
 
@@ -3551,7 +3568,8 @@ EXAMPLES:
     io: CliIO = CliIO.system,
     warn: Warning => IO[Unit] = Diagnostics.warn(_, CliIO.system),
     mode: OutputMode = OutputMode.Text,
-    announceSheet: IO[Unit] = IO.unit
+    announceSheet: IO[Unit] = IO.unit,
+    maxSizeOpt: Option[Long] = None
   ): IO[String] = cmd match
     // Workbook commands (these are now handled in execute() before reaching here)
     case CliCommand.Sheets(action) =>
@@ -3775,7 +3793,31 @@ EXAMPLES:
         SheetCommands.moveSheet(wb, name, toIndexOpt, afterOpt, beforeOpt, _, _, _)
       )
 
-    case CliCommand.CopySheet(sourceName, targetName) =>
+    case CliCommand.CopySheet(sourceName, targetName, Some(path)) =>
+      requireOutput("copy-sheet", outputOpt, backendOpt, stream, policy) {
+        (out, config, streamed) =>
+          val limits = buildReaderConfig(maxSizeOpt)
+          val reader = MemoryGuard.excel(
+            handler = w => warn(Warning(WarningCode.READER_WARNING, w.toString)),
+            warn = warn,
+            heap = MemoryGuard.heapFor(path),
+            spill = MemoryGuard.spill,
+            streamLimits = limits
+          )
+          readWorkbook(reader, path, limits).flatMap { template =>
+            SheetCommands.copyStyles(
+              wb,
+              template,
+              sourceName,
+              targetName,
+              out,
+              config,
+              streamed,
+              warn
+            )
+          }
+      }
+    case CliCommand.CopySheet(sourceName, targetName, None) =>
       requireOutput("copy-sheet", outputOpt, backendOpt, stream, policy)(
         SheetCommands.copySheet(wb, sourceName, targetName, _, _, _)
       )
@@ -4196,9 +4238,22 @@ EXAMPLES:
     val noInput = (outOpt.nonEmpty && inPlace) || (cmd match
       case CliCommand.Batch(_, dryRun, schema) => dryRun || schema
       case _ => false)
+    // Check the final destination here. Later, the command sees only a staging path.
+    val protectTemplate = cmd match
+      case CliCommand.CopySheet(_, _, Some(path)) =>
+        outOpt.orElse(Option.when(inPlace)(file)).traverse_ { target =>
+          classifyRead(path)(IO.blocking {
+            Files.exists(target) && Files.isSameFile(path, target)
+          }).flatMap { same =>
+            IO.raiseError(
+              CliException(CliError.usage("The output would overwrite the template", None))
+            ).whenA(same)
+          }
+        }
+      case _ => IO.unit
     val operation =
       if noInput then staged(file, None)
-      else WorkbookPasswords.input(file, io, buildReaderConfig(maxSize))(staged)
+      else protectTemplate *> WorkbookPasswords.input(file, io, buildReaderConfig(maxSize))(staged)
     operation.handleErrorWith(e =>
       emit(Outcome.failed(cmd.verb, CliError.fromThrowable(e)), mode, io)
     )

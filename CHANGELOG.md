@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `copy-sheet Summary --from template.xlsx --styles-only [--as Report]` adds a blank
+  formatted sheet to another workbook. `TEMPLATE_STYLES_ONLY` reports the limits on
+  theme colors, names and rules. The two-name form still copies within a workbook
+  ([#887](https://github.com/TJC-LP/xl/issues/887)).
+
 ## [0.29.2] - 2026-12-14
 
 ### Fixed
