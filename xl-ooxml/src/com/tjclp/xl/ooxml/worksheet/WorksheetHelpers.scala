@@ -11,6 +11,7 @@ import com.tjclp.xl.sheets.{
   ColumnProperties,
   FreezePane,
   PageSetup,
+  PrintOptions,
   RangeHyperlink,
   RowProperties,
   Sheet,
@@ -1011,7 +1012,7 @@ private[ooxml] def sheetOutlineMaxes(sheet: Sheet): (Int, Int) =
 // ===== Print setup authoring (GH-259, GH-266) =====
 // PageSetup is the typed model for <pageMargins>, <pageSetup>, <headerFooter>, and the
 // sheetPr/pageSetUpPr fitToPage flag. The merge helpers below overlay the modeled fields onto any
-// preserved source XML so unmodeled attributes (paperSize, printer r:id, scaleWithDoc, ...)
+// preserved source XML so unmodeled attributes (printer r:id, scaleWithDoc, ...)
 // survive a rewrite.
 
 /** Replace or remove an unprefixed attribute on an element (deterministic for a given input). */
@@ -1039,9 +1040,53 @@ private[ooxml] def buildPageMarginsElem(pageSetup: Option[PageSetup]): Option[El
     )()
   }
 
+private def printFlag(existing: Option[Elem], name: String): Option[Boolean] =
+  existing.flatMap(_.attribute(name)).map(_.text).collect {
+    case "1" | "true" => true
+    case "0" | "false" => false
+  }
+
+private[ooxml] def parsePrintOptions(existing: Option[Elem]): PrintOptions =
+  def flag(name: String): Option[Boolean] = printFlag(existing, name)
+  PrintOptions(
+    // Both flags must permit printing. The schema default for gridLinesSet is true.
+    if flag("gridLinesSet").contains(false) then Some(false) else flag("gridLines"),
+    flag("headings"),
+    flag("horizontalCentered"),
+    flag("verticalCentered")
+  )
+
+/** Keep the source spelling (true vs 1) on untouched flags and preserve printer extensions. */
+private[ooxml] def mergePrintOptionsElem(
+  existing: Option[Elem],
+  pageSetup: Option[PageSetup]
+): Option[Elem] =
+  pageSetup match
+    case None => existing
+    case Some(ps) =>
+      val old = parsePrintOptions(existing)
+      val next = ps.printOptions
+      val flags = Seq(
+        ("gridLines", old.gridLines, next.gridLines),
+        ("headings", old.headings, next.headings),
+        ("horizontalCentered", old.horizontalCentered, next.horizontalCentered),
+        ("verticalCentered", old.verticalCentered, next.verticalCentered)
+      )
+      flags.foldLeft(existing) {
+        case (elem, (key, previous, Some(value))) if !previous.contains(value) =>
+          val base = elem.getOrElse(XmlUtil.elem("printOptions")())
+          val updated = setOrRemoveAttr(base, key, Some(if value then "1" else "0"))
+          // Only an effective change to enabled should lift a source veto. A no-op must
+          // preserve both original attributes, even gridLines="1" with gridLinesSet="0".
+          if key == "gridLines" && value && printFlag(existing, "gridLinesSet").contains(false) then
+            Some(setOrRemoveAttr(updated, "gridLinesSet", Some("1")))
+          else Some(updated)
+        case (elem, _) => elem
+      }
+
 /**
- * Merge the modeled `<pageSetup>` attributes (scale, orientation, fitToWidth, fitToHeight) into the
- * preserved element, keeping unmodeled attributes (paperSize, r:id, dpi, ...) intact.
+ * Merge the modeled `<pageSetup>` attributes into the preserved element, keeping unmodeled
+ * attributes (r:id, dpi, ...) intact.
  *
  * Default-valued fields remove their attribute (the OOXML defaults match), so parse-then-merge of
  * an untouched sheet is an identity. When nothing is preserved and every modeled field is at its
@@ -1061,7 +1106,12 @@ private[ooxml] def mergePageSetupElem(
         "fitToWidth" -> ps.fitToWidth.map(_.toString),
         "fitToHeight" -> ps.fitToHeight.map(_.toString)
       )
-      val updated = overrides.foldLeft(base) { case (e, (key, value)) =>
+      val withPaper = ps.paperSize match
+        case Some(size)
+            if !base.attribute("paperSize").flatMap(_.text.toIntOption).contains(size.code) =>
+          setOrRemoveAttr(base, "paperSize", Some(size.code.toString))
+        case _ => base
+      val updated = overrides.foldLeft(withPaper) { case (e, (key, value)) =>
         setOrRemoveAttr(e, key, value)
       }
       if existing.isEmpty && updated.attributes == Null then None else Some(updated)

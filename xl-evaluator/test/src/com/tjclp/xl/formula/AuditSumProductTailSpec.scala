@@ -31,6 +31,13 @@ class AuditSumProductTailSpec extends FunSuite:
   private def notes(formula: String, names: DefinedName*): Vector[String] =
     audit(formula, names*).sumproductTails.map(_._2)
 
+  test("GH-732: a lone whole-axis position sum reads every position") {
+    assertEquals(notes("=SUMPRODUCT(ROW(A:A))"), Vector.empty[String])
+    assertEquals(notes("=SUMPRODUCT(ROW(INDEX(A:A,0)))"), Vector.empty[String])
+    assertEquals(notes("=SUMPRODUCT(COLUMN(1:1))"), Vector.empty[String])
+    assertEquals(notes("=SUMPRODUCT((A:A=\"\")*ROW(A:A))").size, 1)
+  }
+
   test("#740: a random draw in a whole-column SUMPRODUCT gets no tail") {
     val n = notes("=SUMPRODUCT(--(A:A=\"\"),RAND()+A:A*0)")
     assertEquals(n.size, 1)
@@ -54,6 +61,47 @@ class AuditSumProductTailSpec extends FunSuite:
     val n = notes("=SUMPRODUCT(--(A:A=\"\"),--(1:1=\"\"))")
     assertEquals(n.size, 1)
     assert(n.head.contains("mixed with whole rows"), n.head)
+  }
+
+  test("#758: a whole sheet is distinct from mixed axes in blank-tail diagnostics") {
+    assertEquals(notes("=SUMPRODUCT((A:XFD=\"\")*1)"), Vector.empty[String])
+    assert(notes("=SUMPRODUCT(1/A:XFD)").exists(_.contains("#DIV/0!")))
+  }
+
+  test("#758: the audit explains why unproven whole-sheet products use the retained area") {
+    List(
+      "=SUMPRODUCT(LET(t,A:XFD*1,t/SUM(t)))",
+      """=SUMPRODUCT(CHOOSE(1+--(A:XFD=""),7,{1,2;3,4}))""",
+      """=SUMPRODUCT(CHOOSE(1+--(A:XFD=""),7,SEQUENCE(2,2)))"""
+    ).foreach { formula =>
+      val n = notes(formula)
+      assert(n.exists(_.contains("same product")), n)
+      assert(!n.exists(_.contains("whole column")), n)
+    }
+    assertEquals(notes("""=LET(factor,2,SUMPRODUCT((A:XFD="")*factor))"""), Vector.empty[String])
+  }
+
+  test("#758: the audit distinguishes an enclosing LET array from a scalar at each call") {
+    val product = """SUMPRODUCT(CHOOSE(1+--(A:XFD=""),7,x))"""
+    val array = "{1,2;3,4}"
+    List(
+      s"=LET(x,$array,$product)",
+      s"=LET(x,SEQUENCE(2,2),$product)",
+      s"=LET(source,$array,x,source,$product)",
+      s"=LET(x,$array,result,$product,result)",
+      s"=LET(x,2,LET(x,$array,$product))",
+      s"=LET(x,$array,LET(x,2,$product)+$product)"
+    ).foreach { formula =>
+      val n = notes(formula)
+      assertEquals(n.size, 1, formula)
+      assert(n.exists(_.contains("same product")), n)
+    }
+    assertEquals(notes(s"=LET(x,$array,LET(x,2,$product))"), Vector.empty[String])
+    assertEquals(notes(s"=LET(x,2,$product)"), Vector.empty[String])
+    assertEquals(notes(s"=LET(x,1+1,$product)"), Vector.empty[String])
+    assertEquals(notes(s"=LET(source,2,x,source,$product)"), Vector.empty[String])
+    assertEquals(notes("""=SUMPRODUCT(LET(x,2,(A:XFD="")*x))"""), Vector.empty[String])
+    assertEquals(notes(s"=LET(x,{2},$product)"), Vector.empty[String])
   }
 
   test("#740: a tail whose blank row is an error is noted") {

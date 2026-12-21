@@ -778,6 +778,8 @@ class ScriptingPreludeTest extends FunSuite:
     assertEquals(summary.date1904, false)
     val audit: WorkbookAudit = wb.audit
     assert(audit.isClean)
+    val unlocked: Vector[(QualifiedRef, String)] = audit.unlockedFormulas
+    assertEquals(unlocked, Vector.empty)
     assertEquals(audit.cycles, Vector.empty)
     // The bounded cross-sheet graph: layers exactly k hops away
     val graph: QualifiedGraph = QualifiedGraph.of(wb)

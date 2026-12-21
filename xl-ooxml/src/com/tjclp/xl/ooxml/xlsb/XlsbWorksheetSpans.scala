@@ -101,14 +101,38 @@ private[xlsb] object XlsbWorksheetSpans:
         to <- after(from, end)
       yield from.frameOffset -> to.endOffset
 
+  /**
+   * Saved worksheet views have their own print records. Keep both collection boundaries so
+   * insertions can precede the whole collection or follow its end, but never select a child.
+   * Biff12.fold already skips extension payloads, including any coincident boundary IDs.
+   */
+  def foldOutsideViews[A](path: String, bytes: Array[Byte], initial: A)(
+    consume: (A, Biff12.Record) => XLResult[A]
+  ): XLResult[A] =
+    // A local flag avoids allocating an additional state tuple for every worksheet cell.
+    var inViews = false
+    Biff12.fold(path, bytes, 129, 130, initial) { (state, r) =>
+      r.kind match
+        case 422 if inViews => Left(r.invalid("nested custom view collection"))
+        case 422 =>
+          inViews = true
+          consume(state, r)
+        case 425 if !inViews => Left(r.invalid("unexpected custom view collection end"))
+        case 425 =>
+          inViews = false
+          consume(state, r)
+        case 130 if inViews => Left(r.invalid("unterminated custom view collection"))
+        case _ if inViews => Right(state)
+        case _ => consume(state, r)
+    }
+
   def collect(path: String, bytes: Array[Byte]): XLResult[SheetRecords] =
     // Keeping every BrtRowHdr or scalar cell would make a view edit scale in heap with row count.
     val entries = Vector.newBuilder[Biff12.Record]
-    Biff12
-      .fold(path, bytes, 129, 130, false) { (inCells, r) =>
-        if !inCells || r.kind == 146 then entries += r
-        Right(if r.kind == 145 then true else if r.kind == 146 then false else inCells)
-      }
+    foldOutsideViews(path, bytes, false) { (inCells, r) =>
+      if !inCells || r.kind == 146 then entries += r
+      Right(if r.kind == 145 then true else if r.kind == 146 then false else inCells)
+    }
       .flatMap { _ =>
         val records = entries.result()
         // Optional trailing FRT/AC blocks precede BrtEndSheet and follow ordinary worksheet parts.

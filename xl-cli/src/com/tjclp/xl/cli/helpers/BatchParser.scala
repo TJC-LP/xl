@@ -67,7 +67,8 @@ object BatchParser:
     borderBottom: Option[String] = None,
     borderLeft: Option[String] = None,
     borderColor: Option[String] = None,
-    replace: Boolean = false
+    replace: Boolean = false,
+    indent: Option[Int] = None
   )
 
   /**
@@ -510,7 +511,7 @@ object BatchParser:
           case "style" =>
             collectStyleNumFmtWarning(objMap, idx).foreach(warnings += _)
             val range = requireString(objMap, "range", idx)
-            val props = parseStyleProps(objMap)
+            val props = parseStyleProps(objMap, idx)
             BatchOp.Style(range, props)
 
           case "merge" =>
@@ -1197,7 +1198,7 @@ object BatchParser:
       .getOrElse(throw invalid(idx, "Missing 'value' (or 'formula') field"))
 
   /** Parse style properties from JSON object. */
-  private def parseStyleProps(objMap: ObjMap): StyleProps =
+  private def parseStyleProps(objMap: ObjMap, idx: Int): StyleProps =
     StyleProps(
       bold = objMap.get("bold").flatMap(_.boolOpt).getOrElse(false),
       italic = objMap.get("italic").flatMap(_.boolOpt).getOrElse(false),
@@ -1209,6 +1210,19 @@ object BatchParser:
       align = objMap.get("align").flatMap(_.strOpt),
       valign = objMap.get("valign").flatMap(_.strOpt),
       wrap = objMap.get("wrap").flatMap(_.boolOpt).getOrElse(false),
+      indent = objMap.get("indent").map { value =>
+        value.numOpt
+          .filter(_.isValidInt)
+          .map(_.toInt)
+          .filter(StyleBuilder.validIndent)
+          .getOrElse(
+            throw invalidOp(
+              idx,
+              "style",
+              s"'indent' must be an integer from 0 to ${StyleBuilder.maxIndent}"
+            )
+          )
+      },
       numFormat = objMap.get("numFormat").flatMap(_.strOpt),
       border = objMap.get("border").flatMap(_.strOpt),
       borderTop = objMap.get("borderTop").flatMap(_.strOpt),
@@ -2253,15 +2267,13 @@ object BatchParser:
         borderColor = props.borderColor
       )
       result <- updateSheet(wb, sheetName) { sheet =>
-        if props.replace then
-          // Replace mode: apply style directly to all cells in range
-          sheet.style(range, cellStyle)
+        val restyle = StyleBuilder.styleEdit(cellStyle, props.replace, props.align, props.indent)
+        if props.replace then sheet.style(range, restyle(CellStyle.default))
         else
-          // Merge mode: merge with existing styles
+          // A batch styles an empty position from the default, as under --stream (GH-1002).
           range.cells.foldLeft(sheet) { (s, ref) =>
             val existing = s.getCellStyle(ref).getOrElse(CellStyle.default)
-            val merged = StyleBuilder.mergeStyles(existing, cellStyle)
-            s.style(ref, merged)
+            s.style(ref, restyle(existing))
           }
       }
     yield result

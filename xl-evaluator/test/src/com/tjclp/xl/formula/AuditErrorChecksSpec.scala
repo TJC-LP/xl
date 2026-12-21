@@ -5,13 +5,15 @@ import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
 import com.tjclp.xl.cells.{CellValue, FormulaKind}
 import com.tjclp.xl.formula.eval.WorkbookAudit
 import com.tjclp.xl.formula.graph.DependencyGraph.QualifiedRef
+import com.tjclp.xl.protection.{CellProtection, SheetProtection}
 import com.tjclp.xl.sheets.Sheet
+import com.tjclp.xl.styles.CellStyle
 import com.tjclp.xl.workbooks.Workbook
 import munit.FunSuite
 
 /**
- * #865: `xl audit` notes three of Excel's background error-checking rules — inconsistent formula,
- * formula omits adjacent cells, number stored as text. Each is a NOTE: the book stays clean.
+ * #865: `xl audit` notes four of Excel's background error-checking rules — inconsistent formula,
+ * formula omits adjacent cells, number stored as text, unlocked formula. The book stays clean.
  */
 class AuditErrorChecksSpec extends FunSuite:
 
@@ -26,6 +28,70 @@ class AuditErrorChecksSpec extends FunSuite:
       s.put(a1(ref), value)
     }
     WorkbookAudit.of(Workbook(Vector(sheet)))
+
+  private val unlocked = CellStyle.default.withProtection(CellProtection(locked = false))
+
+  test("#865: a formula needs both active sheet protection and an unlocked effective style") {
+    val plain = Sheet("S").put(ref"A1", f("1+1", 2)).withCellStyle(ref"A1", unlocked)
+    val disabled = plain.withProtection(SheetProtection(enabled = false))
+    assert(WorkbookAudit.of(Workbook(plain)).unlockedFormulas.isEmpty)
+    assert(WorkbookAudit.of(Workbook(disabled)).unlockedFormulas.isEmpty)
+    val locked = Sheet("S").put(ref"A1", f("1+1", 2)).withProtection(SheetProtection())
+    assert(WorkbookAudit.of(Workbook(locked)).unlockedFormulas.isEmpty)
+    val active = plain.withProtection(SheetProtection())
+    val result = WorkbookAudit.of(Workbook(active))
+    assertEquals(result.unlockedFormulas.map(_._1), Vector(q("A1")))
+    assert(result.isClean)
+  }
+
+  test("#865: respect cell, row and column precedence and keep notes scoped and in reading order") {
+    val locked = CellStyle.default.withProtection(CellProtection(locked = true))
+    val model = Sheet("S")
+      .withColumnStyle(ref"A1".col, unlocked)
+      .withRowStyle(ref"A1".row, locked)
+      .withRowStyle(ref"A2".row, unlocked)
+      .put(ref"A1", f("1+1", 2))
+      .put(ref"B1", f("2+2", 4))
+      .put(ref"A2", f("1+2", 3))
+      .put(ref"B2", f("2+3", 5))
+      .put(ref"A3", num(19))
+      .withCellStyle(ref"B1", unlocked)
+      .withCellStyle(ref"B2", locked)
+      .withProtection(SheetProtection())
+    val result = WorkbookAudit.of(Workbook(model, Sheet("Other")))
+    assertEquals(result.unlockedFormulas.map(_._1), Vector(q("B1"), q("A2")))
+    assertEquals(result.restrictTo(SheetName.unsafe("Other")).unlockedFormulas.size, 0)
+    assertEquals(result.restrictTo(SheetName.unsafe("S")).unlockedFormulas, result.unlockedFormulas)
+    assert(result.isClean)
+  }
+
+  test("#865: only new formulas inherit unlocked row or column styles") {
+    val model = Sheet("S")
+      .put(ref"C2", f("1+2", 3))
+      .put(ref"D3", f("2+2", 4))
+      .withColumnStyle(ref"C1".col, unlocked)
+      .withRowStyle(ref"A3".row, unlocked)
+      .put(ref"C4", f("3+2", 5))
+      .put(ref"E3", f("4+2", 6))
+      .put(ref"C5", num(42))
+      .withProtection(SheetProtection())
+    assertEquals(model.effectiveStyleId(ref"C2"), None)
+    assertEquals(model.effectiveStyleId(ref"D3"), None)
+    val notes = WorkbookAudit.of(Workbook(model)).unlockedFormulas
+    assertEquals(notes.map(_._1), Vector(q("E3"), q("C4")))
+  }
+
+  test("#865: a stored formula without a style uses the workbook's actual style zero") {
+    import com.tjclp.xl.styles.StyleRegistry
+    import com.tjclp.xl.styles.units.StyleId
+    val registry = StyleRegistry(Vector(unlocked), Map(unlocked.canonicalKey -> StyleId(0)))
+    val model = Sheet("S")
+      .copy(styleRegistry = registry)
+      .put(ref"A1", f("1+1", 2))
+      .withRowStyle(ref"A1".row, CellStyle.default)
+      .withProtection(SheetProtection())
+    assertEquals(WorkbookAudit.of(Workbook(model)).unlockedFormulas.map(_._1), Vector(q("A1")))
+  }
 
   // ---------------------------------------------------------------------------------------------
   // Formula omits adjacent cells

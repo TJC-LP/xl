@@ -2217,7 +2217,8 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
                   RangeArray(_, _),
                   arr => (arr.rows, arr.cols),
                   sumOfProducts(_, _, _, ctx),
-                  edges
+                  edges,
+                  ctx.bindings
                 )
 
               resolvedResult.left.map((_, false)).flatMap { resolved =>
@@ -2342,15 +2343,18 @@ trait FunctionSpecsAggregate extends FunctionSpecsBase:
               case Left(_) => true
             }
 
-            if edgeTrimmed && (draws || unboundedRead) then
-              total(sumUnder(sharedBounds(edges = false)))
-            else
-              sumUnder(bounds) match
-                case Right((sum, Some(tail))) => Right(sum + tail)
-                case Right((sum, None)) if edgeTrimmed =>
-                  sumUnder(sharedBounds(edges = false)) match
-                    case Left((err, own)) if misaligned(err, own) => Right(sum)
-                    case whole => total(whole)
-                case other => total(other)
+            // Run after sheet resolution so an unknown sheet remains an error.
+            SumProductTail.wholePositionSum(args) match
+              case Some(sum) => Right(sum)
+              case None if edgeTrimmed && (draws || unboundedRead) =>
+                total(sumUnder(sharedBounds(edges = false)))
+              case None =>
+                sumUnder(bounds) match
+                  case Right((sum, Some(tail))) => Right(sum + tail)
+                  case Right((sum, None)) if edgeTrimmed =>
+                    sumUnder(sharedBounds(edges = false)) match
+                      case Left((err, own)) if misaligned(err, own) => Right(sum)
+                      case whole => total(whole)
+                  case other => total(other)
           }
     }

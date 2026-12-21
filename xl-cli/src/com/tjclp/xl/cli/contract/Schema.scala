@@ -644,7 +644,7 @@ object Schema:
     ),
     write(
       "insert-rows",
-      "Insert rows; shifts cells and rewrites formulas",
+      "Insert rows and rewrite formulas. Copy formatting with --format-from above, below or none (default)",
       sheet = true,
       None,
       "0.10.0",
@@ -662,7 +662,7 @@ object Schema:
     ),
     write(
       "insert-cols",
-      "Insert columns; shifts cells and rewrites formulas",
+      "Insert columns and rewrite formulas. Copy formatting with --format-from left, right or none (default)",
       sheet = true,
       None,
       "0.10.0",

@@ -7,7 +7,7 @@ import org.scalacheck.Prop.*
 import com.tjclp.xl.addressing.{CellRange, SheetName}
 import com.tjclp.xl.error.XLError
 import com.tjclp.xl.macros.ref
-import com.tjclp.xl.sheets.{PageSetup, Sheet}
+import com.tjclp.xl.sheets.{PageSetup, RepeatColumns, Sheet}
 
 /**
  * GH-538: the mutation API matches defined names the way resolution does — case-insensitively
@@ -115,6 +115,26 @@ class DefinedNameMutationSpec extends ScalaCheckSuite:
     assertEquals(index.resolve("rate", Some(1)).map(_.formula), Some("0.09"))
     assertEquals(index.resolve("rate", Some(0)).map(_.formula), Some("0.08"))
     assertEquals(index.resolve("rate", None).map(_.formula), Some("0.08"))
+  }
+
+  test("GH-685: column titles participate in scoped lookup, replacement and removal") {
+    val cols = RepeatColumns.parse("B:C").fold(e => fail(e.message), identity)
+    val setup = PageSetup(repeatColumns = Some(cols))
+    val title = DefinedName(DefinedName.PrintTitles, "Model!$B:$C", Some(0))
+    val wb = Workbook(Sheet(model).withPageSetup(setup))
+    assertEquals(wb.definedNamesIn(Some(0)), Vector(DefinedName.PrintTitles))
+    assertEquals(wb.effectiveDefinedNames, Vector(title))
+    val replaced = right(wb.withDefinedName(DefinedName.PrintTitles, "Model!$1:$2", model))
+    assertEquals(replaced.effectiveDefinedNames, Vector(title.copy(formula = "Model!$1:$2")))
+    assertEquals(replaced.sheets(0).pageSetup.flatMap(_.repeatColumns), None)
+    val mixed = right(replaced.updateAt(0, _.withPageSetup(setup.copy(repeatRows = Some((2, 4))))))
+    assertEquals(
+      mixed.effectiveDefinedNames,
+      Vector(title.copy(formula = "Model!$B:$C,Model!$2:$4"))
+    )
+    val cleared = right(mixed.removeDefinedName("_XLNM.PRINT_TITLES", model))
+    assertEquals(cleared.effectiveDefinedNames, Vector.empty)
+    assertEquals(cleared.definedNamesIn(Some(0)), Vector.empty)
   }
 
   test("GH-462: an unknown scope is SheetNotFound naming the sheets, on add and on remove") {

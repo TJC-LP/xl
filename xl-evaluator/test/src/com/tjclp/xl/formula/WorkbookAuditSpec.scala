@@ -158,7 +158,8 @@ class WorkbookAuditSpec extends FunSuite:
         sheetWith(
           "S",
           "A1" -> CellValue.Error(CellError.NA),
-          "B1" -> cachedFormula("OFFSET(A1,0,0)", 0)
+          "B1" -> cachedFormula("OFFSET(A1,C1,0)", 0),
+          "B2" -> cachedFormula("OFFSET(A1,0,0)", 0)
         )
       )
     )

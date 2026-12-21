@@ -411,10 +411,8 @@ final case class Sheet(
           .map(DataValidation.Preserved.apply)
     }
 
-    // Print setup (GH-429): the print area shifts on both axes; the repeat-row span only on the
-    // row axis (via the same shiftSpan clamp, 1-based <-> 0-based at the boundary). A collapsed
-    // area/span clears its field — a documented divergence from Excel's #REF!-name (the model
-    // has no error state for print names).
+    // Print setup (GH-429, GH-685): only the title span on the edited axis moves. A collapsed
+    // span clears that component, leaving the other title intact. The model has no #REF! state.
     val newPageSetup = pageSetup.map { ps =>
       ps.copy(
         printArea = ps.printArea.flatMap(shiftRangeOnAxis),
@@ -426,6 +424,24 @@ final case class Sheet(
                 .shiftSpan(s - 1, e - 1, at, count, deleting, Row.MaxIndex0)
                 .map((ns, ne) => (ns + 1, ne + 1))
             )
+        ,
+        repeatColumns =
+          if rowAxis then ps.repeatColumns
+          else
+            ps.repeatColumns.flatMap { span =>
+              Sheet
+                .shiftSpan(
+                  span.start.index0,
+                  span.end.index0,
+                  at,
+                  count,
+                  deleting,
+                  Column.MaxIndex0
+                )
+                .flatMap((a, b) =>
+                  RepeatColumns.from(ColSpan(Column.from0(a), Column.from0(b))).toOption
+                )
+            }
       )
     }
 

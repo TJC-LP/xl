@@ -92,3 +92,4 @@ the error code alone. Warnings are `Warning[<CODE>]: <message>` lines on stderr 
 | `INTERSECTION_SAMPLED` |
 | `ADDIN_CACHE_KEPT` |
 | `NO_CHANGE` |
+| `TEMPLATE_STYLES_ONLY` |
