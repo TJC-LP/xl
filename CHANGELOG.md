@@ -44,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The evaluator now selects which formula results CLI edits save and report
   ([#587](https://github.com/TJC-LP/xl/issues/587)). Changes to names and cell formatting
   still refresh their readers and dependents while preserving unrelated cached values.
+- Derived formula evaluators share their inherited settings. Defined names and referenced
+  formulas still establish their own scope ([#734](https://github.com/TJC-LP/xl/issues/734)).
 
 ### Fixed
 
