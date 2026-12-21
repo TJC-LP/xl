@@ -6,15 +6,16 @@ import com.tjclp.xl.context.SourceContext
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.ooxml.ContentTypes
 import com.tjclp.xl.ooxml.xlsb.{XlsbCellTable, XlsbFormulaTables, XlsbRemovedNames}
-import com.tjclp.xl.workbooks.{DefinedNameIndex, Workbook}
+import com.tjclp.xl.workbooks.{DefinedName, DefinedNameIndex, Workbook}
 
 /** Compact the source name table before encoding new or changed formulas against its ordinals. */
 private[io] object XlsbRemovalParts:
   def plan(
     pkg: XlsbImport.Package,
     ctx: SourceContext,
-    before: Workbook,
-    after: Workbook
+    beforeNames: Vector[DefinedName],
+    after: Workbook,
+    afterNames: Vector[DefinedName]
   ): XLResult[Map[String, Array[Byte]]] = boundary:
     def ok[A](r: XLResult[A]): A = r.fold(e => break(Left(e)), identity)
     val catalog = ok(pkg.catalog(model = true))
@@ -22,8 +23,8 @@ private[io] object XlsbRemovalParts:
       .flatMap((s, i) => ctx.sheetPathMapping.get(s.name).map(_ -> i))
       .toMap
     def key(n: String, tab: Option[Int]) = DefinedNameIndex.caseKey(n) -> tab
-    val previous = before.metadata.definedNames.map(n => key(n.name, n.localSheetId)).toSet
-    val keep = after.metadata.definedNames.map(n => key(n.name, n.localSheetId)).toSet
+    val previous = beforeNames.map(n => key(n.name, n.localSheetId)).toSet
+    val keep = afterNames.map(n => key(n.name, n.localSheetId)).toSet
     def deletedName(name: XlsbFormulaTables.Name): Boolean = name.scope match
       case -1 => previous(key(name.name, None)) && !keep(key(name.name, None))
       case scope =>

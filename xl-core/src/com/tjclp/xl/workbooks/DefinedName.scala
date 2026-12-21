@@ -77,8 +77,8 @@ object DefinedName:
   val PrintArea: String = "_xlnm.Print_Area"
 
   /**
-   * Excel's name for a sheet's repeated print titles: sheet-scoped; a pure row span is lifted into
-   * `PageSetup.repeatRows` on read, column titles stay in the table verbatim.
+   * Excel's sheet-local name for repeated rows and columns. A modelable name lifts into
+   * `PageSetup.repeatRows` and `PageSetup.repeatColumns` on read.
    */
   val PrintTitles: String = "_xlnm.Print_Titles"
 
@@ -104,13 +104,21 @@ object DefinedName:
    * The sheet-scoped print names each sheet's PageSetup denotes (GH-259), in sheet order and, per
    * sheet, Print_Area before Print_Titles; `localSheetId` is the sheet's position.
    */
-  private[xl] def fromPageSetups(sheets: Vector[Sheet]): Vector[DefinedName] =
+  private[xl] def fromPageSetups(
+    sheets: Vector[Sheet],
+    includeAreas: Boolean
+  ): Vector[DefinedName] =
     sheets.zipWithIndex.flatMap { (sheet, idx) =>
-      val area = sheet.pageSetup.flatMap(_.printArea).map { range =>
+      val area = sheet.pageSetup.filter(_ => includeAreas).flatMap(_.printArea).map { range =>
         DefinedName(PrintArea, printAreaFormula(sheet.name, range), localSheetId = Some(idx))
       }
-      val titles = sheet.pageSetup.flatMap(_.repeatRows).map { rows =>
-        DefinedName(PrintTitles, printTitlesFormula(sheet.name, rows), localSheetId = Some(idx))
+      val titles = sheet.pageSetup.filter(_.hasPrintTitles).map { setup =>
+        val columns = setup.repeatColumns.map { span =>
+          s"${SheetName.quoteForFormula(sheet.name.value)}!$$${span.start.toLetter}:$$${span.end.toLetter}"
+        }
+        val rows = setup.repeatRows.map(printTitlesFormula(sheet.name, _))
+        val formula = (columns.toList ++ rows.toList).mkString(",")
+        DefinedName(PrintTitles, formula, localSheetId = Some(idx))
       }
       area.toList ++ titles.toList
     }

@@ -61,7 +61,9 @@ class XlsbSheetLayoutSpec extends FunSuite:
         HeaderFooter(oddHeader = Some("&Ltitle"), firstFooter = Some("&P"), differentFirst = true)
       ),
       Some(PageMargins.default),
-      fitToPage = Some(true)
+      fitToPage = Some(true),
+      paperSize = Some(PaperSize.A4),
+      printOptions = PrintOptions(Some(true), Some(false), Some(false), Some(true))
     )
     val view = SheetView(
       false,

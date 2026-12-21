@@ -467,13 +467,18 @@ private[io] object XlsbPackageEdits:
         maxUncompressedSize = binary.maxUncompressedSize,
         maxEntryCount = binary.maxEntryCount
       )
+      // Titles live on PageSetup, including when only one of the two spans changed.
+      val originalNames = original.namesWithPrintSettings(includeAreas = false)
+      val requestedNames = workbook.namesWithPrintSettings(includeAreas = false)
       val mayRemoveNames = original.sheets.map(_.name) != workbook.sheets.map(_.name) ||
-        original.metadata.definedNames != workbook.metadata.definedNames
+        originalNames != requestedNames
       val compact =
         if !mayRemoveNames then Right(())
         else
           XlsbImport
-            .withPackage(temp, config)(pkg => XlsbRemovalParts.plan(pkg, ctx, original, workbook))
+            .withPackage(temp, config)(pkg =>
+              XlsbRemovalParts.plan(pkg, ctx, originalNames, workbook, requestedNames)
+            )
             .map { changes =>
               if changes.nonEmpty then writeParts(temp, changes, Set.empty)
             }
@@ -530,7 +535,7 @@ private[io] object XlsbPackageEdits:
           modelPos = directory.worksheets.zipWithIndex
             .flatMap((w, i) => w.source.map(sourceTabs(_).ref.name -> i))
             .toMap
-          expectedNames = axis.fold(original.metadata.definedNames)(_.definedNames).flatMap { n =>
+          expectedNames = axis.fold(originalNames)(_.definedNames).flatMap { n =>
             n.localSheetId match
               case None => Some(n)
               case Some(i) =>
@@ -539,7 +544,6 @@ private[io] object XlsbPackageEdits:
                   .flatMap(s => modelPos.get(s.name))
                   .map(j => n.copy(localSheetId = Some(j)))
           }
-          requestedNames = workbook.metadata.definedNames
           namesChanged = expectedNames != requestedNames && !(axis.nonEmpty &&
             XlsbAxisProjection.sameNames(
               expectedNames,
