@@ -50,12 +50,18 @@ private[eval] final class RecalcGraph private (graph: CompactGraph, counters: Re
    * [[orderedDependents]] as a blocking walk (#949): what a failure or a cycle at `seeds` blocks. A
    * reader of a multi-cell array's other cell is not reached through the array's anchor, since a
    * blocked or failed anchor writes none of its cells and the reader reads the saved value. Readers
-   * of the anchor cell itself are reached as before.
+   * of the anchor cell itself are reached as before. At finalization, follow member edges only from
+   * anchors that actually wrote members in this pass, including in a chain of spills.
    */
-  def valueDependents(seeds: Set[QualifiedRef], skip: Set[QualifiedRef]): Set[QualifiedRef] =
+  def valueDependents(
+    seeds: Set[QualifiedRef],
+    skip: Set[QualifiedRef],
+    writtenArrays: Set[QualifiedRef] = Set.empty
+  ): Set[QualifiedRef] =
     if seeds.isEmpty then Set.empty
     else
-      val reach = graph.reach(ids(seeds), ids(skip), valueOnly = true)
+      val reach =
+        graph.reach(ids(seeds), ids(skip), valueOnly = true, writtenArrays = ids(writtenArrays))
       counters.add(RecalcCounters.Counter.GraphWork, reach.work)
       refs(reach.formulas)
 

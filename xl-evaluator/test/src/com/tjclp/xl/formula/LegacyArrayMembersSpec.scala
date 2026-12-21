@@ -213,6 +213,21 @@ class LegacyArrayMembersSpec extends FunSuite:
     assertEquals(touching(11, 12), Set.empty[Int])
   }
 
+  test("#737: one tall spill does not force a scan of every earlier short spill") {
+    val n = 4096
+    val tall = CellRange(ref"H1", ARef.from0(7, n))
+    val short =
+      Vector.tabulate(n)(i => (CellRange(ARef.from0(1, i + 1), ARef.from0(3, i + 1)), i + 1))
+    val arrays = graph.CompactGraph.MemberArrays((tall, 0) +: short)
+    val work = (1 to n).map { row =>
+      val found = Vector.newBuilder[Int]
+      val visits = arrays.foreachTouching(row, row)((_, id) => found += id)
+      assertEquals(found.result(), Vector(row, 0))
+      visits
+    }.sum
+    assert(work < n * 64, s"$work nodes visited for $n point reads")
+  }
+
   test("whole-column readers over many arrays: edges stay linear, readers see the new cells") {
     // n arrays {=A_r*2} over B_r:C_r (C_r a saved 0) and n readers D_r = SUM(C:C)+r. One ordering
     // edge per array into the C:C range node, not one per (reader, array) pair
@@ -425,6 +440,58 @@ class LegacyArrayMembersSpec extends FunSuite:
       assertEquals(result.errors, Vector.empty)
       assertEquals(value(result.workbook, ref"A1"), Some(num(7)))
     }
+  }
+
+  test("#737: a resized spill leaves readers of the saved member valid after a failure") {
+    val kind = FormulaKind.dynamicArray(CellRange(ref"B2", ref"B3"))
+    val input = Sheet(S)
+      .put(ref"A1", num(10))
+      .put(ref"A2", num(30))
+      .put(ref"A3", num(55))
+      .put(ref"U1", CellValue.Formula("A1:A2+", Some(num(0))))
+      .put(ref"B2", CellValue.Formula("IFERROR(U1,0)+A1:A3", Some(num(10)), kind))
+      .put(ref"B3", num(40))
+      .put(ref"C1", CellValue.Formula("B3+1", Some(num(41))))
+      .put(ref"C2", CellValue.Formula("SUM(B3:B4)", Some(num(40))))
+    val wb = Workbook(Vector(input))
+    val edited = wb.recalculateAfterEdit(S, Set(ref"A2"), RecalcOptions())
+    List(wb.recalculate(), wb.recalculateParallel(2), edited).foreach { result =>
+      assertEquals(result.errors.map(_.ref).toSet, Set(ref"U1", ref"B2"))
+      assertEquals(value(result.workbook, ref"B3"), Some(num(40)))
+      assertEquals(value(result.workbook, ref"C1"), Some(num(41)))
+      assertEquals(value(result.workbook, ref"C2"), Some(num(40)))
+    }
+  }
+
+  test("#737: rollback follows a written member but stops at the next unrefreshed spill") {
+    val input = Sheet(S)
+      .put(ref"A1", num(10))
+      .put(ref"A2", num(30))
+      .put(ref"U1", CellValue.Formula("A1:A2+", Some(num(0))))
+      .put(
+        ref"B2",
+        CellValue.Formula(
+          "IFERROR(U1,0)+A1:A2",
+          Some(num(10)),
+          FormulaKind.dynamicArray(CellRange(ref"B2", ref"B3"))
+        )
+      )
+      .put(ref"B3", num(40))
+      .put(
+        ref"D2",
+        CellValue.Formula(
+          "B3+SEQUENCE(3)",
+          Some(num(41)),
+          FormulaKind.dynamicArray(CellRange(ref"D2", ref"D3"))
+        )
+      )
+      .put(ref"D3", num(42))
+      .put(ref"E1", CellValue.Formula("D3+1", Some(num(43))))
+    val result = Workbook(Vector(input)).recalculate()
+    assertEquals(result.errors.map(_.ref).toSet, Set(ref"U1", ref"B2", ref"D2"))
+    assertEquals(value(result.workbook, ref"B3"), Some(num(40)))
+    assertEquals(value(result.workbook, ref"D3"), Some(num(42)))
+    assertEquals(value(result.workbook, ref"E1"), Some(num(43)))
   }
 
   test("#737: a dynamic spill invalidated by an upstream failure keeps its old children") {

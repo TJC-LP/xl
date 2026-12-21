@@ -64,7 +64,7 @@ private[formula] final class CompactGraph private (
    * #949: edges (packed `src << 32 | dst`) that only order a reader of an array's other cell after
    * the array's anchor: anchor to reader for a point read, anchor to the range node for a range
    * read. The reader reads the cell's saved value when the anchor fails, so a failure walk
-   * ([[reach]] with `valueOnly`) does not follow them.
+   * ([[reach]] with `valueOnly`) follows them only for anchors that wrote members.
    */
   orderingOnly: CompactGraph.SortedLongs,
   /**
@@ -161,10 +161,15 @@ private[formula] final class CompactGraph private (
   /**
    * Every formula reachable from `seeds` (formula ids) along the edges, the seeds excluded, never
    * entering a formula of `skip`. The legacy `qualifiedTransitiveDependents` over formula edges.
-   * With `valueOnly`, the ordering-only edges ([[orderingOnly]]) are not followed.
+   * With `valueOnly`, only anchors in `writtenArrays` propagate failure to member readers.
    */
   @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-  def reach(seeds: BitSet, skip: BitSet, valueOnly: Boolean = false): Reach =
+  def reach(
+    seeds: BitSet,
+    skip: BitSet,
+    valueOnly: Boolean = false,
+    writtenArrays: BitSet = BitSet.empty
+  ): Reach =
     val filtered = valueOnly && orderingOnly.nonEmpty
     val n = nodeCount
     val f = formulaCount
@@ -183,13 +188,14 @@ private[formula] final class CompactGraph private (
     while head < tail do
       val u = queue(head)
       head += 1
+      val skipMembers = filtered && u < f && !writtenArrays.contains(u)
       var e = succOff(u)
       val end = succOff(u + 1)
       while e < end do
         val s = succDst(e)
         work += 1
         if !visited(s) && !(s < f && skip.contains(s)) &&
-          !(filtered && u < f && orderingOnly.contains((u.toLong << 32) | s.toLong))
+          !(skipMembers && orderingOnly.contains((u.toLong << 32) | s.toLong))
         then
           visited(s) = true
           queue(tail) = s
@@ -524,38 +530,49 @@ private[formula] object CompactGraph:
       new SortedLongs(java.util.Arrays.copyOf(values, n))
 
   /**
-   * #949: one sheet's multi-cell arrays (range, anchor id), sorted by first row, with the running
-   * maximum of their last rows, so the arrays touching a band of rows are found by a binary search
-   * and a backward scan that stops once no earlier array reaches the band.
+   * #949, #737: a balanced interval tree over one sheet's arrays, in first-row order. The midpoint
+   * of each slice stores its subtree's last row. One tall spill cannot keep unrelated subtrees in
+   * the search for a member of a later spill.
    */
   final class MemberArrays private (
     ranges: Array[CellRange],
     anchors: Array[Int],
-    reach: Array[Int]
+    lastRow: Array[Int]
   ):
-    /** `f(range, anchor)` for each array with a row in `[row0, row1]`. */
-    @SuppressWarnings(Array("org.wartremover.warts.Var", "org.wartremover.warts.While"))
-    def foreachTouching(row0: Int, row1: Int)(f: (CellRange, Int) => Unit): Unit =
-      // the last array starting at or above row1
-      var lo = 0
-      var hi = ranges.length
-      while lo < hi do
-        val mid = (lo + hi) >>> 1
-        if ranges(mid).start.row.index0 <= row1 then lo = mid + 1 else hi = mid
-      var k = lo - 1
-      while k >= 0 && reach(k) >= row0 do
-        if ranges(k).end.row.index0 >= row0 then f(ranges(k), anchors(k))
-        k -= 1
+    /**
+     * Visit arrays touching the row band in reverse start order. Return nodes examined for tests.
+     */
+    def foreachTouching(row0: Int, row1: Int)(f: (CellRange, Int) => Unit): Int =
+      def visit(lo: Int, hi: Int): Int =
+        if lo >= hi then 0
+        else
+          val mid = (lo + hi) >>> 1
+          if lastRow(mid) < row0 || ranges(lo).start.row.index0 > row1 then 1
+          else
+            val range = ranges(mid)
+            val right =
+              if range.start.row.index0 > row1 then 0
+              else
+                val work = visit(mid + 1, hi)
+                if range.end.row.index0 >= row0 then f(range, anchors(mid))
+                work
+            1 + right + visit(lo, mid)
+      visit(0, ranges.length)
 
   object MemberArrays:
     def apply(arrays: Vector[(CellRange, Int)]): MemberArrays =
       val sorted = arrays.sortBy(_._1.start.row.index0)
-      val reach = sorted.iterator
-        .map(_._1.end.row.index0)
-        .scanLeft(-1)(math.max)
-        .drop(1)
-        .toArray
-      new MemberArrays(sorted.map(_._1).toArray, sorted.map(_._2).toArray, reach)
+      val ranges = sorted.map(_._1).toArray
+      val lastRow = new Array[Int](ranges.length)
+      def build(lo: Int, hi: Int): Int =
+        if lo >= hi then -1
+        else
+          val mid = (lo + hi) >>> 1
+          val below = math.max(build(lo, mid), build(mid + 1, hi))
+          lastRow(mid) = math.max(ranges(mid).end.row.index0, below)
+          lastRow(mid)
+      val _ = build(0, ranges.length)
+      new MemberArrays(ranges, sorted.map(_._2).toArray, lastRow)
 
   /** Tarjan's result: component per node, whether each is cyclic, and the cyclic formulas. */
   final case class Components(
