@@ -18,6 +18,7 @@ import com.tjclp.xl.ooxml.worksheet.{
   mergeHeaderFooterElem,
   mergeAutoFilterElem,
   mergePageSetupElem,
+  mergePrintOptionsElem,
   mergeSheetFormatPrElem,
   mergeSheetPrElem,
   remappedStyleAttr
@@ -129,6 +130,7 @@ object DirectSaxEmitter:
       buildHyperlinksElem(collectHyperlinks(sheet)).foreach(writer.writeElem)
 
       // Print setup (GH-259/GH-266) — AFTER sheetData/mergeCells, before drawings
+      mergePrintOptionsElem(None, sheet.pageSetup).foreach(writer.writeElem)
       buildPageMarginsElem(sheet.pageSetup).foreach(writer.writeElem)
       mergePageSetupElem(None, sheet.pageSetup).foreach(writer.writeElem)
       mergeHeaderFooterElem(None, sheet.pageSetup).foreach(writer.writeElem)

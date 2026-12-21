@@ -1,6 +1,10 @@
 package com.tjclp.xl.sheets
 
-import com.tjclp.xl.addressing.{CellRange, Row}
+import scala.annotation.{experimental, unroll}
+
+import com.tjclp.xl.addressing.{CellRange, Column, Row}
+import com.tjclp.xl.error.{XLError, XLResult}
+import com.tjclp.xl.ops.ColSpan
 
 /**
  * Print header/footer text for a sheet, serialized to the worksheet's `<headerFooter>` element.
@@ -75,11 +79,54 @@ final case class PageMargins(
 object PageMargins:
   val default: PageMargins = PageMargins()
 
+/** Common Excel paper IDs. Other printer-specific codes stay in the source worksheet. */
+enum PaperSize(val code: Int) derives CanEqual:
+  case Letter extends PaperSize(1)
+  case Tabloid extends PaperSize(3)
+  case Ledger extends PaperSize(4)
+  case Legal extends PaperSize(5)
+  case Executive extends PaperSize(7)
+  case A3 extends PaperSize(8)
+  case A4 extends PaperSize(9)
+  case A5 extends PaperSize(11)
+
+object PaperSize:
+  def fromCode(code: Int): Option[PaperSize] = values.find(_.code == code)
+
+/**
+ * Printed worksheet options, independent of the on-screen SheetView. An unspecified option
+ * preserves its source attribute. Use Some(false) to turn a setting off.
+ */
+final case class PrintOptions(
+  gridLines: Option[Boolean] = None,
+  headings: Option[Boolean] = None,
+  horizontalCentered: Option[Boolean] = None,
+  verticalCentered: Option[Boolean] = None
+)
+
+/** A checked, inclusive column span repeated at the left of each printed page. */
+opaque type RepeatColumns <: ColSpan = ColSpan
+
+object RepeatColumns:
+  /** Check programmatically constructed spans too: Column.from0 accepts off-grid indices. */
+  def from(span: ColSpan): XLResult[RepeatColumns] =
+    Either.cond(
+      span.start.index0 >= 0 && span.start.index0 <= span.end.index0 && span.end.index0 <= Column.MaxIndex0,
+      span,
+      XLError.InvalidReference("Repeated columns must form a span within A:XFD")
+    )
+
+  /** Parse a single column or a span, e.g. `A` or `B:D`. */
+  def parse(text: String): XLResult[RepeatColumns] =
+    // Bound the letters before numeric conversion and accept only whole-column syntax.
+    if text.trim.matches("[A-Za-z]{1,3}(:[A-Za-z]{1,3})?") then ColSpan.parse(text).flatMap(from)
+    else Left(XLError.InvalidReference("Expected a column or a column span such as A:B"))
+
 /**
  * Page setup settings for printing/PDF export.
  *
  * Scale/orientation/fit map to the worksheet's `<pageSetup>` element, margins to `<pageMargins>`,
- * header/footer to `<headerFooter>`. Print area and repeat rows are serialized as sheet-scoped
+ * header/footer to `<headerFooter>`. Print area and repeat titles are serialized as sheet-scoped
  * workbook defined names (`_xlnm.Print_Area` / `_xlnm.Print_Titles`).
  *
  * @param scale
@@ -106,6 +153,13 @@ object PageMargins:
  *   forces the flag even without fitTo* fields; Some(false) actively strips it from preserved
  *   sheetPr XML (the only way to CLEAR a flag that arrived with the file). An explicit value wins
  *   over the fitToWidth/fitToHeight derivation.
+ * @param paperSize
+ *   Printer paper size. None leaves the original printer selection unchanged.
+ * @param printOptions
+ *   Printed gridlines, headings and centering. Omitted settings preserve existing values.
+ * @param repeatColumns
+ *   Columns to repeat at the left of every printed page. Together with repeatRows they form one
+ *   sheet-local `_xlnm.Print_Titles` name.
  */
 final case class PageSetup(
   scale: Int = 100,
@@ -116,8 +170,13 @@ final case class PageSetup(
   margins: Option[PageMargins] = None,
   printArea: Option[CellRange] = None,
   repeatRows: Option[(Int, Int)] = None,
-  fitToPage: Option[Boolean] = None
+  fitToPage: Option[Boolean] = None,
+  @experimental @unroll paperSize: Option[PaperSize] = None,
+  @experimental @unroll printOptions: PrintOptions = PrintOptions(),
+  @experimental @unroll repeatColumns: Option[RepeatColumns] = None
 ):
+  private[xl] def hasPrintTitles: Boolean = repeatRows.isDefined || repeatColumns.isDefined
+
   require(scale >= 10 && scale <= 400, s"Scale must be 10-400, got: $scale")
   require(
     orientation.forall(o => o == "portrait" || o == "landscape"),

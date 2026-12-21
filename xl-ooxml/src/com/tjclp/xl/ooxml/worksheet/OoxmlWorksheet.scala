@@ -652,7 +652,7 @@ object OoxmlWorksheet extends com.tjclp.xl.ooxml.XmlReadable[OoxmlWorksheet]:
           generatedCols,
           condFmt.getOrElse(preserved.conditionalFormatting), // GH-136: planned slot wins
           dataValidations.getOrElse(preserved.dataValidations), // GH-375: planned slot wins
-          preserved.printOptions,
+          mergePrintOptionsElem(preserved.printOptions, sheet.pageSetup),
           preserved.rowBreaks,
           preserved.colBreaks,
           preserved.customPropertiesWs,
@@ -705,6 +705,7 @@ object OoxmlWorksheet extends com.tjclp.xl.ooxml.XmlReadable[OoxmlWorksheet]:
           cols = generatedCols,
           conditionalFormatting = condFmt.getOrElse(Seq.empty), // GH-136: fresh workbooks get cf
           dataValidations = dataValidations.flatten, // GH-375: fresh workbooks get validations
+          printOptions = mergePrintOptionsElem(None, sheet.pageSetup),
           pageMargins = buildPageMarginsElem(sheet.pageSetup),
           pageSetup = mergePageSetupElem(None, sheet.pageSetup),
           headerFooter = mergeHeaderFooterElem(None, sheet.pageSetup),

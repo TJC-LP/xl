@@ -56,7 +56,7 @@ private[io] object XlsbAxisProjection:
    * unequal.
    */
   def sameNames(a: Vector[DefinedName], b: Vector[DefinedName], sheets: Vector[String]): Boolean =
-    def normalized(text: String): String =
+    def normalized(text: String, requested: String): String =
       if !text.contains("!#REF!") then text
       else
         val qualifiers = sheets
@@ -78,12 +78,34 @@ private[io] object XlsbAxisProjection:
                 qualifiers.find(q => text.regionMatches(true, i, q, 0, q.length))
               else None
             token match
-              case Some(q) => out ++= "#REF!"; i += q.length
+              case Some(q) =>
+                // An existing error may retain its qualifier next to a newly deleted reference.
+                // Drop only the qualifier missing at this position in the requested expression.
+                if requested.startsWith("#REF!", out.length) then out ++= "#REF!"
+                else out ++= text.substring(i, i + q.length)
+                i += q.length
               case None => out += ch; i += 1
         out.toString
     a.size == b.size && a.zip(b).forall { (x, y) =>
-      x.copy(formula = y.formula) == y && normalized(x.formula) == normalized(y.formula)
+      // The text shifter may have dropped the native sheet qualifier. An explicit
+      // change to a different sheet (Other!#REF!) must reach the writer.
+      x == y || (x.copy(formula = y.formula) == y && normalized(x.formula, y.formula) == y.formula)
     }
+
+  /**
+   * Compare the projected BrtName table in the same form as a preserving read (#685). Lift only
+   * modelable titles and derive them in sheet order, columns before rows. Keep the order of
+   * ordinary names. Start with empty tabs so an edited PageSetup cannot mask an edit.
+   */
+  private def modelNames(names: Vector[DefinedName], sheets: Vector[Sheet]): Vector[DefinedName] =
+    if !names.exists(n => DefinedName.sameName(n.name, DefinedName.PrintTitles)) then names
+    else
+      val (tabs, rest) = com.tjclp.xl.ooxml.PrintNames.extract(
+        sheets.map(s => Sheet(s.name)),
+        names,
+        includeAreas = false
+      )
+      rest ++ DefinedName.fromPageSetups(tabs, includeAreas = false)
 
   private final case class Step(
     edit: XlsbFormulaGridEdit.Edit,
@@ -253,7 +275,7 @@ private[io] object XlsbAxisProjection:
         named <- decodedBook.tables
           .copy(linked = c.book.tables.linked)
           .definitions(decodedBook.tabs, data.externalTabs, afterTables)
-        parsedNames = c.positions.namesToModel(named)
+        parsedNames = modelNames(c.positions.namesToModel(named), binary.baseline.sheets)
         sourceSheets = binary.baseline.sheets.map(s => s.name -> s).toMap
         projected <- c.tabs.filter(t => t.kind.isEmpty || t.kind.exists(_.isMacro)).flatTraverse {
           slot =>
