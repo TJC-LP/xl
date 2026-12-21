@@ -489,11 +489,9 @@ class DependentRecalculationSpec extends FunSuite:
     assertEquals(clock.nowCalls.get(), 1)
   }
 
-  // ===== GH-301: OFFSET cells are always-dirty in targeted recalculation (INDIRECT parity) =====
+  // ===== GH-301, #792: OFFSET refreshes on edits to its target =====
 
-  test("GH-301: editing the dynamic target refreshes OFFSET (no static edge exists)") {
-    // B1=OFFSET(C1,1,0) reads C2; the static graph only has the C1 anchor edge, so an
-    // edit to C2 is invisible without the always-dirty marking.
+  test("GH-301: editing the shifted target refreshes OFFSET") {
     val sheet = sheetWith(
       ref"C1" -> CellValue.Number(BigDecimal(1)),
       ref"C2" -> CellValue.Number(BigDecimal(5)),
@@ -508,7 +506,7 @@ class DependentRecalculationSpec extends FunSuite:
     )
   }
 
-  test("GH-301: dependents of an OFFSET cell refresh when the dynamic target changes") {
+  test("GH-301: dependents of an OFFSET cell refresh when the shifted target changes") {
     val sheet = sheetWith(
       ref"C1" -> CellValue.Number(BigDecimal(1)),
       ref"C2" -> CellValue.Number(BigDecimal(5)),
@@ -525,7 +523,7 @@ class DependentRecalculationSpec extends FunSuite:
   }
 
   test("GH-301: SUM(OFFSET(...)) window refreshes when a window cell changes") {
-    // SUM over OFFSET(C1,0,0,3,1) = C1:C3; editing C3 must refresh despite no static edge.
+    // SUM over OFFSET(C1,0,0,3,1) = C1:C3, including its last cell.
     val sheet = sheetWith(
       ref"C1" -> CellValue.Number(BigDecimal(1)),
       ref"C2" -> CellValue.Number(BigDecimal(2)),

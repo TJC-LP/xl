@@ -167,6 +167,47 @@ class ErrorContractSpec extends CatsEffectSuite:
     }
   }
 
+  test("GH-584: reject a missing destination before opening the input workbook") {
+    val missing = file("missing-output-precedence.xlsx")
+    for
+      put <- CliHarness.run("-f", missing, "put", "A1", "42")
+      hide <- CliHarness.run("-f", file("corrupt.xlsx"), "sheets", "hide", "Data")
+      json <- CliHarness.run("--json", "--stream", "-f", missing, "put", "A1", "42")
+    yield
+      assertFailure(
+        put,
+        2,
+        "put requires -o <out.xlsx> (or -i to modify in place)",
+        "OUTPUT_REQUIRED"
+      )
+      assertFailure(
+        hide,
+        2,
+        "sheets hide requires -o <out.xlsx> (or -i to modify in place)",
+        "OUTPUT_REQUIRED"
+      )
+      assertEquals(json.exit, 2, json.stdout)
+      val envelope = ujson.read(json.stdout)
+      assertEquals(envelope("error")("code").str, "OUTPUT_REQUIRED")
+      assertEquals(envelope("verb").str, "put")
+      assertEquals(envelope("warnings").arr.size, 0)
+  }
+
+  test("GH-584: a batch write needs a destination, inspection modes do not") {
+    val missing = file("missing-batch-precedence.xlsx")
+    val args = List("--json", "-f", missing, "batch", "-")
+    val ops = """[{"op":"put","ref":"A1","value":42}]"""
+    for
+      write <- CliHarness.run(args, ops)
+      dry <- CliHarness.run(args :+ "--dry-run", ops)
+      schema <- CliHarness.run(args :+ "--schema", "")
+    yield
+      assertEquals(write.exit, 2, write.stdout)
+      assertEquals(ujson.read(write.stdout)("error")("code").str, "OUTPUT_REQUIRED")
+      assertEquals(dry.exit, 0, dry.stdout)
+      assertEquals(schema.exit, 0, schema.stdout)
+  }
+
   test("-i with -o exits 2 (usage) and touches nothing") {
     val input = fixtures().resolve("inplace.xlsx")
     for

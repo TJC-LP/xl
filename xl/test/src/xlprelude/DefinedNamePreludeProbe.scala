@@ -32,6 +32,19 @@ class DefinedNamePreludeProbe extends FunSuite:
     assert(dn.matches("REVENUE", None))
     assert(!dn.matches("REVENUE", Some(0)))
 
+  test("GH-685: checked print columns and legacy PageSetup calls work from a script"):
+    import com.tjclp.xl.sheets.{PageSetup, RepeatColumns}
+
+    val columns: RepeatColumns = RepeatColumns.parse("A:B").unsafe
+    val old = PageSetup(100, None, None, None, None, None, None, Some((1, 2)), None)
+    val updated = old.copy(repeatColumns = Some(columns))
+    assertEquals(columns.start.toLetter, "A")
+    assertEquals(columns.end.toLetter, "B")
+    assertEquals(
+      Workbook(Sheet(Data).withPageSetup(updated)).effectiveDefinedNames,
+      Vector(DefinedName(DefinedName.PrintTitles, "Data!$A:$B,Data!$1:$2", Some(0)))
+    )
+
   test("Workbook.withDefinedName in both scopes, read back as Vector[DefinedName]"):
     val global = book.withDefinedName("Revenue", "Data!$A$1:$A$2")
     val names: Vector[DefinedName] = global.metadata.definedNames

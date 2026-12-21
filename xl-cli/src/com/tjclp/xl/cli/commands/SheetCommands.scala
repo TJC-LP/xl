@@ -314,6 +314,41 @@ object SheetCommands:
       position = s"to position $clampedIdx"
     yield s"Moved: $name $position\n${Format.saveSuffix(outputPath, stream)}"
 
+  /** Append a visible, blank template without importing its workbook-scoped objects. */
+  private[cli] def copyStyles(
+    wb: Workbook,
+    template: Workbook,
+    source: String,
+    target: String,
+    outputPath: Path,
+    config: WriterConfig,
+    stream: Boolean,
+    warn: Warning => IO[Unit]
+  ): IO[String] =
+    for
+      from <- sheetName(source)
+      name <- sheetName(target)
+      sheet <- IO.fromEither(template(from).left.map {
+        case _: XLError.SheetNotFound => sheetNotFound(source, template)
+        case error => domain(error)
+      })
+      updated <- IO.fromEither(SheetTemplate.append(wb, sheet, name).left.map(domain(_)))
+      context =
+        if template.metadata.theme != wb.metadata.theme ||
+          template.metadata.defaultFont != wb.metadata.defaultFont
+        then " Template and destination themes or default fonts differ. Appearance may change."
+        else ""
+      _ <- warn(
+        Warning(
+          com.tjclp.xl.cli.contract.WarningCode.TEMPLATE_STYLES_ONLY,
+          "Copied static formatting and layout including print headers and footers. Named styles use direct formatting. " +
+            "The destination controls theme colors and default fonts. Conditional formats, " +
+            "validations, tables, drawings, protection and workbook names are omitted." + context
+        )
+      )
+      _ <- writeWorkbook(updated, outputPath, config, stream)
+    yield s"Copied styles: $source → $target\n${Format.saveSuffix(outputPath, stream)}"
+
   /**
    * Copy sheet to new name.
    *
