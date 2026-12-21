@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - In-memory `put` and `putf` now check the entire range size for explicit lists. A range
   larger than 2³² cells could previously accept a short list and write only its first cells.
+- Workbook recalculation refreshes dynamic spill cells and their readers when the result keeps
+  its saved dimensions. Changing a source of `SORT` now updates a formula reading its second
+  result in the same `put` ([#737](https://github.com/TJC-LP/xl/issues/737)).
 
 ### Performance
 

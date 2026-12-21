@@ -1343,8 +1343,9 @@ echo '[{"op":"putf","ref":"A1","value":"=SORT(B1:B3)","array":true}]' | xl -f in
   to spill cells as to any other). `sort` and
   `--stream` writes do not apply this rule yet. A spill of more than 1,048,576 cells (one full
   column, as many as SEQUENCE allows) is refused before anything is written. A later recalculation
-  re-evaluates the anchor without re-spilling: the spill cells and the extent keep their authored
-  values until Excel recalculates (#737). Excel does so on open for a book xl created (no
+  refreshes the saved spill cells and their readers when the result still matches the saved
+  dimensions (#737). A `put` can also grow an unobstructed 1×1 spill. When a multi-cell spill
+  changes shape, its old cells can remain until Excel recalculates. Excel does so on open for a book xl created (no
   `calcId`); a book Excel saved keeps its `calcPr`, so Excel may trust those values until F9.
 - **A circular spill is not spilled**: a formula that reads its own anchor or a cell its spill
   would fill (`putf --array A1 "=A1:A3"`, or `=Sheet1!A1:A3` on Sheet1, in any case) is a

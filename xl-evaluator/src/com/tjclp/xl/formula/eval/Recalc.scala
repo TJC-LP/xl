@@ -3,7 +3,7 @@ package com.tjclp.xl.formula.eval
 import java.util.regex.Pattern
 
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
-import com.tjclp.xl.cells.{ArrayMode, Cell, CellError, CellValue, FormulaKind}
+import com.tjclp.xl.cells.{Cell, CellError, CellValue, FormulaKind}
 import com.tjclp.xl.error.XLError
 import com.tjclp.xl.formula.Clock
 import com.tjclp.xl.formula.graph.{DependencyGraph, FormulaParses, MetadataChanges, NameChanges}
@@ -602,29 +602,27 @@ object RecalcResult:
     failures: Vector[CellEvalError],
     reasons: Map[QualifiedRef, String] = Map.empty
   ): RecalcResult =
-    cacheResultsWith(wb, successful, failures, (_, _) => Set.empty, Vector.empty, reasons)
+    cacheResultsWith(wb, successful, failures, (_, _, _) => Set.empty, Vector.empty, reasons)
 
   /**
-   * [[cacheResults]] with the invalidation walk supplied: `dependentsOf(failed, pinned)` is every
-   * formula reachable from `failed` through readers, the failed cells excluded, never passing
-   * through a pinned cell (#767: the compact graph answers it without a reverse map). The pin check
-   * reuses `parses`, the pass's graph build (#790).
+   * [[cacheResults]] with the invalidation walk supplied:
+   * `dependentsOf(failed, pinned, writtenArrays)` is every formula reachable from `failed` through
+   * readers, the failed cells excluded, never passing through a pinned cell (#767: the compact
+   * graph answers it without a reverse map). The pin check reuses `parses`, the pass's graph build
+   * (#790).
    *
-   * #949: `dependentsOf` does not follow the edge that orders a reader of a legacy array's other
-   * cell after the anchor, since a failed anchor writes none of its cells and the reader reads the
-   * saved value. An anchor that evaluated but is invalidated did write them, so everything
-   * downstream of it, by every edge (`orderedDependentsOf`), is invalidated too.
+   * #949, #737: a failed anchor, or one whose spill could not be refreshed, leaves its members
+   * untouched. Only follow member edges and roll back constants for arrays that wrote members.
    */
   private[eval] def cacheResultsWith(
     wb: Workbook,
     successful: Map[SheetName, Map[ARef, CellValue]],
     failures: Vector[CellEvalError],
-    dependentsOf: (Set[QualifiedRef], Set[QualifiedRef]) => Set[QualifiedRef],
+    dependentsOf: (Set[QualifiedRef], Set[QualifiedRef], Set[QualifiedRef]) => Set[QualifiedRef],
     cycleReports: Vector[SccReport],
     reasons: Map[QualifiedRef, String],
     parses: FormulaParses = FormulaParses.none,
-    orderedDependentsOf: (Set[QualifiedRef], Set[QualifiedRef]) => Set[QualifiedRef] = (_, _) =>
-      Set.empty
+    writtenArrays: Set[QualifiedRef] = Set.empty
   ): RecalcResult =
     def formulaText(q: QualifiedRef): String =
       wb(q.sheet).toOption.fold(CellValue.Empty)(_.cells.valueAt(q.ref)) match
@@ -632,13 +630,13 @@ object RecalcResult:
         case _ => q.ref.toA1
 
     val failedRefs = failures.iterator.map(e => QualifiedRef(e.sheet, e.ref)).toSet
-    def legacyRange(q: QualifiedRef): Option[CellRange] =
-      wb(q.sheet).toOption.map(_.cells.valueAt(q.ref)) match
-        case Some(
-              CellValue.Formula(_, _, FormulaKind.ArrayFormula(range, _, _, ArrayMode.Legacy))
-            ) =>
-          Some(range)
-        case _ => None
+    def arrayRange(q: QualifiedRef): Option[CellRange] =
+      wb(q.sheet).toOption.flatMap { sheet =>
+        sheet.cells.valueAt(q.ref) match
+          case CellValue.Formula(_, _, arr: FormulaKind.ArrayFormula) =>
+            Some(arr.ref)
+          case _ => None
+      }
     // A guarded fallback is not a certified result when an upstream formula could not run.
     // Pinned external/table caches remain explicit boundaries of the recalculation contract.
     val invalid =
@@ -653,10 +651,7 @@ object RecalcResult:
               QualifiedRef(sheet.name, ref)
           }
         }.toSet
-        val reached = failedRefs ++ dependentsOf(failedRefs, pinned)
-        val evaluatedArrays = (reached -- failedRefs).filter(legacyRange(_).isDefined)
-        if evaluatedArrays.isEmpty then reached
-        else reached ++ orderedDependentsOf(evaluatedArrays, pinned)
+        failedRefs ++ dependentsOf(failedRefs, pinned, writtenArrays)
     val additionalErrors = (invalid -- failedRefs).toVector
       .sortBy(q => (q.sheet.value, q.ref.row.index0, q.ref.col.index0))
       .map(q =>
@@ -668,11 +663,10 @@ object RecalcResult:
         )
       )
     val invalidBySheet = invalid.groupMap(_.sheet)(_.ref)
-    // #949: an invalidated legacy array's other cells keep their saved values too. Only its
+    // #949: an invalidated array's other cells keep their saved values too. Only its
     // constant cells: a formula of its own inside the range is kept or dropped through `invalid`
-    val invalidArrays = invalid.toVector.flatMap(q =>
-      legacyRange(q).filter(_.cellCount > 1L).map(q.sheet -> _).toList
-    )
+    val invalidArrays =
+      (invalid intersect writtenArrays).toVector.flatMap(q => arrayRange(q).map(q.sheet -> _))
     val evaluated =
       if invalid.isEmpty then successful
       else
@@ -720,7 +714,7 @@ object RecalcResult:
             refs += ref
             values += f.copy(cachedValue = Some(computed))
           case _: CellValue.Formula => ()
-          // #949: a legacy array's other cell, the only constant a pass computes
+          // #949: an array's other cell, the only constant a pass computes
           case existing =>
             members += ref
             if existing != computed then
@@ -748,7 +742,7 @@ object RecalcResult:
         if changed then acc.put(cached) else acc
       }
 
-    // #949: a legacy array's other cells are written, but they are constants, not formulas: the
+    // #949: an array's other cells are written, but they are constants, not formulas: the
     // result (its formula count, its error values) is the formulas'
     val formulas = wb.sheets
       .zip(cachedSheets)
