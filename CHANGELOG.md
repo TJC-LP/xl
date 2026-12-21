@@ -46,6 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still refresh their readers and dependents while preserving unrelated cached values.
 - Derived formula evaluators share their inherited settings. Defined names and referenced
   formulas still establish their own scope ([#734](https://github.com/TJC-LP/xl/issues/734)).
+- Iterative recalculation reuses the completed Gauss–Seidel sweep for the next round.
+  Jacobi builds each round from the previous results using the same member references
+  ([#904](https://github.com/TJC-LP/xl/issues/904)).
 
 ### Fixed
 

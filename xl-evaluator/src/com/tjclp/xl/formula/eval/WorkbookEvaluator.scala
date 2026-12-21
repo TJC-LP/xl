@@ -1617,11 +1617,24 @@ object WorkbookEvaluator:
         Evaluator.AggregateMemo.inFixpoint
       )
 
-    // the members of each sheet, so a round overlays a sheet's members in one store rebuild (#891)
-    val membersBySheet = members.groupBy(_._2).toVector.sortBy(_._1)
+    // #904: membership and order are fixed. Only the values vary between Jacobi rounds.
+    val membersBySheet = members.groupBy(_._2).toVector.sortBy(_._1).map { (idx, onSheet) =>
+      (idx, onSheet, IArray.from(onSheet.iterator.map(_._1.ref)))
+    }
+
+    def snapshot(values: Map[QualifiedRef, CellValue]): Vector[Sheet] =
+      membersBySheet.foldLeft(baseSheets) { case (sheets, (idx, onSheet, refs)) =>
+        val cells =
+          IArray.from(onSheet.iterator.map((q, _, text) => overlay(q, text, values.get(q))))
+        sheets.updated(idx, sheets(idx).withValues(refs, cells))
+      }
 
     @annotation.tailrec
-    def loop(round: Int, prev: Map[QualifiedRef, CellValue]): FixpointOutcome =
+    def loop(
+      round: Int,
+      prev: Map[QualifiedRef, CellValue],
+      overlaid: Vector[Sheet]
+    ): FixpointOutcome =
       // Evaluation-local observation of the existing effect capability: all evaluators in this
       // round share this wrapper, and the underlying sequence continues across rounds. Mark the
       // attempt before delegating because a custom Rng may advance its state and then throw.
@@ -1630,25 +1643,21 @@ object WorkbookEvaluator:
         def nextDouble(): Double =
           drewRandomness = true
           rng.nextDouble()
-      val overlaid = membersBySheet.foldLeft(baseSheets) { case (sheets, (idx, onSheet)) =>
-        val refs = IArray.from(onSheet.map(_._1.ref))
-        val values = IArray.from(onSheet.map((q, _, text) => overlay(q, text, prev.get(q))))
-        sheets.updated(idx, sheets(idx).withValues(refs, values))
-      }
-      val results: Map[QualifiedRef, Either[XLError, CellValue]] = iterative.scheme match
+      val (results, published) = iterative.scheme match
         case IterationScheme.Jacobi =>
           // Every member reads the round's FIXED overlay: one evaluator (one memo) per round.
           val tempWb = wb.copy(sheets = overlaid)
           val evaluator = roundEvaluator(roundRng, regionMemo())
-          members.map { (q, idx, text) =>
+          val evaluated = members.map { (q, idx, text) =>
             q -> evaluateMember(q, idx, text, overlaid, tempWb, evaluator)
           }.toMap
+          (evaluated, None)
         case IterationScheme.GaussSeidel =>
           // GH-482: sweep in `members` order (the caller's within-component order), publishing
           // each Right into the overlay before the next member reads it; a Left leaves the
           // previous value in place. The overlay changes mid-round, so every evaluation gets a
           // fresh evaluator — a memo shared across members would hand back stale aggregates.
-          val (_, swept) =
+          val (finalSheets, swept) =
             members.foldLeft((overlaid, Map.empty[QualifiedRef, Either[XLError, CellValue]])) {
               case ((sheets, acc), (q, idx, text)) =>
                 val result =
@@ -1669,7 +1678,7 @@ object WorkbookEvaluator:
                   case Left(_) => sheets
                 (published, acc.updated(q, result))
             }
-          swept
+          (swept, Some(finalSheets))
       val converged = members.forall { (q, _, _) =>
         results(q) match
           case Right(next) => changeBelowThreshold(prev.getOrElse(q, zero), next)
@@ -1690,8 +1699,12 @@ object WorkbookEvaluator:
           results(q).toOption.flatMap(next => numericDelta(prev.getOrElse(q, zero), next))
         }.maxOption
         FixpointOutcome(results, converged, round, maxDelta, stalled)
-      else loop(round + 1, next)
+      // A sweep already wrote every success and kept every failure at its previous value.
+      // Its final immutable sheets are exactly the next overlay. Jacobi has only read the old
+      // snapshot, so publish its results together before the next round.
+      else loop(round + 1, next, published.getOrElse(snapshot(next)))
 
     // #961: a pinned member's overlay holds its constant from the first round, so the members
     // that read it never see the seed instead
-    loop(1, seed ++ pinnedConstant)
+    val initial = seed ++ pinnedConstant
+    loop(1, initial, snapshot(initial))
