@@ -73,7 +73,7 @@ import com.tjclp.xl.cli.contract.{
   WarningCode
 }
 import com.tjclp.xl.cli.batch.OpRegistry
-import com.tjclp.xl.cli.helpers.{BatchParser, Resolve}
+import com.tjclp.xl.cli.helpers.{BatchParser, Resolve, StyleBuilder}
 import com.tjclp.xl.cli.output.Format
 
 /**
@@ -475,6 +475,7 @@ ALIGNMENT:
   --align <left|center|right>
   --valign <top|middle|bottom>
   --wrap              Enable text wrapping
+  --indent <level>    Set indentation from 0 to 250 (0 clears)
 
 NUMBER FORMAT:
   --format <general|number|currency|percent|date|text>
@@ -488,6 +489,7 @@ COLORS:
   Named: red, blue, navy, yellow, green, white, black, orange, purple, gray
   Hex: #FF6600, #4472C4
   RGB: rgb(100,150,200)
+  Theme: theme:accent1 or theme:accent1:-0.25
 
 EXAMPLES:
   xl -f f.xlsx -s S1 -o o.xlsx style A1:E1 --bold --bg navy --fg white --align center
@@ -1357,13 +1359,27 @@ USAGE:
   private val italicOpt = Opts.flag("italic", "Italic text").orFalse
   private val underlineOpt = Opts.flag("underline", "Underline text").orFalse
   private val bgOpt =
-    Opts.option[String]("bg", "Background color (name, #hex, or rgb(r,g,b))").orNone
-  private val fgOpt = Opts.option[String]("fg", "Text color (name, #hex, or rgb(r,g,b))").orNone
+    Opts
+      .option[String]("bg", "Background color (name, #hex, rgb(r,g,b) or theme:accent1[:tint])")
+      .orNone
+  private val fgOpt =
+    Opts.option[String]("fg", "Text color (name, #hex, rgb(r,g,b) or theme:accent1[:tint])").orNone
   private val fontSizeOpt = Opts.option[Double]("font-size", "Font size in points").orNone
   private val fontNameOpt = Opts.option[String]("font-name", "Font family name").orNone
   private val alignOpt = Opts.option[String]("align", "Horizontal: left, center, right").orNone
   private val valignOpt = Opts.option[String]("valign", "Vertical: top, middle, bottom").orNone
   private val wrapOpt = Opts.flag("wrap", "Enable text wrapping").orFalse
+  private val indentOpt = Opts
+    .option[String]("indent", StyleBuilder.indentHelp, metavar = "level")
+    .mapValidated { raw =>
+      raw.toIntOption.filter(StyleBuilder.validIndent) match
+        case Some(level) => cats.data.Validated.valid(level)
+        case None =>
+          cats.data.Validated.invalidNel(
+            s"--indent must be an integer from 0 to ${StyleBuilder.maxIndent}"
+          )
+    }
+    .orNone
   private val numFormatOpt =
     Opts
       .option[String]("format", "Number format: general, number, currency, percent, date, text")
@@ -1403,7 +1419,8 @@ USAGE:
       borderBottomOpt,
       borderLeftOpt,
       borderColorOpt,
-      replaceOpt
+      replaceOpt,
+      indentOpt
     ).mapN(CliCommand.Style.apply)
   }
 
@@ -1500,7 +1517,7 @@ USAGE:
 STYLE PROPERTIES (style op):
   Font:      bold, italic, underline, fg, fontSize, fontName
   Fill:      bg (background color, e.g., "#FFFF00" or "yellow")
-  Align:     align (left/center/right), valign (top/middle/bottom), wrap
+  Align:     align (left/center/right), valign (top/middle/bottom), wrap, indent (0-250)
   Format:    numFormat (general/number/currency/percent/date/text or an Excel format code)
   Border:    border (all), borderTop/Right/Bottom/Left, borderColor
   Mode:      replace (true=replace style, false=merge with existing)
@@ -3483,7 +3500,8 @@ EXAMPLES:
           borderBottom,
           borderLeft,
           borderColor,
-          replace
+          replace,
+          indent
         ) =>
       outputOpt match
         case None =>
@@ -3512,7 +3530,8 @@ EXAMPLES:
             borderLeft,
             borderColor,
             replace,
-            config
+            config,
+            indent
           )
 
     case CliCommand.Put(refStr, values, csvSplit, detect) =>
@@ -3679,7 +3698,8 @@ EXAMPLES:
           borderBottom,
           borderLeft,
           borderColor,
-          replace
+          replace,
+          indent
         ) =>
       requireOutput("style", outputOpt, backendOpt, stream, policy) {
         (outputPath, config, streamWrite) =>
@@ -3709,7 +3729,8 @@ EXAMPLES:
             config,
             streamWrite,
             policy,
-            warn
+            warn,
+            indent
           )
       }
 

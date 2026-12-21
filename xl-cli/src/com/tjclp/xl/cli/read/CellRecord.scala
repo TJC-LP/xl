@@ -293,16 +293,19 @@ object CellRecord:
    */
   def numberLexeme(n: BigDecimal): String = NumberText.canonical(n)
 
+  /** A color as both forms of `cell` display it, including a theme slot's optional tint. */
+  private[cli] def colorText(c: Color): String = c match
+    case Color.Rgb(argb) => f"${argb & 0xffffff}%06X"
+    case Color.Theme(slot, tint) =>
+      val tintStr = if tint == 0.0 then "" else f" tint=$tint%.2f"
+      s"$slot$tintStr"
+
   /**
    * A cell style as a JSON object, as text: `{"font", "fill", "numFmt", "align", "border"}` — the
    * same facets `cell` prints in its `Style:` block, every one present.
    */
   def styleJson(style: CellStyle): String =
-    def color(c: Color): String = c match
-      case Color.Rgb(argb) => Escape.json(f"${argb & 0xffffff}%06X")
-      case Color.Theme(slot, tint) =>
-        val tintStr = if tint == 0.0 then "" else f" tint=$tint%.2f"
-        Escape.json(s"$slot$tintStr")
+    def color(c: Color): String = Escape.json(colorText(c))
     def side(style: BorderStyle): String = Escape.json(style.toString.toLowerCase)
     val font: Font = style.font
     val fontJson =
@@ -324,9 +327,14 @@ object CellRecord:
       s"""{"horizontal": ${Escape.json(align.horizontal.toString.toLowerCase)}, """ +
         s""""vertical": ${Escape.json(
             align.vertical.toString.toLowerCase
-          )}, "wrap": ${align.wrapText}}"""
+          )}, "wrap": ${align.wrapText}, "indent": ${align.indent}}"""
     val border: Border = style.border
     val borderJson =
       s"""{"top": ${side(border.top.style)}, "right": ${side(border.right.style)}, """ +
-        s""""bottom": ${side(border.bottom.style)}, "left": ${side(border.left.style)}}"""
+        s""""bottom": ${side(border.bottom.style)}, "left": ${side(border.left.style)}, """ +
+        s""""topColor": ${border.top.color.fold("null")(color)}, "rightColor": ${border.right.color
+            .fold("null")(color)}, """ +
+        s""""bottomColor": ${border.bottom.color.fold("null")(
+            color
+          )}, "leftColor": ${border.left.color.fold("null")(color)}}"""
     s"""{"font": $fontJson, "fill": $fillJson, "numFmt": $numFmtJson, "align": $alignJson, "border": $borderJson}"""

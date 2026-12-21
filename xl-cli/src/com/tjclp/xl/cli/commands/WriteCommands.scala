@@ -1295,7 +1295,8 @@ object WriteCommands:
     config: WriterConfig,
     stream: Boolean = false,
     policy: WritePolicy = WritePolicy.default,
-    warn: Warning => IO[Unit] = _ => IO.unit
+    warn: Warning => IO[Unit] = _ => IO.unit,
+    indent: Option[Int] = None
   ): IO[String] =
     for
       resolved <- SheetResolver.resolveRef(wb, sheetOpt, rangeStr, "style")
@@ -1326,7 +1327,7 @@ object WriteCommands:
         borderColor
       )
       // Replace or merge into each cell; a whole row or column sets its default style (GH-1000)
-      updatedSheet = StyleBuilder.styleRange(targetSheet, range, newStyle, replace)
+      updatedSheet = StyleBuilder.styleRange(targetSheet, range, newStyle, replace, align, indent)
       updatedWb = wb.put(updatedSheet)
       appliedList = StyleBuilder.buildStyleDescription(
         bold,
@@ -1340,7 +1341,8 @@ object WriteCommands:
         valign,
         wrap,
         numFormat,
-        border
+        border,
+        indent
       )
       modeLabel = if replace then " (replace)" else " (additive)"
       result <- writeAfterMetadataEdit(wb, updatedWb, outputPath, config, stream, policy, warn)(

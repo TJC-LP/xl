@@ -141,7 +141,8 @@ enum CliCommand derives CanEqual:
     borderBottom: Option[String],
     borderLeft: Option[String],
     borderColor: Option[String],
-    replace: Boolean
+    replace: Boolean,
+    indent: Option[Int] = None
   )
   case RowOp(row: Int, height: Option[Double], hide: Boolean, show: Boolean)
   case ColOp(col: String, width: Option[Double], hide: Boolean, show: Boolean, autoFit: Boolean)
