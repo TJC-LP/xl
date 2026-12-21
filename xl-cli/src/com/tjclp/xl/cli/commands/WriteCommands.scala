@@ -16,13 +16,14 @@ import com.tjclp.xl.cli.helpers.{
   CopyOps,
   FormulaEcho,
   GroupingOps,
+  InsertFormatting,
   Resolve,
   SheetResolver,
   StyleBuilder,
   ValueParser
 }
 import com.tjclp.xl.cli.output.{Convergence, Format}
-import com.tjclp.xl.cli.MemoryGuard
+import com.tjclp.xl.cli.{InsertFormat, MemoryGuard}
 import com.tjclp.xl.cli.contract.{
   CliError,
   CliException,
@@ -31,7 +32,8 @@ import com.tjclp.xl.cli.contract.{
   Location,
   OffGridHit,
   Warning,
-  WarningCode
+  WarningCode,
+  WriteReport
 }
 import com.tjclp.xl.formula.parser.ParseError
 import com.tjclp.xl.formula.{
@@ -102,7 +104,7 @@ object WriteCommands:
 
   /** Too many or too few values for the target: `VALUE_COUNT_MISMATCH`, with today's text. */
   private def countMismatch(
-    expected: Int,
+    expected: Long,
     actual: Int,
     context: String,
     message: String
@@ -195,6 +197,50 @@ object WriteCommands:
     widen: Boolean = false,
     original: Workbook
   ): IO[String] =
+    writeAfterRefreshResult(
+      wb0,
+      sheetName,
+      modifiedRefs0,
+      message,
+      outputPath,
+      config,
+      stream,
+      policy,
+      warn,
+      offGrid,
+      advisories,
+      clock,
+      widen,
+      original
+    ).map(_.text)
+
+  /** Kept only until the caller projects the requested cells from the final workbook. */
+  private final case class StagedWrite(
+    text: String,
+    workbook: Workbook,
+    recalc: Option[RecalcResult]
+  ):
+    def report(before: Sheet, targets: Either[ARef, CellRange]): IO[WriteReport] =
+      IO.fromEither(workbook(before.name).left.map(XLException(_))).map { after =>
+        WriteReport.capture(text, before, after, targets, recalc)
+      }
+
+  private def writeAfterRefreshResult(
+    wb0: Workbook,
+    sheetName: SheetName,
+    modifiedRefs0: Set[ARef],
+    message: String,
+    outputPath: Path,
+    config: WriterConfig,
+    stream: Boolean,
+    policy: WritePolicy,
+    warn: Warning => IO[Unit],
+    offGrid: Vector[OffGridHit] = Vector.empty,
+    advisories: Workbook => Vector[Warning] = _ => Vector.empty,
+    clock: Option[Clock] = None,
+    widen: Boolean = false,
+    original: Workbook
+  ): IO[StagedWrite] =
     // #1146: a write that leaves a cell exactly as it was (value and style) is no edit to it: it is
     // not refused, and neither seeds nor pins the refresh, so an array's other cell written back
     // takes its anchor's new element. Only an .xlsb output pays for the comparison.
@@ -248,7 +294,7 @@ object WriteCommands:
     advisories: Workbook => Vector[Warning],
     clock: Option[Clock],
     widen: Boolean
-  ): IO[String] =
+  ): IO[StagedWrite] =
     val calculation: IO[Option[RecalcResult]] =
       if policy.noRecalc then IO.pure(None)
       else
@@ -296,7 +342,7 @@ object WriteCommands:
                 warn,
                 offGrid,
                 extra
-              )
+              ).map(text => StagedWrite(text, finalWb, gated))
             }
         }
       }
@@ -351,16 +397,16 @@ object WriteCommands:
   private def validateCountMatch(
     command: String,
     range: CellRange,
-    cellCount: Int,
+    cellCount: Long,
     providedCount: Int,
     itemType: String
   ): Option[CliException] =
-    if cellCount == providedCount then None
+    if cellCount == providedCount.toLong then None
     else
       val suggestion =
         if providedCount == 1 then
           s"Hint: Use 1 $itemType for fill pattern: `$command ${range.toA1} <$itemType>`"
-        else if providedCount < cellCount then
+        else if providedCount.toLong < cellCount then
           s"Hint: Provide exactly $cellCount ${itemType}s to match range size."
         else s"Hint: Range has $cellCount cells but you provided $providedCount ${itemType}s."
 
@@ -405,6 +451,33 @@ object WriteCommands:
     policy: WritePolicy = WritePolicy.default,
     warn: Warning => IO[Unit] = _ => IO.unit
   ): IO[String] =
+    putReport(
+      wb,
+      sheetOpt,
+      refStr,
+      values,
+      outputPath,
+      config,
+      stream,
+      csvSplit,
+      detect,
+      policy,
+      warn
+    ).map(_.text)
+
+  private[cli] def putReport(
+    wb: Workbook,
+    sheetOpt: Option[Sheet],
+    refStr: String,
+    values: List[String],
+    outputPath: Path,
+    config: WriterConfig,
+    stream: Boolean,
+    csvSplit: Boolean,
+    detect: Boolean,
+    policy: WritePolicy,
+    warn: Warning => IO[Unit]
+  ): IO[WriteReport] =
     for
       resolved <- SheetResolver.resolveRef(wb, sheetOpt, refStr, "put")
       (targetSheet, refOrRange) = resolved
@@ -486,7 +559,8 @@ object WriteCommands:
 
         case (_, Nil) =>
           IO.raiseError(usage("No values provided for put command"))
-    yield result
+      report <- result.report(targetSheet, refOrRange)
+    yield report
 
   /** Mode 1: Put single value to single cell */
   private def putSingleCell(
@@ -500,10 +574,10 @@ object WriteCommands:
     detect: Boolean,
     policy: WritePolicy,
     warn: Warning => IO[Unit]
-  ): IO[String] =
+  ): IO[StagedWrite] =
     val formatted = ValueParser.parsePutValue(valueStr, detect)
     releaseSpills(wb, sheet, Set(ref)).flatMap { (released, sheet, cleared) =>
-      writeAfterRefresh(
+      writeAfterRefreshResult(
         released.put(putFormatted(sheet, ref, formatted)),
         sheet.name,
         cleared + ref,
@@ -535,10 +609,10 @@ object WriteCommands:
     detect: Boolean,
     policy: WritePolicy,
     warn: Warning => IO[Unit]
-  ): IO[String] =
+  ): IO[StagedWrite] =
     val parts = valueStr.split(",", -1).map(_.trim).toList
-    val cellCount = range.cellCount.toInt
-    if parts.length != cellCount then
+    val cellCount = range.cellCount
+    if parts.length.toLong != cellCount then
       IO.raiseError(
         countMismatch(
           cellCount,
@@ -562,13 +636,13 @@ object WriteCommands:
     detect: Boolean,
     policy: WritePolicy,
     warn: Warning => IO[Unit]
-  ): IO[String] =
+  ): IO[StagedWrite] =
     val formatted = ValueParser.parsePutValue(valueStr, detect)
     val cellCount = range.cellCount
     val modifiedRefs = range.cells.toSet
     releaseSpills(wb, sheet, modifiedRefs).flatMap { (released, sheet, cleared) =>
       val updatedSheet = range.cells.foldLeft(sheet)((s, ref) => putFormatted(s, ref, formatted))
-      writeAfterRefresh(
+      writeAfterRefreshResult(
         released.put(updatedSheet),
         sheet.name,
         modifiedRefs ++ cleared,
@@ -595,8 +669,8 @@ object WriteCommands:
     detect: Boolean,
     policy: WritePolicy,
     warn: Warning => IO[Unit]
-  ): IO[String] =
-    val cellCount = range.cellCount.toInt
+  ): IO[StagedWrite] =
+    val cellCount = range.cellCount
     validateCountMatch("put", range, cellCount, values.length, "value") match
       case Some(error) => IO.raiseError(error)
       case None =>
@@ -608,7 +682,7 @@ object WriteCommands:
           .toVector
         val modifiedRefs = updates.map(_._1).toSet
         releaseSpills(wb, sheet, modifiedRefs).flatMap { (released, sheet, cleared) =>
-          writeAfterRefresh(
+          writeAfterRefreshResult(
             released.put(sheet.put(updates*)),
             sheet.name,
             modifiedRefs ++ cleared,
@@ -641,6 +715,31 @@ object WriteCommands:
     warn: Warning => IO[Unit] = _ => IO.unit,
     array: Boolean = false
   ): IO[String] =
+    putFormulaReport(
+      wb,
+      sheetOpt,
+      refStr,
+      formulas,
+      outputPath,
+      config,
+      stream,
+      policy,
+      warn,
+      array
+    ).map(_.text)
+
+  private[cli] def putFormulaReport(
+    wb: Workbook,
+    sheetOpt: Option[Sheet],
+    refStr: String,
+    formulas: List[String],
+    outputPath: Path,
+    config: WriterConfig,
+    stream: Boolean,
+    policy: WritePolicy,
+    warn: Warning => IO[Unit],
+    array: Boolean
+  ): IO[WriteReport] =
     // GH-936: each sheet qualifier is stored as the tab's own name, as Excel stores an entered
     // formula (`=sheet1!A1` becomes `=Sheet1!A1`); a drag shifts the respelled text
     val tabs = wb.sheets.map(_.name)
@@ -668,7 +767,7 @@ object WriteCommands:
     policy: WritePolicy,
     warn: Warning => IO[Unit],
     array: Boolean
-  ): IO[String] =
+  ): IO[WriteReport] =
     for
       // GH-430: TABLE(...) is a data-table record's display text, not a writable formula;
       // #1103: a CELL with no cell reference is a file Excel will not open
@@ -752,7 +851,8 @@ object WriteCommands:
 
         case (_, Nil) =>
           IO.raiseError(usage("No formulas provided for putf command"))
-    yield result
+      report <- result.report(targetSheet, refOrRange)
+    yield report
 
   /** Mode 1: Put single formula to single cell */
   private def putfSingleCell(
@@ -765,7 +865,7 @@ object WriteCommands:
     stream: Boolean,
     policy: WritePolicy,
     warn: Warning => IO[Unit]
-  ): IO[String] =
+  ): IO[StagedWrite] =
     val formula = CellValue.canonicalFormulaText(formulaStr)
     val fullFormula = s"=$formula"
     for
@@ -801,7 +901,7 @@ object WriteCommands:
           val mergedStyle = existingStyle.withNumFmt(numFmt)
           styleSyntax.withRangeStyle(sheetWithFormula)(CellRange(ref, ref), mergedStyle)
         else sheetWithFormula
-      result <- writeAfterRefresh(
+      result <- writeAfterRefreshResult(
         releasedWb.put(finalSheet),
         sheet.name,
         cleared + ref,
@@ -835,7 +935,7 @@ object WriteCommands:
     stream: Boolean,
     policy: WritePolicy,
     warn: Warning => IO[Unit]
-  ): IO[String] =
+  ): IO[StagedWrite] =
     val formula = CellValue.canonicalFormulaText(formulaStr)
     val fullFormula = s"=$formula"
     for
@@ -878,7 +978,7 @@ object WriteCommands:
         else
           val reason = authored.failure.fold("")(e => s" (${e.message})")
           s"uncached: it could not be evaluated$reason, so its spill is not sized yet"
-      result <- writeAfterRefresh(
+      result <- writeAfterRefreshResult(
         wb.put(finalSheet),
         sheet.name,
         authored.touched,
@@ -983,7 +1083,7 @@ object WriteCommands:
     stream: Boolean,
     policy: WritePolicy,
     warn: Warning => IO[Unit]
-  ): IO[String] =
+  ): IO[StagedWrite] =
     val formula = CellValue.canonicalFormulaText(formulaStr)
     val fullFormula = s"=$formula"
     for
@@ -1003,7 +1103,7 @@ object WriteCommands:
       known = (key: (SheetName, ARef)) =>
         key._1 == sheet.name && range.contains(key._2) && !voided.contains(key._2)
       clock <- commandClock
-      result <- writeAfterRefresh(
+      result <- writeAfterRefreshResult(
         releasedWb.put(updatedSheet),
         sheet.name,
         modifiedRefs ++ cleared,
@@ -1048,8 +1148,8 @@ object WriteCommands:
     stream: Boolean,
     policy: WritePolicy,
     warn: Warning => IO[Unit]
-  ): IO[String] =
-    val cellCount = range.cellCount.toInt
+  ): IO[StagedWrite] =
+    val cellCount = range.cellCount
     validateCountMatch("putf", range, cellCount, formulas.length, "formula") match
       case Some(error) => IO.raiseError(error)
       case None =>
@@ -1086,7 +1186,7 @@ object WriteCommands:
           }
           modifiedRefs = updates.map(_._1).toSet
           updatedSheet = releasedSheet.put(updates*)
-          result <- writeAfterRefresh(
+          result <- writeAfterRefreshResult(
             releasedWb.put(updatedSheet),
             sheet.name,
             modifiedRefs ++ cleared,
@@ -1904,7 +2004,10 @@ object WriteCommands:
     if policy.strict && reasons.nonEmpty then
       extraWarnings.traverse_(warn) *>
         IO.raiseError(
-          new StrictFailure(s"$summary\nSTRICT FAILURE (--strict): ${reasons.mkString("; ")}")
+          new StrictFailure(
+            s"$summary\nSTRICT FAILURE (--strict): ${reasons.mkString("; ")}",
+            recalc.toList.toVector.map(r => "recalc" -> WriteReport.recalculation(r).json)
+          )
         )
     else
       // Advisory: the summary names the failing cells; the warning is the machine-readable flag
@@ -2128,7 +2231,9 @@ object WriteCommands:
             val addins =
               addinCacheWarning(SheetEvaluator.addinCachedCells(workbook)).traverse_(warn)
             addins *> strictGate(policy, rendered, Some(result), warnings, warn)
-              .adaptError { case strict: StrictFailure => new StrictFailure(strict.summary, facts) }
+              .adaptError { case strict: StrictFailure =>
+                new StrictFailure(strict.summary, strict.facts ++ facts)
+              }
               .map(_ -> facts)
           }
         }
@@ -2849,6 +2954,31 @@ object WriteCommands:
       }
     }
 
+  /** Check the formatting bounds before shifting, including empty bands at the grid edge. */
+  private def formattedInsert(
+    sheet: Sheet,
+    isRow: Boolean,
+    at: Int,
+    count: Int,
+    formatFrom: InsertFormat
+  )(shift: => XLResult[Workbook]): IO[Workbook] =
+    val max = if isRow then Row.MaxIndex0 else Column.MaxIndex0
+    if formatFrom == InsertFormat.None then IO.fromEither(shift.left.map(domain))
+    else if formatFrom == InsertFormat.Before && at == 0 then
+      IO.raiseError(usage("--format-from has no preceding row or column at this position"))
+    else if at.toLong + count - 1 > max then
+      IO.raiseError(usage("--format-from would extend the inserted band beyond the sheet"))
+    else
+      // The following neighbor is the original row/column at the cut, before it moves.
+      val source = if formatFrom == InsertFormat.Before then at - 1 else at
+      MemoryGuard.blocking {
+        for
+          wb <- shift.left.map(domain)
+          moved <- wb(sheet.name).left.map(domain)
+          formatted <- InsertFormatting.copyFrom(sheet, moved, isRow, source, at until (at + count))
+        yield wb.put(formatted)
+      }.rethrow
+
   def insertRows(
     wb: Workbook,
     sheetOpt: Option[Sheet],
@@ -2858,18 +2988,22 @@ object WriteCommands:
     config: WriterConfig,
     stream: Boolean = false,
     policy: WritePolicy = WritePolicy.default,
-    warn: Warning => IO[Unit] = _ => IO.unit
+    warn: Warning => IO[Unit] = _ => IO.unit,
+    formatFrom: InsertFormat = InsertFormat.None
   ): IO[String] =
     for
       sheet <- SheetResolver.requireSheet(wb, sheetOpt, "insert-rows")
       _ <- requirePositive(at, "row number")
       _ <- requirePositive(count, "count")
-      edited <- IO.fromEither(
-        StructuralEditor
-          .insertRowsChecked(wb, sheet.name, at - 1, count, structuralCachePolicy(policy))
-          .left
-          .map(domain)
-      )
+      edited <- formattedInsert(sheet, isRow = true, at - 1, count, formatFrom) {
+        StructuralEditor.insertRowsChecked(
+          wb,
+          sheet.name,
+          at - 1,
+          count,
+          structuralCachePolicy(policy)
+        )
+      }
       result <- writeStructural(
         wb,
         edited,
@@ -2926,19 +3060,17 @@ object WriteCommands:
     config: WriterConfig,
     stream: Boolean = false,
     policy: WritePolicy = WritePolicy.default,
-    warn: Warning => IO[Unit] = _ => IO.unit
+    warn: Warning => IO[Unit] = _ => IO.unit,
+    formatFrom: InsertFormat = InsertFormat.None
   ): IO[String] =
     for
       sheet <- SheetResolver.requireSheet(wb, sheetOpt, "insert-cols")
       spec <- colSpec(col, count)
       (at0, n) = spec
       _ <- requirePositive(n, "count")
-      edited <- IO.fromEither(
-        StructuralEditor
-          .insertColumnsChecked(wb, sheet.name, at0, n, structuralCachePolicy(policy))
-          .left
-          .map(domain)
-      )
+      edited <- formattedInsert(sheet, isRow = false, at0, n, formatFrom) {
+        StructuralEditor.insertColumnsChecked(wb, sheet.name, at0, n, structuralCachePolicy(policy))
+      }
       result <- writeStructural(
         wb,
         edited,

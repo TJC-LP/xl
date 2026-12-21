@@ -7,11 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `xl --json put` and `putf` show before and after values for up to ten directly targeted
+  cells, with the full count and a truncation flag. A failed `--strict` recalculation
+  reports the failing cells under `data.recalc.errors` while withholding the output.
+  Streaming writes keep their existing behavior ([#591](https://github.com/TJC-LP/xl/issues/591)).
+- `insert-rows --format-from above|below` and `insert-cols --format-from left|right` can
+  copy adjacent cell styles, axis styles, size and outline level into a blank band. The default
+  remains `none` (#889).
+
 ### Changed
 
 - The evaluator now selects which formula results CLI edits save and report
   ([#587](https://github.com/TJC-LP/xl/issues/587)). Changes to names and cell formatting
   still refresh their readers and dependents while preserving unrelated cached values.
+
+### Fixed
+
+- In-memory `put` and `putf` now check the entire range size for explicit lists. A range
+  larger than 2³² cells could previously accept a short list and write only its first cells.
+
+### Performance
+
+- A literal `OFFSET` over constants or blanks can now track its shifted rectangle and skip
+  unrelated edits, including under `SUM` or arithmetic with literals. Formula targets,
+  self-reads, computed offsets and `INDIRECT` keep dynamic recalculation ([#792](https://github.com/TJC-LP/xl/issues/792)).
 
 ## [0.29.2] - 2026-12-14
 
