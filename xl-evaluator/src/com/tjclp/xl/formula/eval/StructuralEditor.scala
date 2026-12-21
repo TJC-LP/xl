@@ -358,7 +358,7 @@ object StructuralEditor:
       // A dynamic reference can reach the edited sheet without contributing a static graph edge.
       // Conservatively invalidate every dynamic cell and its static dependent closure: the edit
       // may have changed what its unchanged reference text resolves to.
-      val dynamic = DependencyGraph.dynamicCells(wb, indexBuild._2)
+      val dynamic = DependencyGraph.allDynamicReaders(wb, indexBuild._2)
       // Every unresolved reader stays stale here, unlike the value-edit cone (GH-606): a structural
       // edit rewrites reference TEXT, which a reader the parser rejects cannot receive.
       val roots =

@@ -3296,6 +3296,10 @@ EXAMPLES:
                   )
                 case None =>
                   cmd match
+                    case put: (CliCommand.Put | CliCommand.PutFormula) if mode == OutputMode.Json =>
+                      runPut(wb, sheet, outputOpt, backendOpt, stream, put, policy, warn).map(
+                        _.payload
+                      )
                     case recalc: CliCommand.Recalc =>
                       runRecalc(wb, outputOpt, backendOpt, stream, recalc, policy, warn).map {
                         (text, facts) => Payload.Text(text, None, false, facts)
@@ -3618,15 +3622,8 @@ EXAMPLES:
       ReadCommands.evalArray(wb, sheetOpt, formulaStr, targetRef, overrides)
 
     // Write commands (require output)
-    case CliCommand.Put(refStr, values, csvSplit, detect) =>
-      requireOutput("put", outputOpt, backendOpt, stream, policy)(
-        WriteCommands.put(wb, sheetOpt, refStr, values, _, _, _, csvSplit, detect, policy, warn)
-      )
-
-    case CliCommand.PutFormula(refStr, formulas, array) =>
-      requireOutput("putf", outputOpt, backendOpt, stream, policy)(
-        WriteCommands.putFormula(wb, sheetOpt, refStr, formulas, _, _, _, policy, warn, array)
-      )
+    case put: (CliCommand.Put | CliCommand.PutFormula) =>
+      runPut(wb, sheetOpt, outputOpt, backendOpt, stream, put, policy, warn).map(_.text)
 
     case CliCommand.Style(
           rangeStr,
@@ -4044,6 +4041,47 @@ EXAMPLES:
       "--compact-strings is not supported with --stream (a streaming write copies the shared-string table untouched)",
       "omit --stream; use --max-size <MB> for a large file"
     )
+
+  private def runPut(
+    wb: Workbook,
+    sheet: Option[Sheet],
+    outputOpt: Option[Path],
+    backendOpt: Option[XmlBackend],
+    stream: Boolean,
+    cmd: CliCommand.Put | CliCommand.PutFormula,
+    policy: WritePolicy,
+    warn: Warning => IO[Unit]
+  ): IO[contract.WriteReport] =
+    requireOutput(cmd.verb, outputOpt, backendOpt, stream, policy) { (path, config, streaming) =>
+      cmd match
+        case CliCommand.Put(ref, values, csvSplit, detect) =>
+          WriteCommands.putReport(
+            wb,
+            sheet,
+            ref,
+            values,
+            path,
+            config,
+            streaming,
+            csvSplit,
+            detect,
+            policy,
+            warn
+          )
+        case CliCommand.PutFormula(ref, formulas, array) =>
+          WriteCommands.putFormulaReport(
+            wb,
+            sheet,
+            ref,
+            formulas,
+            path,
+            config,
+            streaming,
+            policy,
+            warn,
+            array
+          )
+    }
 
   /** `recalc`: its summary plus the typed facts `--json` adds to it (#678). */
   private def runRecalc(

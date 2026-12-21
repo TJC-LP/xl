@@ -198,8 +198,14 @@ xl batch --schema                                  # JSON Schema of the batch do
 
 Every write verb that changes cell content ends with a recalculation scoped to the edit's **dirty
 dependency cone** — the changed cells plus their transitive dependents (cross-sheet included) plus
-the always-dirty `INDIRECT`/`OFFSET` cells. A formula the parser rejects (an omitted argument, an
-unsupported function, a name whose definition it cannot read) has no graph edges, so its TEXT
+`INDIRECT` and any `OFFSET` readers whose dependencies XL cannot bound safely. For example,
+`SUM(OFFSET(Data!A1,1,1,2,2))` depends on Data!B2:C3 when those cells are constants or blanks and
+the reader lies outside the window. Editing Data!A1 alone then leaves that reader's cache intact.
+A computed offset, a window containing a formula or the reader itself, or a use that can resize the
+window still triggers recalculation on every edit.
+
+A formula the parser rejects (an omitted argument, an unsupported function, a name whose definition
+it cannot read) has no graph edges, so its TEXT
 decides: it joins the cone only when a cell or range it spells — resolved through sheet qualifiers,
 3-D spans and defined names — contains a dirty cell; a text the scanner cannot bound (a structured
 or external reference, an unknown name, `INDIRECT` inside it) is dirty on every edit. Inside the
@@ -841,8 +847,8 @@ one line per cycle (`unconvergedCycles` in the JSON report, `[{cells, verdict, r
 stalled}]`, with `unconvergedVerdict`); `Unresolved names` — formulas
 reading a defined name the graph cannot resolve (undefined, unparseable, a cycle of names, or a
 chain more than 100 names deep, #691). **Notes** (reported, never findings): `Volatile`
-(TODAY/NOW/RAND/RANDBETWEEN cells, directly or through defined names), `Dynamic` (INDIRECT/OFFSET
-readers), `External references`
+(TODAY/NOW/RAND/RANDBETWEEN cells, directly or through defined names), `Dynamic` (INDIRECT readers
+and OFFSET readers without a proven static window), `External references`
 (other-workbook refs, whose caches are pinned), `Stale data tables` (#678: a data table whose
 interior caches disagree with its corner formula re-evaluated at each cell's input pair — the
 evaluation `xl recalc --tables` seeds with — on up to 8 sampled interior cells per table, named in
@@ -2718,6 +2724,32 @@ otherwise:
   `{"text": <what text mode prints>, "saved": <path or null>, "written": <bool>}`. `saved` is the
   user-visible output path once the write was committed; it is `null` (and `written` is `false`)
   when nothing was — a read, or a run whose `--strict` gate withheld the staged file (`-o` or `-i`).
+
+**Write details.** In-memory `put` and `putf` add `changes`, `changeCount` and
+`changesTruncated` to `data` on success. For example, changing D5 from 9173 to 42
+includes this entry in `data.changes`.
+
+```json
+{"sheet":"Data","target":"D5","before":{"type":"number","value":"9173"},"after":{"type":"number","value":"42"}}
+```
+
+Each entry shows the contents before editing and after the refresh, as sent to the writer.
+An empty cell is `null`. The `value` string keeps exact decimal digits, the stored expression
+with a leading `=` for formulas, and plain text for rich text. Styles and cached formula
+results are outside this preview. `changeCount` counts directly addressed cells, including
+writes of the same value. `changes` shows the first ten in row-major order. `changesTruncated`
+is true when more follow. An array contributes only its anchor. Recalculated dependents
+and spill cells are excluded. A list of explicit values or formulas must match the full
+range size, even above 2,147,483,647 cells. Streaming writes retain the three original fields.
+
+On those writes, `data.recalc.errors` lists the first ten formula evaluation failures as
+`{sheet, ref, message}`. `errorCount` and `errorsTruncated` within `recalc` give the total
+and whether more follow. Computed Excel error values such as `#DIV/0!` are successful
+evaluations. `data.recalc` is `null` when `--no-recalc` skips the refresh. A `--strict`
+refusal with a recalculation report also carries these error details, including for `recalc`
+itself. A strict refusal without a refresh, such as dragging a reference off the grid
+under `--no-recalc`, omits `recalc`. Withheld writes omit `changes`. Always check
+`data.written` before using the file.
 
 **Findings and gates are `ok: false` with the report kept.** `diff` with differences, `lint` with
 findings, `audit --fail-on-findings` on a dirty book and a `--strict` write that fails its gate exit
