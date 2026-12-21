@@ -16,13 +16,14 @@ import com.tjclp.xl.cli.helpers.{
   CopyOps,
   FormulaEcho,
   GroupingOps,
+  InsertFormatting,
   Resolve,
   SheetResolver,
   StyleBuilder,
   ValueParser
 }
 import com.tjclp.xl.cli.output.{Convergence, Format}
-import com.tjclp.xl.cli.MemoryGuard
+import com.tjclp.xl.cli.{InsertFormat, MemoryGuard}
 import com.tjclp.xl.cli.contract.{
   CliError,
   CliException,
@@ -3180,6 +3181,31 @@ object WriteCommands:
       }
     }
 
+  /** Check the formatting bounds before shifting, including empty bands at the grid edge. */
+  private def formattedInsert(
+    sheet: Sheet,
+    isRow: Boolean,
+    at: Int,
+    count: Int,
+    formatFrom: InsertFormat
+  )(shift: => XLResult[Workbook]): IO[Workbook] =
+    val max = if isRow then Row.MaxIndex0 else Column.MaxIndex0
+    if formatFrom == InsertFormat.None then IO.fromEither(shift.left.map(domain))
+    else if formatFrom == InsertFormat.Before && at == 0 then
+      IO.raiseError(usage("--format-from has no preceding row or column at this position"))
+    else if at.toLong + count - 1 > max then
+      IO.raiseError(usage("--format-from would extend the inserted band beyond the sheet"))
+    else
+      // The following neighbor is the original row/column at the cut, before it moves.
+      val source = if formatFrom == InsertFormat.Before then at - 1 else at
+      MemoryGuard.blocking {
+        for
+          wb <- shift.left.map(domain)
+          moved <- wb(sheet.name).left.map(domain)
+          formatted <- InsertFormatting.copyFrom(sheet, moved, isRow, source, at until (at + count))
+        yield wb.put(formatted)
+      }.rethrow
+
   def insertRows(
     wb: Workbook,
     sheetOpt: Option[Sheet],
@@ -3189,18 +3215,22 @@ object WriteCommands:
     config: WriterConfig,
     stream: Boolean = false,
     policy: WritePolicy = WritePolicy.default,
-    warn: Warning => IO[Unit] = _ => IO.unit
+    warn: Warning => IO[Unit] = _ => IO.unit,
+    formatFrom: InsertFormat = InsertFormat.None
   ): IO[String] =
     for
       sheet <- SheetResolver.requireSheet(wb, sheetOpt, "insert-rows")
       _ <- requirePositive(at, "row number")
       _ <- requirePositive(count, "count")
-      edited <- IO.fromEither(
-        StructuralEditor
-          .insertRowsChecked(wb, sheet.name, at - 1, count, structuralCachePolicy(policy))
-          .left
-          .map(domain)
-      )
+      edited <- formattedInsert(sheet, isRow = true, at - 1, count, formatFrom) {
+        StructuralEditor.insertRowsChecked(
+          wb,
+          sheet.name,
+          at - 1,
+          count,
+          structuralCachePolicy(policy)
+        )
+      }
       result <- writeStructural(
         wb,
         edited,
@@ -3257,19 +3287,17 @@ object WriteCommands:
     config: WriterConfig,
     stream: Boolean = false,
     policy: WritePolicy = WritePolicy.default,
-    warn: Warning => IO[Unit] = _ => IO.unit
+    warn: Warning => IO[Unit] = _ => IO.unit,
+    formatFrom: InsertFormat = InsertFormat.None
   ): IO[String] =
     for
       sheet <- SheetResolver.requireSheet(wb, sheetOpt, "insert-cols")
       spec <- colSpec(col, count)
       (at0, n) = spec
       _ <- requirePositive(n, "count")
-      edited <- IO.fromEither(
-        StructuralEditor
-          .insertColumnsChecked(wb, sheet.name, at0, n, structuralCachePolicy(policy))
-          .left
-          .map(domain)
-      )
+      edited <- formattedInsert(sheet, isRow = false, at0, n, formatFrom) {
+        StructuralEditor.insertColumnsChecked(wb, sheet.name, at0, n, structuralCachePolicy(policy))
+      }
       result <- writeStructural(
         wb,
         edited,

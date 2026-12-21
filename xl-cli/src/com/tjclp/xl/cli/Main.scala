@@ -2028,11 +2028,28 @@ EXAMPLES:
 
   // --- Structural editing commands (insert/delete rows & columns) ---
 
+  private def insertFormatOpt(before: String, after: String): Opts[InsertFormat] =
+    Opts
+      .option[String](
+        "format-from",
+        s"Copy adjacent styles, size and outline level from $before or $after (default none)"
+      )
+      .mapValidated {
+        case `before` => cats.data.Validated.valid(InsertFormat.Before)
+        case `after` => cats.data.Validated.valid(InsertFormat.After)
+        case "none" => cats.data.Validated.valid(InsertFormat.None)
+        case other =>
+          cats.data.Validated.invalidNel(
+            s"Invalid --format-from '$other'. Choose $before, $after or none."
+          )
+      }
+      .withDefault(InsertFormat.None)
+
   private[cli] val insertRowsCmd: Opts[CliCommand] =
     Opts.subcommand("insert-rows", "Insert rows (shifts cells & rewrites formulas)") {
       val atArg = Opts.argument[Int]("at-row")
       val countArg = Opts.argument[Int]("count").withDefault(1)
-      (atArg, countArg).mapN(CliCommand.InsertRows.apply)
+      (atArg, countArg, insertFormatOpt("above", "below")).mapN(CliCommand.InsertRows.apply)
     }
 
   private[cli] val deleteRowsCmd: Opts[CliCommand] =
@@ -2049,7 +2066,7 @@ EXAMPLES:
     Opts.subcommand("insert-cols", "Insert columns (shifts cells & rewrites formulas)") {
       val colArg = Opts.argument[String]("at-col")
       val countArg = Opts.argument[Int]("count").withDefault(1)
-      (colArg, countArg).mapN(CliCommand.InsertColumns.apply)
+      (colArg, countArg, insertFormatOpt("left", "right")).mapN(CliCommand.InsertColumns.apply)
     }
 
   private[cli] val deleteColsCmd: Opts[CliCommand] =
@@ -3952,9 +3969,9 @@ EXAMPLES:
         ChartCommands.addImage(wb, sheetOpt, imagePath, at, size, _, _, _)
       )
 
-    case CliCommand.InsertRows(at, count) =>
+    case CliCommand.InsertRows(at, count, formatFrom) =>
       requireOutput("insert-rows", outputOpt, backendOpt, stream, policy)(
-        WriteCommands.insertRows(wb, sheetOpt, at, count, _, _, _, policy, warn)
+        WriteCommands.insertRows(wb, sheetOpt, at, count, _, _, _, policy, warn, formatFrom)
       )
 
     case CliCommand.DeleteRows(at, count) =>
@@ -3962,9 +3979,9 @@ EXAMPLES:
         WriteCommands.deleteRows(wb, sheetOpt, at, count, _, _, _, policy, warn)
       )
 
-    case CliCommand.InsertColumns(col, count) =>
+    case CliCommand.InsertColumns(col, count, formatFrom) =>
       requireOutput("insert-cols", outputOpt, backendOpt, stream, policy)(
-        WriteCommands.insertColumns(wb, sheetOpt, col, count, _, _, _, policy, warn)
+        WriteCommands.insertColumns(wb, sheetOpt, col, count, _, _, _, policy, warn, formatFrom)
       )
 
     case CliCommand.DeleteColumns(col, count) =>

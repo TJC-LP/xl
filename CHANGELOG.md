@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cells, with the full count and a truncation flag. A failed `--strict` recalculation
   reports the failing cells under `data.recalc.errors` while withholding the output.
   Streaming writes keep their existing behavior ([#591](https://github.com/TJC-LP/xl/issues/591)).
+- `insert-rows --format-from above|below` and `insert-cols --format-from left|right` can
+  copy adjacent cell styles, axis styles, size and outline level into a blank band. The default
+  remains `none` (#889).
 
 ### Fixed
 

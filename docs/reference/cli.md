@@ -1892,6 +1892,16 @@ xl -f f.xlsx -s S1 -o o.xlsx insert-cols B 3     # Insert 3 columns at B
 xl -f f.xlsx -s S1 -o o.xlsx delete-cols C:E     # Delete columns C through E
 ```
 
+For inserts only, `--format-from above|below|none` (rows) or `--format-from left|right|none`
+(columns) selects one neighbor for the entire inserted band. Omit the option or use `none`
+for blank rows or columns with no copied formatting. For example,
+`insert-rows 6 2 --format-from above` takes the formatting of row 5 for both new rows.
+With `below`, the source is the old row 6, which moves to row 8. Likewise, `insert-cols C:E --format-from right` copies the old column C.
+XL copies cell and axis styles, height or width, and outline level. Values, formulas, comments,
+hyperlinks, hidden flags and collapse markers stay with the original cells and axes. Choosing
+`above` at row 1 or `left` at column A fails before writing. A single insert can copy at most 1,048,576
+cell records. Larger copies fail with `RESOURCE_LIMIT` before writing.
+
 Example formula rewriting: deleting row 2 turns `=A1+A3` into `=A1+A2`; `=SUM(A1:A4)` shrinks to `=SUM(A1:A3)`; a direct reference to a deleted cell becomes `#REF!`.
 
 ---
