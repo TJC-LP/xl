@@ -51,9 +51,13 @@ private[cli] object SheetTemplate:
           (next, mapping.updated(id, slot))
     }
     styles.map { (registry, mapping) =>
-      val cells = CellStore.from(source.cells.iterator.flatMap { cell =>
-        cell.styleId.flatMap(mapping.get).iterator.map(id => Cell(cell.ref, styleId = Some(id)))
-      })
+      // A record without a style overrides a formatted row or column with General (#897).
+      // Keep the blank override, but never copy values or materialize ordinary unstyled cells.
+      val cells = CellStore.from(
+        source.cells.iterator
+          .filter(cell => cell.styleId.isDefined || source.inheritedStyleId(cell.ref).isDefined)
+          .map(cell => Cell(cell.ref, styleId = cell.styleId.flatMap(mapping.get)))
+      )
       // Keep axis defaults independent of individual cells. A selected tab belongs to its book.
       Sheet(
         name = name,

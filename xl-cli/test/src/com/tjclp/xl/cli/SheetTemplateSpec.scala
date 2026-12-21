@@ -124,6 +124,42 @@ class SheetTemplateSpec extends CatsEffectSuite:
       assertEquals(target.pageSetup.flatMap(_.printArea).map(_.toA1), Some(merged.toA1))
   }
 
+  test("styles-only keeps General overrides in formatted rows and columns after saving") {
+    val percent = CellStyle.default.withNumFmt(NumFmt.Percent)
+    val source = Sheet("Summary")
+      .put(ref"A2", CellValue.Text("private"))
+      .put(ref"B1", CellValue.Formula("=1+1", Some(CellValue.Number(BigDecimal(2)))))
+      .put(ref"D1", CellValue.Text("ordinary"))
+      .withRowStyle(ref"A2".row, percent)
+      .withColumnStyle(ref"B1".col, percent)
+    val from = tmp()
+    val in = tmp()
+    for
+      _ <- excel.write(Workbook(source), from)
+      _ <- excel.write(report, in)
+      original <- excel.read(from)
+      run <- CliHarness.run(
+        "-f",
+        in.toString,
+        "-i",
+        "copy-sheet",
+        "Summary",
+        "--from",
+        from.toString,
+        "--styles-only"
+      )
+      _ = assertEquals(run.exit, 0, run.stderr)
+      saved <- excel.read(in)
+    yield
+      val target = saved.sheets(1)
+      for at <- List(ref"A2", ref"B1") do
+        assertEquals(original.sheets(0).effectiveStyleId(at), None)
+        assertEquals(target.effectiveStyleId(at), None, at.toA1)
+        assertEquals(target(at).value, CellValue.Empty)
+      for at <- List(ref"C2", ref"B3") do assertEquals(style(target, at).numFmt, NumFmt.Percent)
+      assert(!target.cells.contains(ref"D1"))
+  }
+
   test("a styles-only import can use the original name and an in-place destination") {
     val from = tmp()
     val in = tmp()
