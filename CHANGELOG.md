@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   copy adjacent cell styles, axis styles, size and outline level into a blank band. The default
   remains `none` (#889).
 
+### Changed
+
+- The evaluator now selects which formula results CLI edits save and report
+  ([#587](https://github.com/TJC-LP/xl/issues/587)). Changes to names and cell formatting
+  still refresh their readers and dependents while preserving unrelated cached values.
+
 ### Fixed
 
 - In-memory `put` and `putf` now check the entire range size for explicit lists. A range

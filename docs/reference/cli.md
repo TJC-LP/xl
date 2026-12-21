@@ -214,6 +214,12 @@ the file already carried stays untouched (#606). Formula writes are evaluated ag
 edit; an authored cycle or host failure is reported and left uncached with its affected dependents.
 Unaffected caches keep the values supplied by their original calculator.
 
+Changing a defined name also refreshes its readers, including formulas that read it through
+another name. A change in column width or formatting refreshes affected `CELL` formulas. Both
+kinds of change can affect results even when every formula and input value stays the same.
+Batch and structural edits and writes to iterating workbooks use whole-workbook evaluation order
+and save only the affected results. Use `xl recalc` to refresh the whole workbook.
+
 `--no-recalc` (alias `--preserve-caches`) skips the post-edit recalculation. The edit still lands;
 newly written formulas can carry caches produced by the verb's authoring step. Use it when an external calculator owns the numbers. Honored by `put`,
 `putf`, `fill`, `copy`, `clear`, `merge`, `batch`, `insert-rows`, `insert-cols`, `delete-rows`, `delete-cols`;
