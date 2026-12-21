@@ -1707,6 +1707,15 @@ object Evaluator:
     private val spills = TrieMap.empty[(SheetName, ARef), Either[EvalError, Any]]
     private val tracksSpills = new java.util.concurrent.atomic.AtomicBoolean(false)
 
+    // #737: array and data-table extents do not move within a pass. Share one overlap check
+    // per sheet, including across workers in a parallel wave.
+    private lazy val overlaps = new java.util.concurrent.ConcurrentHashMap[SheetName, Set[ARef]]
+
+    def spillOverlaps(sheet: Sheet, ref: ARef): Boolean =
+      overlaps.computeIfAbsent(sheet.name, _ => DynamicArrayAuthoring.overlappingRecords(sheet))(
+        ref
+      )
+
     def trackSpills(): Unit = tracksSpills.set(true)
 
     def recordSpill(sheet: SheetName, anchor: ARef, raw: Either[EvalError, Any]): Unit =

@@ -5,9 +5,10 @@ import com.tjclp.xl.cells.{Cell, CellValue, FormulaKind}
 import com.tjclp.xl.formula.graph.DependencyGraph.QualifiedRef
 import com.tjclp.xl.ooxml.SharedFormula
 import com.tjclp.xl.sheets.Sheet
+import com.tjclp.xl.styles.units.StyleId
 
 /**
- * #865: three of Excel's background error-checking rules (the green-triangle warnings), as audit
+ * #865: four of Excel's background error-checking rules (the green-triangle warnings), as audit
  * NOTES — each marks a likely model mistake that recalculation cannot catch, and each can be
  * intentional, so none is a finding. Every entry is a cell and one line saying what the rule saw.
  *
@@ -24,6 +25,8 @@ import com.tjclp.xl.sheets.Sheet
  *   - `numbersAsText` — "Number stored as text": a text constant (plain or rich text) that reads as
  *     a plain decimal number (sign, digits with optional thousands commas in groups of three,
  *     decimals, exponent).
+ *   - `unlockedFormulas` flags a formula that can be overwritten while sheet protection is enabled.
+ *     An unlocked constant may be an intentional input. A data-table record is a result.
  *
  * What is not modelled: the cells a workbook marks `<ignoredErrors>` (xl keeps that element as
  * written but does not read it, so a cell the author told Excel to ignore is still noted), and the
@@ -37,11 +40,12 @@ import com.tjclp.xl.sheets.Sheet
  */
 private[formula] object ErrorChecks:
 
-  /** The three rules over one sheet, each as (cell, detail) pairs. */
+  /** The four rules over one sheet, each as (cell, detail) pairs. */
   final case class SheetNotes(
     inconsistent: Vector[(QualifiedRef, String)],
     omitsAdjacent: Vector[(QualifiedRef, String)],
-    numbersAsText: Vector[(QualifiedRef, String)]
+    numbersAsText: Vector[(QualifiedRef, String)],
+    unlockedFormulas: Vector[(QualifiedRef, String)]
   )
 
   /** One stored row: its index and each ordinary formula's R1C1 key by column. */
@@ -52,6 +56,8 @@ private[formula] object ErrorChecks:
     val inconsistent = Vector.newBuilder[(QualifiedRef, String)]
     val omits = Vector.newBuilder[(QualifiedRef, String)]
     val asText = Vector.newBuilder[(QualifiedRef, String)]
+    val unlocked = Vector.newBuilder[(QualifiedRef, String)]
+    val protectedSheet = sheet.protection.exists(_.enabled)
     // The store iterates row-major, so every list comes out in reading order. The inconsistent
     // rule reads the rows above and below, so R1C1 keys are held for a three-row window only: a
     // large book never keeps a second copy of all its formulas.
@@ -80,6 +86,8 @@ private[formula] object ErrorChecks:
             }
           }
           formulaText(cell.value).foreach { text =>
+            if protectedSheet && isUnlocked(sheet, cell) then
+              unlocked += q -> "formula can be overwritten while the sheet is protected"
             omittedNext(sheet, results, ref, text).foreach(detail => omits += q -> detail)
           }
           if !results(ref) then
@@ -87,7 +95,15 @@ private[formula] object ErrorChecks:
         }
       case _ => ()
     }
-    SheetNotes(inconsistent.result(), omits.result(), asText.result())
+    SheetNotes(inconsistent.result(), omits.result(), asText.result(), unlocked.result())
+
+  /**
+   * Every formula has a stored cell record. It uses its own style or the workbook's style zero
+   * (GH-1003). Row and column defaults apply when creating a cell, not when reading that record.
+   */
+  private def isUnlocked(sheet: Sheet, cell: Cell): Boolean =
+    val id = cell.styleId.getOrElse(StyleId(0))
+    sheet.styleRegistry.get(id).exists(style => !style.effectiveProtection.locked)
 
   /**
    * Whether a cell lies in the extent an array formula or a data table fills — the cells holding a

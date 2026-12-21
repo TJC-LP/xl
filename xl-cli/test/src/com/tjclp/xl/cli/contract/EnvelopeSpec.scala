@@ -180,6 +180,233 @@ class EnvelopeSpec extends CatsEffectSuite:
       }
   }
 
+  test("#591: put reports the actual old value and detected edit on the resolved sheet") {
+    val out = file("edited-precise.xlsx")
+    for
+      run <- CliHarness.run("-f", file("precise.xlsx"), "-o", out, "--json", "put", "Data!A1", "42")
+      saved <- CliHarness.run("-f", out, "--json", "cell", "Data!A1")
+    yield
+      assertEquals(run.exit, 0, run.stderr)
+      val data = envelope(run)("data")
+      assertEquals(
+        data("changes"),
+        ujson.Arr(
+          ujson.Obj(
+            "sheet" -> "Data",
+            "target" -> "A1",
+            "before" -> ujson.Obj("type" -> "number", "value" -> "12345678901234567"),
+            "after" -> ujson.Obj("type" -> "number", "value" -> "42")
+          )
+        )
+      )
+      assertEquals(data("changeCount"), ujson.Num(1))
+      assertEquals(data("changesTruncated"), ujson.False)
+      assertEquals(data("recalc")("errors"), ujson.Arr())
+      assertEquals(envelope(saved)("data")("value"), ujson.Num(42))
+      assert(!run.stdout.contains(".xl-"), run.stdout)
+  }
+
+  test("#591: a range larger than 32 bits must not accept four values and claim a full edit") {
+    // 4100 columns x 1,047,553 rows = 2^32 + 4. Explicit values only, never a fill.
+    val out = file("oversized-put.xlsx")
+    val args = List("-f", file("simple.xlsx"), "-s", "Data", "-o", out, "--json")
+    CliHarness.run(args ++ List("put", "A1:FAR1047553", "1", "2", "3", "4"), "").map { run =>
+      assertEquals(run.exit, 3, run.stdout)
+      val e = envelope(run)
+      assertEquals(e("data"), ujson.Null)
+      assertEquals(e("error")("code"), ujson.Str("VALUE_COUNT_MISMATCH"))
+      assert(e("error")("message").str.contains("4294967300"))
+      assert(!Files.exists(Path.of(out)))
+    }
+  }
+
+  test("#591: report each direct target in row-major order, up to ten, including no-op edits") {
+    def fill(range: String, out: String) =
+      CliHarness.run(
+        "-f",
+        file("simple.xlsx"),
+        "-s",
+        "Data",
+        "-o",
+        file(out),
+        "--json",
+        "put",
+        range,
+        "10"
+      )
+    for
+      ten <- fill("A1:B5", "ten.xlsx")
+      twelve <- fill("A1:B6", "twelve.xlsx")
+    yield
+      val data = envelope(ten)("data")
+      val more = envelope(twelve)("data")
+      assertEquals(data("changeCount"), ujson.Num(10))
+      assertEquals(data("changesTruncated"), ujson.False)
+      assertEquals(more("changeCount"), ujson.Num(12))
+      assertEquals(more("changesTruncated"), ujson.True)
+      assertEquals(data("changes"), more("changes"))
+      val cells = data("changes").arr
+      assertEquals(cells.size, 10)
+      assertEquals(cells(1)("target"), ujson.Str("B1"))
+      assertEquals(cells(1)("before"), cells(1)("after"))
+      assertEquals(cells(7)("before"), ujson.Obj("type" -> "formula", "value" -> "=SUM(B1:B3)"))
+      assertEquals(cells(9)("target"), ujson.Str("B5"))
+      assertEquals(cells(9)("before"), ujson.Null)
+  }
+
+  test("#591: report dragged formulas with canonical sheet names, and literal text unchanged") {
+    val in = file("simple.xlsx")
+    for
+      drag <- CliHarness.run(
+        "-f",
+        in,
+        "-o",
+        file("drag.xlsx"),
+        "--json",
+        "putf",
+        "Summary!A1:A2",
+        "data!B1"
+      )
+      literal <- CliHarness.run(
+        "-f",
+        in,
+        "-s",
+        "Data",
+        "-o",
+        file("literal.xlsx"),
+        "--json",
+        "--no-recalc",
+        "put",
+        "B1",
+        "10",
+        "--no-detect"
+      )
+    yield
+      val changes = envelope(drag)("data")("changes").arr
+      assertEquals(changes(1)("sheet"), ujson.Str("Summary"))
+      assertEquals(changes(1)("before"), ujson.Null)
+      assertEquals(changes(1)("after"), ujson.Obj("type" -> "formula", "value" -> "=Data!B2"))
+      val data = envelope(literal)("data")
+      assertEquals(data("recalc"), ujson.Null)
+      assertEquals(data("changes")(0)("before"), ujson.Obj("type" -> "number", "value" -> "10"))
+      assertEquals(data("changes")(0)("after"), ujson.Obj("type" -> "text", "value" -> "10"))
+  }
+
+  test(
+    "#591: array edits report the anchor, and a replacement sees the old formula before spill release"
+  ) {
+    val array = file("array-write.xlsx")
+    for
+      first <- CliHarness.run(
+        "-f",
+        file("simple.xlsx"),
+        "-o",
+        array,
+        "--json",
+        "putf",
+        "Summary!C1",
+        "SEQUENCE(3)",
+        "--array"
+      )
+      next <- CliHarness.run("-f", array, "-i", "--json", "put", "Summary!C1", "9")
+    yield
+      val data = envelope(first)("data")
+      assertEquals(data("changeCount"), ujson.Num(1))
+      val formula = data("changes")(0)("after")
+      assertEquals(formula, ujson.Obj("type" -> "formula", "value" -> "=SEQUENCE(3)"))
+      val edited = envelope(next)("data")
+      assertEquals(edited("saved"), ujson.Str(array))
+      assertEquals(edited("written"), ujson.True)
+      assertEquals(edited("changeCount"), ujson.Num(1))
+      assertEquals(edited("changes")(0)("before"), formula)
+      assertEquals(edited("changes")(0)("after"), ujson.Obj("type" -> "number", "value" -> "9"))
+  }
+
+  test(
+    "#591: strict putf reports the evaluator failure, commits nothing and keeps the destination"
+  ) {
+    val out = file("strict-putf.xlsx")
+    val in = file("simple.xlsx")
+    for
+      before <- IO.blocking(Files.readAllBytes(Path.of(in)))
+      _ <- IO.blocking(Files.write(Path.of(out), before))
+      run <- CliHarness.run(
+        "-f",
+        in,
+        "-o",
+        out,
+        "-s",
+        "Data",
+        "--strict",
+        "--json",
+        "putf",
+        "A1",
+        "A1+1"
+      )
+      after <- IO.blocking(Files.readAllBytes(Path.of(out)))
+    yield
+      assertEquals(run.exit, 1, run.stderr)
+      val e = envelope(run)
+      assertEquals(e("error")("code"), ujson.Str("RECALC_GATE"))
+      assertEquals(e("warnings"), ujson.Arr())
+      oneErrorLine(run, e("error")("message").str)
+      val data = e("data")
+      assertEquals(data("saved"), ujson.Null)
+      assertEquals(data("written"), ujson.False)
+      assert(!data.obj.contains("changes"))
+      assert(data("text").str.contains(s"NOT saved (--strict failure): nothing written to $out"))
+      val recalc = data("recalc")
+      assertEquals(recalc("errorCount"), ujson.Num(1))
+      assertEquals(recalc("errorsTruncated"), ujson.False)
+      val err = recalc("errors")(0)
+      assertEquals(err("sheet"), ujson.Str("Data"))
+      assertEquals(err("ref"), ujson.Str("A1"))
+      assert(err("message").str.nonEmpty)
+      assert(!run.stdout.contains(".xl-"), run.stdout)
+      assert(java.util.Arrays.equals(before, after))
+  }
+
+  test("#591: an advisory keeps its warning and a computed Excel error never gates") {
+    val in = file("simple.xlsx")
+    for
+      advisory <- CliHarness.run(
+        "-f",
+        in,
+        "-s",
+        "Data",
+        "-o",
+        file("advisory.xlsx"),
+        "--json",
+        "putf",
+        "D1:D11",
+        "D1+1"
+      )
+      excel <- CliHarness.run(
+        "-f",
+        in,
+        "-s",
+        "Data",
+        "-o",
+        file("div-zero.xlsx"),
+        "--json",
+        "--strict",
+        "putf",
+        "D1",
+        "1/0"
+      )
+    yield
+      assertEquals(advisory.exit, 0, advisory.stderr)
+      val e = envelope(advisory)
+      assertEquals(e("warnings").arr.map(_("code").str).toList, List("RECALC_ERRORS"))
+      assertEquals(e("data")("written"), ujson.True)
+      val recalc = e("data")("recalc")
+      assertEquals(recalc("errorCount"), ujson.Num(11))
+      assertEquals(recalc("errors").arr.size, 10)
+      assertEquals(recalc("errorsTruncated"), ujson.True)
+      assertEquals(excel.exit, 0, excel.stderr)
+      assertEquals(envelope(excel)("data")("recalc")("errors"), ujson.Arr())
+  }
+
   test(
     "put --json sheet-not-found: ok:false, SHEET_NOT_FOUND, exit 3, data:null, one stderr line"
   ) {
@@ -266,6 +493,8 @@ class EnvelopeSpec extends CatsEffectSuite:
         assertEquals(e("error")("code"), ujson.Str("RECALC_GATE"))
         assertEquals(e("data")("saved"), ujson.Null)
         assertEquals(e("data")("written"), ujson.False)
+        assertEquals(e("data")("recalc")("errors")(0)("ref"), ujson.Str("A1"))
+        assertEquals(e("data")("errorCells"), ujson.Arr())
         val text = e("data")("text").str
         assert(text.contains(s"NOT saved (--strict failure): nothing written to $out"), text)
         assert(text.contains("STRICT FAILURE (--strict)"), text)

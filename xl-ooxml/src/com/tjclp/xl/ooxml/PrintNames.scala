@@ -1,21 +1,22 @@
 package com.tjclp.xl.ooxml
 
-import com.tjclp.xl.addressing.{CellRange, SheetName}
+import com.tjclp.xl.addressing.{CellRange, Column, Row, SheetName}
 import com.tjclp.xl.api.Sheet
-import com.tjclp.xl.sheets.PageSetup
+import com.tjclp.xl.ops.ColSpan
+import com.tjclp.xl.sheets.{PageSetup, RepeatColumns}
 import com.tjclp.xl.workbooks.DefinedName
 
 /**
  * Print area / print titles defined-name mapping (GH-259).
  *
- * Excel stores a sheet's print area and repeated title rows as sheet-scoped workbook defined names
- * (`_xlnm.Print_Area` / `_xlnm.Print_Titles` with `localSheetId`). The typed home for both is
- * `PageSetup.printArea` / `PageSetup.repeatRows`; this object converts between that model and the
- * defined-name formulas.
+ * Excel stores a sheet's print area and repeated rows and columns as sheet-scoped workbook defined
+ * names (`_xlnm.Print_Area` / `_xlnm.Print_Titles` with `localSheetId`). The typed home for both is
+ * `PageSetup` (printArea, repeatRows, repeatColumns). This object converts between that model and
+ * the defined-name formulas.
  *
  * Only modelable formula shapes are lifted into the model on read: a single absolute range for
- * Print_Area (`Sheet1!$A$1:$D$20`) and a pure row span for Print_Titles (`Sheet1!$1:$3`).
- * Multi-range areas, column-only titles, and any name carrying an attribute beyond name, formula
+ * Print_Area (`Sheet1!$A$1:$D$20`) and absolute title spans (`Sheet1!$A:$B,Sheet1!$1:$3`).
+ * Multi-range areas, unsupported titles, and any name carrying an attribute beyond name, formula
  * and scope (hidden, a comment, a description, …, GH-696) stay in `WorkbookMetadata.definedNames`
  * verbatim, so nothing is lost on rewrite.
  *
@@ -23,7 +24,7 @@ import com.tjclp.xl.workbooks.DefinedName
  * `Workbook.effectiveDefinedNames` (GH-674), so every consumer of the table (the writer here, the
  * evaluator's `WorkbookSummary`, `xl describe --full`) reports the print names a read lifted.
  */
-private[ooxml] object PrintNames:
+private[xl] object PrintNames:
 
   /** Defined name Excel uses for a sheet's print area (the core constant, GH-462). */
   val PrintArea: String = DefinedName.PrintArea
@@ -31,8 +32,10 @@ private[ooxml] object PrintNames:
   /** Defined name Excel uses for a sheet's repeated print titles (rows and/or columns). */
   val PrintTitles: String = DefinedName.PrintTitles
 
+  private val BareSheetRe = """[\p{L}_][\p{L}\p{Nd}_.]*""".r
   private val AbsRangeRe = """^\$([A-Za-z]{1,3})\$([0-9]+):\$([A-Za-z]{1,3})\$([0-9]+)$""".r
   private val AbsCellRe = """^\$([A-Za-z]{1,3})\$([0-9]+)$""".r
+  private val ColumnSpanRe = """^\$([A-Za-z]{1,3}):\$([A-Za-z]{1,3})$""".r
   private val RowSpanRe = """^\$([0-9]+):\$([0-9]+)$""".r
 
   /**
@@ -86,21 +89,55 @@ private[ooxml] object PrintNames:
         case _ => None
     }
 
+  final case class Titles(
+    rows: Option[(Int, Int)] = None,
+    columns: Option[RepeatColumns] = None
+  )
+
   /**
-   * Parse a Print_Titles formula into a 1-based row span when it is a pure row span scoped to the
-   * given sheet. Column titles (`$A:$B`) and mixed forms are not modeled.
+   * A title is one fully qualified absolute row and/or column span in either order. Consume the
+   * sheet qualifier before looking for a comma: quoted sheet names may themselves contain commas.
+   * Never lift a prefix of a name we cannot reproduce.
    */
-  def parsePrintTitles(formula: String, sheet: SheetName): Option[(Int, Int)] =
-    splitSheetPrefix(formula.trim).filter((name, _) => name == sheet.value).flatMap { (_, rest) =>
-      rest match
-        case RowSpanRe(a, b) =>
-          for
-            start <- a.toIntOption
-            end <- b.toIntOption
-            // Bounds mirror PageSetup's repeatRows invariant (total parse: never throw on read)
-            if start >= 1 && start <= end && end <= com.tjclp.xl.addressing.Row.MaxIndex0 + 1
-          yield (start, end)
-        case _ => None
+  def parsePrintTitles(
+    formula: String,
+    sheet: SheetName,
+    uniqueFold: Boolean = true
+  ): Option[Titles] =
+    def add(span: String, titles: Titles): Option[Titles] = span match
+      case RowSpanRe(a, b) if titles.rows.isEmpty =>
+        for
+          start <- a.toIntOption
+          end <- b.toIntOption
+          if start >= 1 && start <= end && end <= Row.MaxIndex0 + 1
+        yield titles.copy(rows = Some((start, end)))
+      case ColumnSpanRe(a, b) if titles.columns.isEmpty =>
+        for
+          start <- Column.fromLetter(a).toOption
+          end <- Column.fromLetter(b).toOption
+          if start.index0 <= end.index0
+          span <- RepeatColumns.from(ColSpan(start, end)).toOption
+        yield titles.copy(columns = Some(span))
+      case _ => None
+
+    def matchesSheet(name: String): Boolean =
+      name == sheet.value || (uniqueFold && SheetName(name).exists(_.folded == sheet.folded))
+
+    def qualified(text: String): Option[String] =
+      val part = text.trim
+      splitSheetPrefix(part).collect {
+        // A comma in an unquoted prefix joins two references, even if a tab has that exact name.
+        case (name, rest)
+            if (part.startsWith("'") || BareSheetRe.matches(name)) && matchesSheet(name) =>
+          rest
+      }
+
+    qualified(formula).flatMap { rest =>
+      val (first, tail) = rest.span(_ != ',')
+      add(first.trim, Titles()).flatMap { titles =>
+        if tail.isEmpty then Some(titles)
+        else qualified(tail.drop(1)).flatMap(add(_, titles))
+      }
     }
 
   /**
@@ -109,11 +146,12 @@ private[ooxml] object PrintNames:
    * in the metadata verbatim and the corresponding PageSetup fields stay None.
    *
    * @return
-   *   (sheets with printArea/repeatRows populated, defined names minus the lifted ones)
+   *   (sheets with print area and titles populated, defined names minus the lifted ones)
    */
   def extract(
     sheets: Vector[Sheet],
-    names: Vector[DefinedName]
+    names: Vector[DefinedName],
+    includeAreas: Boolean = true
   ): (Vector[Sheet], Vector[DefinedName]) =
     if names.isEmpty then (sheets, names)
     else
@@ -121,16 +159,31 @@ private[ooxml] object PrintNames:
       // the sheet's print area, and re-deriving it spells it canonically. Only a name with no
       // attribute past its scope lifts: the re-derived name carries none (GH-696). The whole-value
       // comparison is deliberate, so a field added to DefinedName blocks the lift unedited.
-      def candidate(name: String, idx: Int): Option[DefinedName] =
-        names.find(dn =>
-          dn.matches(name, Some(idx)) && dn == DefinedName(dn.name, dn.formula, dn.localSheetId)
-        )
+      // Scan large name tables once. Leave ambiguous duplicates entirely in metadata.
+      def candidates(name: String): Map[Int, DefinedName] =
+        names
+          .filter(dn => dn.localSheetId.isDefined && DefinedName.sameName(dn.name, name))
+          .groupBy(_.localSheetId)
+          .collect {
+            case (Some(idx), Vector(dn))
+                if dn == DefinedName(dn.name, dn.formula, dn.localSheetId) =>
+              idx -> dn
+          }
+      val areas = if includeAreas then candidates(PrintArea) else Map.empty[Int, DefinedName]
+      val titleNames = candidates(PrintTitles)
+      // SheetName.indexIn semantics for each title without rescanning every tab per qualifier.
+      lazy val foldedCounts = sheets.groupMapReduce(_.name.folded)(_ => 1)(_ + _)
 
       val parsed = sheets.zipWithIndex.map { case (sheet, idx) =>
-        val area = candidate(PrintArea, idx)
+        val area = areas
+          .get(idx)
           .flatMap(dn => parsePrintArea(dn.formula, sheet.name).map(dn -> _))
-        val titles = candidate(PrintTitles, idx)
-          .flatMap(dn => parsePrintTitles(dn.formula, sheet.name).map(dn -> _))
+        val titles = titleNames
+          .get(idx)
+          .flatMap { dn =>
+            val uniqueFold = foldedCounts.get(sheet.name.folded).contains(1)
+            parsePrintTitles(dn.formula, sheet.name, uniqueFold).map(dn -> _)
+          }
         (area, titles)
       }
 
@@ -139,7 +192,13 @@ private[ooxml] object PrintNames:
         else
           val base = sheet.pageSetup.getOrElse(PageSetup())
           sheet.copy(pageSetup =
-            Some(base.copy(printArea = area.map(_._2), repeatRows = titles.map(_._2)))
+            Some(
+              base.copy(
+                printArea = area.map(_._2).orElse(base.printArea),
+                repeatRows = titles.flatMap(_._2.rows),
+                repeatColumns = titles.flatMap(_._2.columns)
+              )
+            )
           )
       }
       val lifted = parsed.flatMap((a, t) => a.map(_._1).toList ++ t.map(_._1).toList).toSet

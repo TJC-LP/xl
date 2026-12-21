@@ -2,6 +2,7 @@ package com.tjclp.xl.formula.graph
 
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row, SheetName}
 import com.tjclp.xl.cells.{ArrayMode, Cell, CellValue, FormulaKind}
+import com.tjclp.xl.formula.eval.DynamicArrayAuthoring
 import com.tjclp.xl.formula.graph.DependencyGraph.QualifiedRef
 import com.tjclp.xl.workbooks.Workbook
 
@@ -30,11 +31,11 @@ private[formula] final class NodeTable private (
    */
   val whatIfInputs: Set[QualifiedRef],
   /**
-   * #949: the workbook's legacy (CSE) array formulas over more than one cell, as (sheet id, the
-   * array's range, the anchor's id). Their other cells are constants the anchor's evaluation
-   * writes, so a read of one orders after the anchor. Empty in a book without them.
+   * #949, #737: multi-cell CSE records and dynamic spills, as (sheet id, the array's range, the
+   * anchor's id). Their other cells are constants the anchor's evaluation writes, so a read of one
+   * orders after the anchor. Empty in a book without them.
    */
-  val legacyArrays: Vector[(Int, CellRange, Int)] = Vector.empty
+  val memberArrays: Vector[(Int, CellRange, Int)] = Vector.empty
 ):
   /** Number of formula nodes. */
   def formulaCount: Int = formulaSheet.length
@@ -59,7 +60,7 @@ private[formula] final class NodeTable private (
       val n = indexOf(s, q.ref.row.index0, q.ref.col.index0)
       if n < 0 then None else Some(n)
 
-  private def withLegacyArrays(arrays: Vector[(Int, CellRange, Int)]): NodeTable =
+  private def withMemberArrays(arrays: Vector[(Int, CellRange, Int)]): NodeTable =
     new NodeTable(
       sheetNames,
       sheetIndex,
@@ -104,7 +105,7 @@ private[formula] object NodeTable:
     val sheetIndex: Map[SheetName, Int] = names.iterator.zipWithIndex.toMap
     val entries = Array.newBuilder[Entry]
     val inputs = Set.newBuilder[QualifiedRef]
-    val legacy = Vector.newBuilder[(Int, ARef, CellRange)]
+    val members = Vector.newBuilder[(Int, ARef, CellRange)]
     wb.sheets.foreach { sheet =>
       val s = sheetIndex.getOrElse(sheet.name, -1)
       sheet.cells.iterator.foreach { case cell @ Cell(ref, _, _, _) =>
@@ -112,17 +113,18 @@ private[formula] object NodeTable:
           case CellValue.Formula(_, _, dt: FormulaKind.DataTable) =>
             dt.r1.foreach(input => inputs += QualifiedRef(sheet.name, input))
             dt.r2.foreach(input => inputs += QualifiedRef(sheet.name, input))
-          case CellValue.Formula(text, _, FormulaKind.ArrayFormula(range, _, _, ArrayMode.Legacy))
-              if range.cellCount > 1L =>
+          case CellValue.Formula(text, _, arr: FormulaKind.ArrayFormula)
+              if (arr.mode == ArrayMode.Legacy && arr.ref.cellCount > 1L) ||
+                DynamicArrayAuthoring.storedSpill(ref, arr) =>
             entries += Entry(s, ref.row.index0, ref.col.index0, text)
-            legacy += ((s, ref, range))
+            members += ((s, ref, arr.ref))
           case CellValue.Formula(text, _, _) =>
             entries += Entry(s, ref.row.index0, ref.col.index0, text)
           case _ => ()
       }
     }
     val (table, texts) = assemble(names, sheetIndex, entries.result(), inputs.result())
-    val arrays = legacy.result()
+    val arrays = members.result()
     if arrays.isEmpty then (table, texts)
     else
       // an anchor a later same-named sheet displaced is no node; its array orders nothing
@@ -130,7 +132,7 @@ private[formula] object NodeTable:
         val id = table.indexOf(s, anchor.row.index0, anchor.col.index0)
         Option.when(id >= 0)((s, range, id))
       }
-      (table.withLegacyArrays(located), texts)
+      (table.withMemberArrays(located), texts)
 
   /**
    * #891: the table of an arbitrary set of cells — the keys of a workbook-level dependency map —

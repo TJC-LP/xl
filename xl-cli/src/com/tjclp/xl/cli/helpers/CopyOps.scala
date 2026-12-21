@@ -228,7 +228,7 @@ object CopyOps:
     }
 
   /**
-   * #949: a batch `copy`'s own recalculation leaves a legacy array's other cells as they were
+   * #949, #737: a batch `copy`'s own recalculation leaves an array's other cells as they were
    * (unless the copy pasted them), so the batch's end-of-edit refresh sees only the cells its ops
    * wrote: it rewrites those array cells itself, and neither pins them nor refuses them on .xlsb.
    */
@@ -242,9 +242,10 @@ object CopyOps:
       before(sheet.name).toOption.filterNot(_ eq sheet).fold(wb) { old =>
         val members = old.cells.iterator.flatMap { cell =>
           cell.value match
-            case CellValue.Formula(_, _, FormulaKind.ArrayFormula(range, _, _, ArrayMode.Legacy))
-                if range.cellCount > 1L =>
-              range.cells.filter(r => r != cell.ref && !(sheet.name == target && pasted(r)))
+            case CellValue.Formula(_, _, arr: FormulaKind.ArrayFormula)
+                if (arr.mode == ArrayMode.Legacy && arr.ref.cellCount > 1L) ||
+                  DynamicArrayAuthoring.storedSpill(cell.ref, arr) =>
+              arr.ref.cells.filter(r => r != cell.ref && !(sheet.name == target && pasted(r)))
             case _ => Iterator.empty
         }
         val kept = members.foldLeft(sheet) { (s, r) =>

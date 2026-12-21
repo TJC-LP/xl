@@ -227,9 +227,15 @@ private[xl] object XlsbLayoutOverlay:
     val a = before.pageSetup.getOrElse(PageSetup.default);
     val b = after.pageSetup.getOrElse(PageSetup.default)
     if a.margins != b.margins then single(old, fresh, 476, out)((raw, n) => copy(n, 0, raw, 0, 48))
-    if a.scale != b.scale || a.orientation != b.orientation || a.fitToWidth != b.fitToWidth || a.fitToHeight != b.fitToHeight
+    if a.printOptions != b.printOptions && b.printOptions != PageSetup.default.printOptions then
+      single(old, fresh, 477, out) { (raw, _) =>
+        raw(0) = XlsbPageSetup.flags(b.printOptions, raw(0)).toByte
+      }
+    val paperChanged = b.paperSize.isDefined && a.paperSize != b.paperSize
+    if paperChanged || a.scale != b.scale || a.orientation != b.orientation || a.fitToWidth != b.fitToWidth || a.fitToHeight != b.fitToHeight
     then
       single(old, fresh, 478, out) { (raw, n) =>
+        if paperChanged then copy(n, 0, raw, 0, 4)
         if a.scale != b.scale then copy(n, 4, raw, 4, 4)
         if a.orientation != b.orientation then bits(raw, n, 32, 0x42)
         if a.fitToWidth != b.fitToWidth then copy(n, 24, raw, 24, 4)

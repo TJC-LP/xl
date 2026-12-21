@@ -281,12 +281,15 @@ private[xl] object XlsbSheetLayout:
         "invalid print fit dimensions"
       )
     yield Biff12Out.encode { out =>
+      page.map(_.printOptions).filterNot(_ == PageSetup.default.printOptions).foreach { options =>
+        out.record(477, Biff12Out.encode(_.short(XlsbPageSetup.flags(options, 0))))
+      }
       margins.foreach(m => out.record(476, Biff12Out.encode(p => m.foreach(p.double))))
       page.foreach { s =>
         out.record(
           478,
           Biff12Out.encode { p =>
-            p.int(1)
+            p.int(s.paperSize.getOrElse(PaperSize.Letter).code)
             p.int(s.scale)
             p.int(600)
             p.int(600)

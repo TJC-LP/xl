@@ -19,8 +19,8 @@ private[xlsb] object XlsbLayoutReader:
   )
 
   def read(path: String, bytes: Array[Byte], sheet: Sheet): XLResult[Sheet] =
-    Biff12
-      .fold(path, bytes, 129, 130, State(sheet)) { (state, r) =>
+    XlsbWorksheetSpans
+      .foldOutsideViews(path, bytes, State(sheet)) { (state, r) =>
         val s = state.sheet
         r.kind match
           case 535 | 678 =>
@@ -105,8 +105,12 @@ private[xlsb] object XlsbLayoutReader:
                   )
                 )
             }
+          case 477 =>
+            r.byte(0)
+              .map(flags => changePage(state)(_.copy(printOptions = XlsbPageSetup.options(flags))))
           case 478 =>
             for
+              paper <- r.int(0)
               scale <- r.int(4)
               width <- r.int(24)
               height <- r.int(28)
@@ -118,6 +122,7 @@ private[xlsb] object XlsbLayoutReader:
               )
             yield changePage(state)(
               _.copy(
+                paperSize = PaperSize.fromCode(paper),
                 scale = if scale == 0 then PageSetup.default.scale else scale,
                 fitToWidth = Some(width),
                 fitToHeight = Some(height),
