@@ -15,7 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Streaming writes keep their existing behavior ([#591](https://github.com/TJC-LP/xl/issues/591)).
 - `insert-rows --format-from above|below` and `insert-cols --format-from left|right` can
   copy adjacent cell styles, axis styles, size and outline level into a blank band. The default
-  remains `none` (#889).
+  remains `none` ([#889](https://github.com/TJC-LP/xl/issues/889)).
+- `copy-sheet Summary --from template.xlsx --styles-only [--as Report]` adds a blank
+  formatted sheet to another workbook. `TEMPLATE_STYLES_ONLY` reports the limits on
+  theme colors, names and rules. The two-name form still copies within a workbook
+  ([#887](https://github.com/TJC-LP/xl/issues/887)).
 
 ### Changed
 
@@ -26,12 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - In-memory `put` and `putf` now check the entire range size for explicit lists. A range
-  larger than 2³² cells could previously accept a short list and write only its first cells.
+  larger than 2³² cells could previously accept a short list and write only its first cells
+  ([#591](https://github.com/TJC-LP/xl/issues/591)).
 - Workbook recalculation refreshes dynamic spill cells and their readers when the result keeps
   its saved dimensions. Changing a source of `SORT` now updates a formula reading its second
   result in the same `put` ([#737](https://github.com/TJC-LP/xl/issues/737)).
 - Workbook edits without `-o` or `-i` now report `OUTPUT_REQUIRED` (exit 2) before XL opens the
-  input file. Batch inspection still works without an output path (#584).
+  input file. Batch inspection still works without an output path ([#584](https://github.com/TJC-LP/xl/issues/584)).
 
 ### Performance
 

@@ -1684,7 +1684,23 @@ USAGE:
 
   val copySheetCmd: Opts[CliCommand] =
     Opts.subcommand("copy-sheet", "Copy sheet to new name") {
-      (sheetNameArg, newNameArg).mapN(CliCommand.CopySheet.apply)
+      val from = Opts.option[Path]("from", "Read formatting from a template workbook").orNone
+      val asName = Opts.option[String]("as", "Name the new template sheet").orNone
+      val styles = Opts
+        .flag("styles-only", "Copy static styles and layout without cell contents or rules")
+        .orFalse
+      (sheetNameArg, newNameArg.orNone, from, asName, styles).tupled.mapValidated {
+        case (source, Some(target), None, None, false) =>
+          cats.data.Validated.valid(CliCommand.CopySheet(source, target))
+        case (source, None, Some(path), target, true) =>
+          cats.data.Validated.valid(
+            CliCommand.CopySheet(source, target.getOrElse(source), Some(path))
+          )
+        case _ =>
+          cats.data.Validated.invalidNel(
+            "Use copy-sheet NAME NEW-NAME or copy-sheet NAME --from TEMPLATE --styles-only [--as NEW-NAME]"
+          )
+      }
     }
 
   /** #952: Excel's merge rules, stated where `--help` users look for them. */
@@ -2374,13 +2390,15 @@ EXAMPLES:
   private def readerCollecting(
     warnings: Ref[IO, Vector[Warning]],
     heap: Long,
-    streamLimits: ReaderConfig
+    streamLimits: ReaderConfig,
+    admitLoads: Boolean = true
   ): ExcelIO[IO] =
     MemoryGuard.excel(
       handler =
         warning => warnings.update(_ :+ Warning(WarningCode.READER_WARNING, warning.toString)),
       warn = warning => warnings.update(_ :+ warning),
       heap = heap,
+      admitLoads = admitLoads,
       spill = MemoryGuard.spill,
       streamLimits = streamLimits
     )
@@ -3277,49 +3295,64 @@ EXAMPLES:
               s"--stream has no O(1) path for ${cmd.verb}: the workbook was loaded in memory " +
                 "(a write still goes through the streaming writer)"
             )
-            for
-              _ <- warn(backendOnly).whenA(stream)
-              wb <- readWorkbook(excel, filePath, readerConfig)
-              // An invalid -s fails only the windows that actually use it. Qualified references
-              // still resolve independently, just as they do against the streaming directory.
-              sheet <-
-                if sheetNameOpt.nonEmpty && readQuery.exists(_.multipleViews) then IO.pure(None)
-                else defaultSheet(wb, sheetNameOpt, cmd, mode, warn)
-              payload <- readQuery match
-                case Some(query) =>
-                  Reads.run(
-                    query,
-                    SheetSource.inMemory(wb),
-                    sheet.map(_.name.value).orElse(sheetNameOpt),
-                    mode,
-                    warn
-                  )
-                case None =>
-                  cmd match
-                    case put: (CliCommand.Put | CliCommand.PutFormula) if mode == OutputMode.Json =>
-                      runPut(wb, sheet, outputOpt, backendOpt, stream, put, policy, warn).map(
-                        _.payload
-                      )
-                    case recalc: CliCommand.Recalc =>
-                      runRecalc(wb, outputOpt, backendOpt, stream, recalc, policy, warn).map {
-                        (text, facts) => Payload.Text(text, None, false, facts)
-                      }
-                    case _ =>
-                      executeCommand(
-                        wb,
-                        sheet,
-                        outputOpt,
-                        backendOpt,
-                        stream,
-                        cmd,
-                        policy,
-                        io,
-                        warn,
-                        mode,
-                        // #952: a batch announces once its ops are known to use the default sheet
-                        announceIf(true)(sheet.map(_.name), sheetNameOpt, mode, warn)
-                      ).map(Payload.text)
-            yield payload
+            def runLoaded(reader: ExcelIO[IO], loadTemplate: Option[IO[Workbook]]): IO[Payload] =
+              for
+                wb <- readWorkbook(reader, filePath, readerConfig)
+                // An invalid -s fails only the windows that actually use it. Qualified references
+                // still resolve independently, just as they do against the streaming directory.
+                sheet <-
+                  if sheetNameOpt.nonEmpty && readQuery.exists(_.multipleViews) then IO.pure(None)
+                  else defaultSheet(wb, sheetNameOpt, cmd, mode, warn)
+                payload <- readQuery match
+                  case Some(query) =>
+                    Reads.run(
+                      query,
+                      SheetSource.inMemory(wb),
+                      sheet.map(_.name.value).orElse(sheetNameOpt),
+                      mode,
+                      warn
+                    )
+                  case None =>
+                    cmd match
+                      case put: (CliCommand.Put | CliCommand.PutFormula)
+                          if mode == OutputMode.Json =>
+                        runPut(wb, sheet, outputOpt, backendOpt, stream, put, policy, warn).map(
+                          _.payload
+                        )
+                      case recalc: CliCommand.Recalc =>
+                        runRecalc(wb, outputOpt, backendOpt, stream, recalc, policy, warn).map {
+                          (text, facts) => Payload.Text(text, None, false, facts)
+                        }
+                      case _ =>
+                        executeCommand(
+                          wb,
+                          sheet,
+                          outputOpt,
+                          backendOpt,
+                          stream,
+                          cmd,
+                          policy,
+                          io,
+                          warn,
+                          mode,
+                          // #952: a batch announces once its ops are known to use the default sheet
+                          announceIf(true)(sheet.map(_.name), sheetNameOpt, mode, warn),
+                          maxSizeOpt,
+                          loadTemplate
+                        ).map(Payload.text)
+              yield payload
+
+            warn(backendOnly).whenA(stream) *> (cmd match
+              case CliCommand.CopySheet(_, _, Some(path)) =>
+                // The template and destination are resident together. Size the actual packages
+                // once, as for diff. Only the destination's password controls the staged output.
+                WorkbookPasswords.input(path, io, readerConfig) { (plain, _) =>
+                  val heap = MemoryGuard.heapFor(filePath)
+                  val both = readerCollecting(warnings, heap, readerConfig, admitLoads = false)
+                  MemoryGuard.admitAll(Vector(filePath, plain), readerConfig, heap, warn) *>
+                    runLoaded(both, Some(readWorkbook(both, plain, readerConfig)))
+                }
+              case _ => runLoaded(excel, None))
 
   /**
    * The verbs that run in O(1) memory under `--stream`: the record-based reads
@@ -3572,7 +3605,9 @@ EXAMPLES:
     io: CliIO = CliIO.system,
     warn: Warning => IO[Unit] = Diagnostics.warn(_, CliIO.system),
     mode: OutputMode = OutputMode.Text,
-    announceSheet: IO[Unit] = IO.unit
+    announceSheet: IO[Unit] = IO.unit,
+    maxSizeOpt: Option[Long] = None,
+    loadTemplate: Option[IO[Workbook]] = None
   ): IO[String] = cmd match
     // Workbook commands (these are now handled in execute() before reaching here)
     case CliCommand.Sheets(action) =>
@@ -3789,7 +3824,37 @@ EXAMPLES:
         SheetCommands.moveSheet(wb, name, toIndexOpt, afterOpt, beforeOpt, _, _, _)
       )
 
-    case CliCommand.CopySheet(sourceName, targetName) =>
+    case CliCommand.CopySheet(sourceName, targetName, Some(path)) =>
+      requireOutput("copy-sheet", outputOpt, backendOpt, stream, policy) {
+        (out, config, streamed) =>
+          // Direct callers already hold the destination, so only the template remains to size.
+          val load = loadTemplate.getOrElse {
+            val limits = buildReaderConfig(maxSizeOpt)
+            WorkbookPasswords.input(path, io, limits) { (plain, _) =>
+              val reader = MemoryGuard.excel(
+                handler = w => warn(Warning(WarningCode.READER_WARNING, w.toString)),
+                warn = warn,
+                heap = MemoryGuard.heapFor(path),
+                spill = MemoryGuard.spill,
+                streamLimits = limits
+              )
+              readWorkbook(reader, plain, limits)
+            }
+          }
+          load.flatMap { template =>
+            SheetCommands.copyStyles(
+              wb,
+              template,
+              sourceName,
+              targetName,
+              out,
+              config,
+              streamed,
+              warn
+            )
+          }
+      }
+    case CliCommand.CopySheet(sourceName, targetName, None) =>
       requireOutput("copy-sheet", outputOpt, backendOpt, stream, policy)(
         SheetCommands.copySheet(wb, sourceName, targetName, _, _, _)
       )
@@ -4248,6 +4313,19 @@ EXAMPLES:
     val noInput = (outOpt.nonEmpty && inPlace) || (cmd match
       case CliCommand.Batch(_, dryRun, schema) => dryRun || schema
       case _ => false)
+    // Check the final destination here. Later, the command sees only a staging path.
+    val protectTemplate = cmd match
+      case CliCommand.CopySheet(_, _, Some(path)) =>
+        outOpt.orElse(Option.when(inPlace)(file)).traverse_ { target =>
+          classifyRead(path)(IO.blocking {
+            Files.exists(target) && Files.isSameFile(path, target)
+          }).flatMap { same =>
+            IO.raiseError(
+              CliException(CliError.usage("The output would overwrite the template", None))
+            ).whenA(same)
+          }
+        }
+      case _ => IO.unit
     val operation =
       if noInput then staged(file, None)
       // GH-584: check the parsed subcommand, including e.g. sheets hide vs sheets list,
@@ -4256,7 +4334,7 @@ EXAMPLES:
           v.needs.output && v.verb == cmd.verb
         )
       then IO.raiseError[ExitCode](outputRequired(missingOutputError(cmd.verb)))
-      else WorkbookPasswords.input(file, io, buildReaderConfig(maxSize))(staged)
+      else protectTemplate *> WorkbookPasswords.input(file, io, buildReaderConfig(maxSize))(staged)
     operation.handleErrorWith(e =>
       emit(Outcome.failed(cmd.verb, CliError.fromThrowable(e)), mode, io)
     )

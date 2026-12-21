@@ -178,7 +178,7 @@ enum CliCommand derives CanEqual:
   case RemoveSheet(name: String)
   case RenameSheet(oldName: String, newName: String)
   case MoveSheet(name: String, toIndex: Option[Int], after: Option[String], before: Option[String])
-  case CopySheet(sourceName: String, targetName: String)
+  case CopySheet(sourceName: String, targetName: String, template: Option[Path] = None)
   // Cell operations
   case Merge(range: String)
   case Unmerge(range: String)
@@ -273,7 +273,7 @@ enum CliCommand derives CanEqual:
   def takesSheet: Boolean = this match
     case Sheets(_) | Names | Search(_, _, _, _) | Describe(_) | Audit(_, _) | Recalc(_, _) |
         AddSheet(_, _, _) | RemoveSheet(_) | RenameSheet(_, _) | MoveSheet(_, _, _, _) |
-        CopySheet(_, _) | Name(_) | Diff(_, _, _, _) | Lint(_) =>
+        CopySheet(_, _, _) | Name(_) | Diff(_, _, _, _) | Lint(_) =>
       false
     case _ => true
 
@@ -371,7 +371,7 @@ enum CliCommand derives CanEqual:
     case RemoveSheet(_) => "remove-sheet"
     case RenameSheet(_, _) => "rename-sheet"
     case MoveSheet(_, _, _, _) => "move-sheet"
-    case CopySheet(_, _) => "copy-sheet"
+    case CopySheet(_, _, _) => "copy-sheet"
     case Merge(_) => "merge"
     case Unmerge(_) => "unmerge"
     case AddComment(_, _, _) => "comment"
