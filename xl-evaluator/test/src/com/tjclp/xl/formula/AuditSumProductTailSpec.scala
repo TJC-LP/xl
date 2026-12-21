@@ -74,6 +74,29 @@ class AuditSumProductTailSpec extends FunSuite:
     assertEquals(notes("""=LET(factor,2,SUMPRODUCT((A:XFD="")*factor))"""), Vector.empty[String])
   }
 
+  test("#758: the audit distinguishes an enclosing LET array from a scalar at each call") {
+    val product = """SUMPRODUCT(CHOOSE(1+--(A:XFD=""),7,x))"""
+    val array = "{1,2;3,4}"
+    List(
+      s"=LET(x,$array,$product)",
+      s"=LET(x,SEQUENCE(2,2),$product)",
+      s"=LET(source,$array,x,source,$product)",
+      s"=LET(x,$array,result,$product,result)",
+      s"=LET(x,2,LET(x,$array,$product))",
+      s"=LET(x,$array,LET(x,2,$product)+$product)"
+    ).foreach { formula =>
+      val n = notes(formula)
+      assertEquals(n.size, 1, formula)
+      assert(n.exists(_.contains("same product")), n)
+    }
+    assertEquals(notes(s"=LET(x,$array,LET(x,2,$product))"), Vector.empty[String])
+    assertEquals(notes(s"=LET(x,2,$product)"), Vector.empty[String])
+    assertEquals(notes(s"=LET(x,1+1,$product)"), Vector.empty[String])
+    assertEquals(notes(s"=LET(source,2,x,source,$product)"), Vector.empty[String])
+    assertEquals(notes("""=SUMPRODUCT(LET(x,2,(A:XFD="")*x))"""), Vector.empty[String])
+    assertEquals(notes(s"=LET(x,{2},$product)"), Vector.empty[String])
+  }
+
   test("#740: a tail whose blank row is an error is noted") {
     val n = notes("=SUMPRODUCT(B:B/C:C)")
     assertEquals(n.size, 1)

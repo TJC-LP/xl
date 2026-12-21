@@ -332,20 +332,12 @@ object WorkbookAudit:
           case CellValue.Formula(text, _, kind) if !kind.isInstanceOf[FormulaKind.DataTable] =>
             val q = QualifiedRef(sheet.name, cell.ref)
             parses.parse(sheet.name, cell.ref, text, counters).toOption.toList.flatMap { expr =>
-              val calls = Vector.newBuilder[TExpr.Call[?]]
-              hasCallWhere(
-                expr,
-                (_, _) => false,
-                call =>
-                  if call.spec.name == "SUMPRODUCT" then calls += call
-                  false
-              )
-              calls.result().flatMap { call =>
+              sumproductCalls(expr).flatMap { (call, possibleArrays) =>
                 val args = call.args.asInstanceOf[List[ArgSpec.SumProductArg]]
-                SumProductTail.diagnose(args) match
+                SumProductTail.diagnose(args, possibleArrays) match
                   case Left(Some(reason @ SumProductTail.NoTail.NonUniformSheet)) =>
                     Some(
-                      q -> s"no blank tail: ${reason.describe}. Only the shared used area is summed"
+                      q -> s"XL may sum only the shared used area because ${reason.describe}"
                     )
                   case Left(Some(reason)) =>
                     Some(
@@ -361,6 +353,31 @@ object WorkbookAudit:
           case _ => Nil
       }
     }.toVector
+
+  /**
+   * #758: keep the enclosing LET names that may be arrays at each SUMPRODUCT. Each value sees only
+   * earlier bindings, and a nested LET can shadow a name without changing the outer scope. Never
+   * evaluate a binding just to classify its shape.
+   */
+  private def sumproductCalls(expr: TExpr[?]): Vector[(TExpr.Call[?], Set[String])] =
+    val calls = Vector.newBuilder[(TExpr.Call[?], Set[String])]
+    def collect(e: TExpr[?], possibleArrays: Set[String]): Boolean =
+      visitCalls(
+        e,
+        (_, _) => false,
+        call =>
+          if call.spec.name == "SUMPRODUCT" then calls += ((call, possibleArrays))
+          false
+        ,
+        let =>
+          val scope = let.bindings.foldLeft(possibleArrays) { case (prior, (name, value)) =>
+            collect(value, prior)
+            if SumProductTail.scalarBinding(value, prior) then prior - name else prior + name
+          }
+          collect(let.body, scope)
+      )
+    collect(expr, Set.empty)
+    calls.result()
 
   /**
    * #740: the error the planned SUMPRODUCT returns over the one blank row (column) its tail counts,
@@ -702,7 +719,18 @@ object WorkbookAudit:
     viaName: (Option[SheetName], String) => Boolean,
     p: TExpr.Call[?] => Boolean
   ): Boolean =
-    def go(e: TExpr[?]): Boolean = hasCallWhere(e, viaName, p)
+    def go(e: TExpr[?]): Boolean =
+      visitCalls(e, viaName, p, let => let.bindings.exists((_, v) => go(v)) || go(let.body))
+    go(expr)
+
+  /** Use the same call walk for predicates and for audit notes that need the enclosing LET. */
+  private def visitCalls(
+    expr: TExpr[?],
+    viaName: (Option[SheetName], String) => Boolean,
+    p: TExpr.Call[?] => Boolean,
+    visitLet: TExpr.Let[?] => Boolean
+  ): Boolean =
+    def go(e: TExpr[?]): Boolean = visitCalls(e, viaName, p, visitLet)
     expr match
       case call: TExpr.Call[?] =>
         p(call) ||
@@ -722,8 +750,7 @@ object WorkbookAudit:
       case TExpr.Percent(e) => go(e)
       case TExpr.DateToSerial(e) => go(e)
       case TExpr.DateTimeToSerial(e) => go(e)
-      case TExpr.Let(bindings, body) =>
-        bindings.exists((_, value) => go(value)) || go(body)
+      case let: TExpr.Let[?] => visitLet(let)
       case TExpr.Coerced(inner, _) => go(inner)
       case TExpr.NameRef(name) => viaName(None, name)
       case TExpr.SheetNameRef(qualifier, name) => viaName(Some(qualifier), name)

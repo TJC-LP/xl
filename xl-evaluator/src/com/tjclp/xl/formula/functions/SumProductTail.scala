@@ -232,7 +232,13 @@ private[formula] object SumProductTail:
     bindings: Map[String, Any] = Map.empty
   ): Option[List[ArgSpec.SumProductArg]] =
     if trimmedExtent.toLong == tail.kept then
-      planArgs(tail, args, spansLocation, drawsViaName, bindings).toOption
+      planArgs(
+        tail,
+        args,
+        spansLocation,
+        drawsViaName,
+        name => bindings.get(name).forall(scalar)
+      ).toOption
     else None
 
   /**
@@ -277,26 +283,35 @@ private[formula] object SumProductTail:
       case NonUniformSheet =>
         "the arguments do not guarantee the same product at every blank cell of the sheet"
 
+  private def scalar(value: Any): Boolean = value match
+    case a: ArrayResult => a.cellCount == 1L
+    case r: RangeOperand => r.range.cellCount == 1L
+    case _ => true
+
+  /** An enclosing LET value is fixed before SUMPRODUCT, so its ranges cannot follow the sample. */
+  private[formula] def scalarBinding(value: TExpr[?], possibleArrays: Set[String]): Boolean =
+    uniformSheet(value, name => !possibleArrays(name), allowRanges = false)
+
   /**
    * #758: matching the sample's dimensions does not prove that each omitted cell has the same
    * product. Accept only scalar operands and operations acting element by element on the sheet. In
    * particular, sampling a computed LET binding can change an aggregate over it, and a selector can
    * choose an unrelated array that happens to have the sample's shape.
    */
-  private def uniformSheet(expr: TExpr[?], bindings: Map[String, Any]): Boolean =
-    def scalar(value: Any): Boolean = value match
-      case a: ArrayResult => a.cellCount == 1L
-      case r: RangeOperand => r.range.cellCount == 1L
-      case _ => true
+  private def uniformSheet(
+    expr: TExpr[?],
+    bindingScalar: String => Boolean,
+    allowRanges: Boolean = true
+  ): Boolean =
     def safe(e: TExpr[?]): Boolean = e match
       case TExpr.Lit(value) => scalar(value)
       case _: TExpr.Ref[?] | _: TExpr.PolyRef | _: TExpr.SheetRef[?] | _: TExpr.SheetPolyRef |
           _: TExpr.ErrorLit | TExpr.Missing =>
         true
-      // planArgs has already checked the size and placement of every written range.
-      case _: TExpr.RangeRef | _: TExpr.SheetRange => true
-      case TExpr.BindingRef(name) => bindings.get(name).forall(scalar)
-      case TExpr.CoercedBindingRef(name, _) => bindings.get(name).forall(scalar)
+      // planArgs checked range placement only inside the arguments, not in an enclosing LET.
+      case _: TExpr.RangeRef | _: TExpr.SheetRange => allowRanges
+      case TExpr.BindingRef(name) => bindingScalar(name)
+      case TExpr.CoercedBindingRef(name, _) => bindingScalar(name)
       case TExpr.Let(values, body) =>
         // The parser substitutes a bare range at its uses. Other bindings are evaluated once
         // inside the sampled expression, so only a scalar literal is safe here.
@@ -328,7 +343,7 @@ private[formula] object SumProductTail:
     args: List[ArgSpec.SumProductArg],
     spansLocation: TExpr.RangeLocation => Boolean,
     drawsViaName: (Option[SheetName], String) => Boolean,
-    bindings: Map[String, Any] = Map.empty
+    bindingScalar: String => Boolean
   ): Either[NoTail, List[ArgSpec.SumProductArg]] =
     def extent(r: CellRange): Int = if tail.alongRows then r.height else r.width
     def readsLineOnly(expr: TExpr[?], line: TExpr[?]): Option[NoTail] =
@@ -356,7 +371,7 @@ private[formula] object SumProductTail:
           case Some(reason) => Left(reason)
           case None if !drawsNone => Left(NoTail.RandomDraw)
           case None if !readsNoPosition => Left(NoTail.PositionRead)
-          case None if tail.wholeSheet && !uniformSheet(writtenExpr, bindings) =>
+          case None if tail.wholeSheet && !uniformSheet(writtenExpr, bindingScalar) =>
             Left(NoTail.NonUniformSheet)
           case None => Right(Right(line))
     }
@@ -377,7 +392,8 @@ private[formula] object SumProductTail:
    * The blank row the plan reads is the last one, blank unless the sheet's used range reaches it.
    */
   def diagnose(
-    args: List[ArgSpec.SumProductArg]
+    args: List[ArgSpec.SumProductArg],
+    possibleArrays: Set[String]
   ): Either[Option[NoTail], (Tail, List[ArgSpec.SumProductArg])] =
     val ranges: List[CellRange] = args.flatMap {
       case Left(TExpr.RangeLocation.Local(range, _)) => List(range)
@@ -431,7 +447,7 @@ private[formula] object SumProductTail:
             case TExpr.RangeLocation.CrossSheet(_, range, _) => tail.spans(range)
             case _ => false
           }
-          planArgs(tail, args, spans, (_, _) => false) match
+          planArgs(tail, args, spans, (_, _) => false, name => !possibleArrays(name)) match
             case Right(lines) => Right((tail, lines))
             case Left(reason) => Left(Option.unless(bare)(reason))
 
