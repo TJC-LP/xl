@@ -602,12 +602,14 @@ private[formula] object CompactGraph:
    * For any uncertain case the caller keeps the whole lookup range.
    */
   private def literalSelectors(wb: Workbook): Map[QualifiedRef, Vector[Int]] =
-    // A cached array child can also feed a lookup from another sheet. The what-if
-    // evaluator updates the anchor alone. Any multi-cell array therefore vetoes narrowing.
+    // A cached array child can feed a lookup from another sheet. Only the anchor updates.
+    // An opaque XLSB formula also keeps its cache. Its #NAME? placeholder parses but
+    // cannot reveal a read of the input or the lookup itself. Either rules out narrowing.
     val records = wb.sheets.iterator
       .flatMap { sheet =>
         sheet.cells.iterator.map(_.value).collect {
           case CellValue.Formula(_, _, table: FormulaKind.DataTable) => Some(sheet.name -> table)
+          case CellValue.Formula(_, _, _: FormulaKind.OpaqueBinary) => None
           case CellValue.Formula(_, _, arr: FormulaKind.ArrayFormula) if arr.ref.cellCount > 1L =>
             None
         }

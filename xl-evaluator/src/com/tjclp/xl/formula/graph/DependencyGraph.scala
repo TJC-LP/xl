@@ -1264,7 +1264,7 @@ object DependencyGraph:
     sheet => if exact.contains(sheet) then sheet else byFold.getOrElse(sheet.folded, sheet)
 
   /** Values a what-if pass may read from a lookup selector (#905). */
-  private[graph] enum LookupSelector:
+  private[graph] enum LookupSelector derives CanEqual:
     case Current, Unknown
     case Choices(indices: Vector[Int])
 

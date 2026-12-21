@@ -491,6 +491,15 @@ class DataTableSeederSpec extends FunSuite:
         )
   }
 
+  test("#905 review: an opaque XLSB formula hides its reads behind a parseable error literal") {
+    val kind = FormulaKind.OpaqueBinary("unknown token", Vector.empty)
+    val cached = CellValue.Formula("#NAME?", Some(num(10)), kind)
+    // The saved 10 could be K1*10 with K1 = 1. The first axis value substitutes 3.
+    for horizontal <- List(false, true) do
+      val sheet = selfLookupTable(horizontal, cached, num(1)).put(ref"K1", num(1))
+      assertSelectorRefused(sheet, ref"F10", 30)
+  }
+
   test("#905 review: a parsed strip may depend on an unparsed formula outside the lookup") {
     val sheet = selfLookupTable(false, CellValue.Formula("Z9"), num(1))
       .put(ref"K1", num(1))
