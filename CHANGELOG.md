@@ -58,6 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Streaming XLSX style edits preserve vertical centering, distributed and center-across-selection
   horizontal alignment, and wrapping stored as `wrapText="true"`
   ([#888](https://github.com/TJC-LP/xl/issues/888)).
+- `SUMPRODUCT(ROW(A:A))` now sums all 1,048,576 row positions even when the sheet contains
+  only a few cells. `SUMPRODUCT(COLUMN(1:1))` likewise sums every column position.
+  Products that also read a mask keep their shared range bounds (#732).
 
 ### Performance
 

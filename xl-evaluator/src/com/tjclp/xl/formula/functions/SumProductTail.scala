@@ -151,6 +151,44 @@ private[formula] object SumProductTail:
   private[formula] def writtenReferences[A](expr: TExpr[A]): TExpr[A] =
     TExpr.transformRanges(expr, (_, range) => range, written)
 
+  // GH-732: unused positions are distinct even on an empty sheet. The evaluator and the
+  // audit both need to know when a single ROW or COLUMN has an exact whole-axis sum.
+  def wholePositionSum(args: List[ArgSpec.SumProductArg]): Option[BigDecimal] =
+    def triangular(n: Int): BigDecimal = BigDecimal(n.toLong * (n + 1L) / 2L)
+
+    def direct(expr: TExpr[?]): Option[CellRange] = expr match
+      case TExpr.RangeRef(range, _) => Some(range)
+      case TExpr.SheetRange(_, range, _) => Some(range)
+      case _ => None
+
+    // An exact dependency envelope alone is not enough: an error endpoint in a union
+    // or range can add no dependencies and still make the expression fail. Only fold
+    // an INDEX whose first argument is itself a directly written range.
+    def positionRange(expr: TExpr[?]): Option[CellRange] = expr match
+      case index: TExpr.Call[?] if index.spec eq FunctionSpecs.index =>
+        val knownBase = index.spec.argSpec.toValues(index.args).headOption.exists {
+          case ArgValue.Range(TExpr.RangeLocation.Local(_, _)) => true
+          case ArgValue.Range(TExpr.RangeLocation.CrossSheet(_, _, _)) => true
+          case ArgValue.Expr(input) => direct(input).nonEmpty
+          case _ => false
+        }
+        if knownBase then direct(writtenReferences(expr)) else None
+      case _ => direct(expr)
+
+    args match
+      case List(Right(call: TExpr.Call[?])) if call.spec.flags.boundsReferenceAxis =>
+        call.spec.argSpec.toValues(call.args) match
+          case List(ArgValue.Expr(arg)) =>
+            positionRange(arg).flatMap { range =>
+              if (call.spec eq FunctionSpecs.row) && range.isFullColumn then
+                Some(triangular(range.height))
+              else if (call.spec eq FunctionSpecs.column) && range.isFullRow then
+                Some(triangular(range.width))
+              else None
+            }
+          case _ => None
+      case _ => None
+
   /**
    * The arguments to read over the blank line, decided before anything is evaluated: each
    * expression with its trimmed whole columns on the line, a range location as is (its caller maps
@@ -299,7 +337,7 @@ private[formula] object SumProductTail:
       case Right(_: TExpr.NameRef | _: TExpr.SheetNameRef) => true
       case _ => false
     }
-    if !values.exists(wholeAxis) then Left(None)
+    if !values.exists(wholeAxis) || wholePositionSum(args).nonEmpty then Left(None)
     else
       val none: (Option[(Row, Row)], Option[(Column, Column)]) = (None, None)
       of(ranges, none) match
