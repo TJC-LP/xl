@@ -692,6 +692,38 @@ class InspectCommandsSpec extends CatsEffectSuite:
   private def refsAndKinds(nodes: ujson.Value): Vector[(String, String)] =
     nodes.arr.toVector.map(n => (n("ref").str, n("kind").str))
 
+  test("#792: deps shows the OFFSET rectangle and put refreshes it from an empty corner") {
+    val source = fixtures().resolve("offset.xlsx")
+    val out = fixtures().resolve("offset-edited.xlsx")
+    val input = Sheet("Data").put(ref"B2", CellValue.Number(5))
+    val reader = Sheet("Calc")
+      .put(ref"B2", CellValue.Formula("SUM(OFFSET(data!$A$1,1,1,2,2))", Some(CellValue.Number(5))))
+      .put(ref"D1", CellValue.Formula("INDIRECT(\"Data!B2\")", Some(CellValue.Number(5))))
+    val excel = ExcelIO.instance[IO]
+    for
+      _ <- excel.write(Workbook(input, reader), source)
+      deps <- CliHarness.run(
+        "-f",
+        source.toString,
+        "--json",
+        "deps",
+        "Calc!B2",
+        "--direction",
+        "precedents"
+      )
+      audit <- CliHarness.run("-f", source.toString, "--json", "audit")
+      put <- CliHarness.run("-f", source.toString, "-o", out.toString, "put", "Data!C3", "9")
+      saved <- excel.read(out)
+    yield
+      assertEquals(deps.exit, 0, deps.stderr)
+      assertEquals(refsAndKinds(data(deps)("precedents")), Vector(("Data!B2:C3", "range")))
+      assertEquals(audit.exit, 0, audit.stderr)
+      assertEquals(names(data(audit)("dynamic")), Vector("Calc!D1"))
+      assertEquals(put.exit, 0, put.stderr)
+      val calc = saved(SheetName.unsafe("Calc")).fold(err => fail(err.toString), identity)
+      assertEquals(calc(ref"B2").effectiveValue, CellValue.Number(14))
+  }
+
   test("the ranges fixture really carries a style-only blank inside Data!B:B") {
     ExcelIO.instance[IO].read(fixtures().resolve("ranges.xlsx")).map { wb =>
       val data = wb.sheets.find(_.name == SheetName.unsafe("Data"))

@@ -215,16 +215,18 @@ class DependencyGraphSpec extends ScalaCheckSuite:
     assertEquals(dynamicCellsOf(sheet), Set(parseRef("A1"), parseRef("A2")))
   }
 
-  test("GH-301 dynamicCells: OFFSET formulas are dynamic (parity with INDIRECT)") {
+  test("#792: literal OFFSET windows are static, computed offsets and INDIRECT stay dynamic") {
     val sheet = sheetWith(
       parseRef("A1") -> CellValue.Formula("=OFFSET(B1,1,0)", None),
       parseRef("A2") -> CellValue.Formula("=SUM(OFFSET(B1,0,0,3,1))", None), // composed
       parseRef("A3") -> CellValue.Formula("=offset(B1,1,0)*2", None), // case + operand position
-      parseRef("A4") -> CellValue.Formula("=SUM(B1:B2)", None) // static
+      parseRef("A4") -> CellValue.Formula("=SUM(B1:B2)", None),
+      parseRef("A5") -> CellValue.Formula("=OFFSET(B1,C1,0)", None),
+      parseRef("A6") -> CellValue.Formula("=INDIRECT(\"B2\")", None)
     )
     assertEquals(
       dynamicCellsOf(sheet),
-      Set(parseRef("A1"), parseRef("A2"), parseRef("A3"))
+      Set(parseRef("A5"), parseRef("A6"))
     )
   }
 

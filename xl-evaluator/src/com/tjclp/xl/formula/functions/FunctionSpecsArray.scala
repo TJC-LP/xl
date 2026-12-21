@@ -53,21 +53,62 @@ trait FunctionSpecsArray extends FunctionSpecsBase:
    * sheet's used range, as INDIRECT bounds "A:A"), and intersected in a plain cell's value
    * position. Out-of-bounds or non-positive size yields #REF!.
    *
-   * GH-301 (INDIRECT parity, #274 design §6): the static graph sees only OFFSET's ARGUMENTS (the
-   * anchor and offsets), never the shifted window it actually reads — `dynamicDeps = true` defers
-   * OFFSET-bearing cells to the evaluate-last partition and marks them always-dirty in targeted
-   * recalculation, and the eval-aware extractor resolves uncached/stripped formula targets fresh.
+   * GH-301: dynamic by default. #792: a literal window also declares its exact geometry. Only the
+   * workbook graph can prove that recording those edges is safe for a particular reader.
    */
   val offset: FunctionSpec[ArrayResult] { type Args = OffsetArgs } =
     FunctionSpec.referencing[ArrayResult, OffsetArgs](
       "OFFSET",
       Arity.Range(3, 5),
-      flags = FunctionFlags(dynamicDeps = true)
+      flags = FunctionFlags(dynamicDeps = true),
+      envelope = Some(offsetEnvelope)
     )((args, ctx) => offsetReference(args, ctx).map(_.merge)) { (args, ctx) =>
       offsetReference(args, ctx).flatMap(
         referencedValue(_, ctx)(ref => materializeBounded(ref.range, ref.sheet, ctx))
       )
     }
+
+  /**
+   * #792: a written reference and literal integers, including the parser's `0 - n` for `-n`. Leave
+   * computed bases, coercions and arithmetic to evaluation. Test both far edges in Long before
+   * constructing either corner, even for an Int.MaxValue displacement or size.
+   */
+  private def offsetEnvelope(
+    args: OffsetArgs,
+    of: ReferenceOperators.Operand => ReferenceOperators.Envelope,
+    at: Option[ARef]
+  ): ReferenceOperators.Envelope =
+    import ReferenceOperators.Envelope
+    def literal(e: TExpr[Int]): Option[Int] = e match
+      case TExpr.Lit(n: Int) => Some(n)
+      case TExpr.UnaryPlus(inner) => literal(inner)
+      case TExpr.ToInt(TExpr.Sub(TExpr.Lit(z), TExpr.Lit(n)))
+          if z.signum == 0 && n.signum >= 0 && n.isValidInt =>
+        Some(-n.toInt)
+      case _ => None
+    def size(slot: Option[TExpr[Int]], default: Int): Option[Int] =
+      unlessOmitted(slot).fold(Option(default))(literal)
+
+    val (base, rows, cols, height, width) = args
+    val window = for
+      reader <- at
+      location <- offsetLocation(base)
+      (sheet, range) <- ReferenceOperators.staticShape(location)
+      dy <- literal(rows)
+      dx <- literal(cols)
+      h <- size(height, range.height)
+      w <- size(width, range.width)
+      row = range.rowStart.index0.toLong + dy
+      col = range.colStart.index0.toLong + dx
+      if h > 0 && w > 0 && row >= 0 && col >= 0 &&
+        row + h - 1 <= Row.MaxIndex0 && col + w - 1 <= Column.MaxIndex0
+      box = CellRange(
+        ARef.from0(col.toInt, row.toInt),
+        ARef.from0((col + w - 1).toInt, (row + h - 1).toInt)
+      )
+      if sheet.isDefined || !box.contains(reader)
+    yield Envelope.Exact(Vector((sheet, box)), covered = true)
+    window.getOrElse(Envelope.Unknown)
 
   /** The reference OFFSET returns, or the `#REF!` it computes instead. */
   private def offsetReference(
