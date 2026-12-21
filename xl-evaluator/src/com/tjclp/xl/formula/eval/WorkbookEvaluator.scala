@@ -669,7 +669,7 @@ object WorkbookEvaluator:
               Some((q.sheet, q.ref))
             )
           val initial = PassState(wb.sheets, Map.empty, skippedErrors)
-          val PassState(_, values, errors, reasons, _) = counters.time(RecalcCounters.Phase.Eval) {
+          val completed = counters.time(RecalcCounters.Phase.Eval) {
             ordered.foldLeft(initial) { (state, q) =>
               sheetIndex.get(q.sheet) match
                 case None => state
@@ -696,7 +696,12 @@ object WorkbookEvaluator:
           // cacheResults withdraws nothing downstream of a failure: this pass promises cached cells
           // stay byte-identical unconditionally (GH-468).
           counters.time(RecalcCounters.Phase.Finalize)(
-            RecalcResult.cacheResults(wb, values, errors, reasons = reasons)
+            RecalcResult.cacheResults(
+              wb,
+              completed.values,
+              completed.errors,
+              reasons = completed.reasons
+            )
           )
 
   /** #790: the formula parses `memo`'s pass reuses (none when it has no pass cache). */
@@ -1264,7 +1269,7 @@ object WorkbookEvaluator:
               (completedState, Vector.empty[SccReport])
         )
 
-        val PassState(_, successful, evalErrors, reasons, _) = finalState
+        val PassState(_, successful, evalErrors, reasons, _, writtenArrays) = finalState
         val failures = cycleErrors ++ blockedErrors ++ evalErrors
         counters.time(RecalcCounters.Phase.Finalize)(
           RecalcResult.cacheResultsWith(
@@ -1275,7 +1280,7 @@ object WorkbookEvaluator:
             cycleReports,
             reasons,
             parsesOf(generationMemo),
-            graph.orderedDependents
+            writtenArrays
           )
         )
 
@@ -1305,7 +1310,9 @@ object WorkbookEvaluator:
      * #949: the cells an edit wrote. A legacy array member among them keeps the written value, as a
      * plain `put` that does not reach the anchor keeps it: every edit path behaves the same.
      */
-    pinned: Set[QualifiedRef] = Set.empty
+    pinned: Set[QualifiedRef] = Set.empty,
+    /** #737: after edit pins, including writes whose value happens to match the saved cell. */
+    writtenArrays: Set[QualifiedRef] = Set.empty
   ):
     /**
      * A computed cell: threaded onto its sheet and recorded, with its reason when it has one. #767:
@@ -1324,13 +1331,13 @@ object WorkbookEvaluator:
       }
       val threaded = SheetEvaluator.threadComputed(sheets(idx), q.ref, outcome.value)
       val sheetValues = values.getOrElse(q.sheet, Map.empty) + (q.ref -> outcome.value)
-      // #949: a legacy array's other cells, written as the constants they are
+      // #949: an array's other cells, written as the constants they are
+      val members =
+        if pinned.isEmpty || outcome.members.isEmpty then outcome.members
+        else outcome.members.filterNot((ref, _) => pinned.contains(QualifiedRef(q.sheet, ref)))
       val (sheet, recorded) =
-        if outcome.members.isEmpty then (threaded, sheetValues)
+        if members.isEmpty then (threaded, sheetValues)
         else
-          val members =
-            if pinned.isEmpty then outcome.members
-            else outcome.members.filterNot((ref, _) => pinned.contains(QualifiedRef(q.sheet, ref)))
           val changed = members.filter((ref, v) => threaded.cells.valueAt(ref) != v)
           // only the member columns' slices are stale; a slice of another column stays right even
           // when a new member widens the used range, since that column has no cell there
@@ -1344,6 +1351,7 @@ object WorkbookEvaluator:
       copy(
         sheets = sheets.updated(idx, sheet),
         values = values.updated(q.sheet, recorded),
+        writtenArrays = if members.isEmpty then writtenArrays else writtenArrays + q,
         reasons = outcome.reason.fold(reasons - q)(why => reasons + (q -> why))
       )
 

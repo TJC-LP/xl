@@ -9,6 +9,7 @@ import com.tjclp.xl.sheets.{
   HeaderFooter,
   PageMargins,
   PageSetup,
+  PaperSize,
   RowProperties,
   SheetView
 }
@@ -1309,7 +1310,12 @@ object XlsxReader:
 
     // Parse print setup (scale/orientation/fit, margins, header/footer) — GH-259
     val pageSetup =
-      parsePageSetup(ooxmlSheet.pageSetup, ooxmlSheet.pageMargins, ooxmlSheet.headerFooter)
+      parsePageSetup(
+        ooxmlSheet.pageSetup,
+        ooxmlSheet.pageMargins,
+        ooxmlSheet.headerFooter,
+        ooxmlSheet.printOptions
+      )
 
     // Parse view settings (gridlines, zoom, tabSelected) from <sheetViews> — GH-258/GH-372
     val viewSettings = parseSheetView(ooxmlSheet.sheetViews)
@@ -1473,9 +1479,9 @@ object XlsxReader:
     builder.result()
 
   /**
-   * Parse print setup from the <pageSetup>, <pageMargins>, and <headerFooter> XML elements
-   * (GH-259). Any one of the three is enough to produce a PageSetup; printArea/repeatRows are
-   * lifted from workbook defined names later (PrintNames.extract).
+   * Parse print setup from pageSetup, pageMargins, headerFooter and printOptions. Any modeled
+   * setting can produce a PageSetup. Print area and repeat rows are lifted from workbook defined
+   * names later (PrintNames.extract).
    *
    * The parse is total: out-of-range or unmodeled attribute values (scale outside 10-400,
    * orientation="default", negative margins) fall back to defaults instead of violating the model
@@ -1484,8 +1490,10 @@ object XlsxReader:
   private def parsePageSetup(
     pageSetupElem: Option[Elem],
     pageMarginsElem: Option[Elem],
-    headerFooterElem: Option[Elem]
+    headerFooterElem: Option[Elem],
+    printOptionsElem: Option[Elem]
   ): Option[PageSetup] =
+    val options = worksheet.parsePrintOptions(printOptionsElem)
     val margins = pageMarginsElem.flatMap(parsePageMargins)
     val headerFooter = headerFooterElem.flatMap(parseHeaderFooter)
     val base = pageSetupElem.map { elem =>
@@ -1497,12 +1505,19 @@ object XlsxReader:
           .filter(s => s >= 10 && s <= 400)
           .getOrElse(100),
         orientation = attrs.get("orientation").filter(o => o == "portrait" || o == "landscape"),
+        paperSize = attrs.get("paperSize").flatMap(_.toIntOption).flatMap(PaperSize.fromCode),
         fitToWidth = attrs.get("fitToWidth").flatMap(_.toIntOption).filter(_ >= 0),
         fitToHeight = attrs.get("fitToHeight").flatMap(_.toIntOption).filter(_ >= 0)
       )
     }
-    if base.isEmpty && margins.isEmpty && headerFooter.isEmpty then None
-    else Some(base.getOrElse(PageSetup()).copy(margins = margins, headerFooter = headerFooter))
+    if base.isEmpty && margins.isEmpty && headerFooter.isEmpty && options == PageSetup.default.printOptions
+    then None
+    else
+      Some(
+        base
+          .getOrElse(PageSetup.default)
+          .copy(margins = margins, headerFooter = headerFooter, printOptions = options)
+      )
 
   /**
    * Parse <pageMargins>; all six attributes are required by the schema (total: None if invalid).
