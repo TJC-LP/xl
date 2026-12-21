@@ -647,6 +647,7 @@ private[formula] object CompactGraph:
     // ---- 1. reads of every formula -----------------------------------------------------------
     val canonicalSheet = DependencyGraph.sheetCanonicaliser(wb)
     val nameRanges = DependencyGraph.NameRanges.empty
+    val offsets = Some(OffsetWindows(wb))
     val nameBodies = mutable.HashMap.empty[String, Option[TExpr[?]]]
     val parseName: String => Option[TExpr[?]] =
       text => nameBodies.getOrElseUpdate(text, FormulaParser.parseDefinition(text).toOption)
@@ -752,7 +753,8 @@ private[formula] object CompactGraph:
             canonicalSheet = canonicalSheet,
             nameRanges = nameRanges,
             parseName = parseName,
-            reader = Some(ARef.from0(nodes.col(i), nodes.row(i)))
+            reader = Some(ARef.from0(nodes.col(i), nodes.row(i))),
+            offsets = offsets
           )
           val reader = i
           points.foreach { p =>
