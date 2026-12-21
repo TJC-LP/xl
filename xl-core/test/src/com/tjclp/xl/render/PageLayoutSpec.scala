@@ -102,7 +102,35 @@ class PageLayoutSpec extends FunSuite:
       ).scalePercent,
       76
     )
-    assert(PageLayout.plan(grid(wide), Options(breakAfterColumns = Set(ref"C1".col))).isLeft)
+  }
+
+  test("GH-686: an omitted fit count means one page even when the other count is zero") {
+    val tall = PageSetup(printArea = Some(CellRange(ref"A1", ref"J60")))
+    val wide = tall.copy(printArea = Some(CellRange(ref"A1", ref"J20")))
+    val fits = Vector(
+      tall.copy(fitToWidth = Some(1)),
+      wide.copy(fitToHeight = Some(1)),
+      tall.copy(fitToWidth = Some(0)),
+      wide.copy(fitToHeight = Some(0))
+    )
+    val results = fits.map(s => plan(grid(s)))
+    assertEquals(results.map(_.scalePercent), Vector(76, 94, 76, 94))
+    assert(results.forall(_.pages.size == 1))
+  }
+
+  test("GH-686: fit ignores manual breaks on both axes, fixed scale honors them") {
+    val settings = PageSetup(
+      printArea = Some(CellRange(ref"A1", ref"J60")),
+      fitToWidth = Some(1),
+      fitToHeight = Some(0)
+    )
+    val breaks = Options(breakAfterRows = Set(ref"A5".row), breakAfterColumns = Set(ref"C1".col))
+    assertEquals(plan(grid(settings), breaks), plan(grid(settings)))
+    val fixed = settings.copy(fitToPage = Some(false), scale = 75)
+    assertEquals(
+      plan(grid(fixed), breaks).pages.map(_.range.toA1),
+      Vector("A1:C5", "A6:C60", "D1:J5", "D6:J60")
+    )
   }
 
   test("landscape paper centers headings, titles and body between the reserved margins") {

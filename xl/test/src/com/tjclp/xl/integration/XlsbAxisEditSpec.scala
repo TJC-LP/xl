@@ -216,6 +216,88 @@ class XlsbAxisEditSpec extends FunSuite:
     }
   }
 
+  List("Data!$1:$2", "Data!$1:$2,Data!$A:$B").foreach { formula =>
+    test(s"GH-685: a lifted title $formula before a deleted reference preserves its qualifier") {
+      temp { (src, out) =>
+        val title = DefinedName(DefinedName.PrintTitles, formula, Some(0))
+        val value = DefinedName("FirstValue", "Data!$A$3")
+        val initial = Workbook(
+          Vector(sheet(data, cell(1, 3, CellValue.Number(9)))),
+          WorkbookMetadata(definedNames = Vector(title, value))
+        )
+        Excel.write(initial, src.toString)
+        val wb = Excel.read(src.toString)
+        assertEquals(wb.sheets(0).pageSetup.flatMap(_.repeatRows), Some((1, 2)))
+        assertEquals(wb.metadata.definedNames, Vector(value))
+        val next =
+          ok(StructuralEditor.deleteRowsChecked(wb, data, 2, 1, StructuralCachePolicy.CarryForward))
+        Excel.write(next, out.toString)
+        val result = Excel.read(out.toString)
+        assertEquals(result.sheets(0).pageSetup.flatMap(_.repeatRows), Some((1, 2)))
+        assertEquals(
+          result.sheets(0).pageSetup.flatMap(_.repeatColumns),
+          wb.sheets(0).pageSetup.flatMap(_.repeatColumns)
+        )
+        assertEquals(result.metadata.definedNames, Vector(value.copy(formula = "Data!#REF!")))
+      }
+    }
+  }
+
+  test("GH-685: deleting a reference keeps other qualified errors in the same XLSB name") {
+    temp { (src, out) =>
+      val names = Vector(
+        DefinedName("NewFirst", "Data!$A$3,Summary!#REF!"),
+        DefinedName("OldFirst", "Summary!#REF!,Data!$A$3"),
+        DefinedName("AsArguments", "SUM(Data!$A$3,Summary!#REF!)")
+      )
+      val initial = Workbook(
+        Vector(sheet(data, cell(1, 3, CellValue.Number(9))), sheet(summary)),
+        WorkbookMetadata(definedNames = names)
+      )
+      Excel.write(initial, src.toString)
+      val next = ok(
+        StructuralEditor.deleteRowsChecked(
+          Excel.read(src.toString),
+          data,
+          2,
+          1,
+          StructuralCachePolicy.CarryForward
+        )
+      )
+      Excel.write(next, out.toString)
+      assertEquals(
+        Excel.read(out.toString).metadata.definedNames,
+        names.map(n => n.copy(formula = n.formula.replace("Data!$A$3", "Data!#REF!")))
+      )
+    }
+  }
+
+  test("GH-685: a caller can replace the sheet of a dead reference after a deletion") {
+    temp { (src, out) =>
+      val value = DefinedName("FirstValue", "Data!$A$3")
+      val rate = DefinedName("Rate", "0.5")
+      val initial = Workbook(
+        Vector(sheet(data, cell(1, 3, CellValue.Number(9))), sheet(summary)),
+        WorkbookMetadata(definedNames = Vector(value, rate))
+      )
+      Excel.write(initial, src.toString)
+      val next = ok(
+        StructuralEditor.deleteRowsChecked(
+          Excel.read(src.toString),
+          data,
+          2,
+          1,
+          StructuralCachePolicy.CarryForward
+        )
+      )
+      Excel.write(next.withDefinedName("FirstValue", "Summary!#REF!"), out.toString)
+      assertEquals(
+        Excel.read(out.toString).metadata.definedNames,
+        Vector(value.copy(formula = "Summary!#REF!"), rate)
+      )
+    }
+  }
+
   test("explicit edits on either side of a coordinated grid operation survive rebasing") {
     temp { (src, out) =>
       initial(src)

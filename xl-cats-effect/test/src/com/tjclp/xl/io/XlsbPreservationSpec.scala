@@ -80,6 +80,22 @@ class XlsbPreservationSpec extends CatsEffectSuite:
     }
   }
 
+  test("GH-685: projected XLSB names distinguish explicit changes from a lost qualifier") {
+    val title = DefinedName(DefinedName.PrintTitles, "Data!$1:$2", Some(0))
+    val dead = DefinedName("FirstValue", "Data!#REF!")
+    val literal = DefinedName("Label", "\"Data!#REF!\"")
+    val expected = Vector(dead, literal, title)
+    def same(names: Vector[DefinedName]) =
+      XlsbAxisProjection.sameNames(expected, names, Vector("Data", "Other"))
+    val shifted = Vector(dead.copy(formula = "#REF!"), literal, title)
+    assert(same(shifted))
+    assert(!same(shifted.updated(0, dead.copy(formula = "Other!#REF!"))))
+    assert(!same(shifted.updated(1, literal.copy(formula = "\"#REF!\""))))
+    assert(!same(shifted.updated(2, title.copy(localSheetId = Some(1)))))
+    assert(!same(shifted.updated(2, title.copy(formula = "Data!$1:$3"))))
+    assert(!same(Vector(dead, title, title)))
+  }
+
   test("a replaced source cannot overwrite an existing destination") {
     val source = TestFixtures.copyToTemp("poi-sample.xlsb")
     output.use { dest =>

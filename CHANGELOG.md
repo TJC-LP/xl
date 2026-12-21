@@ -9,9 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `PageLayout.plan` computes a headless page plan in points from the print area, paper,
-  margins and visible row and column sizes. It includes repeated titles, fit and fixed
-  scales, centering and caller-supplied breaks and page order. PDF export is unchanged
+- `PageLayout.plan` computes a headless page plan in points from the modeled print area, paper,
+  margins and visible row and column sizes. It includes repeated titles, centering and page order.
+  Fixed scale honors caller-supplied breaks. Fit To ignores them and defaults each missing count
+  to one page. Wrapped row heights are estimates. PDF export is unchanged
   ([#686](https://github.com/TJC-LP/xl/issues/686)).
 
 - `PageSetup` can read and write common paper sizes, printed gridlines and headings, and

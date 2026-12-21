@@ -6,15 +6,18 @@ import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.sheets.{PageMargins, PageSetup, PaperSize, PrintOptions, Sheet}
 
-/** Headless page planning using the same 96 dpi cell dimensions as the sheet renderers. */
+/**
+ * Headless page planning at 96 dpi. Wrapped rows use estimated text widths and may differ from
+ * renderers that measure installed fonts.
+ */
 object PageLayout:
   enum Order derives CanEqual:
     case DownThenOver, OverThenDown
 
   /**
-   * Breaks follow the named row or column across the entire sheet. Supply them and the page order
-   * explicitly until they are modeled on PageSetup. Header/footer heights are measured content in
-   * points, inside the corresponding margin where it fits.
+   * At fixed scale, breaks follow the named row or column across the entire sheet. Supply them and
+   * the page order explicitly until they are modeled on PageSetup. Header/footer heights are
+   * measured content in points, inside the corresponding margin where it fits.
    */
   final case class Options(
     area: Option[CellRange] = None,
@@ -110,43 +113,38 @@ object PageLayout:
       // Work in points. Dividing 540 by 0.54 would reject an exact 1000-pixel fit.
       def fits(pixels: Double): Boolean =
         (heading + pixels) * factor <= available + 1e-9
-      val result = Vector.newBuilder[Band]
-      var count = 0
-      var from = -1
-      var last = -1
-      var size = 0.0
-      var repeated = initialTitles
-      var preceding = repeated
-      var manual = false
-      var i = start
 
-      def finish(): Unit =
-        val extra =
-          titles.filter(_ => preceding > 0).map((lo, hi) => (lo, hi.min(from - 1)))
-        result += Band(from, last, extra, (heading + size) * factor)
-        count += 1
+      // Fill a single band. Keep the last visible coordinate even when a break falls on a hidden
+      // row or column. Only the following bands need the newly encountered titles.
+      @tailrec
+      def fill(i: Int, last: Int, size: Double, repeated: Double): (Int, Double, Double) =
+        if i >= pixels.length || !fits(size + pixels(i)) then (last, size, repeated)
+        else
+          val index = origin + i
+          val length = pixels(i)
+          val end = if length > 0 then i else last
+          val total = size + length
+          val nextTitles =
+            if titles.exists((lo, hi) => lo <= index && index <= hi) then repeated + length
+            else repeated
+          if breaks.contains(index) then (end, total, nextTitles)
+          else fill(i + 1, end, total, nextTitles)
 
-      while i < pixels.length && count < limit && fits(size) do
-        val index = origin + i
-        val length = pixels(i)
-        if length > 0 then
-          if from >= 0 && (manual || !fits(size + length)) then
-            finish()
-            from = -1
-          if from < 0 then
-            from = index
-            preceding = repeated
-            size = preceding
-          size += length
-          last = index
-          manual = false
-          if titles.exists((lo, hi) => lo <= index && index <= hi) then repeated += length
-        manual = manual || breaks.contains(index)
-        i += 1
-      if count >= limit || !fits(size) || from < 0 then None
-      else
-        finish()
-        Some(result.result())
+      @tailrec
+      def collect(i: Int, preceding: Double, bands: Vector[Band]): Option[Vector[Band]] =
+        if i >= pixels.length then Option.when(bands.nonEmpty)(bands)
+        else if pixels(i) == 0 then collect(i + 1, preceding, bands)
+        else if bands.size >= limit then None
+        else
+          val (last, size, repeated) = fill(i, i - 1, preceding, preceding)
+          if last < i then None // The first visible cell and its titles cannot fit.
+          else
+            val from = origin + i
+            val extra = titles.filter(_ => preceding > 0).map((lo, hi) => (lo, hi.min(from - 1)))
+            val band = Band(from, origin + last, extra, (heading + size) * factor)
+            collect(last + 1, repeated, bands :+ band)
+
+      collect(start, initialTitles, Vector.empty)
 
   // Reject invalid physical dimensions before converting to whole pixels. Double.toInt silently
   // converts NaN to zero, and a negative repeated title would give the body extra space.
@@ -162,9 +160,14 @@ object PageLayout:
       area.colStart.index0 <= area.colEnd.index0 && area.rowStart.index0 <= area.rowEnd.index0
 
   /**
-   * An explicit area overrides the print area, then the used range. A positive fit bound chooses
-   * the largest whole percent in 10..100 satisfying both axes. Zero leaves that axis unconstrained.
-   * A bare fit flag means one page in both directions. An explicit false selects the fixed scale.
+   * The area comes from Options, then PageSetup, then the used range. This sheet-only API cannot
+   * see print areas kept in workbook names, unmodeled paper codes or fit flags preserved only in
+   * source XML. Supply a resolved area and PageSetup when needed. Missing paper defaults to Letter.
+   *
+   * An explicit fitToPage flag wins. Otherwise either fit count enables Fit To, which ignores
+   * manual breaks and chooses the largest whole percent in 10..100 satisfying both axes. An omitted
+   * count defaults to one page. Zero leaves that axis unconstrained. Fixed scale honors breaks.
+   *
    * Wrapped cells use the built-in text width estimate so installed fonts cannot change the plan.
    * An empty or fully hidden area has no pages. Refuse overfull cells and plans over 65,536 pages.
    */
@@ -209,12 +212,19 @@ object PageLayout:
     val whole = CellRange(ARef.from0(left, top), area.end)
     val headings = setup.printOptions.headings.contains(true)
     val box = empty.printable
+    // Match the XLSX and XLSB writers. A zero count also activates fit when the flag is absent.
+    val fit = setup.fitToPage.getOrElse(setup.fitToWidth.isDefined || setup.fitToHeight.isDefined)
+    def limit(value: Option[Int]): Int =
+      value.getOrElse(1) match
+        case 0 => MaxPages
+        case n => n.min(MaxPages)
+
     val cols = Axis(
       left,
       col,
       RenderUtils.calculateColumnWidths(sheet, whole),
       titleCols,
-      options.breakAfterColumns.map(_.index0),
+      if fit then Set.empty else options.breakAfterColumns.map(_.index0),
       if headings then RenderUtils.HeaderWidth else 0,
       box.width
     )
@@ -223,16 +233,10 @@ object PageLayout:
       row,
       RenderUtils.plannedRowHeights(sheet, whole),
       titleRows,
-      options.breakAfterRows.map(_.index0),
+      if fit then Set.empty else options.breakAfterRows.map(_.index0),
       if headings then RenderUtils.HeaderHeight else 0,
       box.height
     )
-    val bare =
-      setup.fitToPage.contains(true) && setup.fitToWidth.isEmpty && setup.fitToHeight.isEmpty
-    def limit(value: Option[Int]): Int =
-      if bare then 1 else value.filter(_ > 0).getOrElse(MaxPages).min(MaxPages)
-    val fit = !setup.fitToPage.contains(false) &&
-      (bare || setup.fitToWidth.exists(_ > 0) || setup.fitToHeight.exists(_ > 0))
 
     def trial(percent: Int): Option[(Int, Vector[Band], Vector[Band])] =
       for
