@@ -257,6 +257,7 @@ class InspectCommandsSpec extends CatsEffectSuite:
           "inconsistentFormulas",
           "formulasOmittingCells",
           "numbersAsText",
+          "unlockedFormulas",
           "sumproductTails",
           "staleArrayMembers"
         )
@@ -393,6 +394,40 @@ class InspectCommandsSpec extends CatsEffectSuite:
       assertEquals(notes("inconsistentFormulas"), Vector("Model!D3" -> "differs from D2 and D4"))
       assertEquals(notes("formulasOmittingCells"), Vector("Model!B8" -> "range B3:B5 omits B2"))
       assertEquals(notes("numbersAsText"), Vector("Model!F2" -> "\"1,250\""))
+  }
+
+  test("#865: warn on an unlocked formula in a protected saved sheet without failing audit") {
+    import com.tjclp.xl.protection.{CellProtection, SheetProtection}
+    import com.tjclp.xl.sheets.styleSyntax.*
+    import com.tjclp.xl.styles.CellStyle
+    val unlocked = CellStyle.default.withProtection(CellProtection(locked = false))
+    val model = Sheet("Model")
+      .put(ref"A1", CellValue.Number(4))
+      .put(ref"B2", CellValue.Formula("A1*2", Some(CellValue.Number(8))))
+      .put(ref"B3", CellValue.Formula("A1*3", Some(CellValue.Number(12))))
+      .withCellStyle(ref"A1", unlocked)
+      .withCellStyle(ref"B2", unlocked)
+      .withColumnStyle(ref"B1".col, unlocked)
+      .put(ref"B4", CellValue.Formula("A1*4", Some(CellValue.Number(16))))
+      .withProtection(SheetProtection())
+    val path = fixtures().resolve("unlocked-formula.xlsx")
+    for
+      _ <- ExcelIO.instance[IO].write(Workbook(model), path)
+      text <- CliHarness.run("-f", path.toString, "audit", "--fail-on-findings")
+      json <- CliHarness.run("-f", path.toString, "--json", "audit", "--fail-on-findings")
+    yield
+      assertEquals(text.exit, 0, text.stderr)
+      assertEquals(json.exit, 0, json.stderr)
+      assert(text.stdout.contains("Unlocked formula on a protected sheet"), text.stdout)
+      assert(text.stdout.contains("Model!B2"), text.stdout)
+      assert(!text.stdout.contains("Model!B3"), text.stdout)
+      assert(text.stdout.contains("Model!B4"), text.stdout)
+      val result = ujson.read(json.stdout)("data")
+      assertEquals(result("findings").num, 0.0)
+      assertEquals(
+        result("unlockedFormulas").arr.map(_("ref").str).toVector,
+        Vector("Model!B2", "Model!B4")
+      )
   }
 
   test("#678: an edit that moves a data table's model leaves a data-table-stale audit note") {
