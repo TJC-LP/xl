@@ -123,6 +123,10 @@ xl batch --schema                                  # JSON Schema of the batch do
 > and takes every global. When the line has a second mistake, the parser's error for that one is
 > reported instead.
 
+> Workbook edits require `-o <out.xlsx>` or `-i`. Without either flag, XL reports
+> `OUTPUT_REQUIRED` (exit 2) before opening the input, even if that file is missing.
+> `batch --dry-run` and `batch --schema` need no destination.
+
 > **The file is always `-f <path>`, never positional.** The first non-flag token on the command
 > line is the verb, so `xl data.xlsx view A1:B4` takes `data.xlsx` for a verb and fails
 > `UNKNOWN_VERB` (exit 2). A verb's positional arguments are its own — the range, the ref, the

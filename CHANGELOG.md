@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Workbook recalculation refreshes dynamic spill cells and their readers when the result keeps
   its saved dimensions. Changing a source of `SORT` now updates a formula reading its second
   result in the same `put` ([#737](https://github.com/TJC-LP/xl/issues/737)).
+- Workbook edits without `-o` or `-i` now report `OUTPUT_REQUIRED` (exit 2) before XL opens the
+  input file. Batch inspection still works without an output path (#584).
 
 ### Performance
 
