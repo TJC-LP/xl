@@ -1881,7 +1881,10 @@ xl -f report.xlsx -o out.xlsx copy-sheet Summary --from template.xlsx --styles-o
 
 With `--from`, supply `--styles-only`. The new tab keeps the requested source name unless
 you set `--as`. Use a different output from the template. Both workbooks are read into memory
-with the same file limits. The output keeps the destination’s other sheets.
+with the same file limits. With a raised `--max-size`, XL checks their combined memory
+estimate before loading them. Use `XL_INPUT_PASSWORD` for an encrypted template. If both
+files are encrypted, they must use the same input password. The template password does
+not change output protection. The output keeps the destination’s other sheets.
 
 The new sheet has blank cells with direct styles, row and column settings, merges, panes,
 view, tab color and modeled print settings, including printable header and footer text.

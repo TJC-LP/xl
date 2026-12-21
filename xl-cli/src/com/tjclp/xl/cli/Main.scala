@@ -2390,13 +2390,15 @@ EXAMPLES:
   private def readerCollecting(
     warnings: Ref[IO, Vector[Warning]],
     heap: Long,
-    streamLimits: ReaderConfig
+    streamLimits: ReaderConfig,
+    admitLoads: Boolean = true
   ): ExcelIO[IO] =
     MemoryGuard.excel(
       handler =
         warning => warnings.update(_ :+ Warning(WarningCode.READER_WARNING, warning.toString)),
       warn = warning => warnings.update(_ :+ warning),
       heap = heap,
+      admitLoads = admitLoads,
       spill = MemoryGuard.spill,
       streamLimits = streamLimits
     )
@@ -3293,50 +3295,64 @@ EXAMPLES:
               s"--stream has no O(1) path for ${cmd.verb}: the workbook was loaded in memory " +
                 "(a write still goes through the streaming writer)"
             )
-            for
-              _ <- warn(backendOnly).whenA(stream)
-              wb <- readWorkbook(excel, filePath, readerConfig)
-              // An invalid -s fails only the windows that actually use it. Qualified references
-              // still resolve independently, just as they do against the streaming directory.
-              sheet <-
-                if sheetNameOpt.nonEmpty && readQuery.exists(_.multipleViews) then IO.pure(None)
-                else defaultSheet(wb, sheetNameOpt, cmd, mode, warn)
-              payload <- readQuery match
-                case Some(query) =>
-                  Reads.run(
-                    query,
-                    SheetSource.inMemory(wb),
-                    sheet.map(_.name.value).orElse(sheetNameOpt),
-                    mode,
-                    warn
-                  )
-                case None =>
-                  cmd match
-                    case put: (CliCommand.Put | CliCommand.PutFormula) if mode == OutputMode.Json =>
-                      runPut(wb, sheet, outputOpt, backendOpt, stream, put, policy, warn).map(
-                        _.payload
-                      )
-                    case recalc: CliCommand.Recalc =>
-                      runRecalc(wb, outputOpt, backendOpt, stream, recalc, policy, warn).map {
-                        (text, facts) => Payload.Text(text, None, false, facts)
-                      }
-                    case _ =>
-                      executeCommand(
-                        wb,
-                        sheet,
-                        outputOpt,
-                        backendOpt,
-                        stream,
-                        cmd,
-                        policy,
-                        io,
-                        warn,
-                        mode,
-                        // #952: a batch announces once its ops are known to use the default sheet
-                        announceIf(true)(sheet.map(_.name), sheetNameOpt, mode, warn),
-                        maxSizeOpt
-                      ).map(Payload.text)
-            yield payload
+            def runLoaded(reader: ExcelIO[IO], loadTemplate: Option[IO[Workbook]]): IO[Payload] =
+              for
+                wb <- readWorkbook(reader, filePath, readerConfig)
+                // An invalid -s fails only the windows that actually use it. Qualified references
+                // still resolve independently, just as they do against the streaming directory.
+                sheet <-
+                  if sheetNameOpt.nonEmpty && readQuery.exists(_.multipleViews) then IO.pure(None)
+                  else defaultSheet(wb, sheetNameOpt, cmd, mode, warn)
+                payload <- readQuery match
+                  case Some(query) =>
+                    Reads.run(
+                      query,
+                      SheetSource.inMemory(wb),
+                      sheet.map(_.name.value).orElse(sheetNameOpt),
+                      mode,
+                      warn
+                    )
+                  case None =>
+                    cmd match
+                      case put: (CliCommand.Put | CliCommand.PutFormula)
+                          if mode == OutputMode.Json =>
+                        runPut(wb, sheet, outputOpt, backendOpt, stream, put, policy, warn).map(
+                          _.payload
+                        )
+                      case recalc: CliCommand.Recalc =>
+                        runRecalc(wb, outputOpt, backendOpt, stream, recalc, policy, warn).map {
+                          (text, facts) => Payload.Text(text, None, false, facts)
+                        }
+                      case _ =>
+                        executeCommand(
+                          wb,
+                          sheet,
+                          outputOpt,
+                          backendOpt,
+                          stream,
+                          cmd,
+                          policy,
+                          io,
+                          warn,
+                          mode,
+                          // #952: a batch announces once its ops are known to use the default sheet
+                          announceIf(true)(sheet.map(_.name), sheetNameOpt, mode, warn),
+                          maxSizeOpt,
+                          loadTemplate
+                        ).map(Payload.text)
+              yield payload
+
+            warn(backendOnly).whenA(stream) *> (cmd match
+              case CliCommand.CopySheet(_, _, Some(path)) =>
+                // The template and destination are resident together. Size the actual packages
+                // once, as for diff. Only the destination's password controls the staged output.
+                WorkbookPasswords.input(path, io, readerConfig) { (plain, _) =>
+                  val heap = MemoryGuard.heapFor(filePath)
+                  val both = readerCollecting(warnings, heap, readerConfig, admitLoads = false)
+                  MemoryGuard.admitAll(Vector(filePath, plain), readerConfig, heap, warn) *>
+                    runLoaded(both, Some(readWorkbook(both, plain, readerConfig)))
+                }
+              case _ => runLoaded(excel, None))
 
   /**
    * The verbs that run in O(1) memory under `--stream`: the record-based reads
@@ -3590,7 +3606,8 @@ EXAMPLES:
     warn: Warning => IO[Unit] = Diagnostics.warn(_, CliIO.system),
     mode: OutputMode = OutputMode.Text,
     announceSheet: IO[Unit] = IO.unit,
-    maxSizeOpt: Option[Long] = None
+    maxSizeOpt: Option[Long] = None,
+    loadTemplate: Option[IO[Workbook]] = None
   ): IO[String] = cmd match
     // Workbook commands (these are now handled in execute() before reaching here)
     case CliCommand.Sheets(action) =>
@@ -3810,15 +3827,21 @@ EXAMPLES:
     case CliCommand.CopySheet(sourceName, targetName, Some(path)) =>
       requireOutput("copy-sheet", outputOpt, backendOpt, stream, policy) {
         (out, config, streamed) =>
-          val limits = buildReaderConfig(maxSizeOpt)
-          val reader = MemoryGuard.excel(
-            handler = w => warn(Warning(WarningCode.READER_WARNING, w.toString)),
-            warn = warn,
-            heap = MemoryGuard.heapFor(path),
-            spill = MemoryGuard.spill,
-            streamLimits = limits
-          )
-          readWorkbook(reader, path, limits).flatMap { template =>
+          // Direct callers already hold the destination, so only the template remains to size.
+          val load = loadTemplate.getOrElse {
+            val limits = buildReaderConfig(maxSizeOpt)
+            WorkbookPasswords.input(path, io, limits) { (plain, _) =>
+              val reader = MemoryGuard.excel(
+                handler = w => warn(Warning(WarningCode.READER_WARNING, w.toString)),
+                warn = warn,
+                heap = MemoryGuard.heapFor(path),
+                spill = MemoryGuard.spill,
+                streamLimits = limits
+              )
+              readWorkbook(reader, plain, limits)
+            }
+          }
+          load.flatMap { template =>
             SheetCommands.copyStyles(
               wb,
               template,

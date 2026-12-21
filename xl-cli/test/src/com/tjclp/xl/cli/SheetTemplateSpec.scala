@@ -7,7 +7,7 @@ import com.tjclp.xl.addressing.{ARef, CellRange}
 import com.tjclp.xl.cells.{Cell, CellValue}
 import com.tjclp.xl.cli.commands.SheetTemplate
 import com.tjclp.xl.cli.contract.CliHarness
-import com.tjclp.xl.io.ExcelIO
+import com.tjclp.xl.io.{ExcelIO, OfficeCrypto}
 import com.tjclp.xl.macros.ref
 import com.tjclp.xl.protection.CellProtection
 import com.tjclp.xl.sheets.{
@@ -158,6 +158,95 @@ class SheetTemplateSpec extends CatsEffectSuite:
         assertEquals(target(at).value, CellValue.Empty)
       for at <- List(ref"C2", ref"B3") do assertEquals(style(target, at).numFmt, NumFmt.Percent)
       assert(!target.cells.contains(ref"D1"))
+  }
+
+  test("a protected template uses the input password without protecting the plain destination") {
+    val original = tmp()
+    val from = tmp()
+    val in = tmp()
+    val key = "synthetic template test"
+    def run(vars: Map[String, String]) =
+      CliIO.capturing("").flatMap { (io, output) =>
+        Cli
+          .run(
+            List(
+              "-f",
+              in.toString,
+              "-i",
+              "copy-sheet",
+              "Summary",
+              "--from",
+              from.toString,
+              "--styles-only"
+            ),
+            io.copy(environment = vars.get)
+          )
+          .flatMap(exit => output.map((out, err) => (exit.code, out + err)))
+      }
+    for
+      _ <- excel.write(template, original)
+      _ <- excel.write(report, in)
+      encrypted <- OfficeCrypto.encryptPackage[IO](original, from, key.toCharArray)
+      _ = assertEquals(encrypted, Right(()))
+      prior <- IO.blocking(Files.readAllBytes(in).toVector)
+      missing <- run(Map.empty)
+      _ = assertEquals(Files.readAllBytes(in).toVector, prior)
+      supplied <- run(Map("XL_INPUT_PASSWORD" -> key))
+      _ = assert(!missing._2.contains(key) && !supplied._2.contains(key))
+      _ = assertEquals(
+        (missing._1, missing._2.contains("XL_INPUT_PASSWORD"), supplied._1),
+        (3, true, 0)
+      )
+      saved <- excel.read(in)
+    yield
+      assertEquals(saved.sheets.map(_.name.value), Vector("Data", "Summary"))
+      assertEquals(style(saved.sheets(1), ref"A1").numFmt, custom.numFmt)
+      assertEquals(saved.sheets(1)(ref"A1").value, CellValue.Empty)
+  }
+
+  test("a raised size limit admits the destination and style template together") {
+    val in = tmp()
+    val from = tmp()
+    val out = tmp()
+    def run(heap: Long) =
+      IO(MemoryGuard.Seams.heap.updateAndGet(_ + (in -> heap))).void.bracket { _ =>
+        CliHarness.run(
+          "--json",
+          "-f",
+          in.toString,
+          "-o",
+          out.toString,
+          "--max-size",
+          "0",
+          "copy-sheet",
+          "Data",
+          "--from",
+          from.toString,
+          "--styles-only",
+          "--as",
+          "Report"
+        )
+      }(_ => IO(MemoryGuard.Seams.heap.updateAndGet(_ - in)).void)
+    for
+      _ <- excel.write(report, in)
+      _ <- IO.blocking(Files.write(from, Files.readAllBytes(in)))
+      fp <- MemoryGuard.footprint(in)
+      _ = assert(fp.atLeast > 0 && fp.upTo > fp.atLeast)
+      refused <- run(fp.atLeast * 2 - 1)
+      size <- IO.blocking(Files.size(out))
+      warned <- run(fp.atLeast + fp.upTo)
+    yield
+      assertEquals(
+        (refused.exit, warned.exit, warned.stdout.contains("MEMORY_PRESSURE")),
+        (3, 0, true)
+      )
+      assert(refused.stdout.contains("RESOURCE_LIMIT"))
+      assertEquals(size, 0L)
+      val warnings =
+        ujson.read(warned.stdout)("warnings").arr.filter(_("code").str == "MEMORY_PRESSURE")
+      assertEquals(warnings.size, 1)
+      val message = warnings.headOption.map(_("message").str).getOrElse("")
+      assert(message.contains(in.toString) && message.contains(from.toString))
   }
 
   test("a styles-only import can use the original name and an in-place destination") {
