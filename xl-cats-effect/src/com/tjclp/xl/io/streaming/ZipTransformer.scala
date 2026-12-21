@@ -79,20 +79,21 @@ object ZipTransformer:
     style: CellStyle,
     replace: Boolean
   ): F[TransformResult] =
-    transformStyle(source, output, worksheetPath, range, style, replace, clearIndent = false)
+    val restyle: CellStyle => CellStyle =
+      if replace then _ => style else existing => StylePatcher.mergeStyles(existing, style)
+    transformStyleWith(source, output, worksheetPath, range, restyle, replace)
 
-  /** Keep the public merge semantics while allowing the CLI to clear an indent explicitly. */
-  private[xl] def transformStyle[F[_]: Sync](
+  /** Share the CLI's per-style edit without expanding the range into individual patches. */
+  private[xl] def transformStyleWith[F[_]: Sync](
     source: Path,
     output: Path,
     worksheetPath: String,
     range: CellRange,
-    style: CellStyle,
-    replace: Boolean,
-    clearIndent: Boolean
+    restyle: CellStyle => CellStyle,
+    replace: Boolean
   ): F[TransformResult] =
     Sync[F].blocking {
-      val (xml, plan) = buildStylePlan(source, worksheetPath, range, style, replace, clearIndent)
+      val (xml, plan) = buildStylePlan(source, worksheetPath, range, restyle, replace)
       transformZip(source, output, worksheetPath, Map.empty, None, Some(xml), Some(plan))
       TransformResult(range.cellCount, plan.remap.size + plan.replacement.fold(0)(_ => 1))
     }
@@ -254,9 +255,8 @@ object ZipTransformer:
     source: Path,
     worksheetPath: String,
     range: CellRange,
-    style: CellStyle,
-    replace: Boolean,
-    clearIndent: Boolean
+    restyle: CellStyle => CellStyle,
+    replace: Boolean
   ): (String, StreamingTransform.RangeStyles) =
     Using.resource(new ZipFile(source.toFile)) { archive =>
       val stylesXml = Option(archive.getEntry("xl/styles.xml")).fold(minimalStylesXml) { entry =>
@@ -267,7 +267,7 @@ object ZipTransformer:
 
       if replace then
         val (updated, id) = StylePatcher
-          .addStyle(stylesXml, style)
+          .addStyle(stylesXml, restyle(CellStyle.default))
           .fold(e => throw new Exception(s"Failed to add style: ${e.message}"), identity)
         (updated, StreamingTransform.RangeStyles(range, Map.empty, Some(id)))
       else
@@ -280,8 +280,7 @@ object ZipTransformer:
             val existing = StylePatcher
               .getStyle(xml, oldId)
               .fold(e => throw new Exception(s"Failed to get style: ${e.message}"), identity)
-            val merged =
-              StylePatcher.mergeStyles(existing.getOrElse(CellStyle.default), style, clearIndent)
+            val merged = restyle(existing.getOrElse(CellStyle.default))
             val (next, id) = StylePatcher
               .addStyle(xml, merged)
               .fold(e => throw new Exception(s"Failed to add merged style: ${e.message}"), identity)

@@ -1247,17 +1247,10 @@ object WriteCommands:
         borderRight,
         borderBottom,
         borderLeft,
-        borderColor,
-        indent
+        borderColor
       )
       // Replace or merge into each cell; a whole row or column sets its default style (GH-1000)
-      updatedSheet = StyleBuilder.styleRange(
-        targetSheet,
-        range,
-        newStyle,
-        replace,
-        clearIndent = indent.contains(0)
-      )
+      updatedSheet = StyleBuilder.styleRange(targetSheet, range, newStyle, replace, align, indent)
       updatedWb = wb.put(updatedSheet)
       appliedList = StyleBuilder.buildStyleDescription(
         bold,

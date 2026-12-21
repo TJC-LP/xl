@@ -2264,20 +2264,16 @@ object BatchParser:
         borderRight = props.borderRight,
         borderBottom = props.borderBottom,
         borderLeft = props.borderLeft,
-        borderColor = props.borderColor,
-        indent = props.indent
+        borderColor = props.borderColor
       )
       result <- updateSheet(wb, sheetName) { sheet =>
-        if props.replace then
-          // Replace mode: apply style directly to all cells in range
-          sheet.style(range, cellStyle)
+        val restyle = StyleBuilder.styleEdit(cellStyle, props.replace, props.align, props.indent)
+        if props.replace then sheet.style(range, restyle(CellStyle.default))
         else
           // A batch styles an empty position from the default, as under --stream (GH-1002).
-          val clearIndent = props.indent.contains(0)
           range.cells.foldLeft(sheet) { (s, ref) =>
             val existing = s.getCellStyle(ref).getOrElse(CellStyle.default)
-            val merged = StyleBuilder.mergeStyles(existing, cellStyle, clearIndent)
-            s.style(ref, merged)
+            s.style(ref, restyle(existing))
           }
       }
     yield result

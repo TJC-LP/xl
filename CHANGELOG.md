@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `xl cell` shows indentation and per-side border colors. It also prints the merged
   range for both the anchor and other cells when the workbook is loaded, matching
   JSON's existing `mergedInto` field. Set an indent with `xl style --indent` or the
-  batch `style` operation's `indent` field. Zero clears it
+  batch `style` operation's `indent` field. A positive level changes General to Left
+  unless an alignment is specified. Zero clears the indentation
   ([#888](https://github.com/TJC-LP/xl/issues/888)).
 
 ### Fixed

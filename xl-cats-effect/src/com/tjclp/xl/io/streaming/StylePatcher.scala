@@ -105,14 +105,6 @@ object StylePatcher:
    *   Merged CellStyle
    */
   def mergeStyles(existing: CellStyle, overlay: CellStyle): CellStyle =
-    mergeStyles(existing, overlay, clearIndent = false)
-
-  /** A CellStyle alone cannot distinguish an omitted indent from an explicit zero (GH-888). */
-  private[xl] def mergeStyles(
-    existing: CellStyle,
-    overlay: CellStyle,
-    clearIndent: Boolean
-  ): CellStyle =
     // Merge font
     val mergedFont = Font(
       name =
@@ -147,7 +139,7 @@ object StylePatcher:
 
     // Merge alignment
     val mergedAlign =
-      if overlay.align == Align.default && !clearIndent then existing.align
+      if overlay.align == Align.default then existing.align
       else
         // Merge individual components
         val h =
@@ -158,9 +150,7 @@ object StylePatcher:
           else existing.align.vertical
         val wrap = overlay.align.wrapText || existing.align.wrapText
         val indent =
-          if clearIndent then 0
-          else if overlay.align.indent > 0 then overlay.align.indent
-          else existing.align.indent
+          if overlay.align.indent > 0 then overlay.align.indent else existing.align.indent
         val rotation =
           if overlay.align.textRotation != 0 then overlay.align.textRotation
           else existing.align.textRotation

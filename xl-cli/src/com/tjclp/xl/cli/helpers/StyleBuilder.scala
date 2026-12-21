@@ -51,8 +51,7 @@ object StyleBuilder:
     borderRight: Option[String],
     borderBottom: Option[String],
     borderLeft: Option[String],
-    borderColor: Option[String],
-    indent: Option[Int] = None
+    borderColor: Option[String]
   ): IO[CellStyle] =
     for
       bgColor <- bg.traverse(s => IO.fromEither(ColorParser.parse(s).left.map(new Exception(_))))
@@ -97,7 +96,6 @@ object StyleBuilder:
         .pipe(a => hAlign.fold(a)(h => a.withHAlign(h)))
         .pipe(a => vAlign.fold(a)(v => a.withVAlign(v)))
         .pipe(a => if wrap then a.withWrap() else a)
-        .pipe(a => indent.fold(a)(a.withIndent))
 
       CellStyle(
         font = font,
@@ -333,16 +331,34 @@ object StyleBuilder:
     // This allows custom formats like "0.0x", "$#,##0;($#,##0)", "0 \"bps\"", etc.
     Right(parseNumFmtName(s).getOrElse(NumFmt.Custom(s)))
 
+  def mergeStyles(existingStyle: CellStyle, newStyle: CellStyle): CellStyle =
+    StylePatcher.mergeStyles(existingStyle, newStyle)
+
   /**
-   * Share the stream writer's overlay so indent, rotation, protection and number-format IDs survive
-   * the same edits on every CLI path. An explicit zero clears an existing indent.
+   * Resolve indent after merging (GH-888). A range may mix General and right-aligned cells. Setting
+   * Left on the overlay would overwrite both. An explicit alignment always wins.
    */
-  def mergeStyles(
-    existingStyle: CellStyle,
-    newStyle: CellStyle,
-    clearIndent: Boolean = false
-  ): CellStyle =
-    StylePatcher.mergeStyles(existingStyle, newStyle, clearIndent)
+  private[cli] def styleEdit(
+    overlay: CellStyle,
+    replace: Boolean,
+    align: Option[String],
+    indent: Option[Int]
+  ): CellStyle => CellStyle =
+    // General also represents an absent alignment. An unknown name ignored by the streamed
+    // batch parser must not reset a right-aligned cell to General.
+    val explicitGeneral = align.exists(value => parseHAlign(value).contains(HAlign.General))
+    def applyIndent(merged: CellStyle): CellStyle =
+      indent.fold(merged) { level =>
+        val horizontal =
+          if explicitGeneral then HAlign.General
+          else if level > 0 && merged.align.horizontal == HAlign.General then HAlign.Left
+          else merged.align.horizontal
+        merged.withAlign(merged.align.copy(horizontal = horizontal, indent = level))
+      }
+    if replace then
+      val replacement = applyIndent(overlay)
+      _ => replacement
+    else existing => applyIndent(mergeStyles(existing, overlay))
 
   /**
    * Style `range` on `sheet`: `replace` sets `style` outright, otherwise it is merged into each
@@ -361,12 +377,12 @@ object StyleBuilder:
     range: CellRange,
     style: CellStyle,
     replace: Boolean,
-    clearIndent: Boolean = false
+    align: Option[String] = None,
+    indent: Option[Int] = None
   ): Sheet =
-    val restyle: CellStyle => CellStyle =
-      if replace then _ => style else existing => mergeStyles(existing, style, clearIndent)
+    val restyle = styleEdit(style, replace, align, indent)
     if range.isFullColumn || range.isFullRow then styleAxes(sheet, range, restyle)
-    else if replace then sheet.withRangeStyle(range, style)
+    else if replace then sheet.withRangeStyle(range, restyle(CellStyle.default))
     else
       range.cells.foldLeft(sheet) { (s, ref) =>
         // an empty position merges into what it shows: its row or column default (GH-1000)

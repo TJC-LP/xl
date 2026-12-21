@@ -1417,8 +1417,14 @@ With S1 selected and A4 and A5 already stored, the second command has the same e
 the direct command without `--stream` starts from the inherited row or column style. Batch
 starts from the default cell style in both modes.
 
-Omitting `indent` leaves the existing level in place when merging styles. With `--replace`
-(batch `"replace":true`), it defaults to zero.
+A positive indent changes General alignment to Left unless you specify an alignment. Merging
+preserves other horizontal alignments. Excel supports indentation for Left, Right and Distributed.
+For a centered label, use `--align left --indent 1` to make the indentation visible. Use
+`--align right` to indent numbers from the right.
+
+When merging, omitting `indent` preserves the level. Zero clears only the indent. With
+`--replace` (batch `"replace":true`), omitted formatting resets to defaults and a positive indent
+without an explicit alignment selects Left.
 
 A whole column (`C:C`, `C:E`) or a whole row (`5:5`, `5:9`) sets that column's or row's default
 style, as Excel does when you format one, instead of writing a styled cell into every position:

@@ -532,8 +532,7 @@ object StreamingWriteCommands:
         borderRight,
         borderBottom,
         borderLeft,
-        borderColor,
-        indent
+        borderColor
       )
 
       // Execute streaming transform
@@ -572,14 +571,13 @@ object StreamingWriteCommands:
               transform(sourcePath, outputPath, worksheetPath, cells, metadata, changes, config)
             )
         else
-          sameDialect(false, outputPath) *> ZipTransformer.transformStyle[IO](
+          sameDialect(false, outputPath) *> ZipTransformer.transformStyleWith[IO](
             sourcePath,
             outputPath,
             worksheetPath,
             range,
-            cellStyle,
-            replace,
-            clearIndent = indent.contains(0)
+            StyleBuilder.styleEdit(cellStyle, replace, align, indent),
+            replace
           )
 
       // Build result message
@@ -1239,6 +1237,8 @@ object StreamingWriteCommands:
 
               // The op's properties as a style, built as StyleBuilder would
               val overlay = buildCellStyleFromPropsSync(props)
+              val restyle =
+                StyleBuilder.styleEdit(overlay, props.replace, props.align, props.indent)
 
               // `replace`: every cell gets the overlay as its whole xf. Otherwise (the default) the
               // overlay is laid over each cell's CURRENT style — the xf an earlier op in this batch
@@ -1246,16 +1246,8 @@ object StreamingWriteCommands:
               // a `put … "format":"percent"` followed by `style … "bold":true` is bold AND percent
               // on both paths (ADR-017 invariant 2)
               def styleIdFor(ref: ARef): Int =
-                if props.replace then registerStyle(overlay, None)
-                else
-                  registerStyle(
-                    StyleBuilder.mergeStyles(
-                      currentStyleOf(ref),
-                      overlay,
-                      clearIndent = props.indent.contains(0)
-                    ),
-                    existingStyles.get(ref)
-                  )
+                if props.replace then registerStyle(restyle(CellStyle.default), None)
+                else registerStyle(restyle(currentStyleOf(ref)), existingStyles.get(ref))
 
               // Apply to all cells in range, keeping any value an earlier op wrote
               range.cells.foreach { ref =>
@@ -2133,7 +2125,6 @@ object StreamingWriteCommands:
       .pipe(a => hAlign.fold(a)(h => a.withHAlign(h)))
       .pipe(a => vAlign.fold(a)(v => a.withVAlign(v)))
       .pipe(a => if props.wrap then a.withWrap() else a)
-      .pipe(a => props.indent.fold(a)(a.withIndent))
 
     CellStyle(
       font = font,
