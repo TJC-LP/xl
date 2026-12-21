@@ -61,6 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SUMPRODUCT(ROW(A:A))` now sums all 1,048,576 row positions even when the sheet contains
   only a few cells. `SUMPRODUCT(COLUMN(1:1))` likewise sums every column position.
   Products that also read a mask keep their shared range bounds (#732).
+- `SUMPRODUCT((A:XFD="")*1)` now counts blank cells outside the used area, including all
+  17,179,869,184 cells on an empty sheet ([#758](https://github.com/TJC-LP/xl/issues/758)).
 
 ### Performance
 
