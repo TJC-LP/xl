@@ -4,6 +4,7 @@ import scala.xml.{Elem, NamespaceBinding, PrefixedAttribute}
 import cats.syntax.all.*
 import com.tjclp.xl.error.{XLError, XLResult}
 import com.tjclp.xl.ooxml.XmlUtil
+import com.tjclp.xl.sheets.PrintOptions
 
 /**
  * Worksheet print options and page setup include printer relationship IDs and device settings
@@ -13,6 +14,25 @@ private[xl] object XlsbPageSetup:
   final case class Print(options: Option[Elem], setup: Option[Elem])
   private val optionNames =
     Vector("horizontalCentered", "verticalCentered", "headings", "gridLines")
+  // BrtPrintOptions uses the low four bits in optionNames order. A missing setting
+  // leaves its bit untouched during source edits.
+  def options(flags: Int): PrintOptions =
+    def bit(i: Int) = Some((flags & (1 << i)) != 0)
+    PrintOptions(
+      gridLines = bit(3),
+      headings = bit(2),
+      horizontalCentered = bit(0),
+      verticalCentered = bit(1)
+    )
+
+  def flags(p: PrintOptions, original: Int): Int =
+    Vector(p.horizontalCentered, p.verticalCentered, p.headings, p.gridLines).zipWithIndex
+      .foldLeft(original) {
+        case (bits, (Some(true), i)) => bits | (1 << i)
+        case (bits, (Some(false), i)) => bits & ~(1 << i)
+        case (bits, _) => bits
+      }
+
   private val fields = Vector(
     "paperSize",
     "scale",
@@ -42,7 +62,7 @@ private[xl] object XlsbPageSetup:
   )
 
   def fromBinary(path: String, bytes: Array[Byte]): XLResult[Print] =
-    Biff12.fold(path, bytes, 129, 130, Print(None, None)) { (state, r) =>
+    XlsbWorksheetSpans.foldOutsideViews(path, bytes, Print(None, None)) { (state, r) =>
       r.kind match
         case 477 =>
           r.byte(0).map { flags =>
@@ -92,15 +112,10 @@ private[xl] object XlsbPageSetup:
       case _ => Left(XLError.InvalidWorkbook(s"invalid print flag $k"))
     for
       opts <- print.options.traverse { e =>
-        optionNames.traverse(boolean(e, _)).map { bools =>
-          Biff12Out.encode(
-            _.record(
-              477,
-              Biff12Out.encode(
-                _.short(bools.indices.foldLeft(0)((v, i) => if bools(i) then v | (1 << i) else v))
-              )
-            )
-          )
+        // Validate the lexical forms before applying the same effective gridline rule as XLSX.
+        (optionNames :+ "gridLinesSet").traverse_(boolean(e, _)).map { _ =>
+          val options = com.tjclp.xl.ooxml.worksheet.parsePrintOptions(Some(e))
+          Biff12Out.encode(_.record(477, Biff12Out.encode(_.short(flags(options, 0)))))
         }
       }
       setup <- print.setup.traverse { e =>

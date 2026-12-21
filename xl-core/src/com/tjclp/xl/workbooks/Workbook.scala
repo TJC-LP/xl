@@ -618,8 +618,8 @@ final case class Workbook(
   /**
    * The workbook's defined-name table as Excel sees it and the writer emits it (GH-674): the
    * metadata names, then the print names each sheet's PageSetup denotes — a sheet-scoped
-   * `_xlnm.Print_Area` for `printArea`, `_xlnm.Print_Titles` for `repeatRows`, in sheet order. A
-   * read lifts a modelable print name out of `metadata.definedNames` into the sheet's PageSetup
+   * `_xlnm.Print_Area` for `printArea`, `_xlnm.Print_Titles` for either title span, in sheet order.
+   * A read lifts a modelable print name out of `metadata.definedNames` into the sheet's PageSetup
    * (GH-259), so the metadata table alone omits it; this is the table to report. A PageSetup field
    * overrides the same sheet's metadata entry of that identifier, matched case-insensitively
    * (GH-538), so each (identifier, sheet) appears once, as Excel requires. The override is whole:
@@ -627,15 +627,21 @@ final case class Workbook(
    * plain derived name, the user's edit winning. Without print setups it is `metadata.definedNames`
    * itself.
    */
-  def effectiveDefinedNames: Vector[DefinedName] =
+  def effectiveDefinedNames: Vector[DefinedName] = namesWithPrintSettings(includeAreas = true)
+
+  /** The preserving XLSB path lifts titles only. Its existing print areas stay in metadata. */
+  private[xl] def namesWithPrintSettings(includeAreas: Boolean): Vector[DefinedName] =
     val names = metadata.definedNames
-    val derived = DefinedName.fromPageSetups(sheets)
+    val derived = DefinedName.fromPageSetups(sheets, includeAreas)
     if derived.isEmpty then names
     else
       def overridden(dn: DefinedName): Boolean =
         dn.localSheetId.flatMap(sheets.lift).flatMap(_.pageSetup).exists { setup =>
-          (DefinedName.sameName(dn.name, DefinedName.PrintArea) && setup.printArea.isDefined) ||
-          (DefinedName.sameName(dn.name, DefinedName.PrintTitles) && setup.repeatRows.isDefined)
+          (includeAreas && DefinedName.sameName(
+            dn.name,
+            DefinedName.PrintArea
+          ) && setup.printArea.isDefined) ||
+          (DefinedName.sameName(dn.name, DefinedName.PrintTitles) && setup.hasPrintTitles)
         }
       // One pass over the table (10^5 entries on bank-authored books), not one per derived name.
       names.filterNot(overridden) ++ derived
@@ -652,23 +658,23 @@ final case class Workbook(
    * The identifiers `removeDefinedName` can remove in `scope` (a `localSheetId`; None = workbook),
    * GH-462: the table's same-scope entries plus, for a sheet scope, the print names a read lifted
    * out of the table into that sheet's PageSetup — `_xlnm.Print_Area` while `printArea` is set,
-   * `_xlnm.Print_Titles` while `repeatRows` is. The one existence check (and `NameNotFound`
-   * candidate list) of the Edit algebra and the CLI.
+   * `_xlnm.Print_Titles` while either title span is set. The one existence check (and
+   * `NameNotFound` candidate list) of the Edit algebra and the CLI.
    */
   private[xl] def definedNamesIn(scope: Option[Int]): Vector[String] =
     val table = metadata.definedNames.collect { case dn if dn.localSheetId == scope => dn.name }
     val lifted = scope.flatMap(sheets.lift).flatMap(_.pageSetup).toList.flatMap { setup =>
       setup.printArea.map(_ => DefinedName.PrintArea).toList ++
-        setup.repeatRows.map(_ => DefinedName.PrintTitles).toList
+        Option.when(setup.hasPrintTitles)(DefinedName.PrintTitles).toList
     }
     (table ++ lifted).distinct
 
   /**
    * After a read a sheet's `_xlnm.Print_Area` / `_xlnm.Print_Titles` live in its PageSetup
-   * (`printArea` / `repeatRows`: the reader lifts them out of the table), so a scoped write or
-   * remove of either identifier also clears that field — the table entry, or nothing, is then the
-   * single in-memory truth and what the writer emits (GH-462). Identity for every other identifier;
-   * a tracked update, so a surgical write regenerates the sheet.
+   * (`printArea` / repeated rows and columns: the reader lifts them out of the table), so a scoped
+   * write or remove of either identifier also clears that field — the table entry, or nothing, is
+   * then the single in-memory truth and what the writer emits (GH-462). Identity for every other
+   * identifier; a tracked update, so a surgical write regenerates the sheet.
    */
   private def clearLiftedPrintField(name: String, idx: Int): XLResult[Workbook] =
     val setup = sheets.lift(idx).flatMap(_.pageSetup)
@@ -676,7 +682,7 @@ final case class Workbook(
       if DefinedName.sameName(name, DefinedName.PrintArea) then
         setup.filter(_.printArea.isDefined).map(_.copy(printArea = None))
       else if DefinedName.sameName(name, DefinedName.PrintTitles) then
-        setup.filter(_.repeatRows.isDefined).map(_.copy(repeatRows = None))
+        setup.filter(_.hasPrintTitles).map(_.copy(repeatRows = None, repeatColumns = None))
       else None
     cleared.fold[XLResult[Workbook]](Right(this))(ps => updateAt(idx, _.withPageSetup(ps)))
 

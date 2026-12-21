@@ -196,7 +196,7 @@ class LegacyArrayMembersSpec extends FunSuite:
   }
 
   test("the graph's row index finds exactly the arrays touching a band of rows") {
-    val arrays = graph.CompactGraph.LegacyArrays(
+    val arrays = graph.CompactGraph.MemberArrays(
       Vector(
         (CellRange(ref"F7", ref"F8"), 3),
         (CellRange(ref"B1", ref"B10"), 1),
@@ -211,6 +211,21 @@ class LegacyArrayMembersSpec extends FunSuite:
     assertEquals(touching(3, 7), Set(1, 2, 3))
     assertEquals(touching(8, 8), Set(1, 3))
     assertEquals(touching(11, 12), Set.empty[Int])
+  }
+
+  test("#737: one tall spill does not force a scan of every earlier short spill") {
+    val n = 4096
+    val tall = CellRange(ref"H1", ARef.from0(7, n))
+    val short =
+      Vector.tabulate(n)(i => (CellRange(ARef.from0(1, i + 1), ARef.from0(3, i + 1)), i + 1))
+    val arrays = graph.CompactGraph.MemberArrays((tall, 0) +: short)
+    val work = (1 to n).map { row =>
+      val found = Vector.newBuilder[Int]
+      val visits = arrays.foreachTouching(row, row)((_, id) => found += id)
+      assertEquals(found.result(), Vector(row, 0))
+      visits
+    }.sum
+    assert(work < n * 64, s"$work nodes visited for $n point reads")
   }
 
   test("whole-column readers over many arrays: edges stay linear, readers see the new cells") {
@@ -353,7 +368,7 @@ class LegacyArrayMembersSpec extends FunSuite:
     assert(result.summary.startsWith("Recalculated 1 formula ("), result.summary)
   }
 
-  test("a dynamic-array anchor leaves its spill cells to #737") {
+  test("#737: the stored spill and point and range readers refresh together") {
     val wb = Workbook(
       Vector(
         Sheet(S)
@@ -368,9 +383,157 @@ class LegacyArrayMembersSpec extends FunSuite:
             )
           )
           .put(ref"B2", num(4))
+          .put(ref"C1", CellValue.Formula("B2*10", Some(num(40))))
+          .put(ref"C2", CellValue.Formula("SUM(B2:B3)", Some(num(4))))
       )
     )
-    assertEquals(value(wb.recalculate().workbook, ref"B2"), Some(num(4)))
+    List(
+      wb.recalculate(),
+      wb.recalculateParallel(2),
+      wb.recalculateAfterEdit(S, Set(ref"A2"), RecalcOptions())
+    ).foreach { result =>
+      assertEquals(result.errors, Vector.empty)
+      assertEquals(value(result.workbook, ref"B2"), Some(num(10)))
+      assertEquals(value(result.workbook, ref"C1"), Some(num(100)))
+      assertEquals(value(result.workbook, ref"C2"), Some(num(10)))
+      assert(!result.evaluated.getOrElse(S, Map.empty).contains(ref"B2"))
+    }
+  }
+
+  test("#737: intersecting array records do not overwrite a legacy member") {
+    val kind = FormulaKind.dynamicArray(CellRange(ref"A2", ref"B2"))
+    for text <- Vector("SEQUENCE(1,2,100)", "A1:A2+") do
+      val sheet = Sheet(S)
+        .put(ref"B1", cse("SEQUENCE(3)", CellRange(ref"B1", ref"B3"), 1))
+        .put(ref"B2", num(99))
+        .put(ref"B3", num(3))
+        .put(ref"A2", CellValue.Formula(text, Some(num(100)), kind))
+        .put(ref"C1", CellValue.Formula("B2+1", Some(num(100))))
+      val result = Workbook(Vector(sheet)).recalculate()
+      val expectedErrors = if text == "A1:A2+" then Vector(ref"A2") else Vector.empty
+      assertEquals(result.errors.map(_.ref), expectedErrors)
+      assertEquals(value(result.workbook, ref"B2"), Some(num(2)))
+      assertEquals(value(result.workbook, ref"C1"), Some(num(3)))
+  }
+
+  test("#737: stored spills must be anchored, on-grid and within the authoring bound") {
+    def eligible(start: ARef, end: ARef, at: ARef = ref"A1"): Boolean =
+      eval.DynamicArrayAuthoring.storedSpill(at, FormulaKind.dynamicArray(CellRange(start, end)))
+    assert(eligible(ref"A1", ref"A1048576"))
+    assert(!eligible(ref"A1", ref"B1048576"))
+    assert(!eligible(ref"A1", ref"XFD1048576"))
+    assert(!eligible(ref"A1", ref"A2", ref"A2"))
+    assert(!eligible(ref"A1", ARef.from0(16384, 0)))
+    assert(!eligible(ARef.from0(-1, 0), ref"A1", ARef.from0(-1, 0)))
+  }
+
+  test("#737: cross-sheet readers earlier in grid order wait for the spill") {
+    val kind = FormulaKind.dynamicArray(CellRange(ref"B2", ref"C2"))
+    val source = Sheet(S)
+      .put(ref"A1", num(3))
+      .put(ref"B2", CellValue.Formula("A1*{1,2}", Some(num(1)), kind))
+      .put(ref"C2", num(2))
+    val reader = Sheet("First").put(ref"A1", CellValue.Formula("S!C2+1", Some(num(3))))
+    val input = Workbook(Vector(reader, source))
+    val edited = input.recalculateAfterEdit(S, Set(ref"A1"), RecalcOptions())
+    List(input.recalculate(), input.recalculateParallel(2), edited).foreach { result =>
+      assertEquals(result.errors, Vector.empty)
+      assertEquals(value(result.workbook, ref"A1"), Some(num(7)))
+    }
+  }
+
+  test("#737: a resized spill leaves readers of the saved member valid after a failure") {
+    val kind = FormulaKind.dynamicArray(CellRange(ref"B2", ref"B3"))
+    val input = Sheet(S)
+      .put(ref"A1", num(10))
+      .put(ref"A2", num(30))
+      .put(ref"A3", num(55))
+      .put(ref"U1", CellValue.Formula("A1:A2+", Some(num(0))))
+      .put(ref"B2", CellValue.Formula("IFERROR(U1,0)+A1:A3", Some(num(10)), kind))
+      .put(ref"B3", num(40))
+      .put(ref"C1", CellValue.Formula("B3+1", Some(num(41))))
+      .put(ref"C2", CellValue.Formula("SUM(B3:B4)", Some(num(40))))
+    val wb = Workbook(Vector(input))
+    val edited = wb.recalculateAfterEdit(S, Set(ref"A2"), RecalcOptions())
+    List(wb.recalculate(), wb.recalculateParallel(2), edited).foreach { result =>
+      assertEquals(result.errors.map(_.ref).toSet, Set(ref"U1", ref"B2"))
+      assertEquals(value(result.workbook, ref"B3"), Some(num(40)))
+      assertEquals(value(result.workbook, ref"C1"), Some(num(41)))
+      assertEquals(value(result.workbook, ref"C2"), Some(num(40)))
+    }
+  }
+
+  test("#737: rollback follows a written member but stops at the next unrefreshed spill") {
+    val input = Sheet(S)
+      .put(ref"A1", num(10))
+      .put(ref"A2", num(30))
+      .put(ref"U1", CellValue.Formula("A1:A2+", Some(num(0))))
+      .put(
+        ref"B2",
+        CellValue.Formula(
+          "IFERROR(U1,0)+A1:A2",
+          Some(num(10)),
+          FormulaKind.dynamicArray(CellRange(ref"B2", ref"B3"))
+        )
+      )
+      .put(ref"B3", num(40))
+      .put(
+        ref"D2",
+        CellValue.Formula(
+          "B3+SEQUENCE(3)",
+          Some(num(41)),
+          FormulaKind.dynamicArray(CellRange(ref"D2", ref"D3"))
+        )
+      )
+      .put(ref"D3", num(42))
+      .put(ref"E1", CellValue.Formula("D3+1", Some(num(43))))
+    val result = Workbook(Vector(input)).recalculate()
+    assertEquals(result.errors.map(_.ref).toSet, Set(ref"U1", ref"B2", ref"D2"))
+    assertEquals(value(result.workbook, ref"B3"), Some(num(40)))
+    assertEquals(value(result.workbook, ref"D3"), Some(num(42)))
+    assertEquals(value(result.workbook, ref"E1"), Some(num(43)))
+  }
+
+  test("#737: a dynamic spill invalidated by an upstream failure keeps its old children") {
+    val kind = FormulaKind.dynamicArray(CellRange(ref"B2", ref"B3"))
+    val input = Sheet(S)
+      .put(ref"A1", num(10))
+      .put(ref"A2", num(30))
+      .put(ref"U1", CellValue.Formula("A1:A2+", Some(num(0))))
+      .put(ref"B2", CellValue.Formula("IFERROR(U1,0)+A1:A2", Some(num(10)), kind))
+      .put(ref"B3", num(40))
+      .put(ref"C1", CellValue.Formula("B3+1", Some(num(41))))
+    val result = Workbook(Vector(input)).recalculate()
+    assert(Set(ref"U1", ref"B2", ref"C1").subsetOf(result.errors.map(_.ref).toSet))
+    assertEquals(value(result.workbook, ref"B3"), Some(num(40)))
+  }
+
+  test(
+    "#737: a dynamic spill does not repeat a scalar, pad a shorter result or overwrite a blocker"
+  ) {
+    val kind = FormulaKind.dynamicArray(CellRange(ref"B1", ref"B3"))
+    for formula <- List("SEQUENCE(2)", "SEQUENCE(4)", "12") do
+      val input = Sheet(S)
+        .put(ref"B1", CellValue.Formula(formula, None, kind))
+        .put(ref"B2", num(42))
+        .put(ref"B3", num(43))
+        .put(ref"B4", num(44))
+      val result = Workbook(Vector(input)).recalculate()
+      assertEquals(value(result.workbook, ref"B2"), Some(num(42)), formula)
+      assertEquals(value(result.workbook, ref"B3"), Some(num(43)), formula)
+      assertEquals(value(result.workbook, ref"B4"), Some(num(44)), formula)
+  }
+
+  test("#737: a dynamic spill leaves a member's own formula intact") {
+    val kind = FormulaKind.dynamicArray(CellRange(ref"B1", ref"B2"))
+    val input = Sheet(S)
+      .put(ref"B1", CellValue.Formula("SEQUENCE(2)", None, kind))
+      .put(ref"B2", CellValue.Formula("2*7", None))
+    val result = Workbook(Vector(input)).recalculate()
+    assertEquals(
+      result.workbook.sheets.head(ref"B2").value,
+      CellValue.Formula("2*7", Some(num(14)))
+    )
   }
 
   test("a plain-cell book recalculates exactly as before") {

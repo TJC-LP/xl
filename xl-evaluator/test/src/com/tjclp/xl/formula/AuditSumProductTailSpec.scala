@@ -31,6 +31,13 @@ class AuditSumProductTailSpec extends FunSuite:
   private def notes(formula: String, names: DefinedName*): Vector[String] =
     audit(formula, names*).sumproductTails.map(_._2)
 
+  test("GH-732: a lone whole-axis position sum reads every position") {
+    assertEquals(notes("=SUMPRODUCT(ROW(A:A))"), Vector.empty[String])
+    assertEquals(notes("=SUMPRODUCT(ROW(INDEX(A:A,0)))"), Vector.empty[String])
+    assertEquals(notes("=SUMPRODUCT(COLUMN(1:1))"), Vector.empty[String])
+    assertEquals(notes("=SUMPRODUCT((A:A=\"\")*ROW(A:A))").size, 1)
+  }
+
   test("#740: a random draw in a whole-column SUMPRODUCT gets no tail") {
     val n = notes("=SUMPRODUCT(--(A:A=\"\"),RAND()+A:A*0)")
     assertEquals(n.size, 1)

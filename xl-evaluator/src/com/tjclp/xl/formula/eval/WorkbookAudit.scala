@@ -1,5 +1,7 @@
 package com.tjclp.xl.formula.eval
 
+import scala.annotation.{experimental, unroll}
+
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
 import com.tjclp.xl.cells.{ArrayMode, Cell, CellError, CellValue, FormulaKind}
 import com.tjclp.xl.formula.Clock
@@ -96,12 +98,12 @@ object StaleDataTable:
  * false when the caller skipped that note, #891 — it re-evaluates each table's corner, which on a
  * large circular model costs many recalculations).
  *
- * #865 adds three notes that mirror Excel's background error-checking rules (the green-triangle
+ * #865 adds four notes that mirror Excel's background error-checking rules (the green-triangle
  * warnings; [[ErrorChecks]] says exactly what each compares), each a cell with a one-line detail:
  * `inconsistentFormulas` ("Formula inconsistent with other formulas in the region"),
- * `formulasOmittingCells` ("Formula omits adjacent cells") and `numbersAsText` ("Number stored as
- * text"). They are likely mistakes recalculation cannot catch, and often intentional, so they are
- * never findings.
+ * `formulasOmittingCells` ("Formula omits adjacent cells"), `numbersAsText` ("Number stored as
+ * text") and `unlockedFormulas` ("Unlocked formula on a protected sheet"). They may be intentional
+ * and leave the finding count unchanged.
  *
  * #949 adds `staleArrayMembers`, a note: the cells of a legacy (CSE) array other than its anchor
  * are constants in the file, so one whose value differs from what the anchor computes from the
@@ -129,7 +131,8 @@ final case class WorkbookAudit(
   formulasOmittingCells: Vector[(QualifiedRef, String)] = Vector.empty,
   numbersAsText: Vector[(QualifiedRef, String)] = Vector.empty,
   sumproductTails: Vector[(QualifiedRef, String)] = Vector.empty,
-  staleArrayMembers: Vector[(QualifiedRef, String)] = Vector.empty
+  staleArrayMembers: Vector[(QualifiedRef, String)] = Vector.empty,
+  @experimental @unroll unlockedFormulas: Vector[(QualifiedRef, String)] = Vector.empty
 ) derives CanEqual:
 
   /**
@@ -172,6 +175,7 @@ final case class WorkbookAudit(
       inconsistentFormulas = inconsistentFormulas.filter(_._1.sheet == sheet),
       formulasOmittingCells = formulasOmittingCells.filter(_._1.sheet == sheet),
       numbersAsText = numbersAsText.filter(_._1.sheet == sheet),
+      unlockedFormulas = unlockedFormulas.filter(_._1.sheet == sheet),
       sumproductTails = sumproductTails.filter(_._1.sheet == sheet),
       staleArrayMembers = staleArrayMembers.filter(_._1.sheet == sheet)
     )
@@ -305,6 +309,7 @@ object WorkbookAudit:
       inconsistentFormulas = checks.flatMap(_.inconsistent),
       formulasOmittingCells = checks.flatMap(_.omitsAdjacent),
       numbersAsText = checks.flatMap(_.numbersAsText),
+      unlockedFormulas = checks.flatMap(_.unlockedFormulas),
       sumproductTails = sumproductTailsOf(wb, clock, parses, counters),
       staleArrayMembers =
         staleArrayMembersOf(wb, clock, recalcGraph, maybeVolatile, cyclic.flatMap(_.members).toSet)

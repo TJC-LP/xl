@@ -100,7 +100,7 @@ class DefinedNameScopeRemapSpec extends FunSuite:
   }
 
   test("GH-434: verbatim print names (unmodelable shapes) remap like any sheet-scoped name") {
-    // Multi-range Print_Area and column-span Print_Titles never ride the PageSetup lift
+    // Multi-range Print_Area and attributed Print_Titles never ride the PageSetup lift
     // (PrintNames.scala keeps them in metadata verbatim) — the remap must cover them too.
     val base = Workbook(Vector(Sheet(name("Alpha")), Sheet(name("Beta"))))
     val wb0 = base.copy(metadata =
@@ -111,7 +111,7 @@ class DefinedNameScopeRemapSpec extends FunSuite:
             "Beta!$A$1:$B$2,Beta!$D$1:$E$2",
             localSheetId = Some(1)
           ),
-          DefinedName("_xlnm.Print_Titles", "Beta!$A:$B", localSheetId = Some(1))
+          DefinedName("_xlnm.Print_Titles", "Beta!$A:$B", localSheetId = Some(1), hidden = true)
         )
       )
     )

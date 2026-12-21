@@ -119,8 +119,8 @@ object SheetEvaluator:
     value: CellValue,
     reason: Option[String],
     /**
-     * #949: the values of a legacy (CSE) array's other cells, which the anchor's evaluation writes;
-     * empty for every other formula.
+     * #949: the values of an array's other cells, which the anchor's evaluation writes; empty for
+     * every other formula.
      */
     members: Vector[(ARef, CellValue)] = Vector.empty
   )
@@ -760,11 +760,20 @@ object SheetEvaluator:
                   // no evaluated array to record.
                   if result.isRight && !mergedSpill && kept.isEmpty then
                     arrayEvaluator.generationMemo.foreach(_.recordSpill(sheet.name, ref, raw))
-                  // #949: a legacy array's other cells take their elements now; dynamic spills
-                  // keep their cells (#737)
-                  if kept.isEmpty && arr.mode == ArrayMode.Legacy && arr.ref.cellCount > 1L then
+                  // #949, #737: only CSE broadcasts or pads to a fixed rectangle. Dynamic cells
+                  // use the same member writes when their result still fits exactly.
+                  def sameSpill = raw match
+                    case Right(ar: ArrayResult) =>
+                      DynamicArrayAuthoring.storedSpill(ref, arr) &&
+                      ar.rows == arr.ref.height && ar.cols == arr.ref.width &&
+                      !sheet.tables.values.exists(_.range.intersects(arr.ref)) &&
+                      arrayEvaluator.generationMemo.exists(m => !m.spillOverlaps(sheet, ref))
+                    case _ => false
+                  if kept.isEmpty && !mergedSpill && arr.ref.cellCount > 1L &&
+                    (arr.mode == ArrayMode.Legacy || sameSpill)
+                  then
                     result.map(outcome =>
-                      outcome.copy(members = legacyMembers(sheet, ref, arr.ref, raw, outcome.value))
+                      outcome.copy(members = arrayMembers(sheet, ref, arr.ref, raw, outcome.value))
                     )
                   else result
                 }
@@ -777,12 +786,13 @@ object SheetEvaluator:
       case other => scala.util.Right(CellOutcome(other, None))
 
   /**
-   * #949: the value each other cell of a legacy (CSE) array over `range` shows once its anchor at
-   * `anchor` evaluates to `raw`. Excel's fill rule: a one-row result repeats down the range, a
-   * one-column result across it, a single value (or an error) fills every cell, and a cell past the
-   * result is `#N/A`. A cell of the range that now holds a formula of its own is left alone.
+   * #949, #737: what each other cell of an array over `range` shows once its anchor at `anchor`
+   * evaluates to `raw`. Dynamic spills match exactly. For CSE, a one-row result repeats down the
+   * range, a one-column result across it, a single value (or an error) fills every cell, and a cell
+   * past the result is `#N/A`. A cell of the range that now holds a formula of its own is left
+   * alone.
    */
-  private def legacyMembers(
+  private def arrayMembers(
     sheet: Sheet,
     anchor: ARef,
     range: CellRange,
