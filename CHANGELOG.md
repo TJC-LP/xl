@@ -49,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Iterative recalculation reuses the completed Gauss–Seidel sweep for the next round.
   Jacobi builds each round from the previous results using the same member references
   ([#904](https://github.com/TJC-LP/xl/issues/904)).
+- `Sheet.put` with multiple entries and `Sheet.putTyped` now apply codec styles in the bulk
+  cell build. The last value and last supplied style at a repeated address still win
+  independently (#907).
 
 ### Fixed
 

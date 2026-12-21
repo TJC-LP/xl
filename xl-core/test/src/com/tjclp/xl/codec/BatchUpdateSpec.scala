@@ -240,6 +240,35 @@ class BatchUpdateSpec extends FunSuite:
     )
   }
 
+  test("GH-907: a later text value keeps the last codec style and existing hyperlink") {
+    val linked = Cell.empty(ref"A1").withHyperlink("https://example.org/a")
+    val base = Sheet("Test").put(linked)
+    val date = LocalDate.of(2026, 12, 17)
+    val batch = base.put(
+      ref"A1" -> 42,
+      ref"A1" -> date,
+      ref"XFD1048576" -> "far",
+      ref"A1" -> "final"
+    )
+    assertEquals(batch(ref"A1").value, CellValue.Text("final"))
+    assertEquals(batch(ref"A1").hyperlink, linked.hyperlink)
+    assertEquals(batch.getCellStyle(ref"A1"), base.put(ref"A1", date).getCellStyle(ref"A1"))
+    assertEquals(batch(ref"XFD1048576"), Cell(ref"XFD1048576", CellValue.Text("far")))
+    assertEquals(base(ref"A1"), linked)
+  }
+
+  test("GH-907: fully styled batches match sequential writes across row bands and duplicates") {
+    val base = Sheet("Test").put(Cell.empty(ref"IV1").withHyperlink("https://example.org/b"))
+    val updates = Vector.tabulate(600)(i => com.tjclp.xl.addressing.ARef.from0(i, 0) -> i) ++
+      Vector(ref"IV1" -> 77, ref"IW1" -> 99, ref"XFD1048576" -> 33)
+    val sequential = updates.foldLeft(base) { case (sheet, (ref, n)) => sheet.put(ref, n) }
+    val expected = sequential.cells.iterator.toVector
+    for batch <- List(base.putTyped(updates*), base.put(updates*)) do
+      assertEquals(batch.cells.iterator.toVector, expected)
+      assertEquals(batch.styleRegistry, sequential.styleRegistry)
+      assertEquals(batch.usedRange, sequential.usedRange)
+  }
+
   // ========== RichText Codec Integration ==========
 
   test("put: RichText value") {
