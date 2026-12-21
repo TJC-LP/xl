@@ -5,6 +5,7 @@ import com.tjclp.xl.cells.{Cell, CellValue, FormulaKind}
 import com.tjclp.xl.formula.graph.DependencyGraph.QualifiedRef
 import com.tjclp.xl.ooxml.SharedFormula
 import com.tjclp.xl.sheets.Sheet
+import com.tjclp.xl.styles.units.StyleId
 
 /**
  * #865: four of Excel's background error-checking rules (the green-triangle warnings), as audit
@@ -85,7 +86,7 @@ private[formula] object ErrorChecks:
             }
           }
           formulaText(cell.value).foreach { text =>
-            if protectedSheet && !sheet.cellProtectionAt(ref).locked then
+            if protectedSheet && isUnlocked(sheet, cell) then
               unlocked += q -> "formula can be overwritten while the sheet is protected"
             omittedNext(sheet, results, ref, text).foreach(detail => omits += q -> detail)
           }
@@ -95,6 +96,14 @@ private[formula] object ErrorChecks:
       case _ => ()
     }
     SheetNotes(inconsistent.result(), omits.result(), asText.result(), unlocked.result())
+
+  /**
+   * Every formula has a stored cell record. It uses its own style or the workbook's style zero
+   * (GH-1003). Row and column defaults apply when creating a cell, not when reading that record.
+   */
+  private def isUnlocked(sheet: Sheet, cell: Cell): Boolean =
+    val id = cell.styleId.getOrElse(StyleId(0))
+    sheet.styleRegistry.get(id).exists(style => !style.effectiveProtection.locked)
 
   /**
    * Whether a cell lies in the extent an array formula or a data table fills — the cells holding a

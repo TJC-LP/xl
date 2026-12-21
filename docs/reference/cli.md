@@ -863,8 +863,10 @@ through another reference, as in `=B2-SUM(B3:B5)`; a numeric header such as a ye
 Excel); `Number stored as text` — a text cell that reads as a plain decimal number (`"00123"`,
 `"-1,234.50"`, `"1E3"`; currency, percent and dates are not read as numbers here).
 `Unlocked formula on a protected sheet` flags a formula that remains editable when sheet
-protection is enabled. XL checks the cell, row, column and default protection styles in that
-order. A formula anchor counts. Plain results filled by an array or data table do not.
+protection is enabled. XL checks the formula cell's stored style, using the workbook's style
+zero if the cell has no style index. New cells can inherit a row or column style when created.
+Changing the row or column default later leaves existing cells alone. A formula anchor counts.
+Plain results filled by an array or data table do not.
 XL does not read the book's `<ignoredErrors>` exemptions.
 The JSON fields `inconsistentFormulas`, `formulasOmittingCells`, `numbersAsText` and
 `unlockedFormulas` each hold `[{ref, message}]`.

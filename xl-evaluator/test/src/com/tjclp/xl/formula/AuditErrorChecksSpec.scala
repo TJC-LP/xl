@@ -47,14 +47,14 @@ class AuditErrorChecksSpec extends FunSuite:
   test("#865: respect cell, row and column precedence and keep notes scoped and in reading order") {
     val locked = CellStyle.default.withProtection(CellProtection(locked = true))
     val model = Sheet("S")
+      .withColumnStyle(ref"A1".col, unlocked)
+      .withRowStyle(ref"A1".row, locked)
+      .withRowStyle(ref"A2".row, unlocked)
       .put(ref"A1", f("1+1", 2))
       .put(ref"B1", f("2+2", 4))
       .put(ref"A2", f("1+2", 3))
       .put(ref"B2", f("2+3", 5))
       .put(ref"A3", num(19))
-      .withColumnStyle(ref"A1".col, unlocked)
-      .withRowStyle(ref"A1".row, locked)
-      .withRowStyle(ref"A2".row, unlocked)
       .withCellStyle(ref"B1", unlocked)
       .withCellStyle(ref"B2", locked)
       .withProtection(SheetProtection())
@@ -65,13 +65,32 @@ class AuditErrorChecksSpec extends FunSuite:
     assert(result.isClean)
   }
 
-  test("#865: a column unlock applies to formulas and ignores plain inputs") {
+  test("#865: only new formulas inherit unlocked row or column styles") {
     val model = Sheet("S")
       .put(ref"C2", f("1+2", 3))
-      .put(ref"C3", num(42))
+      .put(ref"D3", f("2+2", 4))
       .withColumnStyle(ref"C1".col, unlocked)
+      .withRowStyle(ref"A3".row, unlocked)
+      .put(ref"C4", f("3+2", 5))
+      .put(ref"E3", f("4+2", 6))
+      .put(ref"C5", num(42))
       .withProtection(SheetProtection())
-    assertEquals(WorkbookAudit.of(Workbook(model)).unlockedFormulas.map(_._1), Vector(q("C2")))
+    assertEquals(model.effectiveStyleId(ref"C2"), None)
+    assertEquals(model.effectiveStyleId(ref"D3"), None)
+    val notes = WorkbookAudit.of(Workbook(model)).unlockedFormulas
+    assertEquals(notes.map(_._1), Vector(q("E3"), q("C4")))
+  }
+
+  test("#865: a stored formula without a style uses the workbook's actual style zero") {
+    import com.tjclp.xl.styles.StyleRegistry
+    import com.tjclp.xl.styles.units.StyleId
+    val registry = StyleRegistry(Vector(unlocked), Map(unlocked.canonicalKey -> StyleId(0)))
+    val model = Sheet("S")
+      .copy(styleRegistry = registry)
+      .put(ref"A1", f("1+1", 2))
+      .withRowStyle(ref"A1".row, CellStyle.default)
+      .withProtection(SheetProtection())
+    assertEquals(WorkbookAudit.of(Workbook(model)).unlockedFormulas.map(_._1), Vector(q("A1")))
   }
 
   // ---------------------------------------------------------------------------------------------

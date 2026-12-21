@@ -407,6 +407,8 @@ class InspectCommandsSpec extends CatsEffectSuite:
       .put(ref"B3", CellValue.Formula("A1*3", Some(CellValue.Number(12))))
       .withCellStyle(ref"A1", unlocked)
       .withCellStyle(ref"B2", unlocked)
+      .withColumnStyle(ref"B1".col, unlocked)
+      .put(ref"B4", CellValue.Formula("A1*4", Some(CellValue.Number(16))))
       .withProtection(SheetProtection())
     val path = fixtures().resolve("unlocked-formula.xlsx")
     for
@@ -418,9 +420,14 @@ class InspectCommandsSpec extends CatsEffectSuite:
       assertEquals(json.exit, 0, json.stderr)
       assert(text.stdout.contains("Unlocked formula on a protected sheet"), text.stdout)
       assert(text.stdout.contains("Model!B2"), text.stdout)
+      assert(!text.stdout.contains("Model!B3"), text.stdout)
+      assert(text.stdout.contains("Model!B4"), text.stdout)
       val result = ujson.read(json.stdout)("data")
       assertEquals(result("findings").num, 0.0)
-      assertEquals(result("unlockedFormulas").arr.map(_("ref").str).toVector, Vector("Model!B2"))
+      assertEquals(
+        result("unlockedFormulas").arr.map(_("ref").str).toVector,
+        Vector("Model!B2", "Model!B4")
+      )
   }
 
   test("#678: an edit that moves a data table's model leaves a data-table-stale audit note") {
