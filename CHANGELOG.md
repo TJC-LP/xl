@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `xl --json put` and `putf` show before and after values for up to ten directly targeted
+  cells, with the full count and a truncation flag. A failed `--strict` recalculation
+  reports the failing cells under `data.recalc.errors` while withholding the output.
+  Streaming writes keep their existing behavior ([#591](https://github.com/TJC-LP/xl/issues/591)).
+- `insert-rows --format-from above|below` and `insert-cols --format-from left|right` can
+  copy adjacent cell styles, axis styles, size and outline level into a blank band. The default
+  remains `none` ([#889](https://github.com/TJC-LP/xl/issues/889)).
+- `copy-sheet Summary --from template.xlsx --styles-only [--as Report]` adds a blank
+  formatted sheet to another workbook. `TEMPLATE_STYLES_ONLY` reports the limits on
+  theme colors, names and rules. The two-name form still copies within a workbook
+  ([#887](https://github.com/TJC-LP/xl/issues/887)).
+- `xl audit` lists unlocked formula cells on protected sheets as notes. The new
+  `unlockedFormulas` field in JSON and `WorkbookAudit` leaves `--fail-on-findings`
+  unchanged ([#865](https://github.com/TJC-LP/xl/issues/865)).
 - `PageSetup` can read and write common paper sizes, printed gridlines and headings, and
   horizontal and vertical centering in XLSX and XLSB worksheets ([#685](https://github.com/TJC-LP/xl/issues/685)).
   To turn off a flag in an existing worksheet, set it to `Some(false)`.
@@ -19,8 +33,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A worksheet can now repeat rows and columns together. Changing one span with `copy` keeps
   the other. Structural edits shift, trim or remove the affected span ([#685](https://github.com/TJC-LP/xl/issues/685)).
 
+### Changed
+
+- The evaluator now selects which formula results CLI edits save and report
+  ([#587](https://github.com/TJC-LP/xl/issues/587)). Changes to names and cell formatting
+  still refresh their readers and dependents while preserving unrelated cached values.
+
+### Fixed
+
+- In-memory `put` and `putf` now check the entire range size for explicit lists. A range
+  larger than 2³² cells could previously accept a short list and write only its first cells
+  ([#591](https://github.com/TJC-LP/xl/issues/591)).
+- Workbook recalculation refreshes dynamic spill cells and their readers when the result keeps
+  its saved dimensions. Changing a source of `SORT` now updates a formula reading its second
+  result in the same `put` ([#737](https://github.com/TJC-LP/xl/issues/737)).
+- Workbook edits without `-o` or `-i` now report `OUTPUT_REQUIRED` (exit 2) before XL opens the
+  input file. Batch inspection still works without an output path ([#584](https://github.com/TJC-LP/xl/issues/584)).
+
+### Performance
+
+- A literal `OFFSET` over constants or blanks can now track its shifted rectangle and skip
+  unrelated edits, including under `SUM` or arithmetic with literals. Formula targets,
+  self-reads, computed offsets and `INDIRECT` keep dynamic recalculation ([#792](https://github.com/TJC-LP/xl/issues/792)).
+
 ### Breaking
 
+- Positional pattern matches on `WorkbookAudit` need one more trailing field for
+  `unlockedFormulas`. Existing construction calls can omit it.
 - `PageSetup` adds three trailing fields, `paperSize`, `printOptions` and `repeatColumns`.
   Update positional extractor patterns to match twelve fields. Existing nine-argument
   construction and copy calls have compatibility overloads.
