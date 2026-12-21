@@ -123,6 +123,10 @@ xl batch --schema                                  # JSON Schema of the batch do
 > and takes every global. When the line has a second mistake, the parser's error for that one is
 > reported instead.
 
+> Workbook edits require `-o <out.xlsx>` or `-i`. Without either flag, XL reports
+> `OUTPUT_REQUIRED` (exit 2) before opening the input, even if that file is missing.
+> `batch --dry-run` and `batch --schema` need no destination.
+
 > **The file is always `-f <path>`, never positional.** The first non-flag token on the command
 > line is the verb, so `xl data.xlsx view A1:B4` takes `data.xlsx` for a verb and fails
 > `UNKNOWN_VERB` (exit 2). A verb's positional arguments are its own — the range, the ref, the
@@ -198,8 +202,14 @@ xl batch --schema                                  # JSON Schema of the batch do
 
 Every write verb that changes cell content ends with a recalculation scoped to the edit's **dirty
 dependency cone** — the changed cells plus their transitive dependents (cross-sheet included) plus
-the always-dirty `INDIRECT`/`OFFSET` cells. A formula the parser rejects (an omitted argument, an
-unsupported function, a name whose definition it cannot read) has no graph edges, so its TEXT
+`INDIRECT` and any `OFFSET` readers whose dependencies XL cannot bound safely. For example,
+`SUM(OFFSET(Data!A1,1,1,2,2))` depends on Data!B2:C3 when those cells are constants or blanks and
+the reader lies outside the window. Editing Data!A1 alone then leaves that reader's cache intact.
+A computed offset, a window containing a formula or the reader itself, or a use that can resize the
+window still triggers recalculation on every edit.
+
+A formula the parser rejects (an omitted argument, an unsupported function, a name whose definition
+it cannot read) has no graph edges, so its TEXT
 decides: it joins the cone only when a cell or range it spells — resolved through sheet qualifiers,
 3-D spans and defined names — contains a dirty cell; a text the scanner cannot bound (a structured
 or external reference, an unknown name, `INDIRECT` inside it) is dirty on every edit. Inside the
@@ -207,6 +217,12 @@ cone such a formula is evaluated, fails, and is left uncached and reported; outs
 the file already carried stays untouched (#606). Formula writes are evaluated against the completed
 edit; an authored cycle or host failure is reported and left uncached with its affected dependents.
 Unaffected caches keep the values supplied by their original calculator.
+
+Changing a defined name also refreshes its readers, including formulas that read it through
+another name. A change in column width or formatting refreshes affected `CELL` formulas. Both
+kinds of change can affect results even when every formula and input value stays the same.
+Batch and structural edits and writes to iterating workbooks use whole-workbook evaluation order
+and save only the affected results. Use `xl recalc` to refresh the whole workbook.
 
 `--no-recalc` (alias `--preserve-caches`) skips the post-edit recalculation. The edit still lands;
 newly written formulas can carry caches produced by the verb's authoring step. Use it when an external calculator owns the numbers. Honored by `put`,
@@ -841,8 +857,8 @@ one line per cycle (`unconvergedCycles` in the JSON report, `[{cells, verdict, r
 stalled}]`, with `unconvergedVerdict`); `Unresolved names` — formulas
 reading a defined name the graph cannot resolve (undefined, unparseable, a cycle of names, or a
 chain more than 100 names deep, #691). **Notes** (reported, never findings): `Volatile`
-(TODAY/NOW/RAND/RANDBETWEEN cells, directly or through defined names), `Dynamic` (INDIRECT/OFFSET
-readers), `External references`
+(TODAY/NOW/RAND/RANDBETWEEN cells, directly or through defined names), `Dynamic` (INDIRECT readers
+and OFFSET readers without a proven static window), `External references`
 (other-workbook refs, whose caches are pinned), `Stale data tables` (#678: a data table whose
 interior caches disagree with its corner formula re-evaluated at each cell's input pair — the
 evaluation `xl recalc --tables` seeds with — on up to 8 sampled interior cells per table, named in
@@ -1331,8 +1347,9 @@ echo '[{"op":"putf","ref":"A1","value":"=SORT(B1:B3)","array":true}]' | xl -f in
   to spill cells as to any other). `sort` and
   `--stream` writes do not apply this rule yet. A spill of more than 1,048,576 cells (one full
   column, as many as SEQUENCE allows) is refused before anything is written. A later recalculation
-  re-evaluates the anchor without re-spilling: the spill cells and the extent keep their authored
-  values until Excel recalculates (#737). Excel does so on open for a book xl created (no
+  refreshes the saved spill cells and their readers when the result still matches the saved
+  dimensions (#737). A `put` can also grow an unobstructed 1×1 spill. When a multi-cell spill
+  changes shape, its old cells can remain until Excel recalculates. Excel does so on open for a book xl created (no
   `calcId`); a book Excel saved keeps its `calcPr`, so Excel may trust those values until F9.
 - **A circular spill is not spilled**: a formula that reads its own anchor or a cell its spill
   would fill (`putf --array A1 "=A1:A3"`, or `=Sheet1!A1:A3` on Sheet1, in any case) is a
@@ -1900,6 +1917,16 @@ xl -f f.xlsx -s S1 -o o.xlsx delete-rows 5       # Delete row 5
 xl -f f.xlsx -s S1 -o o.xlsx insert-cols B 3     # Insert 3 columns at B
 xl -f f.xlsx -s S1 -o o.xlsx delete-cols C:E     # Delete columns C through E
 ```
+
+For inserts only, `--format-from above|below|none` (rows) or `--format-from left|right|none`
+(columns) selects one neighbor for the entire inserted band. Omit the option or use `none`
+for blank rows or columns with no copied formatting. For example,
+`insert-rows 6 2 --format-from above` takes the formatting of row 5 for both new rows.
+With `below`, the source is the old row 6, which moves to row 8. Likewise, `insert-cols C:E --format-from right` copies the old column C.
+XL copies cell and axis styles, height or width, and outline level. Values, formulas, comments,
+hyperlinks, hidden flags and collapse markers stay with the original cells and axes. Choosing
+`above` at row 1 or `left` at column A fails before writing. A single insert can copy at most 1,048,576
+cell records. Larger copies fail with `RESOURCE_LIMIT` before writing.
 
 Example formula rewriting: deleting row 2 turns `=A1+A3` into `=A1+A2`; `=SUM(A1:A4)` shrinks to `=SUM(A1:A3)`; a direct reference to a deleted cell becomes `#REF!`.
 
@@ -2723,6 +2750,32 @@ otherwise:
   `{"text": <what text mode prints>, "saved": <path or null>, "written": <bool>}`. `saved` is the
   user-visible output path once the write was committed; it is `null` (and `written` is `false`)
   when nothing was — a read, or a run whose `--strict` gate withheld the staged file (`-o` or `-i`).
+
+**Write details.** In-memory `put` and `putf` add `changes`, `changeCount` and
+`changesTruncated` to `data` on success. For example, changing D5 from 9173 to 42
+includes this entry in `data.changes`.
+
+```json
+{"sheet":"Data","target":"D5","before":{"type":"number","value":"9173"},"after":{"type":"number","value":"42"}}
+```
+
+Each entry shows the contents before editing and after the refresh, as sent to the writer.
+An empty cell is `null`. The `value` string keeps exact decimal digits, the stored expression
+with a leading `=` for formulas, and plain text for rich text. Styles and cached formula
+results are outside this preview. `changeCount` counts directly addressed cells, including
+writes of the same value. `changes` shows the first ten in row-major order. `changesTruncated`
+is true when more follow. An array contributes only its anchor. Recalculated dependents
+and spill cells are excluded. A list of explicit values or formulas must match the full
+range size, even above 2,147,483,647 cells. Streaming writes retain the three original fields.
+
+On those writes, `data.recalc.errors` lists the first ten formula evaluation failures as
+`{sheet, ref, message}`. `errorCount` and `errorsTruncated` within `recalc` give the total
+and whether more follow. Computed Excel error values such as `#DIV/0!` are successful
+evaluations. `data.recalc` is `null` when `--no-recalc` skips the refresh. A `--strict`
+refusal with a recalculation report also carries these error details, including for `recalc`
+itself. A strict refusal without a refresh, such as dragging a reference off the grid
+under `--no-recalc`, omits `recalc`. Withheld writes omit `changes`. Always check
+`data.written` before using the file.
 
 **Findings and gates are `ok: false` with the report kept.** `diff` with differences, `lint` with
 findings, `audit --fail-on-findings` on a dirty book and a `--strict` write that fails its gate exit

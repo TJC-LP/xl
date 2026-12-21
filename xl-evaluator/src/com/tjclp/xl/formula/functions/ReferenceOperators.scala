@@ -806,7 +806,7 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
     shapeOf: ShapeOf = staticShape,
     at: Option[ARef] = None
   ): List[ArgValue] =
-    call.spec.envelope(call.args, envelope(_, shapeOf, at), at) match
+    unconditionalEnvelope(call, shapeOf, at) match
       case Envelope.Exact(leaves, _) => leaves.toList.map(leafValue)
       case _ => dependencyValues(call.spec.name, values, shapeOf, at)
 
@@ -1012,10 +1012,21 @@ private[formula] object ReferenceOperators extends FunctionSpecsBase:
           .foldLeft[Envelope](Envelope.NoCells)((acc, e) => join(acc, e, covered = false)),
         covered = false
       )
-    // #745: a reference-computing spec bounds its own result (INDEX, XLOOKUP); one that declares
-    // no hook is `Unknown` (OFFSET, INDIRECT), as is every other call
-    case call: TExpr.Call[?] => call.spec.envelope(call.args, envelope(_, shapeOf, at), at)
+    case call: TExpr.Call[?] => unconditionalEnvelope(call, shapeOf, at)
     case _ => Envelope.Unknown
+
+  /**
+   * #792: a dynamic spec's envelope is conditional on the workbook and on how the reference is
+   * consumed. A nested OFFSET must not silently enable INDEX narrowing, range bounding edges or
+   * SUMPRODUCT's exact-reference rewrite. Only the workbook graph asks that spec directly.
+   */
+  private def unconditionalEnvelope(
+    call: TExpr.Call[?],
+    shapeOf: ShapeOf,
+    at: Option[ARef]
+  ): Envelope =
+    if call.spec.flags.dynamicDeps then Envelope.Unknown
+    else call.spec.envelope(call.args, envelope(_, shapeOf, at), at)
 
   /**
    * #745: INDEX's envelope, inside its array (none for an array constant). #743: for the formula at

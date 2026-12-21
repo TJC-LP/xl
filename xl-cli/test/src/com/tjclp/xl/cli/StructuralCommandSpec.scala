@@ -11,6 +11,7 @@ import com.tjclp.xl.cli.commands.WriteCommands
 import com.tjclp.xl.io.ExcelIO
 import com.tjclp.xl.macros.ref
 import com.tjclp.xl.ooxml.writer.WriterConfig
+import com.tjclp.xl.sheets.styleSyntax.withCellStyle
 
 /**
  * Integration tests for the `insert-rows` / `delete-rows` / `insert-cols` / `delete-cols` CLI
@@ -410,4 +411,195 @@ class StructuralCommandSpec extends CatsEffectSuite:
       _ <- WriteCommands.insertColumns(read, read.sheets.headOption, "C", 1, out, config)
       result <- excel.read(out)
     yield assertEquals(result.sheets.head(ref"XFD1").value, CellValue.Number(7))
+  }
+
+  // #889: use the real command parser, structural rewrite, write and re-read.
+  private def formattedInsert(sheet: Sheet, args: String*): IO[Sheet] =
+    import com.tjclp.xl.cli.contract.CliHarness
+    val src = tmp("formatted-in")
+    val out = tmp("formatted-out")
+    for
+      _ <- excel.write(Workbook(sheet), src)
+      run <- CliHarness.run(List("-f", src.toString, "-o", out.toString) ++ args, "")
+      _ = assertEquals(run.exit, 0, run.toString)
+      saved <- excel.read(out)
+    yield saved.sheets.head
+
+  private val bold = com.tjclp.xl.styles.CellStyle.default.withFont(
+    com.tjclp.xl.styles.font.Font.default.withBold(true)
+  )
+
+  test("#889: above copies only formatting to every inserted row and survives a later put") {
+    import com.tjclp.xl.cells.{Cell, Comment}
+    import com.tjclp.xl.sheets.RowProperties
+    val source = Sheet("S")
+      .put(Cell(ref"B5", CellValue.Text("source")).withHyperlink("https://example.com/"))
+      .withCellStyle(ref"B5", bold)
+      .comment(ref"B5", Comment.plainText("note", None))
+      .put(ref"C5", CellValue.Formula("=1+1", None))
+      .withCellStyle(ref"C5", bold)
+      .setRowProperties(
+        ref"A5".row,
+        RowProperties(height = Some(24), outlineLevel = Some(2), hidden = true, collapsed = true)
+      )
+      .put(ref"A6", CellValue.Number(7))
+    formattedInsert(source, "insert-rows", "6", "2", "--format-from", "above").map { s =>
+      List(ref"B6", ref"C6", ref"B7", ref"C7").foreach { r =>
+        assertEquals(s(r).value, CellValue.Empty)
+        assertEquals(s(r).hyperlink, None)
+        assert(!s.comments.contains(r))
+        assert(s(r).styleId.nonEmpty)
+        assertEquals(s(r).styleId, s(ref"B5").styleId)
+        assertEquals(
+          s.getRowProperties(r.row),
+          RowProperties(height = Some(24), outlineLevel = Some(2))
+        )
+      }
+      assertEquals(s(ref"A8").value, CellValue.Number(7))
+      assertEquals(s.put(ref"B6", -5)(ref"B6").styleId, s(ref"B5").styleId)
+    }
+  }
+
+  test("#889: below uses the displaced row, including a row-only style") {
+    val source = Sheet("S")
+      .withRowStyle(ref"A1".row, bold)
+      .put(com.tjclp.xl.cells.Cell(ref"B1", CellValue.Number(12)))
+    formattedInsert(source, "insert-rows", "1", "--format-from", "below").map { s =>
+      val props = s.getRowProperties(ref"A1".row)
+      assert(props.styleId.nonEmpty)
+      assertEquals(props.styleId, s.getRowProperties(ref"A2".row).styleId)
+      // The original explicit record overrides the row default with General (#897).
+      assertEquals(s.effectiveStyleId(ref"B1"), s.effectiveStyleId(ref"B2"))
+      assertEquals(s(ref"B1").value, CellValue.Empty)
+    }
+  }
+
+  test("#889: right uses the displaced column for the whole range, left copies styled blanks") {
+    import com.tjclp.xl.sheets.ColumnProperties
+    val props = ColumnProperties(width = Some(31.0), outlineLevel = Some(3))
+    val source = Sheet("S")
+      .put(ref"C3", CellValue.Number(7))
+      .withCellStyle(ref"C3", bold)
+      .setColumnProperties(ref"C3".col, props)
+    for
+      s <- formattedInsert(source, "insert-cols", "C:E", "--format-from", "right")
+      t <- formattedInsert(s, "insert-cols", "D", "--format-from", "left")
+    yield
+      List(ref"C3", ref"D3", ref"E3", ref"F3").foreach { r =>
+        assertEquals(t(r).value, CellValue.Empty)
+        assert(t(r).styleId.nonEmpty)
+        assertEquals(t(r).styleId, t(ref"G3").styleId)
+        assertEquals(t.getColumnProperties(r.col), props)
+      }
+      assertEquals(t(ref"G3").value, CellValue.Number(7))
+  }
+
+  test("#889: default and explicit none leave the new cells unstyled") {
+    val source = Sheet("S").withCellStyle(ref"B5", bold)
+    for
+      rows <- formattedInsert(source, "insert-rows", "6")
+      cols <- formattedInsert(source, "insert-cols", "C", "--format-from", "none")
+    yield
+      assertEquals(rows(ref"B6").styleId, None)
+      assertEquals(cols(ref"C5").styleId, None)
+  }
+
+  test("#889: reject wrong axes, missing neighbors and out-of-grid copies without writing") {
+    import cats.syntax.all.*
+    import com.tjclp.xl.cli.contract.CliHarness
+    val src = tmp("refuse")
+    val invalid = List(
+      List("insert-rows", "2", "--format-from", "left"),
+      List("insert-cols", "B", "--format-from", "below"),
+      List("insert-rows", "1", "--format-from", "above"),
+      List("insert-cols", "A", "--format-from", "left"),
+      List("insert-rows", "2", "2147483647", "--format-from", "above"),
+      List("insert-cols", "XFD", "2", "--format-from", "left")
+    )
+    for
+      _ <- excel.write(Workbook(Sheet("S").withCellStyle(ref"A1", bold)), src)
+      bytes <- IO.blocking(Files.readAllBytes(src))
+      _ <- invalid.traverse_ { args =>
+        CliHarness.run(List("-f", src.toString, "-i") ++ args, "").map { run =>
+          assertEquals(run.exit, 2, run.toString)
+          assert(run.stderr.contains("--format-from"), run.toString)
+        }
+      }
+      after <- IO.blocking(Files.readAllBytes(src))
+    yield assert(bytes.sameElements(after))
+  }
+
+  test("#889: formatting from a dynamic array copies no spill values or array metadata") {
+    import com.tjclp.xl.cli.contract.CliHarness
+    val src = tmp("spill")
+    val out = tmp("spill-result")
+    val source = Sheet("S").withCellStyle(ref"B2", bold)
+    for
+      _ <- excel.write(Workbook(source), src)
+      seed <- CliHarness.run("-f", src.toString, "-i", "putf", "--array", "B1", "=SEQUENCE(2)")
+      _ = assertEquals(seed.exit, 0, seed.toString)
+      run <- CliHarness.run(
+        "-f",
+        src.toString,
+        "-o",
+        out.toString,
+        "insert-cols",
+        "B",
+        "--format-from",
+        "right"
+      )
+      _ = assertEquals(run.exit, 0, run.toString)
+      saved <- excel.read(out)
+    yield
+      val s = saved.sheets.head
+      assertEquals(s(ref"B1").value, CellValue.Empty)
+      assertEquals(s(ref"B2").value, CellValue.Empty)
+      assert(s(ref"B2").styleId.nonEmpty)
+      assertEquals(s(ref"B2").styleId, s(ref"C2").styleId)
+      assertEquals(s(ref"C2").value, CellValue.Number(2))
+      assert(s(ref"C1").value.isInstanceOf[CellValue.Formula])
+  }
+
+  test("#889: a generated table header keeps its new name and takes the adjacent style") {
+    import com.tjclp.xl.tables.TableSpec
+    val table = TableSpec
+      .fromColumnNames("Items", "Items", ref"A1:B3", Vector("Name", "Units"))
+      .fold(e => fail(s"table: $e"), identity)
+    val source = Sheet("S")
+      .put(ref"A1", CellValue.Text("Name"))
+      .put(ref"B1", CellValue.Text("Units"))
+      .withCellStyle(ref"A1", bold)
+      .withTable(table)
+    formattedInsert(source, "insert-cols", "B", "--format-from", "left").map { s =>
+      assertEquals(s(ref"B1").value, CellValue.Text("Column1"))
+      assert(s(ref"B1").styleId.nonEmpty)
+      assertEquals(s(ref"B1").styleId, s(ref"A1").styleId)
+      assertEquals(s(ref"C1").value, CellValue.Text("Units"))
+    }
+  }
+
+  test("#889: refuse a large format expansion before building its cells or changing the file") {
+    import com.tjclp.xl.cli.contract.CliHarness
+    val src = tmp("expansion")
+    val source = Sheet("S").withCellStyle(ref"A1", bold).withCellStyle(ref"B1", bold)
+    for
+      _ <- excel.write(Workbook(source), src)
+      bytes <- IO.blocking(Files.readAllBytes(src))
+      run <- CliHarness.run(
+        "-f",
+        src.toString,
+        "-i",
+        "--json",
+        "insert-rows",
+        "2",
+        "524289",
+        "--format-from",
+        "above"
+      )
+      after <- IO.blocking(Files.readAllBytes(src))
+    yield
+      assertEquals(run.exit, 3, run.toString)
+      assert(run.stdout.contains("RESOURCE_LIMIT"), run.toString)
+      assert(run.stdout.contains("1048578"), run.toString)
+      assert(bytes.sameElements(after))
   }
