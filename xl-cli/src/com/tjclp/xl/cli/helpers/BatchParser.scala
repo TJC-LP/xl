@@ -1331,12 +1331,60 @@ object BatchParser:
         stateIO.flatMap { (currentWb, default, offGrid, spills, kept) =>
           applyOne(currentWb, default, op, recalcDependents, spills, scanSpills, clock)
             .handleErrorWith(cause => IO.raiseError(opFailed(op, cause)))
-            .map((next, hits, index, skipped) =>
-              (next, retarget(currentWb, default, op.op), offGrid ++ hits, index, kept ++ skipped)
-            )
+            .map { (next, hits, index, skipped) =>
+              val (priorHits, priorSpills) = moveReports(currentWb, default, op, offGrid, kept)
+              (
+                next,
+                retarget(currentWb, default, op.op),
+                priorHits ++ hits,
+                index,
+                priorSpills ++ skipped
+              )
+            }
         }
       }
       .map((book, _, offGrid, _, kept) => (book, offGrid, kept))
+
+  /** Keep warning locations in the same coordinates as the surviving writes (#583). */
+  private def moveReports(
+    wb: Workbook,
+    default: Option[SheetName],
+    scoped: ScopedOp,
+    hits: Vector[OffGridHit],
+    kept: Vector[(SheetName, DynamicArrayAuthoring.KeptSpill)]
+  ): (Vector[OffGridHit], Vector[(SheetName, DynamicArrayAuthoring.KeptSpill)]) =
+    if hits.isEmpty && kept.isEmpty then (hits, kept)
+    else
+      scoped.op match
+        case BatchOp.RenameSheet(from, to) =>
+          (SheetName(from).toOption.map(tab(wb, _)), SheetName(to).toOption) match
+            case (Some(old), Some(name)) =>
+              (
+                hits.map(h => if h.sheet == old.value then h.copy(sheet = name.value) else h),
+                kept.map((s, k) => (if s == old then name else s) -> k)
+              )
+            case _ => (hits, kept)
+        case BatchOp.Structural(edit) =>
+          val target = opSheet(wb, default, scoped).toOption.flatten.map(tab(wb, _))
+          def move(cell: ARef): Option[ARef] =
+            shiftTarget(CellRange(cell, cell), edit, array = false).nextOption().map(_.start)
+          val movedHits = hits.flatMap { h =>
+            if target.exists(_.value == h.sheet) then
+              move(h.cell).map(cell => h.copy(hit = h.hit.copy(cell = cell)))
+            else Some(h)
+          }
+          val movedSpills = kept.flatMap { (sheet, k) =>
+            if !target.contains(sheet) then Some(sheet -> k)
+            else
+              for
+                anchor <- move(k.anchor)
+                extent <- shiftTarget(k.extent, edit, array = true).nextOption()
+                parts = k.kept.flatMap(shiftTarget(_, edit, array = false, rowMajor = false))
+                if parts.nonEmpty
+              yield sheet -> k.copy(anchor = anchor, extent = extent, kept = parts)
+          }
+          (movedHits, movedSpills)
+        case _ => (hits, kept)
 
   /**
    * GH-714: a batch's dynamic spills by sheet ([[DynamicArrayAuthoring.spillsOf]]), so the spill
@@ -2059,11 +2107,13 @@ object BatchParser:
   /**
    * An array keeps its reference geometry. Earlier writes track only surviving cells, even for a
    * full row or column. Split at an insertion so a large gap adds no cells to the worklist.
+   * Warnings need only the rectangles. Formula checks also need row-major order.
    */
   private[cli] def shiftTarget(
     range: CellRange,
     edit: StructuralEdit,
-    array: Boolean
+    array: Boolean,
+    rowMajor: Boolean = true
   ): Iterator[CellRange] =
     def shift(rows: Boolean, at: Int, n: Int, deleting: Boolean): Iterator[CellRange] =
       if array then Sheet.shiftRange(range, rows, at, n, deleting).iterator
@@ -2084,7 +2134,8 @@ object BatchParser:
         (before, after) match
           case (Some(a), Some(b)) if deleting => Iterator.single(CellRange(a.start, b.end))
           // Formula advisories visit earlier writes in row-major order, including across a gap.
-          case (Some(a), Some(b)) if !rows => a.rows.zip(b.rows).flatMap((l, r) => Iterator(l, r))
+          case (Some(a), Some(b)) if !rows && rowMajor =>
+            a.rows.zip(b.rows).flatMap((l, r) => Iterator(l, r))
           case _ => before.iterator ++ after.iterator
 
     edit match
@@ -2273,7 +2324,7 @@ object BatchParser:
           )
           val recorded =
             if shifted.anyVoided then
-              hits :+ OffGridHit(sheetName.value, OffGridRef(targetRef, shifted.voided))
+              hits :+ OffGridHit(sheet.name.value, OffGridRef(targetRef, shifted.voided))
             else hits
           (next, recorded)
       }
@@ -2619,7 +2670,7 @@ object BatchParser:
         val s3 = if clearComments then s2.clearCommentsInRange(range) else s2
         if clearStyles then overlapping.foldLeft(s3)((s, mr) => s.unmerge(mr)) else s3
       }
-    yield (result, contents.fold(Vector.empty)(_.kept).map(sheetName -> _))
+    yield (result, contents.fold(Vector.empty)(c => c.kept.map(c.sheet.name -> _)))
 
   /** Set column visibility (hide/show). */
   private def applyColVisibility(

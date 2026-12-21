@@ -236,6 +236,69 @@ class BatchStructuralSpec extends CatsEffectSuite:
     }
   }
 
+  test("off-grid warnings follow the affected sheet, including a rename") {
+    val out = dir().resolve("moved-off-grid.xlsx")
+    val json =
+      """[{"op":"putf","ref":"data!Z1:Z3","value":"=B3+A2","from":"Z3"},
+        | {"op":"insert-rows","sheet":"Summary","at":1},
+        | {"op":"rename-sheet","from":"Data","to":"Source"},
+        | {"op":"insert-rows","sheet":"source","at":1,"count":3}]""".stripMargin
+    batch(out, json, "--json").map { run =>
+      assertEquals(run.exit, 0, run.stdout)
+      assert(run.stdout.contains("Source!Z4 (A2)"), run.stdout)
+    }
+  }
+
+  test("--strict accepts a batch that deletes the only off-grid formula") {
+    val out = dir().resolve("deleted-off-grid.xlsx")
+    val json =
+      """[{"op":"putf","ref":"data!Z1:Z3","value":"=B3+A2","from":"Z3"},
+        | {"op":"delete-cols","at":"Z"}]""".stripMargin
+    batch(out, json, "--strict", "--json").map { run =>
+      assertEquals(run.exit, 0, run.stdout)
+      assert(!run.stdout.contains("OFF_GRID_REF"), run.stdout)
+      assert(Files.exists(out))
+    }
+  }
+
+  test("a skipped spill warning follows both the anchor and the skipped cells") {
+    val out = dir().resolve("moved-spill.xlsx")
+    val json =
+      """[{"op":"putf","ref":"F1","value":"=SEQUENCE(3)","array":true},
+        | {"op":"clear","range":"data!F2:F3"},
+        | {"op":"insert-cols","at":"B"}]""".stripMargin
+    batch(out, json, "--json").map { run =>
+      assertEquals(run.exit, 0, run.stdout)
+      assert(run.stdout.contains("Data!G2:G3 (the spill of =SEQUENCE(3) at Data!G1)"), run.stdout)
+    }
+  }
+
+  test("deleting a skipped spill removes its warning without dropping another sheet's hit") {
+    val out = dir().resolve("deleted-spill.xlsx")
+    val json =
+      """[{"op":"putf","ref":"F1","value":"=SEQUENCE(3)","array":true},
+        | {"op":"clear","range":"F2:F3"},
+        | {"op":"putf","sheet":"Summary","ref":"F1:F3","value":"=B3+A2","from":"F3"},
+        | {"op":"delete-cols","at":"F"}]""".stripMargin
+    batch(out, json, "--json").map { run =>
+      assertEquals(run.exit, 0, run.stdout)
+      assert(!run.stdout.contains("SPILL_CELLS_SKIPPED"), run.stdout)
+      assert(run.stdout.contains("Summary!F1 (A2)"), run.stdout)
+    }
+  }
+
+  test("inserting inside a skipped spill reports the two surviving rectangles") {
+    val out = dir().resolve("split-spill.xlsx")
+    val json =
+      """[{"op":"putf","ref":"F1","value":"=SEQUENCE(100,3)","array":true},
+        | {"op":"clear","range":"G1:H100"},
+        | {"op":"insert-cols","at":"H"}]""".stripMargin
+    batch(out, json, "--json").map { run =>
+      assertEquals(run.exit, 0, run.stdout)
+      assert(run.stdout.contains("Data!G1:G100, Data!I1:I100 ("), run.stdout)
+    }
+  }
+
   test("--strict withholds a batch whose shifted formula fails to evaluate") {
     val out = dir().resolve("strict.xlsx")
     val json = """[{"op":"putf","ref":"A1","value":"NoSuchName*2"},{"op":"insert-rows","at":1}]"""
