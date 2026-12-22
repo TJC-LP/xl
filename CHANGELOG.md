@@ -58,7 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A single-output, one-variable data table can use a lookup inside its own range when
   its numeric axis never selects the lookup's cell. The optimization requires one table,
   up to 4,096 axis cells and 32 distinct integers. Books with multi-cell arrays,
-  unparseable formulas, opaque XLSB formulas or uncertain choices retain the full lookup range
+  unparseable formulas, unresolved names, opaque XLSB formulas or uncertain choices retain the
+  full lookup range
   ([#905](https://github.com/TJC-LP/xl/issues/905)).
 - In-memory `put` and `putf` now check the entire range size for explicit lists. A range
   larger than 2³² cells could previously accept a short list and write only its first cells

@@ -689,13 +689,21 @@ private[formula] object CompactGraph:
         counters.time(RecalcCounters.Phase.Parse)(FormulaParser.parse(texts(parseAt))).toOption
       parseAt += 1
 
+    val parses = FormulaParses.of(nodes, texts, IArray.unsafeFromArray(parsed))
+
     // Keep one graph for all substitutions. A selector with no proven finite set of choices
     // still reads the whole range. Ordinary recalculation reads the current strip only.
     var narrowed = false
     // A second table elsewhere can observe the selector without substituting it.
     lazy val choices =
-      if nodes.whatIfInputs.size == 1 && parsed.forall(_.nonEmpty) then literalSelectors(wb)
-      else Map.empty[QualifiedRef, Vector[Int]]
+      val candidates =
+        if nodes.whatIfInputs.size == 1 && parsed.forall(_.nonEmpty) then literalSelectors(wb)
+        else Map.empty[QualifiedRef, Vector[Int]]
+      // A parsed cell may read a name whose body hides a dependency on the substituted input.
+      // Only inspect name graphs when an otherwise safe lookup could use a saved value.
+      if candidates.nonEmpty && DependencyGraph.unresolvedReaders(wb, parses).nonEmpty then
+        Map.empty[QualifiedRef, Vector[Int]]
+      else candidates
     val whatIfSelector: Option[QualifiedRef => LookupSelector] =
       if nodes.whatIfInputs.isEmpty then None
       else
@@ -1070,7 +1078,7 @@ private[formula] object CompactGraph:
       wide.iterator.map((k, t) => k -> index(t)).toMap,
       IArray.unsafeFromArray(constKeys.toArray),
       IArray.unsafeFromArray(constReaders.toArray),
-      FormulaParses.of(nodes, texts, IArray.unsafeFromArray(parsed)),
+      parses,
       orderingOnly,
       narrowed
     )

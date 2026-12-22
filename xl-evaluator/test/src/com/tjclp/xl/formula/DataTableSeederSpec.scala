@@ -470,6 +470,28 @@ class DataTableSeederSpec extends FunSuite:
       case _ => false
     })
 
+  test("#905: an unresolved name must not hide a selector dependency behind a saved cache") {
+    for horizontal <- List(false, true) do
+      val cached = CellValue.Formula("rate", Some(num(10)))
+      val sheet = selfLookupTable(horizontal, cached, num(1)).put(ref"K1", num(1))
+      val wb = Workbook(sheet).withDefinedName("rate", "S!$K$1*10+UNKNOWNTEST(0)")
+      val report = wb.seedDataTablesReport().fold(err => fail(err.message), identity)
+      assertEquals(interiorNum(sheetNamed(report.workbook, "S"), ref"F10"), Option.empty[BigDecimal])
+      assert(report.warnings.exists {
+        case _: SeedTableWarning.CircularNotIterated => true
+        case _ => false
+      })
+  }
+
+  test("#905: a resolvable name still tracks the input on every axis value") {
+    val cached = CellValue.Formula("rate", Some(num(10)))
+    val sheet = selfLookupTable(false, cached, num(1)).put(ref"K1", num(1))
+    val wb = Workbook(sheet).withDefinedName("rate", "S!$K$1*10")
+    val report = wb.seedDataTablesReport().fold(err => fail(err.message), identity)
+    assertEquals(report.warnings, Vector.empty)
+    assertEquals(interiorNum(sheetNamed(report.workbook, "S"), ref"F10"), Some(BigDecimal(30)))
+  }
+
   test("#905 review: a cached unparsed formula can hide an input read or a real cycle") {
     for horizontal <- List(false, true) do
       val reader = if horizontal then "A2" else "B1"
