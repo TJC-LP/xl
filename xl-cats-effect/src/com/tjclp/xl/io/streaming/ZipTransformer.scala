@@ -79,8 +79,21 @@ object ZipTransformer:
     style: CellStyle,
     replace: Boolean
   ): F[TransformResult] =
+    val restyle: CellStyle => CellStyle =
+      if replace then _ => style else existing => StylePatcher.mergeStyles(existing, style)
+    transformStyleWith(source, output, worksheetPath, range, restyle, replace)
+
+  /** Share the CLI's per-style edit without expanding the range into individual patches. */
+  private[xl] def transformStyleWith[F[_]: Sync](
+    source: Path,
+    output: Path,
+    worksheetPath: String,
+    range: CellRange,
+    restyle: CellStyle => CellStyle,
+    replace: Boolean
+  ): F[TransformResult] =
     Sync[F].blocking {
-      val (xml, plan) = buildStylePlan(source, worksheetPath, range, style, replace)
+      val (xml, plan) = buildStylePlan(source, worksheetPath, range, restyle, replace)
       transformZip(source, output, worksheetPath, Map.empty, None, Some(xml), Some(plan))
       TransformResult(range.cellCount, plan.remap.size + plan.replacement.fold(0)(_ => 1))
     }
@@ -242,7 +255,7 @@ object ZipTransformer:
     source: Path,
     worksheetPath: String,
     range: CellRange,
-    style: CellStyle,
+    restyle: CellStyle => CellStyle,
     replace: Boolean
   ): (String, StreamingTransform.RangeStyles) =
     Using.resource(new ZipFile(source.toFile)) { archive =>
@@ -254,7 +267,7 @@ object ZipTransformer:
 
       if replace then
         val (updated, id) = StylePatcher
-          .addStyle(stylesXml, style)
+          .addStyle(stylesXml, restyle(CellStyle.default))
           .fold(e => throw new Exception(s"Failed to add style: ${e.message}"), identity)
         (updated, StreamingTransform.RangeStyles(range, Map.empty, Some(id)))
       else
@@ -267,7 +280,7 @@ object ZipTransformer:
             val existing = StylePatcher
               .getStyle(xml, oldId)
               .fold(e => throw new Exception(s"Failed to get style: ${e.message}"), identity)
-            val merged = StylePatcher.mergeStyles(existing.getOrElse(CellStyle.default), style)
+            val merged = restyle(existing.getOrElse(CellStyle.default))
             val (next, id) = StylePatcher
               .addStyle(xml, merged)
               .fold(e => throw new Exception(s"Failed to add merged style: ${e.message}"), identity)

@@ -493,6 +493,9 @@ private[io] object XlsbImport:
             case None => Some(n)
             case Some(i) => c.positions.toModel(i).map(model => n.copy(localSheetId = Some(model)))
         )
+        // BIFF12 decodes whole-axis areas into the same absolute title syntax as XLSX.
+        val (withTitles, remaining) =
+          com.tjclp.xl.ooxml.PrintNames.extract(sheets, scoped, includeAreas = false)
         val meta = WorkbookMetadata(
           creator = props.creator,
           created = props.created,
@@ -500,7 +503,7 @@ private[io] object XlsbImport:
           lastModifiedBy = props.lastModifiedBy,
           application = props.application,
           appVersion = props.appVersion,
-          definedNames = scoped,
+          definedNames = remaining,
           theme = theme.getOrElse(ThemePalette.office),
           defaultFont = data.styles.normalFont,
           sheetStates = c.worksheets.collect {
@@ -512,7 +515,7 @@ private[io] object XlsbImport:
           calcPr = c.book.calcPr
         )
         Workbook(
-          sheets,
+          withTitles,
           meta,
           c.positions.activeToModel(c.book.activeTab).min(sheets.size - 1).max(0)
         )

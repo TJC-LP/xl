@@ -152,6 +152,118 @@ class WholeColumnBlankTailSpec extends FunSuite:
     assertEquals(e("=COUNTIFS(A:A,\"\",O!A:A,\"\")"), Right(num(1048572)))
   }
 
+  test("#758: an empty sheet contributes every cell once, using a Long count") {
+    val empty = Sheet(SheetName.unsafe("E"))
+    // #758 reports this Excel result. Other whole-sheet counts below follow from the grid size.
+    assertEquals(eval("=SUMPRODUCT((A:XFD=\"\")*1)", empty), Right(num(17179869184d)))
+    assertEquals(
+      eval("=SUMPRODUCT(--(A:XFD=\"\"),--(A:XFD=\"\"))", empty),
+      Right(num(17179869184d))
+    )
+    assertEquals(eval("=SUMPRODUCT((A:A=\"\")*1)", empty), Right(num(1048576)))
+    assertEquals(eval("=SUMPRODUCT((1:1=\"\")*1)", empty), Right(num(16384)))
+  }
+
+  test("#758: whole-sheet products include the holes in the used box and every cell outside") {
+    assertEquals(eval("=SUMPRODUCT(--(A:XFD=\"\"))"), Right(num(17179869181d)))
+    assertEquals(eval("=SUMPRODUCT(--(A:XFD=\"\"),(A:XFD=\"\")*2)"), Right(num(34359738362d)))
+    assertEquals(eval("=SUMPRODUCT(A:XFD,--(A:XFD<>\"\"))"), Right(num(10)))
+    val lower = Sheet(SheetName.unsafe("U")).put(ref"C5", num(3)).put(ref"E7", num(4))
+    assertEquals(eval("=SUMPRODUCT((A:XFD=\"\")*1)", lower), Right(num(17179869182d)))
+    val other = evalIn(Workbook(Vector(sheet, lower)), sheet)
+    assertEquals(other("=SUMPRODUCT(--(A:XFD=\"\"),--(U!A:XFD=\"\"))"), Right(num(17179869179d)))
+  }
+
+  test("#758: the counted cells exclude the shared box even when one axis spans the grid") {
+    val grid = CellRange(ref"A1", ref"XFD1048576")
+    def tail(box: CellRange) =
+      SumProductTail.of(
+        List(grid),
+        (Some((box.rowStart, box.rowEnd)), Some((box.colStart, box.colEnd)))
+      )
+    List(
+      CellRange(ref"C1", ref"XFD1048576"),
+      CellRange(ref"A2", ref"XFD1048576"),
+      CellRange(ref"A1", ref"XFC1048576")
+    ).foreach { box =>
+      val outside = tail(box).getOrElse(fail("cells outside the shared box"))
+      val sample = outside.line(grid)
+      assertEquals(outside.count, grid.cellCount - box.cellCount)
+      assertEquals(sample.cellCount, 1L)
+      assert(!box.contains(sample.start))
+    }
+    assertEquals(tail(grid), None)
+  }
+
+  test("#758: an unused sheet reference cannot turn a scalar into a sheet of values") {
+    val one = Sheet(SheetName.unsafe("U")).put(ref"A1", num(4))
+    List(
+      "IF(TRUE,7,A:XFD)",
+      "IF(TRUE,{7},A:XFD)",
+      "CHOOSE(1,7,A:XFD)",
+      "LET(t,A:XFD,7)"
+    ).foreach { arg =>
+      assertEquals(eval(s"=SUMPRODUCT($arg)", one), Right(num(7)), arg)
+    }
+  }
+
+  test("#758: a one-cell used area still counts genuine whole-sheet masks and errors") {
+    List(ref"A1", ref"B2", ref"XFD1048576").foreach { at =>
+      val one = Sheet(SheetName.unsafe("U")).put(at, num(4))
+      assertEquals(eval("=SUMPRODUCT((A:XFD=\"\")*1)", one), Right(num(17179869183d)))
+      assertEquals(eval("=SUMPRODUCT(IF(TRUE,--(A:XFD=\"\"),7))", one), Right(num(17179869183d)))
+      assertEquals(eval("=SUMPRODUCT(IF(A:XFD=\"\",7,4))", one), Right(num(120259084285d)))
+      assertEquals(eval("=SUMPRODUCT(1/A:XFD)", one), Right(CellValue.Error(CellError.Div0)))
+    }
+  }
+
+  test("#758: a computed sheet binding keeps its original denominator and condition") {
+    val one = Sheet(SheetName.unsafe("U")).put(ref"A1", num(4))
+    List(
+      "1/SUM(t)" -> 0.25,
+      "(t=0)*(SUM(t)=0)" -> 0.0,
+      "t/SUM(t)" -> 1.0
+    ).foreach { (body, expected) =>
+      assertEquals(eval(s"=SUMPRODUCT(LET(t,A:XFD*1,$body))", one), Right(num(expected)), body)
+    }
+  }
+
+  test("#758: a selector cannot scale an independent array the size of its blank sample") {
+    val one = Sheet(SheetName.unsafe("U")).put(ref"A1", num(4))
+    List("{1,2;3,4}", "SEQUENCE(2,2)").foreach { array =>
+      val formula = s"""=SUMPRODUCT(CHOOSE(1+--(A:XFD=""),7,$array))"""
+      assertEquals(eval(formula, one), Right(num(7)), formula)
+    }
+    assertEquals(
+      eval("""=LET(x,{1,2;3,4},SUMPRODUCT(CHOOSE(1+--(A:XFD=""),7,x)))""", one),
+      Right(num(7))
+    )
+    assertEquals(
+      eval("""=SUMPRODUCT(CHOOSE(1+--(A:XFD=""),7,4))""", one),
+      Right(num(68719476739d))
+    )
+    assertEquals(
+      eval("""=LET(factor,2,SUMPRODUCT((A:XFD="")*factor))""", one),
+      Right(num(34359738366d))
+    )
+    assertEquals(
+      eval("""=SUMPRODUCT(LET(t,A:XFD,--(t="")))""", one),
+      Right(num(17179869183d))
+    )
+  }
+
+  test("#758: an error on the blank part of a whole sheet is still an error") {
+    val one = Sheet(SheetName.unsafe("U")).put(ref"A1", num(4))
+    assertEquals(eval("=SUMPRODUCT(1/A:XFD)", one), Right(CellValue.Error(CellError.Div0)))
+    val bad = one.put(ref"A1", CellValue.Error(CellError.NA))
+    assertEquals(eval("=SUMPRODUCT((A:XFD=\"\")*1)", bad), Right(CellValue.Error(CellError.NA)))
+    assertEquals(
+      eval("=SUMPRODUCT(--(A:XFD=\"\"),--(A:A=\"\"))"),
+      Right(CellValue.Error(CellError.Value))
+    )
+    assertEquals(eval("=SUMPRODUCT((A:XFD=\"\")*(RAND()>=0))"), Right(num(1)))
+  }
+
   test("shapes the tail does not apply to keep their value") {
     // a whole column only under an aggregate is no element source: SUM(A:A) once, not per row
     // (LibreOffice: 9)
@@ -162,9 +274,6 @@ class WholeColumnBlankTailSpec extends FunSuite:
     // ROW(A:A) is a position reader, so it has no tail: inside SUMPRODUCT its array spans the
     // kept rows only (rows 1-2, neither above 5; Excel and LibreOffice fold every row: 1048571)
     assertEquals(eval("=SUMPRODUCT(--(ROW(A:A)>5))"), Right(num(0)))
-    // whole columns mixed with whole rows: no tail, the used-range blanks only (B2), where
-    // Excel counts every blank cell of the sheet (documented in LIMITATIONS)
-    assertEquals(eval("=SUMPRODUCT(--(A:XFD=\"\"))"), Right(num(1)))
     // the same column under ROW stays whole, so no tail: the trimmed sum, A1 and A2 not blank.
     // Excel and LibreOffice sum the blank rows' numbers (549756338173); ROW reads a position, so
     // the plan rejects the shape whatever ROW returns, and the kept rows hold no blank in A

@@ -3,7 +3,7 @@ package com.tjclp.xl
 import com.tjclp.xl.{*, given}
 import com.tjclp.xl.addressing.{CellRange, Row}
 import com.tjclp.xl.cells.CellValue
-import com.tjclp.xl.sheets.FreezePane
+import com.tjclp.xl.sheets.{FreezePane, PageSetup, RepeatColumns}
 import munit.ScalaCheckSuite
 import org.scalacheck.Gen
 import org.scalacheck.Prop.forAll
@@ -150,6 +150,35 @@ class StructuralEditSpec extends ScalaCheckSuite:
       Some((max1, max1))
     )
     assertEquals(s.insertRows(at = 0, count = 5).pageSetup.flatMap(_.repeatRows), None)
+  }
+
+  test("GH-685: column titles move, grow, shrink and clear independently of repeated rows") {
+    val columns = RepeatColumns.parse("B:D").fold(e => fail(e.message), identity)
+    val setup = PageSetup(repeatRows = Some((2, 3)), repeatColumns = Some(columns))
+    val s = Sheet("S").withPageSetup(setup)
+    def titles(sheet: Sheet) = sheet.pageSetup.flatMap(_.repeatColumns).map(_.render)
+    assertEquals(titles(s.insertColumns(1, 2)), Some("D:F"))
+    assertEquals(titles(s.insertColumns(2, 1)), Some("B:E"))
+    assertEquals(titles(s.deleteColumns(0, 2)), Some("A:B"))
+    assertEquals(titles(s.deleteColumns(2, 2)), Some("B"))
+    assertEquals(titles(s.deleteColumns(1, 3)), None)
+    assertEquals(s.deleteColumns(1, 3).pageSetup.flatMap(_.repeatRows), setup.repeatRows)
+    assertEquals(titles(s.deleteRows(1, 2)), Some("B:D"))
+  }
+
+  test("GH-685: column titles clamp at XFD and refuse off-grid inputs") {
+    val columns = RepeatColumns.parse("XFC:XFD").fold(e => fail(e.message), identity)
+    val s = Sheet("S").withPageSetup(PageSetup(repeatColumns = Some(columns)))
+    assertEquals(
+      s.insertColumns(0, 1).pageSetup.flatMap(_.repeatColumns).map(_.render),
+      Some("XFD")
+    )
+    assertEquals(s.insertColumns(0, 2).pageSetup.flatMap(_.repeatColumns), None)
+    List("XFE", "MWLQKWW", "A:B:", "A1:B1048576").foreach { text =>
+      assert(RepeatColumns.parse(text).isLeft, text)
+    }
+    assert(RepeatColumns.from(ColSpan.single(Column.from0(-1))).isLeft)
+    assert(RepeatColumns.from(ColSpan.single(Column.from0(Column.MaxIndex0 + 1))).isLeft)
   }
 
   test("GH-429: tables shift on row inserts and drop when their range collapses") {

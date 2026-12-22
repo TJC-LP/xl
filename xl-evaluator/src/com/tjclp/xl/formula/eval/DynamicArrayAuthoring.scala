@@ -609,6 +609,50 @@ private[xl] object DynamicArrayAuthoring:
     }
     sheet.copy(cells = cells)
 
+  /**
+   * #737: a stored dynamic spill that can contribute member cells to a recalculation. Apply the
+   * same write bound as authoring before expanding an extent from an untrusted workbook.
+   */
+  private[xl] def storedSpill(anchor: ARef, array: FormulaKind.ArrayFormula): Boolean =
+    val range = array.ref
+    array.isDynamicArray && range.start == anchor &&
+    anchor.row.index0 >= 0 && anchor.col.index0 >= 0 &&
+    range.end.row.index0 <= Row.MaxIndex0 && range.end.col.index0 <= Column.MaxIndex0 &&
+    range.cellCount > 1L && range.cellCount <= ArrayResult.MaxCells
+
+  /**
+   * #737: the array-record check from [[blocked]], for all existing spills at once. Two records can
+   * overlap without either anchor lying in the other range. Visit them in start-row order and keep
+   * the furthest-reaching record per column. Every new intersection marks both records. An earlier
+   * record hidden by a longer one has already been marked where those two met. Cost after sorting
+   * is proportional to the sum of widths, with at most one entry per column.
+   */
+  private[eval] def overlappingRecords(sheet: Sheet): Set[ARef] =
+    val records = sheet.cells.iterator.collect {
+      case Cell(at, CellValue.Formula(_, _, a: FormulaKind.ArrayFormula), _, _) => at -> a.ref
+      case Cell(at, CellValue.Formula(_, _, d: FormulaKind.DataTable), _, _) => at -> d.ref
+    }.toVector
+    if records.size < 2 then Set.empty
+    else
+      val furthest = scala.collection.mutable.Map.empty[Int, (Int, ARef)]
+      val crossed = Set.newBuilder[ARef]
+      records.sortBy(_._2.start.row.index0).foreach { (at, range) =>
+        val top = range.start.row.index0
+        val last = range.end.row.index0
+        val left = math.max(0, range.start.col.index0)
+        val right = math.min(Column.MaxIndex0, range.end.col.index0)
+        (left to right).foreach { col =>
+          val previous = furthest.get(col)
+          previous.foreach { (end, other) =>
+            if end >= top then
+              crossed += at
+              crossed += other
+          }
+          if previous.forall(_._1 < last) then furthest.update(col, last -> at)
+        }
+      }
+      crossed.result()
+
   /** The extent of a `rows`x`cols` spill from `anchor`; None when it runs past XFD1048576. */
   private[formula] def spillExtent(anchor: ARef, rows: Int, cols: Int): Option[CellRange] =
     val lastCol = anchor.col.index0.toLong + cols - 1

@@ -380,6 +380,17 @@ object DependencyGraph:
     dynamicCellsTraced(workbook, parses).cells
 
   /**
+   * #792: callers outside the value-edit graph still need every OFFSET. A structural edit can move
+   * the base independently of the window, and a placement or override can change the sheet and
+   * formula records on which the proof depended.
+   */
+  private[formula] def allDynamicReaders(
+    workbook: Workbook,
+    parses: FormulaParses = FormulaParses.none
+  ): Set[QualifiedRef] =
+    dynamicCellsTraced(workbook, parses, boundOffsets = false).cells
+
+  /**
    * GH-537: [[dynamicCells]] with the work it performed — the structural pin RecalcPerfSpec asserts
    * (parses and classifications linear in the NAMES, not sheets × names), since no wall-clock
    * budget can distinguish the two algorithms on a fixture that runs in under a second either way.
@@ -400,8 +411,10 @@ object DependencyGraph:
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private[formula] def dynamicCellsTraced(
     workbook: Workbook,
-    buildParses: FormulaParses = FormulaParses.none
+    buildParses: FormulaParses = FormulaParses.none,
+    boundOffsets: Boolean = true
   ): DynamicCellsTrace =
+    val offsets = OffsetWindows(workbook)
     var parses = 0
     var classifications = 0
 
@@ -563,7 +576,9 @@ object DependencyGraph:
           cell.value match
             case CellValue.Formula(expression, _, _) if candidate(expression) =>
               buildParses.get(sheet.name, ref, expression).orElse(parse(expression)) match
-                case Some(expr) if expressionIsDynamic(expr, sheet.name) =>
+                case Some(expr)
+                    if expressionIsDynamic(expr, sheet.name) &&
+                      (!boundOffsets || offsets.read(expr, sheet.name, ref).isEmpty) =>
                   Some(QualifiedRef(sheet.name, ref))
                 case _ => None
             case _ => None
@@ -911,6 +926,7 @@ object DependencyGraph:
 
     val canonicalSheet = sheetCanonicaliser(workbook)
     val nameRanges = NameRanges.empty
+    val offsets = Some(OffsetWindows(workbook))
     workbook.sheets.foreach { sheet =>
       sheet.cells.iterator.foreach { case cell @ Cell(cellRef, _, _, _) =>
         cell.value match
@@ -935,7 +951,8 @@ object DependencyGraph:
                   Some(workbook),
                   canonicalSheet = canonicalSheet,
                   nameRanges = nameRanges,
-                  reader = Some(cellRef)
+                  reader = Some(cellRef),
+                  offsets = offsets
                 )
                 points.foreach { point =>
                   pointBuilders.getOrElseUpdate(
@@ -1304,7 +1321,8 @@ object DependencyGraph:
     canonicalSheet: SheetName => SheetName = identity,
     nameRanges: NameRanges = NameRanges.empty,
     parseName: String => Option[TExpr[?]] = text => FormulaParser.parseDefinition(text).toOption,
-    reader: Option[ARef] = None
+    reader: Option[ARef] = None,
+    offsets: Option[OffsetWindows] = None
   ): Set[QualifiedRef] =
     // #691: defined names expand from a queue, breadth-first, never by recursion: the formula is
     // scanned, then each resolved name it reaches — keyed on the node (the definition and the sheet
@@ -1336,7 +1354,17 @@ object DependencyGraph:
           // #767: `parseName` lets a whole-graph build parse each name body once
           val body = parseName(node.definition.formula)
           drain(body.fold(acc)(target => union(acc, extract(target, node.sheet, depth))))
-    drain(extract(expr, currentSheet, 0))
+    // #792: only the complete formula can replace all its edges with a single OFFSET window.
+    // The readerless name walk and all nested calls keep the ordinary argument edges.
+    val window = for
+      at <- reader
+      proof <- offsets.orElse(workbook.map(OffsetWindows(_)))
+      read <- proof.read(expr, currentSheet, at)
+    yield read
+    window match
+      case Some((sheet, range)) if range.cellCount == 1 => Set(QualifiedRef(sheet, range.start))
+      case Some((sheet, range)) => cellsFor(sheet, range)
+      case None => drain(extract(expr, currentSheet, 0))
 
   /**
    * The RESOLUTION relation: two spellings are one name to every reader exactly when
