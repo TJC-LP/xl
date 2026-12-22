@@ -231,7 +231,7 @@ private[xl] object XlsbLayoutOverlay:
       single(old, fresh, 477, out) { (raw, _) =>
         raw(0) = XlsbPageSetup.flags(b.printOptions, raw(0)).toByte
       }
-    val paperChanged = b.paperSize.isDefined && a.paperSize != b.paperSize
+    val paperChanged = b.paperCode.isDefined && a.paperCode != b.paperCode
     if paperChanged || a.scale != b.scale || a.orientation != b.orientation || a.fitToWidth != b.fitToWidth || a.fitToHeight != b.fitToHeight
     then
       single(old, fresh, 478, out) { (raw, n) =>

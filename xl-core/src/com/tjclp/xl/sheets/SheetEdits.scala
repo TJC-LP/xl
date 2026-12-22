@@ -1194,9 +1194,11 @@ private[xl] object SheetEdits:
           orientation = orientation.orElse(current.orientation),
           fitToWidth = fitToWidth.orElse(current.fitToWidth),
           fitToHeight = fitToHeight.orElse(current.fitToHeight),
-          // Tri-state (GH-284): None derives from fitToWidth/fitToHeight and preserves any flag
-          // in the source file; Some(false) actively strips a preserved flag.
-          fitToPage = fitToPage.orElse(current.fitToPage)
+          // New counts derive a fresh flag unless the caller specifies one. An unrelated
+          // edit must keep inactive counts inactive, including those read from a file.
+          fitToPage =
+            if fitToWidth.isDefined || fitToHeight.isDefined then fitToPage
+            else fitToPage.orElse(current.fitToPage)
         )
       )
     }

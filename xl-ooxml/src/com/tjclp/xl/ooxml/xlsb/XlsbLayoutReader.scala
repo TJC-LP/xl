@@ -120,16 +120,19 @@ private[xlsb] object XlsbLayoutReader:
                 (),
                 r.invalid("invalid page scaling")
               )
-            yield changePage(state)(
-              _.copy(
-                paperSize = PaperSize.fromCode(paper),
+            yield changePage(state) { setup =>
+              val size = PaperSize.fromCode(paper)
+              setup.copy(
+                paperSize = size,
+                unmodeledPaperCode = Option.when(size.isEmpty)(paper),
+                fitToPage = Some(setup.fitToPage.getOrElse(false)),
                 scale = if scale == 0 then PageSetup.default.scale else scale,
                 fitToWidth = Some(width),
                 fitToHeight = Some(height),
                 orientation = Option
                   .when((flags & 64) == 0)(if (flags & 2) != 0 then "landscape" else "portrait")
               )
-            )
+            }
           case 479 => headerFooter(r).map(h => changePage(state)(_.copy(headerFooter = Some(h))))
           case _ => Right(state)
       }

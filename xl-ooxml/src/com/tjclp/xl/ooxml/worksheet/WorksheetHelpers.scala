@@ -1106,10 +1106,10 @@ private[ooxml] def mergePageSetupElem(
         "fitToWidth" -> ps.fitToWidth.map(_.toString),
         "fitToHeight" -> ps.fitToHeight.map(_.toString)
       )
-      val withPaper = ps.paperSize match
-        case Some(size)
-            if !base.attribute("paperSize").flatMap(_.text.toIntOption).contains(size.code) =>
-          setOrRemoveAttr(base, "paperSize", Some(size.code.toString))
+      val withPaper = ps.paperCode match
+        case Some(code)
+            if !base.attribute("paperSize").flatMap(_.text.toIntOption).contains(code) =>
+          setOrRemoveAttr(base, "paperSize", Some(code.toString))
         case _ => base
       val updated = overrides.foldLeft(withPaper) { case (e, (key, value)) =>
         setOrRemoveAttr(e, key, value)
@@ -1163,7 +1163,7 @@ private[ooxml] def mergeHeaderFooterElem(
  * Reconcile `<sheetPr>` with the model: the pageSetUpPr fitToPage flag (GH-266, GH-284 — Excel
  * ignores pageSetup's fitToWidth/fitToHeight without it) and the tab color (GH-358).
  *
- * `PageSetup.fitToPage` is a write-only tri-state (GH-284):
+ * `PageSetup.fitToPage` is a tri-state (GH-284):
  *   - Some(true): force the flag (even without fitTo* fields)
  *   - Some(false): actively strip the flag from preserved sheetPr — pageSetUpPr is dropped when
  *     nothing else remains on it, and sheetPr itself when that leaves it empty; unrelated sheetPr

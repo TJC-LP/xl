@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `PageLayout.plan` computes a headless page plan in points from the modeled print area, paper,
+  margins and visible row and column sizes. It includes repeated titles, centering and page order.
+  Fixed scale honors caller-supplied breaks. Fit To ignores them and defaults each missing count
+  to one page. A plan can use extra pages at the 10% minimum and clip oversized cells.
+  XLSX and XLSB readers distinguish inactive fit counts from Fit To. Rebuilding the six
+  affected XLSX fixtures now preserves fixed scale instead of enabling Fit To. New fit
+  counts activate Fit To unless explicitly disabled. Unknown paper codes require an
+  explicit paper selection. Wrapped row heights are estimates. PDF export is unchanged
+  ([#686](https://github.com/TJC-LP/xl/issues/686)).
 - `xl batch` now accepts `insert-rows`, `delete-rows`, `insert-cols` and `delete-cols`
   ([#583](https://github.com/TJC-LP/xl/issues/583)). Give a one-based row or column letter in
   `at` and an optional positive integer `count`. The operations rewrite references across sheets
@@ -92,9 +101,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Positional pattern matches on `WorkbookAudit` need one more trailing field for
   `unlockedFormulas`. Existing construction calls can omit it.
-- `PageSetup` adds three trailing fields, `paperSize`, `printOptions` and `repeatColumns`.
-  Update positional extractor patterns to match twelve fields. Existing nine-argument
-  construction and copy calls have compatibility overloads.
+- `PageSetup` adds four trailing fields, `paperSize`, `printOptions`, `repeatColumns` and
+  `unmodeledPaperCode`. Update positional extractor patterns to match thirteen fields.
+  Existing nine-argument construction and copy calls have compatibility overloads.
 - Plain sheet-local column and mixed print titles now live in `Sheet.pageSetup` on XLSX
   and XLSB model reads. Use `Workbook.effectiveDefinedNames` to include modeled print titles
   when listing names. Attributed or unsupported titles stay in `metadata.definedNames`.

@@ -52,6 +52,30 @@ class PageSetupRoundTripSpec extends FunSuite:
       .pageSetup
       .getOrElse(fail("pageSetup missing after round-trip"))
 
+  test("GH-686: new fit counts activate Fit To after reading inactive counts") {
+    val fixed = PageSetup(scale = 80, fitToWidth = Some(1), fitToPage = Some(false))
+    val (first, src) = writeRead(Workbook(Sheet("Sheet1").put(ref"A1" -> 1).withPageSetup(fixed)))
+    try
+      val sheet = first("Sheet1").fold(e => fail(e.message), identity)
+      val rotated = sheet
+        .mergePageSetup(Some("landscape"), None, None, None, None)
+        .fold(e => fail(e.message), identity)
+      assertEquals(rotated.pageSetup.flatMap(_.fitToPage), Some(false))
+      val explicit = sheet
+        .mergePageSetup(None, None, None, Some(2), Some(false))
+        .fold(e => fail(e.message), identity)
+      assertEquals(explicit.pageSetup.flatMap(_.fitToPage), Some(false))
+      val edited =
+        sheet.mergePageSetup(None, None, Some(2), None, None).fold(e => fail(e.message), identity)
+      val (second, out) = writeRead(first.put(edited))
+      try
+        assertEquals(sheetSetup(second).fitToWidth, Some(2))
+        val xml = zipEntryString(out, "xl/worksheets/sheet1.xml")
+        assert(xml.contains("""fitToPage="1""""), xml)
+      finally Files.deleteIfExists(out)
+    finally Files.deleteIfExists(src)
+  }
+
   test("GH-685: paper and print flags survive a targeted edit, including explicit false") {
     val options = PrintOptions(
       gridLines = Some(true),
@@ -1026,8 +1050,11 @@ class PageSetupRoundTripSpec extends FunSuite:
     val xml = zipEntryString(out, "xl/worksheets/sheet1.xml")
     assert(xml.contains("fitToPage=\"1\""), s"forced fitToPage flag missing: $xml")
 
-    // Write-only tri-state (freezePane precedent): the reader keeps fitToPage=None and the flag
-    // rides preservation — a subsequent cell edit must keep it.
+    // A bare flag still asks the planner to fit both axes to one page.
+    assertEquals(
+      sheetSetup(XlsxReader.read(out).fold(e => fail(e.message), identity)).fitToPage,
+      Some(true)
+    )
     val edited = for
       rb <- XlsxReader.read(out)
       sheet <- rb("Sheet1")
@@ -1043,6 +1070,25 @@ class PageSetupRoundTripSpec extends FunSuite:
     Files.deleteIfExists(out2)
   }
 
+  test("GH-686: unsupported paper sizes survive reading and require an explicit override") {
+    val s =
+      Sheet("Sheet1").put(ref"A1" -> 1).withPageSetup(PageSetup(unmodeledPaperCode = Some(13)))
+    val out = Files.createTempFile("unmodeled-paper", ".xlsx")
+    try
+      XlsxWriter.write(Workbook(s), out).fold(e => fail(e.message), identity)
+      val wb = XlsxReader.read(out).fold(e => fail(e.message), identity)
+      val setup = sheetSetup(wb)
+      assertEquals(setup.unmodeledPaperCode, Some(13))
+      val sheet = wb("Sheet1").fold(e => fail(e.message), identity)
+      assert(com.tjclp.xl.render.PageLayout.plan(sheet).isLeft)
+      assert(
+        com.tjclp.xl.render.PageLayout
+          .plan(sheet.withPageSetup(setup.copy(paperSize = Some(PaperSize.A4))))
+          .isRight
+      )
+    finally Files.deleteIfExists(out)
+  }
+
   test("GH-284: explicit Some(false) wins over fitToWidth/fitToHeight derivation") {
     val wb = Workbook(
       Sheet("Sheet1")
@@ -1055,6 +1101,10 @@ class PageSetupRoundTripSpec extends FunSuite:
     val xml = zipEntryString(out, "xl/worksheets/sheet1.xml")
     assert(xml.contains("fitToWidth=\"2\""), s"fitToWidth must still serialize: $xml")
     assert(!xml.contains("fitToPage"), s"explicit Some(false) must suppress the flag: $xml")
+    assertEquals(
+      sheetSetup(XlsxReader.read(out).fold(e => fail(e.message), identity)).fitToPage,
+      Some(false)
+    )
     Files.deleteIfExists(out)
   }
 

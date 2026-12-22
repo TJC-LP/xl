@@ -7,6 +7,7 @@ import munit.FunSuite
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row, SheetName}
 import com.tjclp.xl.error.XLResult
 import com.tjclp.xl.ooxml.TestFixtures
+import com.tjclp.xl.render.PageLayout
 import com.tjclp.xl.sheets.*
 import com.tjclp.xl.styles.color.{Color, ThemeSlot}
 import com.tjclp.xl.styles.units.StyleId
@@ -14,6 +15,34 @@ import com.tjclp.xl.styles.units.StyleId
 class XlsbSheetLayoutSpec extends FunSuite:
   private val blank = Sheet(SheetName.unsafe("Layout"))
   private def expect[A](x: XLResult[A]): A = x.fold(e => fail(e.message), identity)
+
+  private def roundTripSetup(setup: PageSetup): Sheet =
+    val s = blank.withPageSetup(setup)
+    val bytes = Biff12Out.encode { out =>
+      out.record(129)
+      out.bytes(expect(XlsbSheetLayout.prefix(s, Map.empty)))
+      out.record(145)
+      out.record(146)
+      out.bytes(expect(XlsbSheetLayout.printSettings(s)))
+      out.record(130)
+    }
+    expect(XlsbSheetLayout.read("layout.bin", bytes, blank))
+
+  test("GH-686: saved counts on a fixed-scale sheet do not activate Fit To") {
+    val result = roundTripSetup(
+      PageSetup(scale = 80, fitToWidth = Some(1), fitToHeight = Some(1), fitToPage = Some(false))
+    )
+    assertEquals(result.pageSetup.flatMap(_.fitToPage), Some(false))
+    val area = CellRange(ARef.from0(0, 0), ARef.from0(0, 59))
+    val plan = expect(PageLayout.plan(result, PageLayout.Options(area = Some(area))))
+    assertEquals((plan.scalePercent, plan.pages.size), (80, 2))
+  }
+
+  test("GH-686: preserve a paper code with unknown dimensions in XLSB") {
+    val sheet = roundTripSetup(PageSetup(unmodeledPaperCode = Some(13)))
+    assertEquals(sheet.pageSetup.flatMap(_.unmodeledPaperCode), Some(13))
+    assert(PageLayout.plan(sheet).isLeft)
+  }
 
   test("Excel worksheet layout recovers view, print scaling and margins") {
     Using.resource(new ZipFile(TestFixtures.copyToTemp("poi-sample.xlsb").toFile)) { zip =>
