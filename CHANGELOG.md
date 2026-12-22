@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `xl batch` now accepts `insert-rows`, `delete-rows`, `insert-cols` and `delete-cols`
+  ([#583](https://github.com/TJC-LP/xl/issues/583)). Give a one-based row or column letter in
+  `at` and an optional positive integer `count`. The operations rewrite references across sheets
+  and require in-memory execution. They appear in batch help, the schema and unknown-op diagnostics.
 - `xl --json put` and `putf` show before and after values for up to ten directly targeted
   cells, with the full count and a truncation flag. A failed `--strict` recalculation
   reports the failing cells under `data.recalc.errors` while withholding the output.

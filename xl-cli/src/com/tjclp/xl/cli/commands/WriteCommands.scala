@@ -1619,7 +1619,8 @@ object WriteCommands:
     op match
       case _: BatchParser.BatchOp.Put | _: BatchParser.BatchOp.PutFormula |
           _: BatchParser.BatchOp.PutFormulaDragging | _: BatchParser.BatchOp.PutFormulas |
-          _: BatchParser.BatchOp.PutValues | _: BatchParser.BatchOp.CopyRange =>
+          _: BatchParser.BatchOp.PutValues | _: BatchParser.BatchOp.CopyRange |
+          _: BatchParser.BatchOp.Structural =>
         true
       // GH-935: a merge clears every cell it hides but the upper-left one, as Excel does; an
       // unmerge can re-spill a dynamic array the merge had blocked
@@ -1648,10 +1649,11 @@ object WriteCommands:
   /**
    * Summary line for a NON-structural write whose trailing recalculation `--no-recalc` suppressed.
    *
-   * Unconditional on this path because it is unconditionally true: put/putf/fill/copy/batch change
-   * cell contents without moving or rewriting any formula, so skipping the recalculation leaves
-   * every cached value in the file byte-identical, and the file needs no marker. The structural
-   * verbs cannot claim that — see `StructuralCaches.note` and [[writeStructural]] (GH-509).
+   * Unconditional on this path because it is unconditionally true: put/putf/fill/copy and batches
+   * without structural edits change cell contents without moving or rewriting any formula, so
+   * skipping the recalculation leaves every cached value in the file byte-identical, and the file
+   * needs no marker. The structural verbs cannot claim that — see `StructuralCaches.note` and
+   * [[writeStructural]] (GH-509).
    */
   private val noRecalcNote: String =
     "Recalculation skipped (--no-recalc): every existing cached value preserved"
@@ -1786,9 +1788,10 @@ object WriteCommands:
     editedRaw: Workbook,
     clock: Clock = Clock.system,
     pinWrites: Boolean = false,
-    origins: Map[String, Option[String]] = Map.empty
+    origins: Map[String, Option[String]] = Map.empty,
+    pins: Option[Map[SheetName, Set[ARef]]] = None
   ): (Workbook, RecalcResult) =
-    val result = Recalc.afterEdits(before, editedRaw, clock, pinWrites, origins)
+    val result = Recalc.afterEdits(before, editedRaw, clock, pinWrites, origins, pins)
     (result.workbook, result)
 
   /**
@@ -1814,12 +1817,15 @@ object WriteCommands:
     outputPath: Path,
     policy: WritePolicy,
     clock: Clock = Clock.system,
-    origins: Map[String, Option[String]] = Map.empty
+    origins: Map[String, Option[String]] = Map.empty,
+    structuralPins: Option[Map[SheetName, Set[ARef]]] = None
   ): IO[(Workbook, Option[RecalcResult], Option[String])] =
     // #949: only an .xlsb output diffs the book for the refusal (under --no-recalc too), inside the
     // memory guard; a renamed sheet's arrays are found on its old self
     val xlsbGuard =
       if !isXlsb(outputPath) then IO.unit
+      else if structuralPins.nonEmpty then
+        refuseXlsbArrayEdit(edited(_).toOption, outputPath, structuralPins.getOrElse(Map.empty))
       else
         MemoryGuard
           .blocking(outputPath, "recalc") {
@@ -1833,11 +1839,24 @@ object WriteCommands:
       if mutating && !policy.noRecalc then
         MemoryGuard
           .blocking(outputPath, "recalc")(
-            scopedRecalc(before, edited, clock, pinWrites = true, origins = origins)
+            scopedRecalc(
+              before,
+              edited,
+              clock,
+              pinWrites = true,
+              origins = origins,
+              pins = structuralPins
+            )
           )
           .map { (written, result) =>
             (written, Some(result), Some(formatRecalcSummary(result)))
           }
+      else if structuralPins.nonEmpty then
+        // A mixed batch can delete a previously cached formula or author a new one. A simple
+        // before/after count would misreport both, so describe only the guaranteed marker.
+        val note =
+          "Recalculation skipped (--no-recalc). Workbook marked for full recalculation on load (fullCalcOnLoad)"
+        IO.pure((markFullCalc(edited), None, Some(note)))
       else IO.pure((edited, None, Option.when(mutating)(noRecalcNote)))
     }
 
@@ -1849,6 +1868,49 @@ object WriteCommands:
   private def isXlsb(outputPath: Path): Boolean =
     outputPath.getFileName.toString.toLowerCase(java.util.Locale.ROOT).endsWith(".xlsb")
 
+  private def legacyArrays(sheet: Sheet): Vector[(ARef, CellRange)] =
+    sheet.cells.iterator.flatMap { cell =>
+      cell.value match
+        case CellValue.Formula(_, _, FormulaKind.ArrayFormula(range, _, _, ArrayMode.Legacy)) =>
+          Some(cell.ref -> range)
+        case _ => None
+    }.toVector
+
+  /**
+   * #949: moving an array is not a write to its members. Compare surviving members in their final
+   * positions so the refresh can recompute moved values while retaining an explicit edit anywhere
+   * in the batch. A cut through a legacy range degrades the array in StructuralEditor. Only
+   * surviving arrays of the same shape participate. Both scans visit populated cells only.
+   */
+  private def structuralArrayWrites(
+    before: Workbook,
+    edited: Workbook,
+    default: Option[Sheet],
+    scoped: Vector[com.tjclp.xl.cli.batch.ScopedOp]
+  ): Map[SheetName, Set[ARef]] =
+    val pins = for
+      sheet <- before.sheets.iterator
+      (anchor, original) <- legacyArrays(sheet).iterator
+      (name, moved) <- BatchParser
+        .finalArray(edited, default, scoped, sheet.name, original)
+        .iterator
+      if moved.width == original.width && moved.height == original.height
+      target <- edited(name).toOption.iterator
+      dc = moved.colStart.index0 - original.colStart.index0
+      dr = moved.rowStart.index0 - original.rowStart.index0
+      to = anchor.shift(dc, dr)
+      if (target.cells.valueAt(to) match
+        case CellValue.Formula(_, _, FormulaKind.ArrayFormula(r, _, _, ArrayMode.Legacy)) =>
+          r == moved
+        case _ => false
+      )
+      old = sheet.cells.inRange(original).map(_.ref.shift(dc, dr))
+      now = target.cells.inRange(moved).map(_.ref)
+      ref <- old ++ now
+      if ref != to && sheet.cells.valueAt(ref.shift(-dc, -dr)) != target.cells.valueAt(ref)
+    yield name -> ref
+    pins.toSet.groupMap(_._1)(_._2)
+
   private def refuseXlsbArrayEdit(
     sheetBefore: SheetName => Option[Sheet],
     outputPath: Path,
@@ -1857,18 +1919,7 @@ object WriteCommands:
     val xlsb = isXlsb(outputPath)
     // One scan per edited sheet, and only for an .xlsb output.
     def arrays(sheet: SheetName): Vector[(ARef, CellRange)] =
-      sheetBefore(sheet).fold(Vector.empty)(
-        _.cells.iterator
-          .map(c => c.ref -> c.value)
-          .collect {
-            case (
-                  at,
-                  CellValue.Formula(_, _, FormulaKind.ArrayFormula(range, _, _, ArrayMode.Legacy))
-                ) =>
-              at -> range
-          }
-          .toVector
-      )
+      sheetBefore(sheet).fold(Vector.empty)(legacyArrays)
     val hit = xlsb && targets.exists { (sheet, refs) =>
       val ranges = if refs.isEmpty then Vector.empty else arrays(sheet)
       ranges.nonEmpty && refs.exists(ref =>
@@ -2104,7 +2155,26 @@ object WriteCommands:
               val mutating =
                 result.scoped.map(_.op).exists(isCellMutating) || nameEdit || unmerged ||
                   MetadataChanges.readers(wb, updatedWb).nonEmpty
-              refreshDependents(wb, updatedWb, mutating, outputPath, policy, clock, origins)
+              val structural = result.ops.exists {
+                case _: BatchParser.BatchOp.Structural => true
+                case _ => false
+              }
+              val contentWrites = result.ops.exists {
+                case _: BatchParser.BatchOp.Structural => false
+                case op => isCellMutating(op)
+              }
+              val pins: IO[Option[Map[SheetName, Set[ARef]]]] =
+                if !structural then IO.pure(None)
+                else if !contentWrites || (policy.noRecalc && !isXlsb(outputPath)) then
+                  IO.pure(Some(Map.empty))
+                else
+                  MemoryGuard.blocking(outputPath, "recalc") {
+                    Some(structuralArrayWrites(wb, updatedWb, sheetOpt, result.scoped))
+                  }
+              pins
+                .flatMap(
+                  refreshDependents(wb, updatedWb, mutating, outputPath, policy, clock, origins, _)
+                )
                 .flatMap { (refreshedWb, recalcOpt, refreshLine) =>
                   // GH-869: widen the never-sized columns a put/putf number would overflow
                   val written0 = BatchParser
@@ -2905,6 +2975,10 @@ object WriteCommands:
     if policy.noRecalc then StructuralCachePolicy.PreserveUntouched
     else StructuralCachePolicy.Invalidate
 
+  private def markFullCalc(wb: Workbook): Workbook =
+    val calcPr = wb.metadata.calcPr.getOrElse(CalcPr()).copy(fullCalcOnLoad = Some(true))
+    wb.withCalcPr(calcPr)
+
   /**
    * Shared tail of the four structural verbs: cone-scoped recalculation — or, under `--no-recalc`,
    * the edit as `StructuralEditor` produced it under `PreserveUntouched`, with the workbook marked
@@ -2943,8 +3017,7 @@ object WriteCommands:
       val (finalWb, recalcLine) = recalcOpt match
         case Some((wb, result)) => (wb, formatRecalcSummary(result))
         case None =>
-          val calcPr = edited.metadata.calcPr.getOrElse(CalcPr()).copy(fullCalcOnLoad = Some(true))
-          (edited.withCalcPr(calcPr), tallyStructuralCaches(before, edited, removed).note)
+          (markFullCalc(edited), tallyStructuralCaches(before, edited, removed).note)
       writeWorkbook(finalWb, outputPath, config, stream).flatMap { _ =>
         strictGate(
           policy,

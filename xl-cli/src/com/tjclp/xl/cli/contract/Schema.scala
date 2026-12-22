@@ -646,7 +646,7 @@ object Schema:
       "insert-rows",
       "Insert rows and rewrite formulas. Copy formatting with --format-from above, below or none (default)",
       sheet = true,
-      None,
+      Some("insert-rows"),
       "0.10.0",
       streaming = false,
       gated
@@ -655,7 +655,7 @@ object Schema:
       "delete-rows",
       "Delete rows; shifts cells and rewrites formulas (#REF! on loss)",
       sheet = true,
-      None,
+      Some("delete-rows"),
       "0.10.0",
       streaming = false,
       gated
@@ -664,7 +664,7 @@ object Schema:
       "insert-cols",
       "Insert columns and rewrite formulas. Copy formatting with --format-from left, right or none (default)",
       sheet = true,
-      None,
+      Some("insert-cols"),
       "0.10.0",
       streaming = false,
       gated
@@ -673,7 +673,7 @@ object Schema:
       "delete-cols",
       "Delete columns; shifts cells and rewrites formulas (#REF! on loss)",
       sheet = true,
-      None,
+      Some("delete-cols"),
       "0.10.0",
       streaming = false,
       gated

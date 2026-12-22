@@ -727,7 +727,7 @@ object StreamingWriteCommands:
           _: BatchParser.BatchOp.GroupRows | _: BatchParser.BatchOp.GroupCols |
           _: BatchParser.BatchOp.UngroupRows | _: BatchParser.BatchOp.UngroupCols |
           _: BatchParser.BatchOp.SetPageSetup | _: BatchParser.BatchOp.SetHeaderFooter |
-          _: BatchParser.BatchOp.AddConditionalFormat =>
+          _: BatchParser.BatchOp.AddConditionalFormat | _: BatchParser.BatchOp.Structural =>
         false
 
   /**

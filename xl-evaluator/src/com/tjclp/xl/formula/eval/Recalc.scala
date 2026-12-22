@@ -783,7 +783,8 @@ private[xl] object Recalc:
     edited: Workbook,
     clock: Clock,
     pinWrites: Boolean = false,
-    origins: Map[String, Option[String]] = Map.empty
+    origins: Map[String, Option[String]] = Map.empty,
+    structuralPins: Option[Map[SheetName, Set[ARef]]] = None
   ): RecalcResult =
     // An unmerge or style clear can unblock a truncated spill. Its new cells are edits too (#935).
     val (book, _) = DynamicArrayAuthoring.respillTruncated(edited, clock)
@@ -791,11 +792,14 @@ private[xl] object Recalc:
     // A binding, format or width can change with no difference in any cell's text or cache.
     val seeds =
       changed ++ NameChanges.readers(before, book) ++ MetadataChanges.readers(before, book)
-    val pinned =
-      if !pinWrites then Set.empty[QualifiedRef]
+    val pinned = structuralPins match
+      // A structural batch tracks explicit writes in final coordinates. A move alone is no write.
+      case Some(pins) => qualified(pins)
+      case None if !pinWrites => Set.empty[QualifiedRef]
       // The usual content edit needs only one diff. Renames can make a dirty cell look written.
-      else if origins.isEmpty && before.sheets.map(_.name) == book.sheets.map(_.name) then changed
-      else qualified(writtenRefs(before, book, origins))
+      case None if origins.isEmpty && before.sheets.map(_.name) == book.sheets.map(_.name) =>
+        changed
+      case None => qualified(writtenRefs(before, book, origins))
     refresh(book, seeds, pinned, clock, DataTableSeeder.declaredIterative(book))
 
   /** A writer that already knows each edited cell can skip the workbook diff. */
