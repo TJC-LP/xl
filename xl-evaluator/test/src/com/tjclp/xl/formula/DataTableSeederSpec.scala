@@ -476,7 +476,10 @@ class DataTableSeederSpec extends FunSuite:
       val sheet = selfLookupTable(horizontal, cached, num(1)).put(ref"K1", num(1))
       val wb = Workbook(sheet).withDefinedName("rate", "S!$K$1*10+UNKNOWNTEST(0)")
       val report = wb.seedDataTablesReport().fold(err => fail(err.message), identity)
-      assertEquals(interiorNum(sheetNamed(report.workbook, "S"), ref"F10"), Option.empty[BigDecimal])
+      assertEquals(
+        interiorNum(sheetNamed(report.workbook, "S"), ref"F10"),
+        Option.empty[BigDecimal]
+      )
       assert(report.warnings.exists {
         case _: SeedTableWarning.CircularNotIterated => true
         case _ => false
