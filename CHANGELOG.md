@@ -13,8 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   margins and visible row and column sizes. It includes repeated titles, centering and page order.
   Fixed scale honors caller-supplied breaks. Fit To ignores them and defaults each missing count
   to one page. A plan can use extra pages at the 10% minimum and clip oversized cells.
-  XLSX and XLSB readers distinguish inactive fit counts from Fit To. Unknown paper codes
-  require an explicit paper selection. Wrapped row heights are estimates. PDF export is unchanged
+  XLSX and XLSB readers distinguish inactive fit counts from Fit To. Rebuilding the six
+  affected XLSX fixtures now preserves fixed scale instead of enabling Fit To. New fit
+  counts activate Fit To unless explicitly disabled. Unknown paper codes require an
+  explicit paper selection. Wrapped row heights are estimates. PDF export is unchanged
   ([#686](https://github.com/TJC-LP/xl/issues/686)).
 - `xl batch` now accepts `insert-rows`, `delete-rows`, `insert-cols` and `delete-cols`
   ([#583](https://github.com/TJC-LP/xl/issues/583)). Give a one-based row or column letter in

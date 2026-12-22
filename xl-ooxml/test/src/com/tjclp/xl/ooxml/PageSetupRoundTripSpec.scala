@@ -52,6 +52,30 @@ class PageSetupRoundTripSpec extends FunSuite:
       .pageSetup
       .getOrElse(fail("pageSetup missing after round-trip"))
 
+  test("GH-686: new fit counts activate Fit To after reading inactive counts") {
+    val fixed = PageSetup(scale = 80, fitToWidth = Some(1), fitToPage = Some(false))
+    val (first, src) = writeRead(Workbook(Sheet("Sheet1").put(ref"A1" -> 1).withPageSetup(fixed)))
+    try
+      val sheet = first("Sheet1").fold(e => fail(e.message), identity)
+      val rotated = sheet
+        .mergePageSetup(Some("landscape"), None, None, None, None)
+        .fold(e => fail(e.message), identity)
+      assertEquals(rotated.pageSetup.flatMap(_.fitToPage), Some(false))
+      val explicit = sheet
+        .mergePageSetup(None, None, None, Some(2), Some(false))
+        .fold(e => fail(e.message), identity)
+      assertEquals(explicit.pageSetup.flatMap(_.fitToPage), Some(false))
+      val edited =
+        sheet.mergePageSetup(None, None, Some(2), None, None).fold(e => fail(e.message), identity)
+      val (second, out) = writeRead(first.put(edited))
+      try
+        assertEquals(sheetSetup(second).fitToWidth, Some(2))
+        val xml = zipEntryString(out, "xl/worksheets/sheet1.xml")
+        assert(xml.contains("""fitToPage="1""""), xml)
+      finally Files.deleteIfExists(out)
+    finally Files.deleteIfExists(src)
+  }
+
   test("GH-685: paper and print flags survive a targeted edit, including explicit false") {
     val options = PrintOptions(
       gridLines = Some(true),
