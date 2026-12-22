@@ -191,6 +191,54 @@ class FixpointEngineSpec extends FunSuite:
     assertEquals(jacobi.results(q(b1)), Right(num(1)))
   }
 
+  test("GH-904: a failed member retains its previous success across subsequent sweeps") {
+    // A1 succeeds once, then fails. B1 still reads the 7 saved by that first sweep.
+    val a = "=IF(B1=0,7,Nowhere!A1)"
+    val b = "=B1+A1"
+    val sheet = Sheet(s).put(a1, CellValue.Formula(a)).put(b1, CellValue.Formula(b))
+    val result = run(
+      sheet,
+      List((q(a1), 0, a), (q(b1), 0, b)),
+      iterative = tolerance.copy(maxIter = 4)
+    )
+    assert(result.results(q(a1)).isLeft)
+    assertEquals(result.results(q(b1)), Right(num(28)))
+    assertEquals(result.rounds, 4)
+    assert(!result.stalled)
+  }
+
+  test("GH-904: two sheets read the last sweep or the prior round in the selected order") {
+    val other = SheetName.unsafe("Other")
+    val dest = QualifiedRef(other, a1)
+    val a = "=Other!A1+1"
+    val b = "=S!A1+2"
+    val wb = Workbook(
+      Vector(
+        Sheet(s).put(a1, CellValue.Formula(a)),
+        Sheet(other).put(a1, CellValue.Formula(b))
+      )
+    )
+    def sweep(scheme: IterationScheme) =
+      WorkbookEvaluator.jacobiFixpoint(
+        wb,
+        wb.sheets,
+        List((q(a1), 0, a), (dest, 1, b)),
+        tolerance.copy(maxIter = 3, scheme = scheme),
+        Clock.system,
+        Rng.system,
+        (rng, _) => Evaluator.instance(rng),
+        Map(dest -> num(10))
+      )
+    // Starting at (0,10), Gauss-Seidel gives (11,13), (14,16), (17,19).
+    val gs = sweep(IterationScheme.GaussSeidel)
+    assertEquals(gs.results(q(a1)), Right(num(17)))
+    assertEquals(gs.results(dest), Right(num(19)))
+    // Jacobi gives (11,2), (3,13), (14,5).
+    val jacobi = sweep(IterationScheme.Jacobi)
+    assertEquals(jacobi.results(q(a1)), Right(num(14)))
+    assertEquals(jacobi.results(dest), Right(num(5)))
+  }
+
   Vector(IterationScheme.Jacobi, IterationScheme.GaussSeidel).foreach { scheme =>
     test(s"GH-537: a draw in a dynamically resolved formula prevents a false stall under $scheme") {
       var draws = 0

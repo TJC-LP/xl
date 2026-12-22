@@ -8,6 +8,11 @@ description: "LLM-friendly Excel operations via the `xl` CLI. Read cells, view r
 **Requires xl >= 0.29.2.** Check with `xl --version`. This version includes XLSB support,
 the streamed merge checks described below and multi-range `view`.
 
+**Structural batch edits require a newer build.** The pinned 0.29.2 binary supports the standalone
+row and column commands only. Check `xl batch --schema` for `insert-rows`, `delete-rows`,
+`insert-cols` and `delete-cols` before using them in a batch. If missing, use the standalone
+commands or install a build that lists those operations.
+
 The binary documents itself and is the reference: `xl <verb> --help` for a verb's flags,
 `xl schema` for every verb, `xl batch --schema` for every batch op and field, `xl functions --json`
 for every formula function. This skill is the map; those are the territory.
@@ -108,7 +113,7 @@ xl -f model.xlsx -s Data -o out.xlsx --json batch ops.json | jq -e '.ok' >/dev/n
 | Write values / formulas | `put`, `putf` — or a `batch` | one formula over a range drags with `$` anchoring; `putf --array A1 "=SORT(B1:B3)"` (batch `"array": true`) stores an Excel 365 dynamic array that spills |
 | Style, merge, comments, hyperlinks | `style`, `merge`/`unmerge`, `comment`/`remove-comment` — or `batch` ops (`hyperlink` takes a range or `A:A`) | styles merge unless `--replace`. `merge` is Excel's Merge Cells (0.28.0): it grows over merges it touches, keeps one value (an empty upper-left receives the first non-empty cell, CUT with its readers rewritten as Excel does), refuses arrays/data tables, blocks spills with `#SPILL!`; `unmerge` unmerges every merge the range touches. Under `--stream`, a merge that would move a value or touch an array/spill/linked cell is refused, never written differently |
 | Copy, fill, sort or clear a block | `copy <source> <target> [--values-only]`, `fill <source> <target> [--right]`, `sort <range> --by <col>`, `clear <range> [--all\|--styles\|--comments]` — or the batch ops `copy` and `clear` | `copy` shifts relative references like Excel; the target is a cell (expanded to the source's size) or a range, and either side may be sheet-qualified: `{"op":"copy","source":"Data!A1:B2","target":"Summary!A1","valuesOnly":false}`. `clear` follows Excel: plain `clear` (Clear Contents) keeps formatting and merges; `--styles` (Clear Formats) unmerges every merge the range touches and resets each whole merge, values kept; `--all` does both. `fill` and `sort` have no batch twin |
-| Rows and columns | `row <n>`, `col <letter>`, `autofit [--columns A:F]`, `group-rows <10:20>`/`group-cols <E:H>` (`--level n`, `--collapsed`), `insert-rows <at-row> [count]`/`delete-rows <at-row> [count]`, `insert-cols <at-col\|C:E> [count]`/`delete-cols <at-col\|C:E> [count]` | `at-row` is one 1-based row and `count` defaults to 1: `delete-rows 7 5` deletes rows 7-11 — there is **no** `7:11` form (only the column verbs take `C:E`). Structural edits rewrite formulas on every sheet, `#REF!` on loss; they have no batch twin |
+| Rows and columns | `row <n>`, `col <letter>`, `autofit [--columns A:F]`, `group-rows <10:20>`/`group-cols <E:H>` (`--level n`, `--collapsed`), `insert-rows <at-row> [count]`/`delete-rows <at-row> [count]`, `insert-cols <at-col\|C:E> [count]`/`delete-cols <at-col\|C:E> [count]` | `at-row` is one 1-based row and `count` defaults to 1: `delete-rows 7 5` deletes rows 7-11 — there is **no** `7:11` form (only the column verbs take `C:E`). Structural edits rewrite formulas on every sheet with `#REF!` on loss. Batch uses the same four names, e.g. `{"op":"delete-rows","at":7,"count":5}` or `{"op":"insert-cols","at":"C"}`. Give one column letter and a count for a span. These ops require in-memory execution |
 | Sheets | `add-sheet`, `remove-sheet`, `rename-sheet`, `move-sheet`, `copy-sheet`, `sheets hide\|show`, `name add\|rm` | `rename-sheet` rewrites every reference to the sheet. `name add\|rm` are workbook-scoped unless `-s` names the scope sheet: `-s Sheet1 name add _xlnm.Print_Area 'Sheet1!$A$1:$D$20'` sets that sheet's print area; names match case-insensitively (`case` replaces `CASE`) |
 | Deliverable finish | `sheet-view`, `tab-color`, `page-setup`, `header-footer`, `autofilter`, `freeze`, `cf add`, `chart add`, `add-image` | every one but `add-image` has a batch twin |
 | Import data | `import <csv>`, `import-md <table.md\|->` | `--new-sheet`, type detection |
@@ -296,7 +301,7 @@ summary names the first few failing cells. To keep the calculated file, run the 
 without `--strict`. `--no-recalc` (`--preserve-caches`) applies the edit and
 recalculates nothing — for books whose numbers come from another engine; structural edits then
 keep only the caches the edit provably left unchanged, write every formula it could have changed
-without a `<v>` (the summary counts both), and mark the workbook `fullCalcOnLoad`: Excel recomputes
+without a `<v>` (standalone structural commands count both), and mark the workbook `fullCalcOnLoad`: Excel recomputes
 the whole book on open; LibreOffice (which ignores the marker by default) computes the uncached
 cells; cache-only readers (openpyxl `data_only`, `xl view` without `--eval`) see a blank there,
 never a stale number. `recalc` refreshes every cached value (`--tables` also seeds data-table

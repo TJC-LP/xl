@@ -34,7 +34,7 @@ class DynamicCellsSharedParsesSpec extends FunSuite:
     }
     val shapes = List(
       "COUNTIF(INDEX(Data!A:A,0),\">0\")", // a computed range slot: dynamic
-      "SUM(OFFSET(Data!A1,0,0,2,1))", // dynamic function
+      "SUM(OFFSET(Data!A1,0,0,2,1))", // bounded on this workbook (#792)
       "SUM(Data!A1:A3)" // plain
     ).zipWithIndex.foldLeft(rows) { case (s, (text, i)) =>
       formula(s, ARef.from1(6, i + 2), text)
@@ -51,9 +51,10 @@ class DynamicCellsSharedParsesSpec extends FunSuite:
     // 39 rows x 3 lookups + COUNTIF(INDEX) + OFFSET; the plain SUM is no candidate
     assertEquals(alone.parses, 39 * 3 + 2)
     assertEquals(shared.parses, 0)
-    // the dynamic ones are exactly the two shaped cells
+    // The computed slot stays dynamic. Structural edits still invalidate both (#792).
+    assertEquals(shared.cells, Set(DependencyGraph.QualifiedRef(calc, ref"F2")))
     assertEquals(
-      shared.cells,
+      DependencyGraph.allDynamicReaders(wb, parses),
       Set(
         DependencyGraph.QualifiedRef(calc, ref"F2"),
         DependencyGraph.QualifiedRef(calc, ref"F3")

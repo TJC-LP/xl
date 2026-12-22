@@ -390,7 +390,7 @@ object DataTableSeeder:
       // #891: the recalculation graph — the cycles `recalc` isolates, #504's precise lookup reads,
       // case-insensitive sheet qualifiers — and its one parse of each formula
       // A graph handed in is recalculation's. It serves unless it narrowed a lookup on a selector
-      // this run substitutes; then the seeder builds its own, with those lookups whole.
+      // this run substitutes; then the seeder builds its own, covering every possible selector strip.
       val graph = built
         .filterNot(_.narrowsOnWhatIfInput)
         .getOrElse(

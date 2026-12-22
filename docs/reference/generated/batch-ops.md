@@ -51,6 +51,10 @@ a property answers to. An op the streaming writer cannot apply is refused by ind
 | `cf` | — | no | no | yes | `cf add` | 0.13.0 | Add a conditional-formatting rule; priorities are assigned in order. |
 | `define-name` | — | no | no | no | `name add` | 0.23.0 | Add or replace a defined name (named range), workbook-scoped or local to "scope"; the identifier is matched case-insensitively, so it replaces every same-scope spelling. Readers of the changed name are recalculated (--no-recalc keeps their caches). |
 | `remove-name` | — | no | no | no | `name rm` | 0.23.0 | Remove a defined name, the workbook-scoped one or the one local to "scope" (matched case-insensitively); NAME_NOT_FOUND with the names in that scope as candidates when absent. Its readers are recalculated (--no-recalc keeps their caches). |
+| `insert-rows` | — | no | yes | yes | `insert-rows` | unreleased | Insert rows before `at`, rewriting references on every sheet. |
+| `delete-rows` | — | no | yes | yes | `delete-rows` | unreleased | Delete rows from `at`, rewriting references on every sheet. |
+| `insert-cols` | — | no | yes | yes | `insert-cols` | unreleased | Insert columns before `at`, rewriting references everywhere. |
+| `delete-cols` | — | no | yes | yes | `delete-cols` | unreleased | Delete columns from `at`, rewriting references everywhere. |
 
 ## Properties
 
@@ -118,6 +122,7 @@ Style a range: font, fill, alignment, number format, borders (merged unless `rep
 | `align` | string one of left, center, right | no | `halign` | Horizontal alignment |
 | `valign` | string one of top, middle, center, bottom | no | — | Vertical alignment |
 | `wrap` | boolean | no | — | Wrap text |
+| `indent` | integer | no | — | Indent level from 0 to 250 (0 clears indentation) |
 | `numFormat` | string | no | `num-format`, `format` | Number format name or Excel format code (applied as given, a suspect string warns) |
 | `border` | string one of none, thin, medium, thick, dashed, dotted, double | no | — | All-sides border style |
 | `borderTop` | string one of none, thin, medium, thick, dashed, dotted, double | no | `border-top` | Top border style |
@@ -604,3 +609,63 @@ Remove a defined name, the workbook-scoped one or the one local to "scope" (matc
 | `op` | const "remove-name" | yes | — | — |
 | `name` | string | yes | — | The defined name |
 | `scope` | string | no | — | The sheet the name is scoped to, spelled exactly as the book does (default: workbook) — the verb's -s |
+
+### `insert-rows`
+
+Insert rows before `at`, rewriting references on every sheet.
+
+```json
+{"op":"insert-rows","at":2,"count":2}
+```
+
+| property | type | required | aliases | description |
+| --- | --- | --- | --- | --- |
+| `op` | const "insert-rows" | yes | — | — |
+| `sheet` | string | no | — | Sheet for the op's unqualified refs: a sheet-qualified ref wins, then this key, then -s/--sheet |
+| `at` | integer | yes | — | 1-based row |
+| `count` | integer | no | — | How many (default 1) |
+
+### `delete-rows`
+
+Delete rows from `at`, rewriting references on every sheet.
+
+```json
+{"op":"delete-rows","at":2,"count":2}
+```
+
+| property | type | required | aliases | description |
+| --- | --- | --- | --- | --- |
+| `op` | const "delete-rows" | yes | — | — |
+| `sheet` | string | no | — | Sheet for the op's unqualified refs: a sheet-qualified ref wins, then this key, then -s/--sheet |
+| `at` | integer | yes | — | 1-based row |
+| `count` | integer | no | — | How many (default 1) |
+
+### `insert-cols`
+
+Insert columns before `at`, rewriting references everywhere.
+
+```json
+{"op":"insert-cols","at":"B","count":2}
+```
+
+| property | type | required | aliases | description |
+| --- | --- | --- | --- | --- |
+| `op` | const "insert-cols" | yes | — | — |
+| `sheet` | string | no | — | Sheet for the op's unqualified refs: a sheet-qualified ref wins, then this key, then -s/--sheet |
+| `at` | string | yes | — | Column letter |
+| `count` | integer | no | — | How many (default 1) |
+
+### `delete-cols`
+
+Delete columns from `at`, rewriting references everywhere.
+
+```json
+{"op":"delete-cols","at":"B","count":2}
+```
+
+| property | type | required | aliases | description |
+| --- | --- | --- | --- | --- |
+| `op` | const "delete-cols" | yes | — | — |
+| `sheet` | string | no | — | Sheet for the op's unqualified refs: a sheet-qualified ref wins, then this key, then -s/--sheet |
+| `at` | string | yes | — | Column letter |
+| `count` | integer | no | — | How many (default 1) |

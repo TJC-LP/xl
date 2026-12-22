@@ -1,7 +1,9 @@
 package com.tjclp.xl.cli.batch
 
-import com.tjclp.xl.addressing.{RefType, SheetName}
+import com.tjclp.xl.addressing.{Column, RefType, Row, SheetName}
 import com.tjclp.xl.cli.helpers.BatchParser.BatchOp
+import com.tjclp.xl.cli.helpers.StyleBuilder
+import com.tjclp.xl.ops.{Edit, EditSchema, FieldKind as EditKind}
 
 /**
  * The single table behind batch parsing (ADR-017 §2.6): one [[OpSpec]] per op name, in the order
@@ -46,6 +48,7 @@ object OpRegistry:
     opt("align", Enum(alignValues), "Horizontal alignment", "halign"),
     opt("valign", Enum(valignValues), "Vertical alignment"),
     opt("wrap", Bool, "Wrap text"),
+    opt("indent", BoundedInt(0, StyleBuilder.maxIndent), StyleBuilder.indentHelp),
     opt(
       "numFormat",
       NumFmt,
@@ -832,7 +835,36 @@ object OpRegistry:
     )
   )
 
-  /** The 32 ops, in the order the unknown-op error has always listed them. */
+  /** #583: take the wire keys, semantics and CLI twins from the core structural edits. */
+  private def structural(edit: Edit, at: ujson.Value): OpSpec =
+    val spec = EditSchema.specOf(edit)
+    OpSpec(
+      name = spec.name,
+      aliases = spec.aliases,
+      fields = spec.fields.map { f =>
+        val kind = if f.kind == EditKind.Column then Str else Int
+        Field(f.name, kind, f.required, f.aliases, f.doc)
+      },
+      oneOf = spec.oneOf,
+      sheetScoped = spec.sheetScoped,
+      cellMutating = spec.cellMutating,
+      structural = spec.structural,
+      needsFormula = spec.needsFormula,
+      streamable = spec.streamable,
+      cliVerb = spec.cliVerb,
+      since = "unreleased",
+      doc = spec.doc,
+      example = ujson.Obj("op" -> ujson.Str(spec.name), "at" -> at, "count" -> ujson.Num(2))
+    )
+
+  private val row = Row.from1(2)
+  private val col = Column.from1(2)
+  private val insertRows = structural(Edit.InsertRows(None, row, 2), ujson.Num(row.index1))
+  private val deleteRows = structural(Edit.DeleteRows(None, row, 2), ujson.Num(row.index1))
+  private val insertCols = structural(Edit.InsertCols(None, col, 2), ujson.Str(col.toLetter))
+  private val deleteCols = structural(Edit.DeleteCols(None, col, 2), ujson.Str(col.toLetter))
+
+  /** Append new ops to preserve the order of the unknown-op error. */
   val all: Vector[OpSpec] = Vector(
     put,
     putf,
@@ -867,7 +899,11 @@ object OpRegistry:
     headerFooter,
     cf,
     defineName,
-    removeName
+    removeName,
+    insertRows,
+    deleteRows,
+    insertCols,
+    deleteCols
   )
 
   private val byNormalizedName: Map[String, OpSpec] =
@@ -905,6 +941,10 @@ object OpRegistry:
     case _: BatchOp.RenameSheet => renameSheet
     case _: BatchOp.DefineName => defineName
     case _: BatchOp.RemoveName => removeName
+    case BatchOp.Structural(_: Edit.InsertRows) => insertRows
+    case BatchOp.Structural(_: Edit.DeleteRows) => deleteRows
+    case BatchOp.Structural(_: Edit.InsertCols) => insertCols
+    case BatchOp.Structural(_: Edit.DeleteCols) => deleteCols
     case _: BatchOp.Freeze => freeze
     case BatchOp.Unfreeze => unfreeze
     case _: BatchOp.CopyRange => copy
@@ -986,6 +1026,12 @@ object OpRegistry:
       ujson.Obj("type" -> ujson.Str("string"), "x-kind" -> ujson.Str(kind.toString))
     case Num => ujson.Obj("type" -> ujson.Str("number"))
     case Int => ujson.Obj("type" -> ujson.Str("integer"))
+    case BoundedInt(minimum, maximum) =>
+      ujson.Obj(
+        "type" -> ujson.Str("integer"),
+        "minimum" -> ujson.Num(minimum),
+        "maximum" -> ujson.Num(maximum)
+      )
     case Bool => ujson.Obj("type" -> ujson.Str("boolean"))
     case Value =>
       ujson.Obj(

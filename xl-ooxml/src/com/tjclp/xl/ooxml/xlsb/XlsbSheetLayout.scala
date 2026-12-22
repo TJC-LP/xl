@@ -289,7 +289,7 @@ private[xl] object XlsbSheetLayout:
         out.record(
           478,
           Biff12Out.encode { p =>
-            p.int(s.paperSize.getOrElse(PaperSize.Letter).code)
+            p.int(s.paperCode.getOrElse(PaperSize.Letter.code))
             p.int(s.scale)
             p.int(600)
             p.int(600)

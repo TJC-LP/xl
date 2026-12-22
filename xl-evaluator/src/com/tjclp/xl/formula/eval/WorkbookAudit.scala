@@ -1,5 +1,7 @@
 package com.tjclp.xl.formula.eval
 
+import scala.annotation.{experimental, unroll}
+
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
 import com.tjclp.xl.cells.{ArrayMode, Cell, CellError, CellValue, FormulaKind}
 import com.tjclp.xl.formula.Clock
@@ -96,12 +98,12 @@ object StaleDataTable:
  * false when the caller skipped that note, #891 — it re-evaluates each table's corner, which on a
  * large circular model costs many recalculations).
  *
- * #865 adds three notes that mirror Excel's background error-checking rules (the green-triangle
+ * #865 adds four notes that mirror Excel's background error-checking rules (the green-triangle
  * warnings; [[ErrorChecks]] says exactly what each compares), each a cell with a one-line detail:
  * `inconsistentFormulas` ("Formula inconsistent with other formulas in the region"),
- * `formulasOmittingCells` ("Formula omits adjacent cells") and `numbersAsText` ("Number stored as
- * text"). They are likely mistakes recalculation cannot catch, and often intentional, so they are
- * never findings.
+ * `formulasOmittingCells` ("Formula omits adjacent cells"), `numbersAsText` ("Number stored as
+ * text") and `unlockedFormulas` ("Unlocked formula on a protected sheet"). They may be intentional
+ * and leave the finding count unchanged.
  *
  * #949 adds `staleArrayMembers`, a note: the cells of a legacy (CSE) array other than its anchor
  * are constants in the file, so one whose value differs from what the anchor computes from the
@@ -129,7 +131,8 @@ final case class WorkbookAudit(
   formulasOmittingCells: Vector[(QualifiedRef, String)] = Vector.empty,
   numbersAsText: Vector[(QualifiedRef, String)] = Vector.empty,
   sumproductTails: Vector[(QualifiedRef, String)] = Vector.empty,
-  staleArrayMembers: Vector[(QualifiedRef, String)] = Vector.empty
+  staleArrayMembers: Vector[(QualifiedRef, String)] = Vector.empty,
+  @experimental @unroll unlockedFormulas: Vector[(QualifiedRef, String)] = Vector.empty
 ) derives CanEqual:
 
   /**
@@ -172,6 +175,7 @@ final case class WorkbookAudit(
       inconsistentFormulas = inconsistentFormulas.filter(_._1.sheet == sheet),
       formulasOmittingCells = formulasOmittingCells.filter(_._1.sheet == sheet),
       numbersAsText = numbersAsText.filter(_._1.sheet == sheet),
+      unlockedFormulas = unlockedFormulas.filter(_._1.sheet == sheet),
       sumproductTails = sumproductTails.filter(_._1.sheet == sheet),
       staleArrayMembers = staleArrayMembers.filter(_._1.sheet == sheet)
     )
@@ -305,6 +309,7 @@ object WorkbookAudit:
       inconsistentFormulas = checks.flatMap(_.inconsistent),
       formulasOmittingCells = checks.flatMap(_.omitsAdjacent),
       numbersAsText = checks.flatMap(_.numbersAsText),
+      unlockedFormulas = checks.flatMap(_.unlockedFormulas),
       sumproductTails = sumproductTailsOf(wb, clock, parses, counters),
       staleArrayMembers =
         staleArrayMembersOf(wb, clock, recalcGraph, maybeVolatile, cyclic.flatMap(_.members).toSet)
@@ -332,17 +337,13 @@ object WorkbookAudit:
           case CellValue.Formula(text, _, kind) if !kind.isInstanceOf[FormulaKind.DataTable] =>
             val q = QualifiedRef(sheet.name, cell.ref)
             parses.parse(sheet.name, cell.ref, text, counters).toOption.toList.flatMap { expr =>
-              val calls = Vector.newBuilder[TExpr.Call[?]]
-              hasCallWhere(
-                expr,
-                (_, _) => false,
-                call =>
-                  if call.spec.name == "SUMPRODUCT" then calls += call
-                  false
-              )
-              calls.result().flatMap { call =>
+              sumproductCalls(expr).flatMap { (call, possibleArrays) =>
                 val args = call.args.asInstanceOf[List[ArgSpec.SumProductArg]]
-                SumProductTail.diagnose(args) match
+                SumProductTail.diagnose(args, possibleArrays) match
+                  case Left(Some(reason @ SumProductTail.NoTail.NonUniformSheet)) =>
+                    Some(
+                      q -> s"XL may sum only the shared used area because ${reason.describe}"
+                    )
                   case Left(Some(reason)) =>
                     Some(
                       q -> s"no blank tail: ${reason.describe}; the sum stops at the last row with data, short of Excel's whole column"
@@ -357,6 +358,31 @@ object WorkbookAudit:
           case _ => Nil
       }
     }.toVector
+
+  /**
+   * #758: keep the enclosing LET names that may be arrays at each SUMPRODUCT. Each value sees only
+   * earlier bindings, and a nested LET can shadow a name without changing the outer scope. Never
+   * evaluate a binding just to classify its shape.
+   */
+  private def sumproductCalls(expr: TExpr[?]): Vector[(TExpr.Call[?], Set[String])] =
+    val calls = Vector.newBuilder[(TExpr.Call[?], Set[String])]
+    def collect(e: TExpr[?], possibleArrays: Set[String]): Boolean =
+      visitCalls(
+        e,
+        (_, _) => false,
+        call =>
+          if call.spec.name == "SUMPRODUCT" then calls += ((call, possibleArrays))
+          false
+        ,
+        let =>
+          val scope = let.bindings.foldLeft(possibleArrays) { case (prior, (name, value)) =>
+            collect(value, prior)
+            if SumProductTail.scalarBinding(value, prior) then prior - name else prior + name
+          }
+          collect(let.body, scope)
+      )
+    collect(expr, Set.empty)
+    calls.result()
 
   /**
    * #740: the error the planned SUMPRODUCT returns over the one blank row (column) its tail counts,
@@ -500,7 +526,7 @@ object WorkbookAudit:
   ): Vector[StaleDataTable] =
     val declared = wb.sheets.flatMap(sheet => DataTableSeeder.dataTables(sheet).map(sheet -> _))
     // The recalculation graph may have narrowed a lookup on a selector a table substitutes. The
-    // what-if pass reads such a lookup whole, so the exemption asks the graph that pass uses: a
+    // what-if pass covers every possible strip, so the exemption asks the graph that pass uses: a
     // volatile strip only another selector value reaches is in the table's cone all the same.
     lazy val whatIf =
       if graph.narrowsOnWhatIfInput then
@@ -698,7 +724,18 @@ object WorkbookAudit:
     viaName: (Option[SheetName], String) => Boolean,
     p: TExpr.Call[?] => Boolean
   ): Boolean =
-    def go(e: TExpr[?]): Boolean = hasCallWhere(e, viaName, p)
+    def go(e: TExpr[?]): Boolean =
+      visitCalls(e, viaName, p, let => let.bindings.exists((_, v) => go(v)) || go(let.body))
+    go(expr)
+
+  /** Use the same call walk for predicates and for audit notes that need the enclosing LET. */
+  private def visitCalls(
+    expr: TExpr[?],
+    viaName: (Option[SheetName], String) => Boolean,
+    p: TExpr.Call[?] => Boolean,
+    visitLet: TExpr.Let[?] => Boolean
+  ): Boolean =
+    def go(e: TExpr[?]): Boolean = visitCalls(e, viaName, p, visitLet)
     expr match
       case call: TExpr.Call[?] =>
         p(call) ||
@@ -718,8 +755,7 @@ object WorkbookAudit:
       case TExpr.Percent(e) => go(e)
       case TExpr.DateToSerial(e) => go(e)
       case TExpr.DateTimeToSerial(e) => go(e)
-      case TExpr.Let(bindings, body) =>
-        bindings.exists((_, value) => go(value)) || go(body)
+      case let: TExpr.Let[?] => visitLet(let)
       case TExpr.Coerced(inner, _) => go(inner)
       case TExpr.NameRef(name) => viaName(None, name)
       case TExpr.SheetNameRef(qualifier, name) => viaName(Some(qualifier), name)

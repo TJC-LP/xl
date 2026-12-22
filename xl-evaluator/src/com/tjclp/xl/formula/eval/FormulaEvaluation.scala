@@ -429,15 +429,15 @@ private[formula] object FormulaEvaluation:
    * in: [[StaleBlockRows]] checks per registration at worst, bounded by the indexes' own size, not
    * by the square of the sheet. A wide reader is checked against each stale cell, as before.
    *
-   * Every formula [[DependencyGraph.dynamicCells]] lists (#763) is stale from the start, whatever
-   * `changed` holds: its reads are known only to evaluation, so `SUM(OFFSET(Data!B1,0,0,2,1))`
-   * reads Data!B2 though no range it names contains it. Its readers are then found like any stale
-   * cell's. A sheet holding one then gets an index even when no override touches it, so the
-   * formulas that could read another sheet are gathered once, in one pass over the book, by the
-   * sheet names their text qualifies ([[qualifiedSheets]]): an index visits its own sheet's
-   * formulas and those candidates. Indexing every sheet then costs one pass over the book's cells,
-   * plus, per sheet, the formulas that mention a defined name (a name may hide any sheet), not a
-   * pass over the book per sheet.
+   * Every formula [[DependencyGraph.allDynamicReaders]] lists (#763) is stale from the start,
+   * whatever `changed` holds: its reads are known only to evaluation, so
+   * `SUM(OFFSET(Data!B1,0,0,2,1))` reads Data!B2 though no range it names contains it. Its readers
+   * are then found like any stale cell's. A sheet holding one then gets an index even when no
+   * override touches it, so the formulas that could read another sheet are gathered once, in one
+   * pass over the book, by the sheet names their text qualifies ([[qualifiedSheets]]): an index
+   * visits its own sheet's formulas and those candidates. Indexing every sheet then costs one pass
+   * over the book's cells, plus, per sheet, the formulas that mention a defined name (a name may
+   * hide any sheet), not a pass over the book per sheet.
    *
    * The maps, sets and bit set below are local to one call and never escape it: the result is a
    * new, immutable workbook.
@@ -601,7 +601,7 @@ private[formula] object FormulaEvaluation:
         // #763: a reader whose references are computed at run time (OFFSET, INDIRECT, a name whose
         // chain reaches one) reads what no static range shows, so it is stale under any override,
         // as recalculation treats it, and its own readers are walked from it
-        val dynamic = DependencyGraph.dynamicCells(book).toList.flatMap { q =>
+        val dynamic = DependencyGraph.allDynamicReaders(book).toList.flatMap { q =>
           sheets.indexWhere(_.name == q.sheet) match
             case -1 => Nil
             case at => List(at -> q.ref)

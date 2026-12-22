@@ -1311,6 +1311,7 @@ object XlsxReader:
     // Parse print setup (scale/orientation/fit, margins, header/footer) — GH-259
     val pageSetup =
       parsePageSetup(
+        ooxmlSheet.sheetPr,
         ooxmlSheet.pageSetup,
         ooxmlSheet.pageMargins,
         ooxmlSheet.headerFooter,
@@ -1488,6 +1489,7 @@ object XlsxReader:
    * invariants — a malformed file must never throw.
    */
   private def parsePageSetup(
+    sheetPrElem: Option[Elem],
     pageSetupElem: Option[Elem],
     pageMarginsElem: Option[Elem],
     headerFooterElem: Option[Elem],
@@ -1496,8 +1498,18 @@ object XlsxReader:
     val options = worksheet.parsePrintOptions(printOptionsElem)
     val margins = pageMarginsElem.flatMap(parsePageMargins)
     val headerFooter = headerFooterElem.flatMap(parseHeaderFooter)
+    val flag = sheetPrElem.flatMap { props =>
+      (props \ "pageSetUpPr").headOption.flatMap { child =>
+        (child \@ "fitToPage") match
+          case "1" | "true" => Some(true)
+          case "0" | "false" => Some(false)
+          case _ => None
+      }
+    }
     val base = pageSetupElem.map { elem =>
       val attrs = elem.attributes.asAttrMap
+      val code = attrs.get("paperSize").flatMap(_.toIntOption)
+      val size = code.flatMap(PaperSize.fromCode)
       PageSetup(
         scale = attrs
           .get("scale")
@@ -1505,18 +1517,29 @@ object XlsxReader:
           .filter(s => s >= 10 && s <= 400)
           .getOrElse(100),
         orientation = attrs.get("orientation").filter(o => o == "portrait" || o == "landscape"),
-        paperSize = attrs.get("paperSize").flatMap(_.toIntOption).flatMap(PaperSize.fromCode),
+        paperSize = size,
+        unmodeledPaperCode = code.filter(_ => size.isEmpty),
         fitToWidth = attrs.get("fitToWidth").flatMap(_.toIntOption).filter(_ >= 0),
         fitToHeight = attrs.get("fitToHeight").flatMap(_.toIntOption).filter(_ >= 0)
       )
     }
-    if base.isEmpty && margins.isEmpty && headerFooter.isEmpty && options == PageSetup.default.printOptions
+    // Keep the derived representation when it already agrees with the file. A bare true
+    // flag or inactive saved counts need an override. An absent flag means fixed scale.
+    val hasCounts = base.exists(p => p.fitToWidth.isDefined || p.fitToHeight.isDefined)
+    val active = flag.getOrElse(false)
+    val fit = Option.when(active != hasCounts)(active)
+    if fit.isEmpty && base.isEmpty && margins.isEmpty && headerFooter.isEmpty && options == PageSetup.default.printOptions
     then None
     else
       Some(
         base
           .getOrElse(PageSetup.default)
-          .copy(margins = margins, headerFooter = headerFooter, printOptions = options)
+          .copy(
+            margins = margins,
+            headerFooter = headerFooter,
+            printOptions = options,
+            fitToPage = fit
+          )
       )
 
   /**

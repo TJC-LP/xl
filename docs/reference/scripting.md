@@ -876,7 +876,8 @@ are sorted by `QualifiedGraph.nodeOrder`. Use `QualifiedGraph.of(wb)` to constru
 category, locator, message, severity)` carries a `LintCategory` and a `LintSeverity` (`Repair` is
 what Excel would repair on open). `lintStream` scans XML sheet and table parts incrementally with the same findings.
 
-In 0.29.0, `wb.audit` includes five additional `WorkbookAudit` notes.
+The `wb.audit` report also includes notes. The `unlockedFormulas` field lists editable
+formulas on protected sheets. It and the five notes introduced in 0.29.0,
 `inconsistentFormulas`, `formulasOmittingCells`, `numbersAsText`, `sumproductTails`
 and `staleArrayMembers` each return a `Vector[(QualifiedRef, String)]`. They leave
 `audit.isClean` unchanged. Inspect the relevant vectors separately if these notes should

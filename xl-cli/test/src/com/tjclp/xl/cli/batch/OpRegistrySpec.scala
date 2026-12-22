@@ -5,7 +5,9 @@ import scala.deriving.Mirror
 
 import munit.FunSuite
 
+import com.tjclp.xl.addressing.{Column, Row}
 import com.tjclp.xl.cells.CellValue
+import com.tjclp.xl.ops.{Edit, EditSchema}
 import com.tjclp.xl.cli.commands.{StreamingWriteCommands, WriteCommands}
 import com.tjclp.xl.cli.helpers.BatchParser
 import com.tjclp.xl.cli.helpers.BatchParser.{BatchOp, ParsedValue, StyleProps}
@@ -53,10 +55,21 @@ class OpRegistrySpec extends FunSuite:
     "header-footer",
     "cf",
     "define-name",
-    "remove-name"
+    "remove-name",
+    "insert-rows",
+    "delete-rows",
+    "insert-cols",
+    "delete-cols"
   )
 
-  /** One value per `BatchOp` case; `caseLabels` proves the vector covers the whole enum. */
+  private val structural: Vector[BatchOp.Structural] = Vector(
+    BatchOp.Structural(Edit.InsertRows(None, Row.from1(2), 1)),
+    BatchOp.Structural(Edit.DeleteRows(None, Row.from1(2), 1)),
+    BatchOp.Structural(Edit.InsertCols(None, Column.from1(2), 1)),
+    BatchOp.Structural(Edit.DeleteCols(None, Column.from1(2), 1))
+  )
+
+  /** One value per BatchOp case, with each distinct structural edit represented. */
   private val sample: Vector[BatchOp] = Vector(
     BatchOp.Put("A1", CellValue.Number(BigDecimal(1)), None),
     BatchOp.PutFormula("A1", "=1+1"),
@@ -119,7 +132,7 @@ class OpRegistrySpec extends FunSuite:
       None,
       None
     )
-  )
+  ) ++ structural
 
   private def label(op: BatchOp): String = op match
     case BatchOp.Unfreeze => "Unfreeze"
@@ -131,13 +144,16 @@ class OpRegistrySpec extends FunSuite:
   /** Every `BatchOp` case name, straight from the compiler: a new case shows up here first. */
   private val caseLabels: Set[String] = labelsOf[BatchOp].toSet
 
-  test("the sample covers every BatchOp case exactly once") {
+  test("the sample covers every BatchOp case and every structural twin") {
     assertEquals(sample.map(label).toSet, caseLabels)
-    assertEquals(sample.size, caseLabels.size)
-    assertEquals(caseLabels.size, 37)
+    assertEquals(sample.size, caseLabels.size + structural.size - 1)
+    assertEquals(caseLabels.size, 38)
+    structural.foreach { op =>
+      assertEquals(EditSchema.specOf(op.edit).batchOp, Some(OpRegistry.nameOf(op)))
+    }
   }
 
-  test("the registry holds the 34 op names in the historical order") {
+  test("the registry holds the 38 op names in the historical order") {
     assertEquals(OpRegistry.all.map(_.name), historicalOrder)
   }
 
@@ -209,7 +225,7 @@ class OpRegistrySpec extends FunSuite:
     assertEquals(OpRegistry.find("putf").map(_.streamable), Some(true))
   }
 
-  test("the 23 ops needing the whole workbook are the non-streamable ones") {
+  test("the 27 ops needing the whole workbook are the non-streamable ones") {
     val expected = Set(
       "comment",
       "remove-comment",
@@ -233,10 +249,14 @@ class OpRegistrySpec extends FunSuite:
       "autofilter",
       "page-setup",
       "header-footer",
-      "cf"
+      "cf",
+      "insert-rows",
+      "delete-rows",
+      "insert-cols",
+      "delete-cols"
     )
     assertEquals(OpRegistry.all.filterNot(_.streamable).map(_.name).toSet, expected)
-    assertEquals(expected.size, 23)
+    assertEquals(expected.size, 27)
   }
 
   test("every op is sheet-scoped except add-sheet, rename-sheet, define-name and remove-name") {
@@ -275,7 +295,7 @@ class OpRegistrySpec extends FunSuite:
     assertEquals(schema("type").str, "array")
     assert(schema("$id").str.contains("1.2.3"))
     val branches = schema("items")("oneOf").arr
-    assertEquals(branches.size, 34)
+    assertEquals(branches.size, 38)
     assertEquals(branches.map(_("properties")("op")("const").str).toVector, historicalOrder)
     branches.foreach { b =>
       assert(b.obj.contains("x-streamable"), b("title").str)

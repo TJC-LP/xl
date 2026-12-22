@@ -33,17 +33,77 @@ class PageLayoutSpec extends FunSuite:
   private val fixture =
     grid(setup).copy(defaultColumnWidth = Some(11.0), defaultRowHeight = Some(15.0))
 
+  test("the Fit To floor permits extra pages without manual breaks") {
+    val tall =
+      grid(PageSetup(printArea = Some(CellRange(ref"A1", ref"A500")), fitToPage = Some(true)))
+    val result = plan(tall, Options(breakAfterRows = Set(ref"A6".row)))
+    assertEquals(result.scalePercent, 10)
+    assertEquals(result.pages.map(_.range.toA1), Vector("A1:A456", "A457:A500"))
+  }
+
+  test("clip an oversized band and continue with following rows and columns") {
+    val large = PageSetup(printArea = Some(CellRange(ref"A1", ref"B2")), scale = 200)
+    val sheet = grid(large)
+      .setColumnProperties(ref"A1".col, ColumnProperties(width = Some(200.0)))
+      .setRowProperties(ref"A1".row, RowProperties(height = Some(400.0)))
+    val result = plan(sheet)
+    assertEquals(result.pages.map(_.range.toA1), Vector("A1:A1", "A2:A2", "B1:B1", "B2:B2"))
+    assertEquals(result.pages.head.content, result.printable)
+    val fit = plan(sheet.withPageSetup(large.copy(fitToPage = Some(true))))
+    assertEquals(fit.scalePercent, 46)
+    assertEquals(fit.pages.size, 1)
+  }
+
+  test("the page cap still applies when Fit To cannot meet its target") {
+    val huge =
+      PageSetup(fitToPage = Some(true), printArea = Some(CellRange(ref"A1", ref"XFD1048576")))
+    assert(PageLayout.plan(grid(huge)).isLeft)
+  }
+
+  test("an oversized column after a repeated title has a body and a following page") {
+    val s = grid(
+      PageSetup(
+        printArea = Some(CellRange(ref"A1", ref"C1")),
+        repeatColumns = Some(checked(RepeatColumns.parse("A:A")))
+      )
+    )
+      .setColumnProperties(ref"B1".col, ColumnProperties(width = Some(250.0)))
+    val result = plan(s)
+    assertEquals(result.pages.map(_.range.toA1), Vector("A1:A1", "B1:B1", "C1:C1"))
+    assertEquals(result.pages(1).content.width, result.printable.width)
+    assertEquals(result.pages(2).content.width, 96.0)
+    assertEquals(result.pages(1).titleColumns, Some(ref"A1".col -> ref"A1".col))
+  }
+
+  test("Ledger defaults to portrait and respects landscape") {
+    val ledger = PageSetup(paperSize = Some(PaperSize.Ledger))
+    val portrait = plan(grid(ledger.copy(orientation = Some("portrait")))).paper
+    assertEquals(plan(grid(ledger)).paper, portrait)
+    assertEquals(
+      plan(grid(ledger.copy(orientation = Some("landscape")))).paper.width,
+      portrait.height
+    )
+  }
+
+  test("unsized columns use the worksheet base width unless defaultColWidth wins") {
+    val sheet = grid(PageSetup(printArea = Some(CellRange(ref"A1", ref"A1"))))
+    assertEquals(plan(sheet).pages.head.content.width, 48.0)
+    val larger = sheet.copy(baseColumnWidth = Some(10))
+    assertEquals(plan(larger).pages.head.content.width, 60.0)
+    assertEquals(plan(larger.copy(defaultColumnWidth = Some(11))).pages.head.content.width, 57.75)
+  }
+
   test("A4 with repeated titles tiles the print area in down-then-over order") {
     val result = plan(fixture)
     assertEquals(
       result.pages.map(_.range.toA1),
       Vector(
-        "A1:G48",
-        "A49:G68",
-        "H1:L48",
-        "H49:L68",
-        "M1:O48",
-        "M49:O68"
+        "A1:H48",
+        "A49:H68",
+        "I1:N48",
+        "I49:N68",
+        "O1:O48",
+        "O49:O68"
       )
     )
     assertEquals(result.pages.map(_.number), (1 to 6).toVector)
@@ -51,11 +111,11 @@ class PageLayoutSpec extends FunSuite:
     assertEquals(result.pages(0).titleColumns, None)
     assertEquals(result.pages(3).titleRows, Some(ref"A1".row -> ref"A2".row))
     assertEquals(result.pages(3).titleColumns, Some(ref"A1".col -> ref"B1".col))
-    assertEqualsDouble(result.pages(3).content.width, 7 * 93 * 0.75, 1e-8)
+    assertEqualsDouble(result.pages(3).content.width, 8 * 77 * 0.75, 1e-8)
     assertEqualsDouble(result.pages(3).content.height, 22 * 15.0, 1e-8)
     assertEquals(
       plan(fixture, Options(order = Order.OverThenDown)).pages.map(_.range.toA1),
-      Vector("A1:G48", "H1:L48", "M1:O48", "A49:G68", "H49:L68", "M49:O68")
+      Vector("A1:H48", "I1:N48", "O1:O48", "A49:H68", "I49:N68", "O49:O68")
     )
   }
 
@@ -68,7 +128,7 @@ class PageLayoutSpec extends FunSuite:
       Options(breakAfterRows = Set(ref"A2".row, ref"A3".row), breakAfterColumns = Set(ref"C1".col))
     )
     assertEquals(result.pages.map(_.range.toA1), Vector("A1:B2", "A4:B6", "D1:E2", "D4:E6"))
-    assertEqualsDouble(result.pages(3).content.width, 4 * 54.0, 1e-8)
+    assertEqualsDouble(result.pages(3).content.width, 4 * 48.0, 1e-8)
     assertEqualsDouble(result.pages(3).content.height, 5 * 15.0, 1e-8)
   }
 
@@ -77,18 +137,18 @@ class PageLayoutSpec extends FunSuite:
     assertEquals(page.range.toA1, "B5:D8")
     assertEquals(page.titleColumns, Some(ref"A1".col -> ref"A1".col))
     assertEquals(page.titleRows, Some(ref"A1".row -> ref"A2".row))
-    assertEqualsDouble(page.content.width, 4 * 93 * 0.75, 1e-8)
+    assertEqualsDouble(page.content.width, 4 * 77 * 0.75, 1e-8)
   }
 
   test("fit finds the largest whole percent, never enlarges and respects explicit scale") {
     val wide = PageSetup(
-      printArea = Some(CellRange(ref"A1", ref"J60")),
+      printArea = Some(CellRange(ref"A1", ref"K60")),
       fitToWidth = Some(1),
       fitToHeight = Some(0)
     )
-    // 511.2 points available for ten 54-point columns.
+    // 511.2 points available for eleven 48-point columns.
     val result = plan(grid(wide))
-    assertEquals(result.scalePercent, 94)
+    assertEquals(result.scalePercent, 96)
     assertEquals(result.pages.size, 2)
     assertEquals(plan(grid(wide.copy(fitToHeight = Some(1)))).scalePercent, 76)
     assertEquals(plan(grid(wide.copy(fitToPage = Some(false), scale = 125))).scalePercent, 125)
@@ -105,8 +165,8 @@ class PageLayoutSpec extends FunSuite:
   }
 
   test("GH-686: an omitted fit count means one page even when the other count is zero") {
-    val tall = PageSetup(printArea = Some(CellRange(ref"A1", ref"J60")))
-    val wide = tall.copy(printArea = Some(CellRange(ref"A1", ref"J20")))
+    val tall = PageSetup(printArea = Some(CellRange(ref"A1", ref"K60")))
+    val wide = tall.copy(printArea = Some(CellRange(ref"A1", ref"K20")))
     val fits = Vector(
       tall.copy(fitToWidth = Some(1)),
       wide.copy(fitToHeight = Some(1)),
@@ -114,13 +174,13 @@ class PageLayoutSpec extends FunSuite:
       wide.copy(fitToHeight = Some(0))
     )
     val results = fits.map(s => plan(grid(s)))
-    assertEquals(results.map(_.scalePercent), Vector(76, 94, 76, 94))
+    assertEquals(results.map(_.scalePercent), Vector(76, 96, 76, 96))
     assert(results.forall(_.pages.size == 1))
   }
 
   test("GH-686: fit ignores manual breaks on both axes, fixed scale honors them") {
     val settings = PageSetup(
-      printArea = Some(CellRange(ref"A1", ref"J60")),
+      printArea = Some(CellRange(ref"A1", ref"K60")),
       fitToWidth = Some(1),
       fitToHeight = Some(0)
     )
@@ -129,7 +189,7 @@ class PageLayoutSpec extends FunSuite:
     val fixed = settings.copy(fitToPage = Some(false), scale = 75)
     assertEquals(
       plan(grid(fixed), breaks).pages.map(_.range.toA1),
-      Vector("A1:C5", "A6:C60", "D1:J5", "D6:J60")
+      Vector("A1:C5", "A6:C60", "D1:K5", "D6:K60")
     )
   }
 
@@ -146,7 +206,7 @@ class PageLayoutSpec extends FunSuite:
     assertEqualsDouble(result.paper.height, 210 * 72 / 25.4, 1e-8)
     assertEqualsDouble(box.y, 75.6, 1e-8)
     assertEqualsDouble(box.height, result.paper.height - 75.6 - 101.6, 1e-8)
-    assertEqualsDouble(content.width, 4 * 54 + 30.0, 1e-8)
+    assertEqualsDouble(content.width, 4 * 48 + 30.0, 1e-8)
     assertEqualsDouble(content.height, 4 * 15 + 18.0, 1e-8)
     assertEqualsDouble(content.x, box.x + (box.width - content.width) / 2, 1e-8)
     assertEqualsDouble(content.y, box.y + (box.height - content.height) / 2, 1e-8)
@@ -164,7 +224,7 @@ class PageLayoutSpec extends FunSuite:
     )
   }
 
-  test("invalid inputs, oversized cells, impossible titles and excessive plans fail safely") {
+  test("invalid inputs, impossible titles and excessive plans fail safely") {
     assert(PageLayout.plan(grid(setup.copy(margins = Some(PageMargins(left = 9))))).isLeft)
     assert(PageLayout.plan(grid(setup.copy(fitToWidth = Some(-1)))).isLeft)
     assert(PageLayout.plan(fixture, Options(headerHeight = Double.NaN)).isLeft)
@@ -177,7 +237,7 @@ class PageLayoutSpec extends FunSuite:
         .plan(fixture.setColumnProperties(ref"B1".col, ColumnProperties(width = Some(250.0))))
         .isLeft
     )
-    assert(PageLayout.plan(grid(setup.copy(repeatRows = Some(1 -> 48)))).isLeft)
+    assert(PageLayout.plan(grid(setup.copy(repeatRows = Some(1 -> 49)))).isLeft)
     val large = CellRange(ref"A1", ARef(Column.from0(Column.MaxIndex0), Row.from0(5000)))
     assert(PageLayout.plan(grid(setup.copy(printArea = Some(large)))).isLeft)
   }
@@ -216,7 +276,7 @@ class PageLayoutSpec extends FunSuite:
       margins = Some(PageMargins(left = 0.5, right = 0.5)),
       printArea = Some(CellRange(ref"A1", ref"J1"))
     )
-    val sheet = grid(settings).copy(defaultColumnWidth = Some(11.875))
+    val sheet = grid(settings).copy(defaultColumnWidth = Some(100.0 / 7))
     val fixed = plan(sheet)
     val fitted = plan(sheet.withPageSetup(settings.copy(fitToWidth = Some(1))))
     assertEquals((fixed.pages.size, fitted.scalePercent), (1, 72))
@@ -253,7 +313,7 @@ class PageLayoutSpec extends FunSuite:
     import com.tjclp.xl.sheets.styleSyntax.*
     import com.tjclp.xl.styles.CellStyle
     import com.tjclp.xl.styles.alignment.Align
-    // 60 px available after padding. At 7 px per character, nine characters take two lines.
+    // 52 px available after padding. At 7 px per character, nine characters take two lines.
     val wrap = CellStyle.default.withAlign(Align(wrapText = true))
     val sheet = Sheet("Text").put(ref"A1", CellValue.Text("iiii iiii")).withCellStyle(ref"A1", wrap)
     val result = plan(sheet)

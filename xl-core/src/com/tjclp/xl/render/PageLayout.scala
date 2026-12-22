@@ -68,8 +68,7 @@ object PageLayout:
       case PaperSize.A5 => (mm(148), mm(210))
     val (width, height) = setup.orientation match
       case Some("landscape") => (w.max(h), w.min(h))
-      case Some("portrait") => (w.min(h), w.max(h))
-      case _ => (w, h)
+      case _ => (w.min(h), w.max(h))
     Box(0, 0, width * PointsPerInch, height * PointsPerInch)
 
   private def printable(paper: Box, margins: PageMargins, options: Options): XLResult[Box] =
@@ -108,7 +107,7 @@ object PageLayout:
     }
     val visible: Boolean = pixels.iterator.drop(start).exists(_ > 0)
 
-    def partition(percent: Int, limit: Int): Option[Vector[Band]] =
+    def partition(percent: Int, limit: Int, clip: Boolean): Option[Vector[Band]] =
       val factor = PointsPerPixel * percent / 100
       // Work in points. Dividing 540 by 0.54 would reject an exact 1000-pixel fit.
       def fits(pixels: Double): Boolean =
@@ -137,12 +136,18 @@ object PageLayout:
         else if bands.size >= limit then None
         else
           val (last, size, repeated) = fill(i, i - 1, preceding, preceding)
-          if last < i then None // The first visible cell and its titles cannot fit.
-          else
-            val from = origin + i
-            val extra = titles.filter(_ => preceding > 0).map((lo, hi) => (lo, hi.min(from - 1)))
+          val from = origin + i
+          val extra = titles.filter(_ => preceding > 0).map((lo, hi) => (lo, hi.min(from - 1)))
+          if last >= i then
             val band = Band(from, origin + last, extra, (heading + size) * factor)
             collect(last + 1, repeated, bands :+ band)
+          else if !clip || (heading + preceding) * factor >= available then None
+          else
+            // A clipped title must still reserve its full size on subsequent bands.
+            val next =
+              if titles.exists((lo, hi) => lo <= from && from <= hi) then preceding + pixels(i)
+              else preceding
+            collect(i + 1, next, bands :+ Band(from, from, extra, available))
 
       collect(start, initialTitles, Vector.empty)
 
@@ -161,21 +166,30 @@ object PageLayout:
 
   /**
    * The area comes from Options, then PageSetup, then the used range. This sheet-only API cannot
-   * see print areas kept in workbook names, unmodeled paper codes or fit flags preserved only in
-   * source XML. Supply a resolved area and PageSetup when needed. Missing paper defaults to Letter.
+   * see print areas kept in workbook names. Supply a resolved area when needed. Missing paper
+   * defaults to Letter. An unknown paper code requires an explicit paper selection.
    *
    * An explicit fitToPage flag wins. Otherwise either fit count enables Fit To, which ignores
    * manual breaks and chooses the largest whole percent in 10..100 satisfying both axes. An omitted
    * count defaults to one page. Zero leaves that axis unconstrained. Fixed scale honors breaks.
    *
    * Wrapped cells use the built-in text width estimate so installed fonts cannot change the plan.
-   * An empty or fully hidden area has no pages. Refuse overfull cells and plans over 65,536 pages.
+   * At the 10% floor additional pages are allowed. At fixed scale or the floor, a single oversized
+   * cell is clipped to the remaining space. Titles must leave room for the body. An empty or fully
+   * hidden area has no pages. Plans are limited to 65,536 pages.
    */
   def plan(sheet: Sheet, options: Options = Options()): XLResult[Plan] =
     val setup = sheet.pageSetup.getOrElse(PageSetup.default)
     val paper = paperSize(setup)
     val range = options.area.orElse(setup.printArea).orElse(sheet.usedRange)
     for
+      _ <- Either.cond(
+        setup.paperSize.isDefined || setup.unmodeledPaperCode.isEmpty,
+        (),
+        XLError.InvalidReference(
+          s"Unsupported paper size code ${setup.unmodeledPaperCode.getOrElse(0)}. Select a supported paper size."
+        )
+      )
       box <- printable(paper, setup.margins.getOrElse(PageMargins.default), options)
       _ <- Either.cond(
         validDimensions(sheet),
@@ -222,7 +236,7 @@ object PageLayout:
     val cols = Axis(
       left,
       col,
-      RenderUtils.calculateColumnWidths(sheet, whole),
+      RenderUtils.plannedColumnWidths(sheet, whole),
       titleCols,
       if fit then Set.empty else options.breakAfterColumns.map(_.index0),
       if headings then RenderUtils.HeaderWidth else 0,
@@ -238,11 +252,12 @@ object PageLayout:
       box.height
     )
 
-    def trial(percent: Int): Option[(Int, Vector[Band], Vector[Band])] =
+    def trial(percent: Int, overflow: Boolean = false): Option[(Int, Vector[Band], Vector[Band])] =
+      val across = if overflow then MaxPages else limit(setup.fitToWidth)
+      val down = if overflow then MaxPages else limit(setup.fitToHeight)
       for
-        x <- cols.partition(percent, if fit then limit(setup.fitToWidth) else MaxPages)
-        maxRows = MaxPages / x.size
-        y <- rows.partition(percent, if fit then limit(setup.fitToHeight).min(maxRows) else maxRows)
+        x <- cols.partition(percent, across, overflow)
+        y <- rows.partition(percent, down.min(MaxPages / x.size), overflow)
       yield (percent, x, y)
 
     @tailrec
@@ -260,7 +275,9 @@ object PageLayout:
 
     if !cols.visible || !rows.visible then Right(empty)
     else
-      val selected = if fit then best(10, 100, None) else trial(setup.scale)
+      val selected =
+        if fit then best(10, 100, None).orElse(trial(10, overflow = true))
+        else trial(setup.scale, overflow = true)
       selected
         .toRight(
           XLError.InvalidReference(

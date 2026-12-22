@@ -6,6 +6,7 @@ import cats.effect.IO
 import cats.syntax.traverse.*
 import com.tjclp.xl.addressing.{ARef, CellRange, Column, Row}
 import com.tjclp.xl.cli.ColorParser
+import com.tjclp.xl.io.streaming.StylePatcher
 import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.sheets.styleSyntax.{withCellStyle, withRangeStyle}
 import com.tjclp.xl.styles.alignment.{Align, HAlign, VAlign}
@@ -21,6 +22,11 @@ import com.tjclp.xl.styles.numfmt.NumFmt
  * Provides helpers for building CellStyle from CLI options and parsing style-related strings.
  */
 object StyleBuilder:
+
+  /** Both writers accept this range. XLSB xf records cap indentation at 250 (GH-888). */
+  private[cli] val maxIndent = 250
+  private[cli] val indentHelp = s"Indent level from 0 to $maxIndent (0 clears indentation)"
+  private[cli] def validIndent(level: Int): Boolean = level >= 0 && level <= maxIndent
 
   /**
    * Build a CellStyle from CLI options.
@@ -136,7 +142,8 @@ object StyleBuilder:
     valign: Option[String],
     wrap: Boolean,
     numFormat: Option[String],
-    border: Option[String]
+    border: Option[String],
+    indent: Option[Int] = None
   ): List[String] =
     List(
       if bold then Some("bold") else None,
@@ -149,6 +156,7 @@ object StyleBuilder:
       align.map(a => s"align=$a"),
       valign.map(v => s"valign=$v"),
       if wrap then Some("wrap") else None,
+      indent.map(i => s"indent=$i"),
       numFormat.map(f => s"format=$f"),
       border.map(b => s"border=$b")
     ).flatten
@@ -323,65 +331,34 @@ object StyleBuilder:
     // This allows custom formats like "0.0x", "$#,##0;($#,##0)", "0 \"bps\"", etc.
     Right(parseNumFmtName(s).getOrElse(NumFmt.Custom(s)))
 
-  /**
-   * Merge two CellStyles, applying non-default values from newStyle to existingStyle.
-   *
-   * The merge logic applies each component from newStyle only if it differs from the default,
-   * otherwise preserves the value from existingStyle.
-   */
   def mergeStyles(existingStyle: CellStyle, newStyle: CellStyle): CellStyle =
-    val defaultStyle = CellStyle.default
+    StylePatcher.mergeStyles(existingStyle, newStyle)
 
-    // Merge fonts: apply non-default properties from newStyle
-    val mergedFont = {
-      val existing = existingStyle.font
-      val newer = newStyle.font
-      val default = Font.default
-      existing
-        .withBold(if newer.bold != default.bold then newer.bold else existing.bold)
-        .withItalic(if newer.italic != default.italic then newer.italic else existing.italic)
-        .withUnderline(
-          if newer.underline != default.underline then newer.underline else existing.underline
-        )
-        .pipe(f =>
-          if newer.color != default.color then newer.color.map(f.withColor).getOrElse(f) else f
-        )
-        .pipe(f => if newer.sizePt != default.sizePt then f.withSize(newer.sizePt) else f)
-        .pipe(f => if newer.name != default.name then f.withName(newer.name) else f)
-    }
-
-    // Merge fill: use newStyle if not None
-    val mergedFill =
-      if newStyle.fill != Fill.None then newStyle.fill else existingStyle.fill
-
-    // Merge border: delegate to the core per-side overlay so CLI semantics cannot drift
-    // from the library's (Border.merge / Patch.MergeBorder, GH-279)
-    val mergedBorder = existingStyle.border.merge(newStyle.border)
-
-    // Merge numFmt: use newStyle if not General
-    val mergedNumFmt =
-      if newStyle.numFmt != NumFmt.General then newStyle.numFmt else existingStyle.numFmt
-
-    // Merge alignment: apply non-default properties
-    val mergedAlign = {
-      val existing = existingStyle.align
-      val newer = newStyle.align
-      val default = Align.default
-      existing
-        .pipe(a =>
-          if newer.horizontal != default.horizontal then a.withHAlign(newer.horizontal) else a
-        )
-        .pipe(a => if newer.vertical != default.vertical then a.withVAlign(newer.vertical) else a)
-        .pipe(a => if newer.wrapText != default.wrapText then a.withWrap(newer.wrapText) else a)
-    }
-
-    CellStyle(
-      font = mergedFont,
-      fill = mergedFill,
-      border = mergedBorder,
-      numFmt = mergedNumFmt,
-      align = mergedAlign
-    )
+  /**
+   * Resolve indent after merging (GH-888). A range may mix General and right-aligned cells. Setting
+   * Left on the overlay would overwrite both. An explicit alignment always wins.
+   */
+  private[cli] def styleEdit(
+    overlay: CellStyle,
+    replace: Boolean,
+    align: Option[String],
+    indent: Option[Int]
+  ): CellStyle => CellStyle =
+    // General also represents an absent alignment. An unknown name ignored by the streamed
+    // batch parser must not reset a right-aligned cell to General.
+    val explicitGeneral = align.exists(value => parseHAlign(value).contains(HAlign.General))
+    def applyIndent(merged: CellStyle): CellStyle =
+      indent.fold(merged) { level =>
+        val horizontal =
+          if explicitGeneral then HAlign.General
+          else if level > 0 && merged.align.horizontal == HAlign.General then HAlign.Left
+          else merged.align.horizontal
+        merged.withAlign(merged.align.copy(horizontal = horizontal, indent = level))
+      }
+    if replace then
+      val replacement = applyIndent(overlay)
+      _ => replacement
+    else existing => applyIndent(mergeStyles(existing, overlay))
 
   /**
    * Style `range` on `sheet`: `replace` sets `style` outright, otherwise it is merged into each
@@ -395,11 +372,17 @@ object StyleBuilder:
    * column crossing a row being styled for the first time. The whole sheet (`A:XFD`) sets every
    * column's default and restyles the row defaults already present.
    */
-  def styleRange(sheet: Sheet, range: CellRange, style: CellStyle, replace: Boolean): Sheet =
-    val restyle: CellStyle => CellStyle =
-      if replace then _ => style else existing => mergeStyles(existing, style)
+  def styleRange(
+    sheet: Sheet,
+    range: CellRange,
+    style: CellStyle,
+    replace: Boolean,
+    align: Option[String] = None,
+    indent: Option[Int] = None
+  ): Sheet =
+    val restyle = styleEdit(style, replace, align, indent)
     if range.isFullColumn || range.isFullRow then styleAxes(sheet, range, restyle)
-    else if replace then sheet.withRangeStyle(range, style)
+    else if replace then sheet.withRangeStyle(range, restyle(CellStyle.default))
     else
       range.cells.foldLeft(sheet) { (s, ref) =>
         // an empty position merges into what it shows: its row or column default (GH-1000)

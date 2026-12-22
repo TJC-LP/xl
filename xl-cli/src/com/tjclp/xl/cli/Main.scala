@@ -73,7 +73,7 @@ import com.tjclp.xl.cli.contract.{
   WarningCode
 }
 import com.tjclp.xl.cli.batch.OpRegistry
-import com.tjclp.xl.cli.helpers.{BatchParser, Resolve}
+import com.tjclp.xl.cli.helpers.{BatchParser, Resolve, StyleBuilder}
 import com.tjclp.xl.cli.output.Format
 
 /**
@@ -475,6 +475,7 @@ ALIGNMENT:
   --align <left|center|right>
   --valign <top|middle|bottom>
   --wrap              Enable text wrapping
+  --indent <level>    Set indentation from 0 to 250 (0 clears)
 
 NUMBER FORMAT:
   --format <general|number|currency|percent|date|text>
@@ -488,6 +489,7 @@ COLORS:
   Named: red, blue, navy, yellow, green, white, black, orange, purple, gray
   Hex: #FF6600, #4472C4
   RGB: rgb(100,150,200)
+  Theme: theme:accent1 or theme:accent1:-0.25
 
 EXAMPLES:
   xl -f f.xlsx -s S1 -o o.xlsx style A1:E1 --bold --bg navy --fg white --align center
@@ -1357,13 +1359,27 @@ USAGE:
   private val italicOpt = Opts.flag("italic", "Italic text").orFalse
   private val underlineOpt = Opts.flag("underline", "Underline text").orFalse
   private val bgOpt =
-    Opts.option[String]("bg", "Background color (name, #hex, or rgb(r,g,b))").orNone
-  private val fgOpt = Opts.option[String]("fg", "Text color (name, #hex, or rgb(r,g,b))").orNone
+    Opts
+      .option[String]("bg", "Background color (name, #hex, rgb(r,g,b) or theme:accent1[:tint])")
+      .orNone
+  private val fgOpt =
+    Opts.option[String]("fg", "Text color (name, #hex, rgb(r,g,b) or theme:accent1[:tint])").orNone
   private val fontSizeOpt = Opts.option[Double]("font-size", "Font size in points").orNone
   private val fontNameOpt = Opts.option[String]("font-name", "Font family name").orNone
   private val alignOpt = Opts.option[String]("align", "Horizontal: left, center, right").orNone
   private val valignOpt = Opts.option[String]("valign", "Vertical: top, middle, bottom").orNone
   private val wrapOpt = Opts.flag("wrap", "Enable text wrapping").orFalse
+  private val indentOpt = Opts
+    .option[String]("indent", StyleBuilder.indentHelp, metavar = "level")
+    .mapValidated { raw =>
+      raw.toIntOption.filter(StyleBuilder.validIndent) match
+        case Some(level) => cats.data.Validated.valid(level)
+        case None =>
+          cats.data.Validated.invalidNel(
+            s"--indent must be an integer from 0 to ${StyleBuilder.maxIndent}"
+          )
+    }
+    .orNone
   private val numFormatOpt =
     Opts
       .option[String]("format", "Number format: general, number, currency, percent, date, text")
@@ -1403,7 +1419,8 @@ USAGE:
       borderBottomOpt,
       borderLeftOpt,
       borderColorOpt,
-      replaceOpt
+      replaceOpt,
+      indentOpt
     ).mapN(CliCommand.Style.apply)
   }
 
@@ -1500,7 +1517,7 @@ USAGE:
 STYLE PROPERTIES (style op):
   Font:      bold, italic, underline, fg, fontSize, fontName
   Fill:      bg (background color, e.g., "#FFFF00" or "yellow")
-  Align:     align (left/center/right), valign (top/middle/bottom), wrap
+  Align:     align (left/center/right), valign (top/middle/bottom), wrap, indent (0-250)
   Format:    numFormat (general/number/currency/percent/date/text or an Excel format code)
   Border:    border (all), borderTop/Right/Bottom/Left, borderColor
   Mode:      replace (true=replace style, false=merge with existing)
@@ -1684,7 +1701,23 @@ USAGE:
 
   val copySheetCmd: Opts[CliCommand] =
     Opts.subcommand("copy-sheet", "Copy sheet to new name") {
-      (sheetNameArg, newNameArg).mapN(CliCommand.CopySheet.apply)
+      val from = Opts.option[Path]("from", "Read formatting from a template workbook").orNone
+      val asName = Opts.option[String]("as", "Name the new template sheet").orNone
+      val styles = Opts
+        .flag("styles-only", "Copy static styles and layout without cell contents or rules")
+        .orFalse
+      (sheetNameArg, newNameArg.orNone, from, asName, styles).tupled.mapValidated {
+        case (source, Some(target), None, None, false) =>
+          cats.data.Validated.valid(CliCommand.CopySheet(source, target))
+        case (source, None, Some(path), target, true) =>
+          cats.data.Validated.valid(
+            CliCommand.CopySheet(source, target.getOrElse(source), Some(path))
+          )
+        case _ =>
+          cats.data.Validated.invalidNel(
+            "Use copy-sheet NAME NEW-NAME or copy-sheet NAME --from TEMPLATE --styles-only [--as NEW-NAME]"
+          )
+      }
     }
 
   /** #952: Excel's merge rules, stated where `--help` users look for them. */
@@ -2028,11 +2061,28 @@ EXAMPLES:
 
   // --- Structural editing commands (insert/delete rows & columns) ---
 
+  private def insertFormatOpt(before: String, after: String): Opts[InsertFormat] =
+    Opts
+      .option[String](
+        "format-from",
+        s"Copy adjacent styles, size and outline level from $before or $after (default none)"
+      )
+      .mapValidated {
+        case `before` => cats.data.Validated.valid(InsertFormat.Before)
+        case `after` => cats.data.Validated.valid(InsertFormat.After)
+        case "none" => cats.data.Validated.valid(InsertFormat.None)
+        case other =>
+          cats.data.Validated.invalidNel(
+            s"Invalid --format-from '$other'. Choose $before, $after or none."
+          )
+      }
+      .withDefault(InsertFormat.None)
+
   private[cli] val insertRowsCmd: Opts[CliCommand] =
     Opts.subcommand("insert-rows", "Insert rows (shifts cells & rewrites formulas)") {
       val atArg = Opts.argument[Int]("at-row")
       val countArg = Opts.argument[Int]("count").withDefault(1)
-      (atArg, countArg).mapN(CliCommand.InsertRows.apply)
+      (atArg, countArg, insertFormatOpt("above", "below")).mapN(CliCommand.InsertRows.apply)
     }
 
   private[cli] val deleteRowsCmd: Opts[CliCommand] =
@@ -2049,7 +2099,7 @@ EXAMPLES:
     Opts.subcommand("insert-cols", "Insert columns (shifts cells & rewrites formulas)") {
       val colArg = Opts.argument[String]("at-col")
       val countArg = Opts.argument[Int]("count").withDefault(1)
-      (colArg, countArg).mapN(CliCommand.InsertColumns.apply)
+      (colArg, countArg, insertFormatOpt("left", "right")).mapN(CliCommand.InsertColumns.apply)
     }
 
   private[cli] val deleteColsCmd: Opts[CliCommand] =
@@ -2357,13 +2407,15 @@ EXAMPLES:
   private def readerCollecting(
     warnings: Ref[IO, Vector[Warning]],
     heap: Long,
-    streamLimits: ReaderConfig
+    streamLimits: ReaderConfig,
+    admitLoads: Boolean = true
   ): ExcelIO[IO] =
     MemoryGuard.excel(
       handler =
         warning => warnings.update(_ :+ Warning(WarningCode.READER_WARNING, warning.toString)),
       warn = warning => warnings.update(_ :+ warning),
       heap = heap,
+      admitLoads = admitLoads,
       spill = MemoryGuard.spill,
       streamLimits = streamLimits
     )
@@ -3260,45 +3312,64 @@ EXAMPLES:
               s"--stream has no O(1) path for ${cmd.verb}: the workbook was loaded in memory " +
                 "(a write still goes through the streaming writer)"
             )
-            for
-              _ <- warn(backendOnly).whenA(stream)
-              wb <- readWorkbook(excel, filePath, readerConfig)
-              // An invalid -s fails only the windows that actually use it. Qualified references
-              // still resolve independently, just as they do against the streaming directory.
-              sheet <-
-                if sheetNameOpt.nonEmpty && readQuery.exists(_.multipleViews) then IO.pure(None)
-                else defaultSheet(wb, sheetNameOpt, cmd, mode, warn)
-              payload <- readQuery match
-                case Some(query) =>
-                  Reads.run(
-                    query,
-                    SheetSource.inMemory(wb),
-                    sheet.map(_.name.value).orElse(sheetNameOpt),
-                    mode,
-                    warn
-                  )
-                case None =>
-                  cmd match
-                    case recalc: CliCommand.Recalc =>
-                      runRecalc(wb, outputOpt, backendOpt, stream, recalc, policy, warn).map {
-                        (text, facts) => Payload.Text(text, None, false, facts)
-                      }
-                    case _ =>
-                      executeCommand(
-                        wb,
-                        sheet,
-                        outputOpt,
-                        backendOpt,
-                        stream,
-                        cmd,
-                        policy,
-                        io,
-                        warn,
-                        mode,
-                        // #952: a batch announces once its ops are known to use the default sheet
-                        announceIf(true)(sheet.map(_.name), sheetNameOpt, mode, warn)
-                      ).map(Payload.text)
-            yield payload
+            def runLoaded(reader: ExcelIO[IO], loadTemplate: Option[IO[Workbook]]): IO[Payload] =
+              for
+                wb <- readWorkbook(reader, filePath, readerConfig)
+                // An invalid -s fails only the windows that actually use it. Qualified references
+                // still resolve independently, just as they do against the streaming directory.
+                sheet <-
+                  if sheetNameOpt.nonEmpty && readQuery.exists(_.multipleViews) then IO.pure(None)
+                  else defaultSheet(wb, sheetNameOpt, cmd, mode, warn)
+                payload <- readQuery match
+                  case Some(query) =>
+                    Reads.run(
+                      query,
+                      SheetSource.inMemory(wb),
+                      sheet.map(_.name.value).orElse(sheetNameOpt),
+                      mode,
+                      warn
+                    )
+                  case None =>
+                    cmd match
+                      case put: (CliCommand.Put | CliCommand.PutFormula)
+                          if mode == OutputMode.Json =>
+                        runPut(wb, sheet, outputOpt, backendOpt, stream, put, policy, warn).map(
+                          _.payload
+                        )
+                      case recalc: CliCommand.Recalc =>
+                        runRecalc(wb, outputOpt, backendOpt, stream, recalc, policy, warn).map {
+                          (text, facts) => Payload.Text(text, None, false, facts)
+                        }
+                      case _ =>
+                        executeCommand(
+                          wb,
+                          sheet,
+                          outputOpt,
+                          backendOpt,
+                          stream,
+                          cmd,
+                          policy,
+                          io,
+                          warn,
+                          mode,
+                          // #952: a batch announces once its ops are known to use the default sheet
+                          announceIf(true)(sheet.map(_.name), sheetNameOpt, mode, warn),
+                          maxSizeOpt,
+                          loadTemplate
+                        ).map(Payload.text)
+              yield payload
+
+            warn(backendOnly).whenA(stream) *> (cmd match
+              case CliCommand.CopySheet(_, _, Some(path)) =>
+                // The template and destination are resident together. Size the actual packages
+                // once, as for diff. Only the destination's password controls the staged output.
+                WorkbookPasswords.input(path, io, readerConfig) { (plain, _) =>
+                  val heap = MemoryGuard.heapFor(filePath)
+                  val both = readerCollecting(warnings, heap, readerConfig, admitLoads = false)
+                  MemoryGuard.admitAll(Vector(filePath, plain), readerConfig, heap, warn) *>
+                    runLoaded(both, Some(readWorkbook(both, plain, readerConfig)))
+                }
+              case _ => runLoaded(excel, None))
 
   /**
    * The verbs that run in O(1) memory under `--stream`: the record-based reads
@@ -3429,7 +3500,8 @@ EXAMPLES:
           borderBottom,
           borderLeft,
           borderColor,
-          replace
+          replace,
+          indent
         ) =>
       outputOpt match
         case None =>
@@ -3458,7 +3530,8 @@ EXAMPLES:
             borderLeft,
             borderColor,
             replace,
-            config
+            config,
+            indent
           )
 
     case CliCommand.Put(refStr, values, csvSplit, detect) =>
@@ -3551,7 +3624,9 @@ EXAMPLES:
     io: CliIO = CliIO.system,
     warn: Warning => IO[Unit] = Diagnostics.warn(_, CliIO.system),
     mode: OutputMode = OutputMode.Text,
-    announceSheet: IO[Unit] = IO.unit
+    announceSheet: IO[Unit] = IO.unit,
+    maxSizeOpt: Option[Long] = None,
+    loadTemplate: Option[IO[Workbook]] = None
   ): IO[String] = cmd match
     // Workbook commands (these are now handled in execute() before reaching here)
     case CliCommand.Sheets(action) =>
@@ -3601,15 +3676,8 @@ EXAMPLES:
       ReadCommands.evalArray(wb, sheetOpt, formulaStr, targetRef, overrides)
 
     // Write commands (require output)
-    case CliCommand.Put(refStr, values, csvSplit, detect) =>
-      requireOutput("put", outputOpt, backendOpt, stream, policy)(
-        WriteCommands.put(wb, sheetOpt, refStr, values, _, _, _, csvSplit, detect, policy, warn)
-      )
-
-    case CliCommand.PutFormula(refStr, formulas, array) =>
-      requireOutput("putf", outputOpt, backendOpt, stream, policy)(
-        WriteCommands.putFormula(wb, sheetOpt, refStr, formulas, _, _, _, policy, warn, array)
-      )
+    case put: (CliCommand.Put | CliCommand.PutFormula) =>
+      runPut(wb, sheetOpt, outputOpt, backendOpt, stream, put, policy, warn).map(_.text)
 
     case CliCommand.Style(
           rangeStr,
@@ -3630,7 +3698,8 @@ EXAMPLES:
           borderBottom,
           borderLeft,
           borderColor,
-          replace
+          replace,
+          indent
         ) =>
       requireOutput("style", outputOpt, backendOpt, stream, policy) {
         (outputPath, config, streamWrite) =>
@@ -3660,7 +3729,8 @@ EXAMPLES:
             config,
             streamWrite,
             policy,
-            warn
+            warn,
+            indent
           )
       }
 
@@ -3775,7 +3845,37 @@ EXAMPLES:
         SheetCommands.moveSheet(wb, name, toIndexOpt, afterOpt, beforeOpt, _, _, _)
       )
 
-    case CliCommand.CopySheet(sourceName, targetName) =>
+    case CliCommand.CopySheet(sourceName, targetName, Some(path)) =>
+      requireOutput("copy-sheet", outputOpt, backendOpt, stream, policy) {
+        (out, config, streamed) =>
+          // Direct callers already hold the destination, so only the template remains to size.
+          val load = loadTemplate.getOrElse {
+            val limits = buildReaderConfig(maxSizeOpt)
+            WorkbookPasswords.input(path, io, limits) { (plain, _) =>
+              val reader = MemoryGuard.excel(
+                handler = w => warn(Warning(WarningCode.READER_WARNING, w.toString)),
+                warn = warn,
+                heap = MemoryGuard.heapFor(path),
+                spill = MemoryGuard.spill,
+                streamLimits = limits
+              )
+              readWorkbook(reader, plain, limits)
+            }
+          }
+          load.flatMap { template =>
+            SheetCommands.copyStyles(
+              wb,
+              template,
+              sourceName,
+              targetName,
+              out,
+              config,
+              streamed,
+              warn
+            )
+          }
+      }
+    case CliCommand.CopySheet(sourceName, targetName, None) =>
       requireOutput("copy-sheet", outputOpt, backendOpt, stream, policy)(
         SheetCommands.copySheet(wb, sourceName, targetName, _, _, _)
       )
@@ -3955,9 +4055,9 @@ EXAMPLES:
         ChartCommands.addImage(wb, sheetOpt, imagePath, at, size, _, _, _)
       )
 
-    case CliCommand.InsertRows(at, count) =>
+    case CliCommand.InsertRows(at, count, formatFrom) =>
       requireOutput("insert-rows", outputOpt, backendOpt, stream, policy)(
-        WriteCommands.insertRows(wb, sheetOpt, at, count, _, _, _, policy, warn)
+        WriteCommands.insertRows(wb, sheetOpt, at, count, _, _, _, policy, warn, formatFrom)
       )
 
     case CliCommand.DeleteRows(at, count) =>
@@ -3965,9 +4065,9 @@ EXAMPLES:
         WriteCommands.deleteRows(wb, sheetOpt, at, count, _, _, _, policy, warn)
       )
 
-    case CliCommand.InsertColumns(col, count) =>
+    case CliCommand.InsertColumns(col, count, formatFrom) =>
       requireOutput("insert-cols", outputOpt, backendOpt, stream, policy)(
-        WriteCommands.insertColumns(wb, sheetOpt, col, count, _, _, _, policy, warn)
+        WriteCommands.insertColumns(wb, sheetOpt, col, count, _, _, _, policy, warn, formatFrom)
       )
 
     case CliCommand.DeleteColumns(col, count) =>
@@ -3999,10 +4099,7 @@ EXAMPLES:
   private def missingOutputError(commandName: String): String =
     s"$commandName requires -o <out.xlsx> (or -i to modify in place)"
 
-  /**
-   * A write verb without `-o`/`-i`: `OUTPUT_REQUIRED`, exit 2 (still raised after the read until
-   * Wave 2).
-   */
+  /** A write verb without `-o` or `-i` reports `OUTPUT_REQUIRED` (exit 2). */
   private def outputRequired(message: String): CliException =
     CliException(CliError(ErrorCode.OUTPUT_REQUIRED, message))
 
@@ -4027,6 +4124,47 @@ EXAMPLES:
       "--compact-strings is not supported with --stream (a streaming write copies the shared-string table untouched)",
       "omit --stream; use --max-size <MB> for a large file"
     )
+
+  private def runPut(
+    wb: Workbook,
+    sheet: Option[Sheet],
+    outputOpt: Option[Path],
+    backendOpt: Option[XmlBackend],
+    stream: Boolean,
+    cmd: CliCommand.Put | CliCommand.PutFormula,
+    policy: WritePolicy,
+    warn: Warning => IO[Unit]
+  ): IO[contract.WriteReport] =
+    requireOutput(cmd.verb, outputOpt, backendOpt, stream, policy) { (path, config, streaming) =>
+      cmd match
+        case CliCommand.Put(ref, values, csvSplit, detect) =>
+          WriteCommands.putReport(
+            wb,
+            sheet,
+            ref,
+            values,
+            path,
+            config,
+            streaming,
+            csvSplit,
+            detect,
+            policy,
+            warn
+          )
+        case CliCommand.PutFormula(ref, formulas, array) =>
+          WriteCommands.putFormulaReport(
+            wb,
+            sheet,
+            ref,
+            formulas,
+            path,
+            config,
+            streaming,
+            policy,
+            warn,
+            array
+          )
+    }
 
   /** `recalc`: its summary plus the typed facts `--json` adds to it (#678). */
   private def runRecalc(
@@ -4196,9 +4334,28 @@ EXAMPLES:
     val noInput = (outOpt.nonEmpty && inPlace) || (cmd match
       case CliCommand.Batch(_, dryRun, schema) => dryRun || schema
       case _ => false)
+    // Check the final destination here. Later, the command sees only a staging path.
+    val protectTemplate = cmd match
+      case CliCommand.CopySheet(_, _, Some(path)) =>
+        outOpt.orElse(Option.when(inPlace)(file)).traverse_ { target =>
+          classifyRead(path)(IO.blocking {
+            Files.exists(target) && Files.isSameFile(path, target)
+          }).flatMap { same =>
+            IO.raiseError(
+              CliException(CliError.usage("The output would overwrite the template", None))
+            ).whenA(same)
+          }
+        }
+      case _ => IO.unit
     val operation =
       if noInput then staged(file, None)
-      else WorkbookPasswords.input(file, io, buildReaderConfig(maxSize))(staged)
+      // GH-584: check the parsed subcommand, including e.g. sheets hide vs sheets list,
+      // before even probing the input. Keep the handler checks for programmatic callers.
+      else if outOpt.isEmpty && !inPlace && Schema.verbs.exists(v =>
+          v.needs.output && v.verb == cmd.verb
+        )
+      then IO.raiseError[ExitCode](outputRequired(missingOutputError(cmd.verb)))
+      else protectTemplate *> WorkbookPasswords.input(file, io, buildReaderConfig(maxSize))(staged)
     operation.handleErrorWith(e =>
       emit(Outcome.failed(cmd.verb, CliError.fromThrowable(e)), mode, io)
     )

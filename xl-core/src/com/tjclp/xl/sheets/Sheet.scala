@@ -785,20 +785,25 @@ final case class Sheet(
   ): Sheet | XLResult[Sheet] =
     ${ com.tjclp.xl.macros.PutLiteral.putTuplesImpl('{ this }, 'updates, 'cw) }
 
-  // GH-297: styles arrive pre-registered as (ref, styleId) — apply ids to the merged cell map
-  // directly instead of folding withCellStyle (which re-registered every style and copied the
-  // whole sheet once per styled cell). The id fold preserves the pre-existing duplicate-ref
-  // semantics: the last value put wins, and any styled entry for that ref re-applies its id.
+  // GH-907: resolve styles before building the store. Applying them one by one to the
+  // finished store copies a row or band and its trie path for every styled cell.
   private def applyBulkCells(
     builtCells: Iterable[Cell],
     styled: Iterable[(ARef, StyleId)],
     newRegistry: StyleRegistry
   ): Sheet =
-    val baseCells = this.cells.putAll(builtCells)
-    val finalCells = styled.foldLeft(baseCells) { case (cs, (ref, styleId)) =>
-      cs.get(ref).fold(cs)(cell => cs.updated(cell.withStyle(styleId)))
-    }
-    copy(styleRegistry = newRegistry, cells = finalCells)
+    val incoming =
+      if styled.isEmpty then builtCells.iterator
+      else if styled.size == builtCells.size then
+        // Both writers append at most one id per input, in input order. When all inputs
+        // carry a style, the last cell at each reference also has the last style.
+        builtCells.iterator.zip(styled.iterator).map { case (cell, (_, id)) => cell.withStyle(id) }
+      else
+        // GH-297: the last value and the last codec style win independently. An unstyled
+        // later input must not erase an earlier style at the same reference.
+        val lastStyle = styled.toMap
+        builtCells.iterator.map(cell => lastStyle.get(cell.ref).fold(cell)(cell.withStyle))
+    copy(styleRegistry = newRegistry, cells = cells.putAll(incoming))
 
   /**
    * Apply a patch to this sheet.

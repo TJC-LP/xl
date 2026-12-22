@@ -147,12 +147,8 @@ object RepeatColumns:
  *   1-based inclusive row span repeated at the top of every printed page (`_xlnm.Print_Titles`),
  *   e.g. `Some((1, 2))` repeats rows 1-2
  * @param fitToPage
- *   Write-only tri-state override for the `sheetPr/pageSetUpPr fitToPage` flag (GH-284, the
- *   freezePane precedent — the reader never populates it). None (default) derives the flag from
- *   fitToWidth/fitToHeight and otherwise preserves whatever the source file carries; Some(true)
- *   forces the flag even without fitTo* fields; Some(false) actively strips it from preserved
- *   sheetPr XML (the only way to CLEAR a flag that arrived with the file). An explicit value wins
- *   over the fitToWidth/fitToHeight derivation.
+ *   An explicit flag wins over saved fit counts. Readers keep inactive counts with Some(false).
+ *   When constructing a sheet, None derives Fit To from the presence of either count.
  * @param paperSize
  *   Printer paper size. None leaves the original printer selection unchanged.
  * @param printOptions
@@ -160,6 +156,8 @@ object RepeatColumns:
  * @param repeatColumns
  *   Columns to repeat at the left of every printed page. Together with repeatRows they form one
  *   sheet-local `_xlnm.Print_Titles` name.
+ * @param unmodeledPaperCode
+ *   Source paper identifier when XL does not know its dimensions. A typed paper size overrides it.
  */
 final case class PageSetup(
   scale: Int = 100,
@@ -173,8 +171,11 @@ final case class PageSetup(
   fitToPage: Option[Boolean] = None,
   @experimental @unroll paperSize: Option[PaperSize] = None,
   @experimental @unroll printOptions: PrintOptions = PrintOptions(),
-  @experimental @unroll repeatColumns: Option[RepeatColumns] = None
+  @experimental @unroll repeatColumns: Option[RepeatColumns] = None,
+  @experimental @unroll unmodeledPaperCode: Option[Int] = None
 ):
+  private[xl] def paperCode: Option[Int] = paperSize.map(_.code).orElse(unmodeledPaperCode)
+
   private[xl] def hasPrintTitles: Boolean = repeatRows.isDefined || repeatColumns.isDefined
 
   require(scale >= 10 && scale <= 400, s"Scale must be 10-400, got: $scale")
