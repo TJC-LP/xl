@@ -67,9 +67,9 @@ unfreeze        -f -s -o|-i           backend                                   
 copy            -f -s -o|-i           backend                                               0 1 2 3  copy            0.10.0      Copy a range to another location with formula adjustment (--values-only)
 name add        -f -o|-i              backend                                               0 1 2 3  define-name     0.10.0      Add or replace a named range (workbook-scoped; -s scopes it to that sheet)
 name rm         -f -o|-i              backend                                               0 1 2 3  remove-name     0.10.0      Remove a named range (workbook-scoped; -s the sheet-scoped one)
-insert-rows     -f -s -o|-i           backend                                               0 1 2 3  insert-rows     0.10.0      Insert rows; shifts cells and rewrites formulas
+insert-rows     -f -s -o|-i           backend                                               0 1 2 3  insert-rows     0.10.0      Insert rows and rewrite formulas. Copy formatting with --format-from above, below or none (default)
 delete-rows     -f -s -o|-i           backend                                               0 1 2 3  delete-rows     0.10.0      Delete rows; shifts cells and rewrites formulas (#REF! on loss)
-insert-cols     -f -s -o|-i           backend                                               0 1 2 3  insert-cols     0.10.0      Insert columns; shifts cells and rewrites formulas
+insert-cols     -f -s -o|-i           backend                                               0 1 2 3  insert-cols     0.10.0      Insert columns and rewrite formulas. Copy formatting with --format-from left, right or none (default)
 delete-cols     -f -s -o|-i           backend                                               0 1 2 3  delete-cols     0.10.0      Delete columns; shifts cells and rewrites formulas (#REF! on loss)
 chart add       -f -s -o|-i           backend                                               0 2 3    chart           0.12.0      Add a typed chart built from sheet data ranges (--type, --data, --at)
 add-image       -f -s -o|-i           backend                                               0 2 3    -               0.12.0      Embed an image (png/jpeg/gif/bmp/tiff/emf/wmf) at a cell or over a range

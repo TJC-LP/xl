@@ -605,7 +605,25 @@ class DynamicArrayCliSpec extends CatsEffectSuite:
   // ---------------------------------------------------------------------------------------------
   // Spill children after a later recalculation (PR #721 review): pinned limitation
 
-  test("a later input change refreshes a spilled anchor's cache only; a 1x1 one re-spills") {
+  test("#737: a batch copy's temporary recalculation cannot pin the final spill") {
+    val batch = """[{"op":"copy","source":"D2","target":"D1"},{"op":"put","ref":"D1","value":4}]"""
+    for
+      src <- withSpill()
+      out <- outPath()
+      result <- CliHarness.run(List("-f", src.toString, "-o", out.toString, "batch", "-"), batch)
+      f1 <- cachedNumber(out, ref"F1")
+      f2 <- valueAt(out, ref"F2")
+      f3 <- valueAt(out, ref"F3")
+      h1 <- cachedNumber(out, ref"H1")
+    yield
+      ok(result)
+      assertEquals(f1, BigDecimal(1))
+      assertEquals(f2, CellValue.Number(2))
+      assertEquals(f3, CellValue.Number(4))
+      assertEquals(h1, BigDecimal(20))
+  }
+
+  test("#737: a put refreshes the stored spill, its readers and a growing 1x1 anchor") {
     for
       src <- withSpill()
       // D1:D3 = 3, 1, 2 → F1:F3 = 1, 2, 3; D1 = 0 makes SORT {0; 1; 2}
@@ -628,14 +646,11 @@ class DynamicArrayCliSpec extends CatsEffectSuite:
     yield
       ok(run)
       ok(grow)
-      // the anchor's cache is the new array's top-left value ...
       assertEquals(f1, BigDecimal(0))
-      // ... while the spill cells keep their authored values and the extent its authored size
-      // (Excel re-spills on open: it recalculates a book xl wrote, which carries no calcId)
-      assertEquals(f2, CellValue.Number(2))
-      assertEquals(f3, CellValue.Number(3))
+      assertEquals(f2, CellValue.Number(1))
+      assertEquals(f3, CellValue.Number(2))
       assertEquals(kind, Some(FormulaKind.dynamicArray(CellRange(ref"F1", ref"F3"))))
-      assertEquals(h1, BigDecimal(20))
+      assertEquals(h1, BigDecimal(10))
       assertEquals(seqKind, Some(FormulaKind.dynamicArray(CellRange(ref"J1", ref"J3"))))
       assertEquals(j2, CellValue.Number(2))
   }
@@ -729,7 +744,13 @@ class DynamicArrayCliSpec extends CatsEffectSuite:
       out <- outPath()
       partial <- run(src, out, "clear", "D3:F3", "--json")
       d3 <- valueAt(out, ref"D3")
-      keptF3 <- valueAt(out, ref"F3")
+      refreshedF3 <- valueAt(out, ref"F3")
+      fresh <- outPath()
+      authored <- putfArray(out, fresh, "K1", "=SORT(D1:D3)")
+      freshK3 <- valueAt(fresh, ref"K3")
+      untouched <- outPath()
+      onlySpill <- run(src, untouched, "clear", "F3", "--json")
+      keptF3 <- valueAt(untouched, ref"F3")
       anchorKind <- kindAt(out, ref"F1")
       styled <- outPath()
       styles <- run(src, styled, "clear", "F2", "--styles")
@@ -741,10 +762,15 @@ class DynamicArrayCliSpec extends CatsEffectSuite:
       ok(whole)
       assertEquals(f3, CellValue.Empty)
       assertEquals(skipped(whole), Vector.empty)
-      // the rest of the range is cleared, the spill cell is left, and the warning says so
-      ok(partial)
-      assertEquals(d3, CellValue.Empty)
+      // Clearing a spill member alone leaves it alone. Clearing D3 too changes SORT's input:
+      // the blank sorts last and displays as zero, just as when the spill is authored afresh.
+      ok(onlySpill)
       assertEquals(keptF3, CellValue.Number(3))
+      ok(partial)
+      ok(authored)
+      assertEquals(d3, CellValue.Empty)
+      assertEquals(freshK3, CellValue.Number(0))
+      assertEquals(refreshedF3, freshK3)
       assertEquals(anchorKind, Some(FormulaKind.dynamicArray(CellRange(ref"F1", ref"F3"))))
       assertEquals(skipped(partial).size, 1, partial.stdout)
       assert(
@@ -777,7 +803,8 @@ class DynamicArrayCliSpec extends CatsEffectSuite:
         clearInto
       )
       d2 <- valueAt(cleared, ref"D2")
-      keptF2 <- valueAt(cleared, ref"F2")
+      refreshedF2 <- valueAt(cleared, ref"F2")
+      reader <- cachedNumber(cleared, ref"H1")
       released <- outPath()
       both <- CliHarness.run(
         List("-f", src.toString, "-o", released.toString, "batch", "-"),
@@ -790,7 +817,9 @@ class DynamicArrayCliSpec extends CatsEffectSuite:
       // the clear skips F1's spill cells, clears the rest and the batch goes on
       ok(clear)
       assertEquals(d2, CellValue.Empty)
-      assertEquals(keptF2, CellValue.Number(2))
+      // SORT now sees 3 and two blanks: both trailing values display as zero.
+      assertEquals(refreshedF2, CellValue.Number(0))
+      assertEquals(reader, BigDecimal(0))
       assertEquals(skipped(clear).size, 1, clear.stdout)
       assert(skipped(clear).forall(_.contains("Sheet1!F2:F3")), clear.stdout)
       ok(both)

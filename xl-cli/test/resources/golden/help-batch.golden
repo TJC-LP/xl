@@ -64,7 +64,7 @@ camelCase or kebab-case. put/putf "format" is explicit and replaces the cell's n
 STYLE PROPERTIES (style op):
   Font:      bold, italic, underline, fg, fontSize, fontName
   Fill:      bg (background color, e.g., "#FFFF00" or "yellow")
-  Align:     align (left/center/right), valign (top/middle/bottom), wrap
+  Align:     align (left/center/right), valign (top/middle/bottom), wrap, indent (0-250)
   Format:    numFormat (general/number/currency/percent/date/text or an Excel format code)
   Border:    border (all), borderTop/Right/Bottom/Left, borderColor
   Mode:      replace (true=replace style, false=merge with existing)

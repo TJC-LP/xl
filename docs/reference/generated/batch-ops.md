@@ -122,6 +122,7 @@ Style a range: font, fill, alignment, number format, borders (merged unless `rep
 | `align` | string one of left, center, right | no | `halign` | Horizontal alignment |
 | `valign` | string one of top, middle, center, bottom | no | — | Vertical alignment |
 | `wrap` | boolean | no | — | Wrap text |
+| `indent` | integer | no | — | Indent level from 0 to 250 (0 clears indentation) |
 | `numFormat` | string | no | `num-format`, `format` | Number format name or Excel format code (applied as given, a suspect string warns) |
 | `border` | string one of none, thin, medium, thick, dashed, dotted, double | no | — | All-sides border style |
 | `borderTop` | string one of none, thin, medium, thick, dashed, dotted, double | no | `border-top` | Top border style |

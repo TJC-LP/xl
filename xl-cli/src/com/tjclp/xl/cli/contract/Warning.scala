@@ -133,6 +133,7 @@ object WarningCode:
    * cells. The file is still written. Informational: never gates.
    */
   val NO_CHANGE: String = "NO_CHANGE"
+  val TEMPLATE_STYLES_ONLY: String = "TEMPLATE_STYLES_ONLY"
 
   val all: Vector[String] = Vector(
     READER_WARNING,
@@ -157,5 +158,6 @@ object WarningCode:
     FILLED_SPILLS_OVERLAP,
     INTERSECTION_SAMPLED,
     ADDIN_CACHE_KEPT,
-    NO_CHANGE
+    NO_CHANGE,
+    TEMPLATE_STYLES_ONLY
   )

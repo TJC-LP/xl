@@ -1,6 +1,8 @@
 package com.tjclp.xl.ooxml
 
 import com.tjclp.xl.addressing.{CellRange, SheetName}
+import com.tjclp.xl.sheets.{RepeatColumns, Sheet}
+import com.tjclp.xl.workbooks.DefinedName
 import munit.FunSuite
 
 /**
@@ -51,7 +53,87 @@ class PrintNamesSpec extends FunSuite:
     val areaFormula = PrintNames.printAreaFormula(sheet, area)
     assertEquals(PrintNames.parsePrintArea(areaFormula, sheet), Some(area))
     val titlesFormula = PrintNames.printTitlesFormula(sheet, (1, 3))
-    assertEquals(PrintNames.parsePrintTitles(titlesFormula, sheet), Some((1, 3)))
+    assertEquals(
+      PrintNames.parsePrintTitles(titlesFormula, sheet),
+      Some(PrintNames.Titles(rows = Some((1, 3))))
+    )
+  }
+
+  test("GH-685: quoted sheet qualifiers containing commas and apostrophes are atomic") {
+    val sheet = SheetName.unsafe("Dec, O'Brien!")
+    val columns = RepeatColumns.parse("Z:AA").fold(e => fail(e.message), identity)
+    val titles = PrintNames.Titles(Some((2, 4)), Some(columns))
+    val rows = "'Dec, O''Brien!'!$2:$4"
+    val cols = "'Dec, O''Brien!'!$Z:$AA"
+    assertEquals(PrintNames.parsePrintTitles(s"$rows, $cols", sheet), Some(titles))
+    assertEquals(PrintNames.parsePrintTitles(s"$cols,$rows", sheet), Some(titles))
+  }
+
+  test("GH-685: only a quoted sheet name can contain a union comma") {
+    val sheets = Vector(Sheet("First,Other"), Sheet("Other"))
+    val first = DefinedName("First", "Other!$A$1")
+    val union = DefinedName(DefinedName.PrintTitles, "First,Other!$A:$B", Some(0))
+    val names = Vector(first, union)
+    assertEquals(PrintNames.extract(sheets, names), (sheets, names))
+
+    val trailing = Vector(first, union.copy(formula = "'First,Other'!$1:$2,First,Other!$A:$B"))
+    assertEquals(PrintNames.extract(sheets, trailing), (sheets, trailing))
+
+    val quoted = union.copy(formula = "'First,Other'!$A:$B")
+    val (lifted, kept) = PrintNames.extract(sheets, Vector(first, quoted))
+    val columns = RepeatColumns.parse("A:B").fold(e => fail(e.message), identity)
+    assertEquals(lifted(0).pageSetup.flatMap(_.repeatColumns), Some(columns))
+    assertEquals(kept, Vector(first))
+    assertEquals(
+      PrintNames.parsePrintTitles("First.Other!$A:$B", SheetName.unsafe("First.Other")),
+      Some(PrintNames.Titles(columns = Some(columns)))
+    )
+  }
+
+  test("GH-685: resolve each title qualifier exactly or by a unique folded match") {
+    val sheets = Vector(Sheet("Sales"), Sheet("SALES"))
+    val title = DefinedName(DefinedName.PrintTitles, "SALES!$A:$B,SALES!$1:$2", Some(1))
+    val (exact, kept) = PrintNames.extract(sheets, Vector(title))
+    assertEquals(exact(1).pageSetup.flatMap(_.repeatRows), Some((1, 2)))
+    assertEquals(kept, Vector.empty)
+
+    Vector("sales!$A:$B", "SALES!$A:$B,'sales'!$1:$2", "Sales!$A:$B").foreach { formula =>
+      val raw = Vector(title.copy(formula = formula))
+      assertEquals(PrintNames.extract(sheets, raw), (sheets, raw), formula)
+    }
+    val mixed = title.copy(formula = "sales!$A:$B,'sALEs'!$1:$2", localSheetId = Some(0))
+    val (unique, remaining) = PrintNames.extract(sheets.take(1), Vector(mixed))
+    assertEquals(unique(0).pageSetup.flatMap(_.repeatRows), Some((1, 2)))
+    assertEquals(remaining, Vector.empty)
+  }
+
+  test("GH-685: malformed, foreign and attributed titles stay entirely in metadata") {
+    val sheet = Sheet(SheetName.unsafe("Sales"))
+    val title = DefinedName(DefinedName.PrintTitles, "Sales!$A:$B", Some(0))
+    val names = Vector(
+      "Sales!$A:$XFE",
+      "Sales!$B:$A",
+      "Sales!A:B",
+      "Sales!$A:$B,",
+      "Sales!$A:$B,$1:$2",
+      "Sales!$A:$B,Other!$1:$2",
+      "Sales!$A:$B,Sales!$C:$D",
+      "Sales!$1:$2,Sales!$3:$4",
+      "Sales!$A:$B,Sales!$0:$2",
+      "Sales!$A:$B,Sales!$2:$1048577",
+      "Sales!$A:$B,Sales!$1:$2,Sales!$3:$4",
+      "Sales!$A:$B,Sales!$1:$2+1"
+    ).map(f => title.copy(formula = f)) ++ Vector(
+      title.copy(hidden = true),
+      title.copy(comment = Some("keep")),
+      title.copy(localSheetId = None)
+    )
+    names.foreach { dn =>
+      val input = Vector(dn)
+      assertEquals(PrintNames.extract(Vector(sheet), input), (Vector(sheet), input), dn.toString)
+    }
+    val dup = Vector(title, title.copy(comment = Some("keep")))
+    assertEquals(PrintNames.extract(Vector(sheet), dup), (Vector(sheet), dup))
   }
 
 end PrintNamesSpec

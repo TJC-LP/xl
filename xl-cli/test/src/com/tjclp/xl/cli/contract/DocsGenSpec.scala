@@ -233,8 +233,9 @@ object DocsGen:
       "(lexical bindings) that the registry does not hold. `args` is the accepted argument count\n" +
       "(`n+` = at least n, no upper bound); `arguments` names each slot as the parser describes it\n" +
       "(`optional …` may be omitted, `…...` repeats). `flags`: `date`/`time` — the result is a date\n" +
-      "or time (drives number-format inference); `dynamic deps` — the cells read are decided at\n" +
-      "evaluation time (INDIRECT/OFFSET), so such cells are always recalculated; `volatile` — the\n" +
+      "or time (drives number-format inference); `dynamic deps` — INDIRECT and OFFSET can choose\n" +
+      "cells at evaluation time. XL recalculates these readers on every value edit unless it can\n" +
+      "prove a static window for a literal OFFSET. The `volatile` flag means the\n" +
       "value can change between two recalculations with no input changing (TODAY/NOW/RAND/\n" +
       "RANDBETWEEN), which `xl audit` reports. Run `xl functions --json` for this table as JSON,\n" +
       "`xl eval \"=F(...)\"` to try one.\n\n" +

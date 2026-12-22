@@ -8,6 +8,11 @@ description: "LLM-friendly Excel operations via the `xl` CLI. Read cells, view r
 **Requires xl >= 0.29.2.** Check with `xl --version`. This version includes XLSB support,
 the streamed merge checks described below and multi-range `view`.
 
+**Structural batch edits require a newer build.** The pinned 0.29.2 binary supports the standalone
+row and column commands only. Check `xl batch --schema` for `insert-rows`, `delete-rows`,
+`insert-cols` and `delete-cols` before using them in a batch. If missing, use the standalone
+commands or install a build that lists those operations.
+
 The binary documents itself and is the reference: `xl <verb> --help` for a verb's flags,
 `xl schema` for every verb, `xl batch --schema` for every batch op and field, `xl functions --json`
 for every formula function. This skill is the map; those are the territory.

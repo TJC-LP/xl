@@ -151,9 +151,39 @@ class RowColumnArraySpec extends FunSuite:
     // B6 evaluates as its own plain formula while SUMPRODUCT trims A:A to rows 5..7
     val withPrecedent = rowsFrom5.put(ref"B6", CellValue.Formula("=ROW(A:A)", None))
     assertEquals(rowsCell(withPrecedent, "=SUMPRODUCT((A:A>0)*B6)", ref"B7"), Right(number(3)))
-    // inside SUMPRODUCT ROW's own array is trimmed to the used rows: 5 + 6 + 7, where Excel
-    // sums 1 to 1,048,576
-    assertEquals(rowsCell(rowsFrom5, "=SUMPRODUCT(ROW(A:A))", ref"B6"), Right(number(18)))
+    assertEquals(rowsCell(rowsFrom5, "=SUMPRODUCT((A:A>0)*ROW(A:A))", ref"B6"), Right(number(18)))
+  }
+
+  test("GH-732: a lone position array counts the whole axis, including unused cells") {
+    val fullRows = CellValue.Number(BigDecimal(549756338176L))
+    val fullColumns = number(134225920)
+    for grid <- List(rowsFrom5, Sheet(SheetName.unsafe("Blank"))) do
+      def sp(formula: String) = rowsCell(grid, formula, ref"H9")
+      assertEquals(sp("=SUMPRODUCT(ROW(A:A))"), Right(fullRows))
+      assertEquals(sp("=SUMPRODUCT(ROW(INDEX(A:A,0)))"), Right(fullRows))
+      assertEquals(sp("=SUMPRODUCT(COLUMN(1:1))"), Right(fullColumns))
+      assertEquals(sp("=SUMPRODUCT(ROW(A5:A7))"), Right(number(18)))
+      assertEquals(sp("=SUMPRODUCT(COLUMN(C1:E1))"), Right(number(12)))
+      assertEquals(sp("=SUMPRODUCT(ROW())"), Right(number(9)))
+  }
+
+  test("GH-732: resolve the sheet before summing positions, even on an empty sheet") {
+    val other = Sheet(SheetName.unsafe("Other"))
+    def sp(formula: String) =
+      rowsFrom5.evaluateFormula(formula, Clock.system, Some(Workbook(rowsFrom5, other)), None)
+    assertEquals(sp("=SUMPRODUCT(COLUMN(Other!1:1))"), Right(number(134225920)))
+    assert(sp("=SUMPRODUCT(ROW(Missing!A:A))").isLeft)
+  }
+
+  test("GH-732: an error endpoint is not a full position array") {
+    for (arg, error) <- List(
+        "#REF!:INDEX(A:A,0)" -> CellError.Ref,
+        "(A:A,#REF!)" -> CellError.Value,
+        "INDEX((A:A,#REF!),0)" -> CellError.Ref
+      )
+    do
+      val out = rowsCell(rowsFrom5, s"=SUMPRODUCT(ROW($arg))", ref"B6")
+      assertEquals(out, Right(CellValue.Error(error)), arg)
   }
 
   test("a scalar ROW or COLUMN ignores SUMPRODUCT's shared bounds") {

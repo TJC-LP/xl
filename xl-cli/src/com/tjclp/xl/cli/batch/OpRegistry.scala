@@ -2,6 +2,7 @@ package com.tjclp.xl.cli.batch
 
 import com.tjclp.xl.addressing.{Column, RefType, Row, SheetName}
 import com.tjclp.xl.cli.helpers.BatchParser.BatchOp
+import com.tjclp.xl.cli.helpers.StyleBuilder
 import com.tjclp.xl.ops.{Edit, EditSchema, FieldKind as EditKind}
 
 /**
@@ -47,6 +48,7 @@ object OpRegistry:
     opt("align", Enum(alignValues), "Horizontal alignment", "halign"),
     opt("valign", Enum(valignValues), "Vertical alignment"),
     opt("wrap", Bool, "Wrap text"),
+    opt("indent", BoundedInt(0, StyleBuilder.maxIndent), StyleBuilder.indentHelp),
     opt(
       "numFormat",
       NumFmt,
@@ -1024,6 +1026,12 @@ object OpRegistry:
       ujson.Obj("type" -> ujson.Str("string"), "x-kind" -> ujson.Str(kind.toString))
     case Num => ujson.Obj("type" -> ujson.Str("number"))
     case Int => ujson.Obj("type" -> ujson.Str("integer"))
+    case BoundedInt(minimum, maximum) =>
+      ujson.Obj(
+        "type" -> ujson.Str("integer"),
+        "minimum" -> ujson.Num(minimum),
+        "maximum" -> ujson.Num(maximum)
+      )
     case Bool => ujson.Obj("type" -> ujson.Str("boolean"))
     case Value =>
       ujson.Obj(

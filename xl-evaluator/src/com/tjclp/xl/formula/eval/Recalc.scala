@@ -3,9 +3,10 @@ package com.tjclp.xl.formula.eval
 import java.util.regex.Pattern
 
 import com.tjclp.xl.addressing.{ARef, CellRange, SheetName}
-import com.tjclp.xl.cells.{ArrayMode, Cell, CellError, CellValue, FormulaKind}
+import com.tjclp.xl.cells.{Cell, CellError, CellValue, FormulaKind}
 import com.tjclp.xl.error.XLError
-import com.tjclp.xl.formula.graph.{DependencyGraph, FormulaParses}
+import com.tjclp.xl.formula.Clock
+import com.tjclp.xl.formula.graph.{DependencyGraph, FormulaParses, MetadataChanges, NameChanges}
 import com.tjclp.xl.formula.graph.DependencyGraph.QualifiedRef
 import com.tjclp.xl.sheets.Sheet
 import com.tjclp.xl.syntax.*
@@ -601,29 +602,27 @@ object RecalcResult:
     failures: Vector[CellEvalError],
     reasons: Map[QualifiedRef, String] = Map.empty
   ): RecalcResult =
-    cacheResultsWith(wb, successful, failures, (_, _) => Set.empty, Vector.empty, reasons)
+    cacheResultsWith(wb, successful, failures, (_, _, _) => Set.empty, Vector.empty, reasons)
 
   /**
-   * [[cacheResults]] with the invalidation walk supplied: `dependentsOf(failed, pinned)` is every
-   * formula reachable from `failed` through readers, the failed cells excluded, never passing
-   * through a pinned cell (#767: the compact graph answers it without a reverse map). The pin check
-   * reuses `parses`, the pass's graph build (#790).
+   * [[cacheResults]] with the invalidation walk supplied:
+   * `dependentsOf(failed, pinned, writtenArrays)` is every formula reachable from `failed` through
+   * readers, the failed cells excluded, never passing through a pinned cell (#767: the compact
+   * graph answers it without a reverse map). The pin check reuses `parses`, the pass's graph build
+   * (#790).
    *
-   * #949: `dependentsOf` does not follow the edge that orders a reader of a legacy array's other
-   * cell after the anchor, since a failed anchor writes none of its cells and the reader reads the
-   * saved value. An anchor that evaluated but is invalidated did write them, so everything
-   * downstream of it, by every edge (`orderedDependentsOf`), is invalidated too.
+   * #949, #737: a failed anchor, or one whose spill could not be refreshed, leaves its members
+   * untouched. Only follow member edges and roll back constants for arrays that wrote members.
    */
   private[eval] def cacheResultsWith(
     wb: Workbook,
     successful: Map[SheetName, Map[ARef, CellValue]],
     failures: Vector[CellEvalError],
-    dependentsOf: (Set[QualifiedRef], Set[QualifiedRef]) => Set[QualifiedRef],
+    dependentsOf: (Set[QualifiedRef], Set[QualifiedRef], Set[QualifiedRef]) => Set[QualifiedRef],
     cycleReports: Vector[SccReport],
     reasons: Map[QualifiedRef, String],
     parses: FormulaParses = FormulaParses.none,
-    orderedDependentsOf: (Set[QualifiedRef], Set[QualifiedRef]) => Set[QualifiedRef] = (_, _) =>
-      Set.empty
+    writtenArrays: Set[QualifiedRef] = Set.empty
   ): RecalcResult =
     def formulaText(q: QualifiedRef): String =
       wb(q.sheet).toOption.fold(CellValue.Empty)(_.cells.valueAt(q.ref)) match
@@ -631,13 +630,13 @@ object RecalcResult:
         case _ => q.ref.toA1
 
     val failedRefs = failures.iterator.map(e => QualifiedRef(e.sheet, e.ref)).toSet
-    def legacyRange(q: QualifiedRef): Option[CellRange] =
-      wb(q.sheet).toOption.map(_.cells.valueAt(q.ref)) match
-        case Some(
-              CellValue.Formula(_, _, FormulaKind.ArrayFormula(range, _, _, ArrayMode.Legacy))
-            ) =>
-          Some(range)
-        case _ => None
+    def arrayRange(q: QualifiedRef): Option[CellRange] =
+      wb(q.sheet).toOption.flatMap { sheet =>
+        sheet.cells.valueAt(q.ref) match
+          case CellValue.Formula(_, _, arr: FormulaKind.ArrayFormula) =>
+            Some(arr.ref)
+          case _ => None
+      }
     // A guarded fallback is not a certified result when an upstream formula could not run.
     // Pinned external/table caches remain explicit boundaries of the recalculation contract.
     val invalid =
@@ -652,10 +651,7 @@ object RecalcResult:
               QualifiedRef(sheet.name, ref)
           }
         }.toSet
-        val reached = failedRefs ++ dependentsOf(failedRefs, pinned)
-        val evaluatedArrays = (reached -- failedRefs).filter(legacyRange(_).isDefined)
-        if evaluatedArrays.isEmpty then reached
-        else reached ++ orderedDependentsOf(evaluatedArrays, pinned)
+        failedRefs ++ dependentsOf(failedRefs, pinned, writtenArrays)
     val additionalErrors = (invalid -- failedRefs).toVector
       .sortBy(q => (q.sheet.value, q.ref.row.index0, q.ref.col.index0))
       .map(q =>
@@ -667,11 +663,10 @@ object RecalcResult:
         )
       )
     val invalidBySheet = invalid.groupMap(_.sheet)(_.ref)
-    // #949: an invalidated legacy array's other cells keep their saved values too. Only its
+    // #949: an invalidated array's other cells keep their saved values too. Only its
     // constant cells: a formula of its own inside the range is kept or dropped through `invalid`
-    val invalidArrays = invalid.toVector.flatMap(q =>
-      legacyRange(q).filter(_.cellCount > 1L).map(q.sheet -> _).toList
-    )
+    val invalidArrays =
+      (invalid intersect writtenArrays).toVector.flatMap(q => arrayRange(q).map(q.sheet -> _))
     val evaluated =
       if invalid.isEmpty then successful
       else
@@ -719,7 +714,7 @@ object RecalcResult:
             refs += ref
             values += f.copy(cachedValue = Some(computed))
           case _: CellValue.Formula => ()
-          // #949: a legacy array's other cell, the only constant a pass computes
+          // #949: an array's other cell, the only constant a pass computes
           case existing =>
             members += ref
             if existing != computed then
@@ -747,7 +742,7 @@ object RecalcResult:
         if changed then acc.put(cached) else acc
       }
 
-    // #949: a legacy array's other cells are written, but they are constants, not formulas: the
+    // #949: an array's other cells are written, but they are constants, not formulas: the
     // result (its formula count, its error values) is the formulas'
     val formulas = wb.sheets
       .zip(cachedSheets)
@@ -766,4 +761,193 @@ object RecalcResult:
       cycles = cycles,
       // a reason outlives neither its cell's value nor the invalidation above
       errorReasons = reasons.filter((q, _) => formulas.get(q.sheet).exists(_.contains(q.ref)))
+    )
+
+/**
+ * Refresh a completed edit (#587). The returned workbook is the one to save. Its reported values,
+ * error reasons and iteration verdict cover only the cells whose caches we refresh.
+ *
+ * A batch, structural edit or iterating book uses whole-book evaluation order. This lets a dirty
+ * formula read freshly evaluated precedents, even when we preserve those precedents' saved caches.
+ * An ordinary single-sheet write can evaluate just its dependents.
+ */
+private[xl] object Recalc:
+
+  /**
+   * Compare the final book with the original, including name bindings and CELL metadata. The caller
+   * distinguishes content writes (pin their values) from structural edits that move cells.
+   * `origins` maps renamed or added sheets' lower-case names to their original name, if any.
+   */
+  def afterEdits(
+    before: Workbook,
+    edited: Workbook,
+    clock: Clock,
+    pinWrites: Boolean = false,
+    origins: Map[String, Option[String]] = Map.empty,
+    structuralPins: Option[Map[SheetName, Set[ARef]]] = None
+  ): RecalcResult =
+    // An unmerge or style clear can unblock a truncated spill. Its new cells are edits too (#935).
+    val (book, _) = DynamicArrayAuthoring.respillTruncated(edited, clock)
+    val changed = qualified(diffRefs(before, book, None))
+    // A binding, format or width can change with no difference in any cell's text or cache.
+    val seeds =
+      changed ++ NameChanges.readers(before, book) ++ MetadataChanges.readers(before, book)
+    val pinned = structuralPins match
+      // A structural batch tracks explicit writes in final coordinates. A move alone is no write.
+      case Some(pins) => qualified(pins)
+      case None if !pinWrites => Set.empty[QualifiedRef]
+      // The usual content edit needs only one diff. Renames can make a dirty cell look written.
+      case None if origins.isEmpty && before.sheets.map(_.name) == book.sheets.map(_.name) =>
+        changed
+      case None => qualified(writtenRefs(before, book, origins))
+    refresh(book, seeds, pinned, clock, DataTableSeeder.declaredIterative(book))
+
+  /** A writer that already knows each edited cell can skip the workbook diff. */
+  def afterWrite(
+    edited: Workbook,
+    sheet: SheetName,
+    written: Set[ARef],
+    clock: Clock
+  ): RecalcResult =
+    val (book, respilled) = DynamicArrayAuthoring.respillOnSheet(edited, sheet, clock)
+    val modified = written ++ respilled
+    DataTableSeeder.declaredIterative(book) match
+      case None => DependentRecalculation.recalculateAfterEdit(book, sheet, modified, clock)
+      case iterative =>
+        refresh(
+          book,
+          modified.map(QualifiedRef(sheet, _)),
+          written.map(QualifiedRef(sheet, _)),
+          clock,
+          iterative
+        )
+
+  private def qualified(refs: Map[SheetName, Set[ARef]]): Set[QualifiedRef] =
+    refs.iterator.flatMap((name, rs) => rs.iterator.map(QualifiedRef(name, _))).toSet
+
+  /** Compute the edit cone and the full pass from the same graph (#891). */
+  private def refresh(
+    book: Workbook,
+    seeds: Set[QualifiedRef],
+    pinned: Set[QualifiedRef],
+    clock: Clock,
+    iterative: Option[IterativeCalc]
+  ): RecalcResult =
+    val (result, dirty) =
+      WorkbookEvaluator.recalculateWithEditCone(book, clock, iterative, seeds, pinned)
+    val cone = dirty.groupMap(_.sheet)(_.ref)
+    val written = applyConeCaches(book, result.workbook, cone)
+    scopeToCone(result, cone, written)
+
+  /**
+   * Compare a renamed sheet with its old self to pin only explicit writes to array members (#949).
+   * The XLSB writer also needs this comparison when the caller skips recalculation.
+   */
+  def writtenRefs(
+    before: Workbook,
+    after: Workbook,
+    origins: Map[String, Option[String]]
+  ): Map[SheetName, Set[ARef]] =
+    diffRefs(before, after, Some(origins))
+
+  /**
+   * Match the edited sheet to its original (#949). An explicit rename or addition takes precedence
+   * over a match by name, even when the batch reused an old name. Without a batch history, a sheet
+   * renamed in place can be matched by position if its old name disappeared.
+   */
+  def oldSelf(
+    before: Workbook,
+    after: Workbook,
+    origins: Map[String, Option[String]]
+  ): (Sheet, Int) => Option[Sheet] =
+    val previous = before.sheets.map(s => s.name -> s).toMap
+    val current = after.sheets.iterator.map(_.name).toSet
+    def named(name: String) = before.sheets.find(_.name.value.equalsIgnoreCase(name))
+    (sheet, index) =>
+      origins.get(sheetKey(sheet.name.value)) match
+        case Some(origin) => origin.flatMap(named)
+        case None =>
+          previous.get(sheet.name).orElse {
+            if origins.nonEmpty then None
+            else before.sheets.lift(index).filterNot(s => current.contains(s.name))
+          }
+
+  def sheetKey(name: String): String = name.toLowerCase(java.util.Locale.ROOT)
+
+  /**
+   * Compare values (including rewritten formula text). With no origin map, a renamed or newly added
+   * sheet is dirty in full. Only the pinning comparison matches a sheet across a rename.
+   */
+  private def diffRefs(
+    before: Workbook,
+    after: Workbook,
+    origins: Option[Map[String, Option[String]]]
+  ): Map[SheetName, Set[ARef]] =
+    val previous = before.sheets.map(s => s.name -> s).toMap
+    val matched = origins.map(oldSelf(before, after, _))
+    after.sheets.iterator.zipWithIndex
+      .map { (sheet, index) =>
+        val old = matched.fold(previous.get(sheet.name))(_(sheet, index))
+        old match
+          case None => sheet.name -> sheet.cells.refs.toSet
+          case Some(old) =>
+            val refs = (old.cells.refs.toSet ++ sheet.cells.refs.toSet).filter { r =>
+              old.cells.get(r).map(_.value) != sheet.cells.get(r).map(_.value)
+            }
+            sheet.name -> refs
+      }
+      .filter(_._2.nonEmpty)
+      .toMap
+
+  /**
+   * Keep every cache outside the cone. Only call `put` on sheets whose values actually changed so
+   * the surgical writer can preserve untouched worksheet XML, including unparsed parts (#468).
+   */
+  private def applyConeCaches(
+    edited: Workbook,
+    recalculated: Workbook,
+    cone: Map[SheetName, Set[ARef]]
+  ): Workbook =
+    val fresh = recalculated.sheets.map(s => s.name -> s).toMap
+    edited.sheets.foldLeft(edited) { (acc, sheet) =>
+      fresh.get(sheet.name) match
+        case None => acc
+        case Some(freshSheet) =>
+          val (updated, changed) =
+            cone.getOrElse(sheet.name, Set.empty[ARef]).foldLeft((sheet, false)) {
+              case ((s, dirty), r) =>
+                freshSheet.cells.get(r).map(_.value) match
+                  case Some(v) if !s.cells.get(r).map(_.value).contains(v) => (s.put(r, v), true)
+                  case _ => (s, dirty)
+            }
+          if changed then acc.put(updated) else acc
+    }
+
+  /**
+   * Report failures in the cone plus failures elsewhere that really did leave a formula without a
+   * cache. A failure on an unrelated preserved cache must not trigger a strict refusal (#606).
+   */
+  private def scopeToCone(
+    result: RecalcResult,
+    cone: Map[SheetName, Set[ARef]],
+    written: Workbook
+  ): RecalcResult =
+    def inCone(sheet: SheetName, ref: ARef): Boolean =
+      cone.getOrElse(sheet, Set.empty[ARef]).contains(ref)
+    def leftUncached(sheet: SheetName, ref: ARef): Boolean =
+      written(sheet).toOption.flatMap(_.cells.get(ref)).map(_.value) match
+        case Some(CellValue.Formula(_, None, _)) => true
+        case _ => false
+    val cycles = result.cycles.filter(_.members.exists(inCone))
+    result.copy(
+      workbook = written,
+      errorReasons = result.errorReasons.filter((q, _) => inCone(q.sheet, q.ref)),
+      evaluated = result.evaluated.map { (name, cells) =>
+        val scope = cone.getOrElse(name, Set.empty[ARef])
+        name -> cells.filter((r, _) => scope.contains(r))
+      },
+      errors = result.errors.filter(e => inCone(e.sheet, e.ref) || leftUncached(e.sheet, e.ref)),
+      converged = cycles.forall(_.converged),
+      iterationsUsed = cycles.map(_.rounds).maxOption.getOrElse(0),
+      cycles = cycles
     )

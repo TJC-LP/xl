@@ -380,6 +380,17 @@ object DependencyGraph:
     dynamicCellsTraced(workbook, parses).cells
 
   /**
+   * #792: callers outside the value-edit graph still need every OFFSET. A structural edit can move
+   * the base independently of the window, and a placement or override can change the sheet and
+   * formula records on which the proof depended.
+   */
+  private[formula] def allDynamicReaders(
+    workbook: Workbook,
+    parses: FormulaParses = FormulaParses.none
+  ): Set[QualifiedRef] =
+    dynamicCellsTraced(workbook, parses, boundOffsets = false).cells
+
+  /**
    * GH-537: [[dynamicCells]] with the work it performed — the structural pin RecalcPerfSpec asserts
    * (parses and classifications linear in the NAMES, not sheets × names), since no wall-clock
    * budget can distinguish the two algorithms on a fixture that runs in under a second either way.
@@ -400,8 +411,10 @@ object DependencyGraph:
   @SuppressWarnings(Array("org.wartremover.warts.Var"))
   private[formula] def dynamicCellsTraced(
     workbook: Workbook,
-    buildParses: FormulaParses = FormulaParses.none
+    buildParses: FormulaParses = FormulaParses.none,
+    boundOffsets: Boolean = true
   ): DynamicCellsTrace =
+    val offsets = OffsetWindows(workbook)
     var parses = 0
     var classifications = 0
 
@@ -563,7 +576,9 @@ object DependencyGraph:
           cell.value match
             case CellValue.Formula(expression, _, _) if candidate(expression) =>
               buildParses.get(sheet.name, ref, expression).orElse(parse(expression)) match
-                case Some(expr) if expressionIsDynamic(expr, sheet.name) =>
+                case Some(expr)
+                    if expressionIsDynamic(expr, sheet.name) &&
+                      (!boundOffsets || offsets.read(expr, sheet.name, ref).isEmpty) =>
                   Some(QualifiedRef(sheet.name, ref))
                 case _ => None
             case _ => None
@@ -911,6 +926,7 @@ object DependencyGraph:
 
     val canonicalSheet = sheetCanonicaliser(workbook)
     val nameRanges = NameRanges.empty
+    val offsets = Some(OffsetWindows(workbook))
     workbook.sheets.foreach { sheet =>
       sheet.cells.iterator.foreach { case cell @ Cell(cellRef, _, _, _) =>
         cell.value match
@@ -935,7 +951,8 @@ object DependencyGraph:
                   Some(workbook),
                   canonicalSheet = canonicalSheet,
                   nameRanges = nameRanges,
-                  reader = Some(cellRef)
+                  reader = Some(cellRef),
+                  offsets = offsets
                 )
                 points.foreach { point =>
                   pointBuilders.getOrElseUpdate(
@@ -1263,6 +1280,11 @@ object DependencyGraph:
         .collect { case (key, Vector(only)) => key -> only.name }
     sheet => if exact.contains(sheet) then sheet else byFold.getOrElse(sheet.folded, sheet)
 
+  /** Values a what-if pass may read from a lookup selector (#905). */
+  private[graph] enum LookupSelector derives CanEqual:
+    case Current, Unknown
+    case Choices(indices: Vector[Int])
+
   /**
    * What `expr`, a formula on `sheet`, reads on that sheet, never expanded: each cell it names and
    * each range it reads (a whole column stays one range). With a workbook, defined names resolve
@@ -1295,11 +1317,12 @@ object DependencyGraph:
     cellsFor: (SheetName, CellRange) => Set[QualifiedRef] = unboundedQualifiedCells,
     workbook: Option[Workbook] = None,
     preciseLookups: Boolean = false,
-    whatIfSelector: Option[QualifiedRef => Boolean] = None,
+    whatIfSelector: Option[QualifiedRef => LookupSelector] = None,
     canonicalSheet: SheetName => SheetName = identity,
     nameRanges: NameRanges = NameRanges.empty,
     parseName: String => Option[TExpr[?]] = text => FormulaParser.parseDefinition(text).toOption,
-    reader: Option[ARef] = None
+    reader: Option[ARef] = None,
+    offsets: Option[OffsetWindows] = None
   ): Set[QualifiedRef] =
     // #691: defined names expand from a queue, breadth-first, never by recursion: the formula is
     // scanned, then each resolved name it reaches — keyed on the node (the definition and the sheet
@@ -1331,7 +1354,17 @@ object DependencyGraph:
           // #767: `parseName` lets a whole-graph build parse each name body once
           val body = parseName(node.definition.formula)
           drain(body.fold(acc)(target => union(acc, extract(target, node.sheet, depth))))
-    drain(extract(expr, currentSheet, 0))
+    // #792: only the complete formula can replace all its edges with a single OFFSET window.
+    // The readerless name walk and all nested calls keep the ordinary argument edges.
+    val window = for
+      at <- reader
+      proof <- offsets.orElse(workbook.map(OffsetWindows(_)))
+      read <- proof.read(expr, currentSheet, at)
+    yield read
+    window match
+      case Some((sheet, range)) if range.cellCount == 1 => Set(QualifiedRef(sheet, range.start))
+      case Some((sheet, range)) => cellsFor(sheet, range)
+      case None => drain(extract(expr, currentSheet, 0))
 
   /**
    * The RESOLUTION relation: two spellings are one name to every reader exactly when
@@ -1397,7 +1430,7 @@ object DependencyGraph:
     cellsFor: (SheetName, CellRange) => Set[QualifiedRef],
     workbook: Option[Workbook],
     preciseLookups: Boolean,
-    whatIfSelector: Option[QualifiedRef => Boolean],
+    whatIfSelector: Option[QualifiedRef => LookupSelector],
     canonicalSheet: SheetName => SheetName,
     nameRanges: NameRanges,
     reader: Option[ARef]
@@ -1439,27 +1472,28 @@ object DependencyGraph:
           env.get(name).fold(Set.empty[QualifiedRef])(_(false))
         case TExpr.RangeLocation.Computed(expr) => walk(reader, false, env)(expr)
 
-    def fixedIndex(expr: TExpr[?]): Option[Int] =
-      def number(value: Any): Option[Int] = value match
-        case n: Int => Some(n)
-        case n: BigDecimal if n.isValidInt => Some(n.toInt)
+    def fixedIndices(expr: TExpr[?]): Option[Vector[Int]] =
+      def number(value: Any): Option[Vector[Int]] = value match
+        case n: Int => Some(Vector(n))
+        case n: BigDecimal if n.isValidInt => Some(Vector(n.toInt))
         case _ => None
-      def cell(sheet: SheetName, ref: ARef): Option[Int] =
-        // `whatIfSelector` answers for a selector cell a data table substitutes: true when the
-        // caller's graph must not fold it (the what-if pass would select a strip the graph never
-        // ordered or recomputed)
-        if whatIfSelector.exists(_(QualifiedRef(sheet, ref))) then None
-        else
-          workbook.flatMap(_(sheet).toOption).flatMap { target =>
-            target(ref).value match
-              case CellValue.Number(n) => number(n)
-              case _ => None // a cached formula may change during this generation
-          }
+      def cell(sheet: SheetName, ref: ARef): Option[Vector[Int]] =
+        whatIfSelector.fold[LookupSelector](LookupSelector.Current)(
+          _(QualifiedRef(sheet, ref))
+        ) match
+          case LookupSelector.Unknown => None
+          case LookupSelector.Choices(indices) => Some(indices)
+          case LookupSelector.Current =>
+            workbook.flatMap(_(sheet).toOption).flatMap { target =>
+              target(ref).value match
+                case CellValue.Number(n) => number(n)
+                case _ => None // a cached formula may change during this generation
+            }
       expr match
         case TExpr.Lit(value) => number(value)
-        case TExpr.ToInt(inner) => fixedIndex(inner)
-        case TExpr.UnaryPlus(inner) => fixedIndex(inner)
-        case TExpr.Coerced(inner, BindingCoercion.Integer) => fixedIndex(inner)
+        case TExpr.ToInt(inner) => fixedIndices(inner)
+        case TExpr.UnaryPlus(inner) => fixedIndices(inner)
+        case TExpr.Coerced(inner, BindingCoercion.Integer) => fixedIndices(inner)
         case TExpr.Ref(ref, _, _) => cell(currentSheet, ref)
         case TExpr.SheetRef(sheet, ref, _, _) => cell(canonicalSheet(sheet), ref)
         case _ => None
@@ -1472,14 +1506,15 @@ object DependencyGraph:
         args match
           case ArgValue.Expr(_) :: ArgValue.Range(location) :: ArgValue.Expr(selector) :: _ =>
             for
-              index <- fixedIndex(selector)
+              indices <- fixedIndices(selector)
               source <- workbook.flatMap(_(currentSheet).toOption)
               resolved <- Evaluator.resolveRangeLocation(location, source, workbook).toOption
             yield
               val (target, range) = resolved
               val vertical = name == "VLOOKUP"
               val extent = if vertical then range.width else range.height
-              if index < 1 || index > extent then Set.empty[QualifiedRef]
+              val valid = indices.filter(i => i >= 1 && i <= extent)
+              if valid.isEmpty then Set.empty[QualifiedRef]
               else
                 def strip(offset: Int): CellRange =
                   if vertical then
@@ -1494,7 +1529,9 @@ object DependencyGraph:
                       ARef.from0(range.colStart.index0, row),
                       ARef.from0(range.colEnd.index0, row)
                     )
-                union(cellsFor(target.name, strip(0)), cellsFor(target.name, strip(index - 1)))
+                valid.foldLeft(cellsFor(target.name, strip(0))) { (acc, index) =>
+                  if index == 1 then acc else union(acc, cellsFor(target.name, strip(index - 1)))
+                }
           case _ => None
 
     // #691: a name's body is the caller's to expand (`names`); here it reads nothing

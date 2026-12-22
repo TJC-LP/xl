@@ -494,7 +494,8 @@ object StreamingWriteCommands:
     borderLeft: Option[String],
     borderColor: Option[String],
     replace: Boolean,
-    config: ReaderConfig = ReaderConfig.default
+    config: ReaderConfig = ReaderConfig.default,
+    indent: Option[Int] = None
   ): IO[String] =
     for
       // Parse the range (optionally sheet-qualified; a single cell is a 1x1 range)
@@ -556,7 +557,8 @@ object StreamingWriteCommands:
             borderBottom,
             borderLeft,
             borderColor,
-            replace
+            replace,
+            indent
           )
           buildStreamingBatchPatches(
             sourcePath,
@@ -569,12 +571,12 @@ object StreamingWriteCommands:
               transform(sourcePath, outputPath, worksheetPath, cells, metadata, changes, config)
             )
         else
-          sameDialect(false, outputPath) *> ZipTransformer.transformStyle[IO](
+          sameDialect(false, outputPath) *> ZipTransformer.transformStyleWith[IO](
             sourcePath,
             outputPath,
             worksheetPath,
             range,
-            cellStyle,
+            StyleBuilder.styleEdit(cellStyle, replace, align, indent),
             replace
           )
 
@@ -592,7 +594,8 @@ object StreamingWriteCommands:
         valign,
         wrap,
         numFormat,
-        border
+        border,
+        indent
       )
     yield s"Styled: ${range.toA1} $modeLabel\n" +
       s"Applied: ${appliedList.mkString(", ")}\n" +
@@ -1234,6 +1237,8 @@ object StreamingWriteCommands:
 
               // The op's properties as a style, built as StyleBuilder would
               val overlay = buildCellStyleFromPropsSync(props)
+              val restyle =
+                StyleBuilder.styleEdit(overlay, props.replace, props.align, props.indent)
 
               // `replace`: every cell gets the overlay as its whole xf. Otherwise (the default) the
               // overlay is laid over each cell's CURRENT style — the xf an earlier op in this batch
@@ -1241,12 +1246,8 @@ object StreamingWriteCommands:
               // a `put … "format":"percent"` followed by `style … "bold":true` is bold AND percent
               // on both paths (ADR-017 invariant 2)
               def styleIdFor(ref: ARef): Int =
-                if props.replace then registerStyle(overlay, None)
-                else
-                  registerStyle(
-                    StyleBuilder.mergeStyles(currentStyleOf(ref), overlay),
-                    existingStyles.get(ref)
-                  )
+                if props.replace then registerStyle(restyle(CellStyle.default), None)
+                else registerStyle(restyle(currentStyleOf(ref)), existingStyles.get(ref))
 
               // Apply to all cells in range, keeping any value an earlier op wrote
               range.cells.foreach { ref =>
